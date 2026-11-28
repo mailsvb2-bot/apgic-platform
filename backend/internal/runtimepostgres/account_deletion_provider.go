@@ -214,6 +214,8 @@ func (c *Checker) FinalizeVerifiedDeletion(ctx context.Context) (bool, error) {
 		OR EXISTS(SELECT 1 FROM help_intents WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM finance_operator_mfa_factors WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM client_deletion_mfa_factors WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_device_pairings WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_paired_sessions WHERE identity_id=$1::uuid AND revoked_at IS NULL)
 		OR EXISTS(SELECT 1 FROM client_installations WHERE identity_id=$1::uuid
 			AND (state<>'REVOKED' OR push_endpoint IS NOT NULL))`, owner).Scan(&personalResidue)
 	if err != nil {
