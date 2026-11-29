@@ -53,10 +53,10 @@ function safeVersion(value: unknown): string {
 const states = ["PASS", "WARN", "FAIL", "UNKNOWN"] as const;
 
 export function runDiagnostics(source: DiagnosticSource, now: Date): MobileDiagnosticReportV1 {
-  if (!source.appVersion || !source.osVersion || Number.isNaN(now.getTime())) {
+  if (!["IOS", "ANDROID"].includes(source.platform) || Number.isNaN(now.getTime())) {
     throw new Error("invalid diagnostic source");
   }
-  if (!Number.isInteger(source.realtime.reconnectAttempt) || source.realtime.reconnectAttempt < 0) {
+  if (!Number.isInteger(source.realtime.reconnectAttempt) || source.realtime.reconnectAttempt < 0 || source.realtime.reconnectAttempt > 1000) {
     throw new Error("invalid reconnect attempt");
   }
 
@@ -76,9 +76,9 @@ export function runDiagnostics(source: DiagnosticSource, now: Date): MobileDiagn
     permissions: { microphone: allowed(source.microphone, states, "UNKNOWN") },
     realtime: {
       state: allowed(source.realtime.state, states, "UNKNOWN"),
-      phase: allowed(source.realtime.phase, ["IDLE", "CONNECTING", "CONNECTED", "RECONNECTING", "DISCONNECTED", "FAILED", "UNKNOWN"], "UNKNOWN"),
+      phase: allowed(source.realtime.phase, ["IDLE", "CONNECTING", "CONNECTED", "RECONNECTING", "DEGRADED", "BLOCKED", "TECHNICAL_FAILURE", "DISCONNECTED", "FAILED", "UNKNOWN"], "UNKNOWN"),
       reconnect_attempt: source.realtime.reconnectAttempt,
-      audio_route: allowed(source.realtime.audioRoute, ["SPEAKER", "EARPIECE", "BLUETOOTH", "WIRED_HEADSET", "UNKNOWN"], "UNKNOWN"),
+      audio_route: allowed(source.realtime.audioRoute, ["SPEAKER", "EARPIECE", "BLUETOOTH", "WIRED", "WIRED_HEADSET", "UNKNOWN"], "UNKNOWN"),
       app_state: allowed(source.realtime.appState, ["FOREGROUND", "BACKGROUND", "INACTIVE", "UNKNOWN"], "UNKNOWN"),
     },
     compatibility: {
@@ -98,8 +98,10 @@ export function createDiagnosticsExport(
 ): MobileDiagnosticExportV1 {
   if (
     !request.confirmed ||
-    !request.exportId ||
-    !policy.policyVersion ||
+    !/^diag-[0-9]{1,16}$/.test(request.exportId) ||
+    !/^mobile-(?:realtime|diagnostics)-[a-z0-9-]{1,40}-v[0-9]{1,4}$/.test(policy.policyVersion) ||
+    !Number.isInteger(policy.maxExportTtlSeconds) ||
+    policy.maxExportTtlSeconds > 900 ||
     !Number.isInteger(request.ttlSeconds) ||
     request.ttlSeconds <= 0 ||
     request.ttlSeconds > policy.maxExportTtlSeconds ||
@@ -109,12 +111,25 @@ export function createDiagnosticsExport(
     throw new Error("diagnostic export denied");
   }
 
+  const generated = new Date(report.generated_at);
+  if (report.contract_version !== "mobile-diagnostics-v1" || !Number.isFinite(generated.getTime()) ||
+      generated.getTime() > now.getTime() || now.getTime() - generated.getTime() >= policy.maxExportTtlSeconds * 1000) {
+    throw new Error("diagnostic report expired or invalid");
+  }
+  const sanitized = runDiagnostics({
+    platform: report.platform, appVersion: report.app_version, osVersion: report.os_version,
+    network: report.network, push: report.push, microphone: report.permissions.microphone,
+    realtime: {state: report.realtime.state, phase: report.realtime.phase,
+      reconnectAttempt: report.realtime.reconnect_attempt, audioRoute: report.realtime.audio_route,
+      appState: report.realtime.app_state},
+    compatibility: {state: report.compatibility.state, clientStatus: report.compatibility.client_status},
+  }, generated);
   return {
     contract_version: "mobile-diagnostic-export-v1",
     export_id: request.exportId,
     policy_version: policy.policyVersion,
     created_at: now.toISOString(),
-    expires_at: new Date(now.getTime() + request.ttlSeconds * 1000).toISOString(),
-    report,
+    expires_at: new Date(Math.min(now.getTime() + request.ttlSeconds * 1000, generated.getTime() + policy.maxExportTtlSeconds * 1000)).toISOString(),
+    report: sanitized,
   };
 }
