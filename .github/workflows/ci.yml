@@ -342,6 +342,22 @@ jobs:
           bash backend/ci/r2_booking_concurrency.sh
           bash backend/ci/r9_registration_concurrency.sh
           bash backend/ci/r2_mutation_concurrency.sh
+      - name: Prove MOBILE-021 canonical subscription exit on isolated PostgreSQL
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_SUBSCRIPTION_EXIT_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_mobile021_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_mobile021_ci'
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_mobile021_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          for fixture in ci_invariants.sql ci_r0_connector_delivery_invariants.sql ci_r1_mobile_invariants.sql ci_r1_marketplace_invariants.sql ci_r2_booking_order_invariants.sql ci_r2_payment_invariants.sql ci_r2_transaction_edge_invariants.sql ci_r2_payment_governance_invariants.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_mobile021_ci -v ON_ERROR_STOP=1 -f "backend/migrations/$fixture" > /dev/null
+          done
+          sed '/^INSERT INTO delete_account_requests (/,$d' backend/migrations/ci_r2_mobile_store_invariants.sql | psql -h 127.0.0.1 -U apgic -d apgic_mobile021_ci -v ON_ERROR_STOP=1 > /dev/null
+          (cd backend && go test ./internal/runtimepostgres -run '^TestMobile021SubscriptionExitPostgres$' -count=1 -v)
       - name: Prove R8 isolated paid course journey, refund revocation and author reports
         shell: bash
         env:

@@ -125,6 +125,10 @@ func (c *Checker) ReadAccountDeletionRequest(ctx context.Context, identity strin
 	if completed.Valid {
 		out.CompletedAt = &completed.Time
 	}
+	out.SubscriptionExits, err = readDeletionSubscriptionExits(ctx, c.db, identity, out.ID)
+	if err != nil {
+		return privacy.AccountDeletionReceipt{}, fmt.Errorf("read subscription exit instructions: %w", err)
+	}
 	out.Notice = deletionNoticeFor(out.State, out.ReviewCode, out.PendingProviders)
 	return out, nil
 }

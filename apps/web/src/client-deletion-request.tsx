@@ -2,7 +2,8 @@
 
 import {useEffect,useRef,useState} from "react";
 
-type Receipt={id:string;state:string;source:string;created_at:string;updated_at:string;notice:string;idempotent:boolean;completed_at?:string;retained_reason?:string;pending_providers:number};
+type SubscriptionExit={entitlement_id:string;action:string;management_target:string;billing_cancelled_by_apgic:boolean;reason_code:string};
+type Receipt={subscription_exits?:SubscriptionExit[];id:string;state:string;source:string;created_at:string;updated_at:string;notice:string;idempotent:boolean;completed_at?:string;retained_reason?:string;pending_providers:number};
 type FactorStatus={enrolled:boolean;ready_at?:string;secret_base32?:string};
 const endpoint="/v1/client/account-deletion-requests";
 
@@ -151,6 +152,15 @@ export default function DeletionRequestPanel({onSessionLost}:{onSessionLost:()=>
       {item.pending_providers>0?<p>Ожидается подтверждений внешних систем: {item.pending_providers}</p>:null}
       {item.retained_reason?<p>Причина сохранения обязательных данных: {item.retained_reason}</p>:null}
       <p>{item.notice}</p>
+      {item.subscription_exits?.length?<div>
+        <h3>Внешние подписки</h3>
+        <p>Удаление аккаунта APGIC не отменяет списания магазина. Проверьте подписки и отключите продление в магазине отдельно.</p>
+        {item.subscription_exits.map(exit=><p key={exit.entitlement_id}>
+          {exit.action==="MANAGE_EXTERNALLY"&&["https://apps.apple.com/account/subscriptions","https://play.google.com/store/account/subscriptions"].includes(exit.management_target)?
+            <a href={exit.management_target} target="_blank" rel="noopener noreferrer">{exit.management_target.includes("apple.com")?"Управлять подпиской Apple":"Управлять подпиской Google Play"}</a>:
+            "Не удалось определить магазин подписки. Обратитесь в поддержку."}
+        </p>)}
+      </div>:null}
       <p>Ответ получен от сервера. Заявка сама по себе не доказывает удаления данных.</p>
       {item.state==="REQUESTED"?<div>
         <h3>Подтверждение удаления данных</h3>

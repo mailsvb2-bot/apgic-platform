@@ -1,7 +1,8 @@
 import React,{useEffect,useRef,useState} from "react";
-import {Pressable,Text,TextInput,View} from "react-native";
+import {Linking,Pressable,Text,TextInput,View} from "react-native";
 
-type Receipt={id:string;state:string;source:string;created_at:string;updated_at:string;notice:string;idempotent:boolean};
+type SubscriptionExit={entitlement_id:string;action:string;management_target:string;billing_cancelled_by_apgic:boolean;reason_code:string};
+type Receipt={subscription_exits?:SubscriptionExit[];id:string;state:string;source:string;created_at:string;updated_at:string;notice:string;idempotent:boolean};
 type Factor={enrolled:boolean;ready_at?:string;secret_base32?:string};
 const path="/v1/client/account-deletion-requests";
 
@@ -116,6 +117,15 @@ export default function ClientDeletionRequest({baseURL,source}:{baseURL:string;s
     <Text>Запрос не равен стиранию. До завершения сохраняются обязательные финансовые и юридические доказательства.</Text>
     {state?<View style={{gap:8}}>
       <Text>Запрос: {state.id}</Text><Text>Статус: {state.state}</Text><Text>{state.notice}</Text>
+      {state.subscription_exits?.length?<View style={{gap:8}}>
+        <Text style={{fontWeight:"700"}}>Внешние подписки</Text>
+        <Text>Удаление аккаунта APGIC не отменяет списания магазина. Проверьте подписки и отключите продление в магазине отдельно.</Text>
+        {state.subscription_exits.map(exit=><View key={exit.entitlement_id}>
+          {exit.action==="MANAGE_EXTERNALLY"&&["https://apps.apple.com/account/subscriptions","https://play.google.com/store/account/subscriptions"].includes(exit.management_target)?
+            action(exit.management_target.includes("apple.com")?"Управлять подпиской Apple":"Управлять подпиской Google Play",()=>{void Linking.openURL(exit.management_target).catch(()=>setMessage("Не удалось открыть магазин. Откройте настройки подписок магазина вручную."));}):
+            <Text>Не удалось определить магазин подписки. Обратитесь в поддержку.</Text>}
+        </View>)}
+      </View>:null}
       {state.state==="REQUESTED"?<View style={{gap:8}}>
         <Text>Подтвердите личность через приложение одноразовых кодов.
           Новый фактор активируется через 24 часа.</Text>
