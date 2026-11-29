@@ -224,6 +224,13 @@ func (c *Checker) FinalizeVerifiedDeletion(ctx context.Context) (bool, error) {
 	if personalResidue {
 		return false, errors.New("deletion terminal denied: personal data residue detected")
 	}
+	configured, err := persistDeletionSubscriptionExits(ctx, tx, owner, requestID)
+	if err != nil {
+		return false, err
+	}
+	if !configured {
+		return false, errors.New("deletion terminal denied: store management configuration required")
+	}
 	transition, err := tx.ExecContext(ctx, `UPDATE delete_account_requests
 		SET state='PARTIALLY_RETAINED_WITH_REASON',completed_at=now(),updated_at=now()
 		WHERE id=$1::uuid AND state='PROVIDER_ERASURE_PENDING'
