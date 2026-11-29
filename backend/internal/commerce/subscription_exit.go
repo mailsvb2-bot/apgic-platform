@@ -4,11 +4,11 @@ import "github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 
 // SubscriptionExitInstruction describes external billing management, not cancellation.
 type SubscriptionExitInstruction struct {
-	EntitlementID          string `json:"entitlement_id"`
-	Action                 string `json:"action"`
-	ManagementTarget       string `json:"management_target"`
+	EntitlementID  string `json:"entitlement_id"`
+	Action  string `json:"action"`
+	ManagementTarget  string `json:"management_target"`
 	BillingCancelledByAPGIC bool   `json:"billing_cancelled_by_apgic"`
-	ReasonCode             string `json:"reason_code"`
+	ReasonCode  string `json:"reason_code"`
 }
 
 func SubscriptionExit(entitlementID string, method payments.MethodCode) SubscriptionExitInstruction {
