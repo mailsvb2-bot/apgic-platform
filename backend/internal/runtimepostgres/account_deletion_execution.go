@@ -54,6 +54,10 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err != nil {
 		return false, err
 	}
+	// Serialize with device-pair approval and session registration.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
+		return false, err
+	}
 	// Other canonical owners may require handling legal duties before removing
 	// access. Do not orphan paid appointments or active specialist identities.
 	var blocked bool
@@ -119,6 +123,15 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err != nil {
 		return false, fmt.Errorf("revoke client push installations: %w", err)
 	}
+	// Invalidate paired-device credentials before recording erasure.
+	pairs, err := tx.ExecContext(ctx, "DELETE FROM account_device_pairings WHERE identity_id=$1::uuid", owner)
+	if err != nil {
+		return false, fmt.Errorf("erase owned device pairing proofs: %w", err)
+	}
+	sessions, err := tx.ExecContext(ctx, "UPDATE account_paired_sessions SET revoked_at=now() WHERE identity_id=$1::uuid AND revoked_at IS NULL", owner)
+	if err != nil {
+		return false, fmt.Errorf("revoke owned paired sessions: %w", err)
+	}
 	var residue bool
 	err = tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM client_personal_preferences WHERE identity_id=$1::uuid)
@@ -126,7 +139,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 		OR EXISTS(SELECT 1 FROM client_deletion_mfa_factors WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM client_installations WHERE identity_id=$1::uuid
 			AND (state<>'REVOKED' OR push_endpoint IS NOT NULL))
-		OR EXISTS(SELECT 1 FROM help_intents WHERE identity_id=$1::uuid)`, owner).Scan(&residue)
+		OR EXISTS(SELECT 1 FROM help_intents WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_device_pairings WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_paired_sessions WHERE identity_id=$1::uuid AND revoked_at IS NULL)`, owner).Scan(&residue)
 	if err != nil || residue {
 		return false, fmt.Errorf("post-erasure verification failed: residual=%v err=%w", residue, err)
 	}
@@ -136,6 +151,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	nCreds += nDeletionFactor
 	nInstallations, _ := installations.RowsAffected()
 	nCreds += nInstallations
+	nPairs, _ := pairs.RowsAffected()
+	nSessions, _ := sessions.RowsAffected()
+	nCreds += nPairs + nSessions
 	_, err = tx.ExecContext(ctx, `INSERT INTO deletion_local_erasure_receipts
 		(request_id,policy_version,approval_sha256,preferences_erased,
 		 help_intents_anonymized,credentials_erased,no_external_data)
