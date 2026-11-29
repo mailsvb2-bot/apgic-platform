@@ -1,3 +1,4 @@
+import DiagnosticsPanel from "./diagnostics-panel.tsx";
 import ClientPersonalPanel from "./client-personal-panel.tsx";
 import {AcademySurface} from "./mobile-academy-client.tsx";
 import React, {useCallback, useEffect, useRef, useState} from "react";
@@ -1227,6 +1228,10 @@ export default function App({
         ) : null}
 
         {!infrastructureE2EActive ? <AcademySurface /> : null}
+
+        {!infrastructureE2EActive && !demandReviewPending ? (
+          <DiagnosticsPanel appVersion={appVersion} compatibilityStatus={compatibility.status === "PASS" ? compatibility.decision.status : "UNKNOWN"} />
+        ) : null}
 
         {!infrastructureE2EActive ? (
           <View>
