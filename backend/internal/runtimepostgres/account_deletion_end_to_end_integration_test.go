@@ -148,7 +148,25 @@ func TestR5CanonicalDeletionTransactionAndVerifiedTerminalRevocation(t *testing.
 	if err = db.db.QueryRowContext(ctx, "SELECT display_name FROM client_personal_preferences WHERE identity_id=$1::uuid", owner).Scan(&before); err != nil || before != "Секретное имя" {
 		t.Fatal("invalid policy already changed private data")
 	}
+	raceDevice, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceCookie := strings.Repeat("8", 64)
+	start := make(chan struct{})
+	registered := make(chan error, 1)
+	go func() {
+		<-start
+		registered <- peer.RegisterAccountPairedSession(raceDevice, owner, raceCookie, time.Now().Add(time.Hour))
+	}()
+	close(start)
 	ok, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version)
+	// Either admission wins before erasure and is revoked, or it is denied
+	// after erasure; neither ordering can leave an active credential.
+	<-registered
+	if active, e := peer.AccountPairedSessionActive(owner, raceCookie); e != nil || active {
+		t.Fatalf("concurrent admission survived deletion: %v %v", active, e)
+	}
 	if err != nil || !ok {
 		t.Fatalf("approved local transaction failed: %v moved=%v", err, ok)
 	}
