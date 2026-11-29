@@ -3,6 +3,7 @@
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>
 #import <UIKit/UIKit.h>
+#import <UserNotifications/UserNotifications.h>
 
 @interface APGICRealtimeLifecycle : RCTEventEmitter <RCTBridgeModule>
 @property(nonatomic, assign) BOOL started;
@@ -20,6 +21,40 @@ RCT_EXPORT_MODULE(APGICRealtimeLifecycle)
 }
 
 + (BOOL)requiresMainQueueSetup { return YES; }
+
+RCT_REMAP_METHOD(diagnosticSnapshot,
+                 diagnosticSnapshotWithResolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSString *microphone = AVAudioSession.sharedInstance.recordPermission == AVAudioSessionRecordPermissionGranted ? @"PASS" : @"WARN";
+    nw_path_monitor_t monitor = nw_path_monitor_create();
+    dispatch_queue_t queue = dispatch_queue_create("com.apgic.diagnostics.snapshot", DISPATCH_QUEUE_SERIAL);
+    __block BOOL finished = NO;
+    void (^finish)(NSString *, NSString *) = ^(NSString *network, NSString *transport) {
+      if (finished) return;
+      finished = YES;
+      nw_path_monitor_cancel(monitor);
+      [UNUserNotificationCenter.currentNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        NSString *permission = @"UNKNOWN";
+        if (settings.authorizationStatus == UNAuthorizationStatusAuthorized) permission = @"GRANTED";
+        else if (settings.authorizationStatus == UNAuthorizationStatusDenied) permission = @"DENIED";
+        else if (settings.authorizationStatus == UNAuthorizationStatusProvisional || settings.authorizationStatus == UNAuthorizationStatusEphemeral) permission = @"RESTRICTED";
+        resolve(@{@"networkState": network, @"transport": transport, @"microphone": microphone, @"pushPermission": permission});
+      }];
+    };
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+      NSString *transport = @"UNKNOWN";
+      if (nw_path_uses_interface_type(path, nw_interface_type_wifi)) transport = @"WIFI";
+      else if (nw_path_uses_interface_type(path, nw_interface_type_cellular)) transport = @"CELLULAR";
+      else if (nw_path_uses_interface_type(path, nw_interface_type_wired)) transport = @"ETHERNET";
+      NSString *network = nw_path_get_status(path) != nw_path_status_satisfied ? @"FAIL" : (nw_path_is_expensive(path) || nw_path_is_constrained(path) ? @"WARN" : @"PASS");
+      finish(network, transport);
+    });
+    nw_path_monitor_set_queue(monitor, queue);
+    nw_path_monitor_start(monitor);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), queue, ^{ finish(@"UNKNOWN", @"UNKNOWN"); });
+  });
+}
 
 RCT_REMAP_METHOD(start,
                  startWithResolver:(RCTPromiseResolveBlock)resolve

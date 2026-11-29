@@ -5,6 +5,7 @@ import type {NativeRealtimeEvent} from "./r3-realtime.ts";
 import type {NativeRealtimeLifecycleSource} from "./r3-realtime-controller.ts";
 
 type NativeRealtimeLifecycleModule = {
+  diagnosticSnapshot(): Promise<unknown>;
   start(): Promise<void>;
   stop(): Promise<void>;
   debugEmit(type: string, detail?: string): Promise<void>;
@@ -102,4 +103,9 @@ export async function debugEmitNativeRealtimeEvent(event: NativeRealtimeEvent): 
         ? event.transport
         : undefined;
   await module().debugEmit(event.type, detail);
+}
+
+// Read through the existing lifecycle bridge without starting a media session.
+export async function readNativeDiagnosticSnapshot(): Promise<unknown> {
+  return module().diagnosticSnapshot();
 }
