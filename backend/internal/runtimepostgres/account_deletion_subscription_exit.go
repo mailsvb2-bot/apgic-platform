@@ -72,6 +72,19 @@ func persistDeletionSubscriptionExits(ctx context.Context, tx *sql.Tx, owner, re
 		if err != nil {
 			return false, fmt.Errorf("persist subscription exit: %w", err)
 		}
+		var matches bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM store_subscription_exit_actions
+			WHERE delete_request_id=$1::uuid AND entitlement_id=$2::uuid
+			AND action=$3 AND management_target=$4
+			AND billing_cancelled_by_apgic=false AND reason_code=$5)`,
+			request, item.EntitlementID, item.Action, item.ManagementTarget, item.ReasonCode).Scan(&matches)
+		if err != nil {
+			return false, fmt.Errorf("verify subscription exit: %w", err)
+		}
+		if !matches {
+			configured = false
+		}
 	}
 	return configured, nil
 }
