@@ -83,6 +83,35 @@ class RealtimeLifecycleModule(
   @ReactMethod
   fun removeListeners(count: Double) = Unit
 
+  // Read-only diagnostics: no audio focus, permission prompts or session changes.
+  @ReactMethod
+  fun diagnosticSnapshot(promise: Promise) {
+    try {
+      val capabilities = connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
+      val network = when {
+        capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "FAIL"
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "PASS"
+        else -> "WARN"
+      }
+      val transport = when {
+        capabilities == null -> "UNKNOWN"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+        else -> "UNKNOWN"
+      }
+      val notificationsEnabled = (reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()
+      promise.resolve(Arguments.createMap().apply {
+        putString("networkState", network)
+        putString("transport", transport)
+        putString("microphone", if (reactApplicationContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "PASS" else "WARN")
+        putString("pushPermission", if (notificationsEnabled) "GRANTED" else "DENIED")
+      })
+    } catch (error: Exception) {
+      promise.reject("DIAGNOSTICS_UNAVAILABLE", "Device diagnostics unavailable")
+    }
+  }
+
   @ReactMethod
   fun start(promise: Promise) {
     if (started) {
