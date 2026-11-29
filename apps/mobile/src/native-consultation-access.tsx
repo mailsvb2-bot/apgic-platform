@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from "react";
 import {Linking, Pressable, Text, TextInput, View} from "react-native";
 
+import type {MediaObservation} from "./diagnostics-center.ts";
 import type {BookingClientConfig} from "./mobile-booking-client.ts";
 import {
   confirmConsultationReadiness,
@@ -26,6 +27,7 @@ type Props = {
   baseURL: string;
   sessionCookie?: string;
   enabled: boolean;
+  onMediaObservation?: (value: MediaObservation | null) => void;
 };
 
 /**
@@ -34,7 +36,7 @@ type Props = {
  * LiveKit, SFU/TURN, reconnection and track events are owned by the provider
  * browser session and its signed webhook, not the React Native component.
  */
-export default function NativeConsultationAccess({baseURL, sessionCookie, enabled}: Props) {
+export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation}: Props) {
   const [inputID, setInputID] = useState("");
   const [bookingID, setBookingID] = useState("");
   const [readiness, setReadiness] = useState<ConsultationReadiness | null>(null);
@@ -45,6 +47,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
   const config: BookingClientConfig = {baseURL, sessionCookie};
 
   useEffect(() => {
+    onMediaObservation?.(null);
     setReadiness(null);
     setVerified(null);
     setStatus("");
@@ -59,12 +62,13 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         // Never synthesize completed from the booking's state or a timeout.
         try {
           const result = await readProviderConsultationResult(config, bookingID);
-          if (active) setVerified(result);
+          if (active) { setVerified(result); onMediaObservation?.({state: result.state, observedAt: Date.now()}); }
         } catch {
-          if (active) setVerified(null);
+          if (active) { setVerified(null); onMediaObservation?.(null); }
         }
       } catch (error) {
         if (active) {
+          onMediaObservation?.(null);
           setReadiness(null);
           setVerified(null);
           setStatus(error instanceof Error && error.message === "CONSULT_SESSION_REQUIRED"
@@ -75,10 +79,10 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     };
     void refresh();
     const timer = setInterval(() => {void refresh();}, 12000);
-    return () => {active = false; clearInterval(timer);};
+    return () => {active = false; clearInterval(timer); onMediaObservation?.(null);};
     // Cookie config is owned by the caller's canonical logged-in session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookingID, baseURL, sessionCookie, enabled]);
+  }, [bookingID, baseURL, sessionCookie, enabled, onMediaObservation]);
 
   function openBooking() {
     const id = inputID.trim();

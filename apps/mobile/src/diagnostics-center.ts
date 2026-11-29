@@ -135,3 +135,17 @@ export function createDiagnosticsExport(
     report: sanitized,
   };
 }
+
+export type MediaObservation = {state: unknown; observedAt: number};
+
+export function diagnosticMediaState(observation: MediaObservation | null, now: number): DiagnosticSource["realtime"] {
+  const unknown: DiagnosticSource["realtime"] = {state: "UNKNOWN", phase: "UNKNOWN", reconnectAttempt: 0, audioRoute: "UNKNOWN", appState: "UNKNOWN"};
+  if (!observation || !Number.isFinite(observation.observedAt) || !Number.isFinite(now) || observation.observedAt > now || now - observation.observedAt >= 24000) return unknown;
+  switch (observation.state) {
+    case "SCHEDULED": case "READY": case "COMPLETED": return {...unknown, phase: "IDLE"};
+    case "IN_PROGRESS": return {...unknown, phase: "CONNECTED"};
+    case "RECOVERING": return {...unknown, state: "WARN", phase: "RECONNECTING"};
+    case "TECHNICAL_FAILURE": return {...unknown, state: "FAIL", phase: "TECHNICAL_FAILURE"};
+    default: return unknown;
+  }
+}
