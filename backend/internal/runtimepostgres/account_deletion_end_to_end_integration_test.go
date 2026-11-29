@@ -75,6 +75,37 @@ func TestR5CanonicalDeletionTransactionAndVerifiedTerminalRevocation(t *testing.
 	defer db.Close()
 	owner := createDeletionOwner(t, db)
 	foreign := createDeletionOwner(t, db)
+	pairID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, proof, cookie := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
+	if err = db.CreateAccountDevicePair(pairID, code, proof, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, e := db.ApproveAccountDevicePair(code, owner); e != nil || !ok {
+		t.Fatalf("approve pairing: %v %v", ok, e)
+	}
+	if err = db.RegisterAccountPairedSession(deviceID, owner, cookie, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	foreignDevice, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignCookie := strings.Repeat("4", 64)
+	if err = peer.RegisterAccountPairedSession(foreignDevice, foreign, foreignCookie, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = db.db.ExecContext(ctx, `INSERT INTO client_personal_preferences
 		(identity_id,display_name) VALUES ($1::uuid,'Секретное имя'),($2::uuid,'Чужой профиль')`, owner, foreign); err != nil {
 		t.Fatal(err)
@@ -120,6 +151,33 @@ func TestR5CanonicalDeletionTransactionAndVerifiedTerminalRevocation(t *testing.
 	ok, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version)
 	if err != nil || !ok {
 		t.Fatalf("approved local transaction failed: %v moved=%v", err, ok)
+	}
+	if active, e := peer.AccountPairedSessionActive(owner, cookie); e != nil || active {
+		t.Fatalf("paired credential survived erasure: %v %v", active, e)
+	}
+	if active, e := peer.AccountPairedSessionActive(foreign, foreignCookie); e != nil || !active {
+		t.Fatalf("foreign credential changed: %v %v", active, e)
+	}
+	if actor, claimed, e := peer.ClaimAccountDevicePair(pairID, proof); e != nil || claimed || actor != "" {
+		t.Fatalf("deleted pairing remained claimable: %q %v %v", actor, claimed, e)
+	}
+	lateDevice, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := peer.RegisterAccountPairedSession(lateDevice, owner, strings.Repeat("5", 64), time.Now().Add(time.Hour)); e == nil {
+		t.Fatal("new paired session admitted after local erasure")
+	}
+	latePair, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateCode := strings.Repeat("6", 64)
+	if err = peer.CreateAccountDevicePair(latePair, lateCode, strings.Repeat("7", 64), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if approved, e := peer.ApproveAccountDevicePair(lateCode, owner); e != nil || approved {
+		t.Fatalf("deleted owner approved pairing: %v %v", approved, e)
 	}
 	var count int
 	if err = db.db.QueryRowContext(ctx, "SELECT count(*) FROM client_personal_preferences WHERE identity_id=$1::uuid", owner).Scan(&count); err != nil || count != 0 {
