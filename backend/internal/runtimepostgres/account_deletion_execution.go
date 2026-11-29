@@ -84,6 +84,21 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 		}
 		return true, nil
 	}
+	configured, err := persistDeletionSubscriptionExits(ctx, tx, owner, requestID)
+	if err != nil {
+		return false, err
+	}
+	if !configured {
+		_, err = tx.ExecContext(ctx, `INSERT INTO deletion_processing_holds
+			(request_id,reason_code,retry_after)
+			VALUES($1::uuid,'STORE_EXIT_CONFIG_REQUIRED',now()+interval '1 hour')
+			ON CONFLICT(request_id) DO UPDATE SET reason_code=EXCLUDED.reason_code,
+			    retry_after=EXCLUDED.retry_after,updated_at=now()`, requestID)
+		if err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE delete_account_requests
 		SET retention_snapshot=$2::jsonb, retained_reason=$3,
 		    state='RETENTION_CLASSIFIED', updated_at=now()
