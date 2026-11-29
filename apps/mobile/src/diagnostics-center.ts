@@ -97,7 +97,9 @@ export function createDiagnosticsExport(
   now: Date,
 ): MobileDiagnosticExportV1 {
   if (
-    !request.confirmed ||
+    request.confirmed !== true ||
+    typeof request.exportId !== "string" ||
+    typeof policy.policyVersion !== "string" ||
     !/^diag-[0-9]{1,16}$/.test(request.exportId) ||
     !/^mobile-(?:realtime|diagnostics)-[a-z0-9-]{1,40}-v[0-9]{1,4}$/.test(policy.policyVersion) ||
     !Number.isInteger(policy.maxExportTtlSeconds) ||

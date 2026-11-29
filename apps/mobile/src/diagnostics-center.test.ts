@@ -121,3 +121,13 @@ test("export rejects stale reports and caps expiry to original observation", () 
   assert.equal(bundle.expires_at, "2026-09-24T12:15:00.000Z");
   assert.throws(() => createDiagnosticsExport(report, {...request, exportId: "secret-token"}, policy, now));
 });
+
+test("export rejects runtime coercion of consent and metadata", () => {
+  const now = new Date("2026-09-24T12:00:00Z");
+  const report = runDiagnostics(source(), now);
+  const request = {exportId: "diag-4", confirmed: true, ttlSeconds: 300};
+  const policy = {policyVersion: "mobile-realtime-r3-ci-v1", maxExportTtlSeconds: 900};
+  assert.throws(() => createDiagnosticsExport(report, {...request, confirmed: "false" as unknown as boolean}, policy, now));
+  assert.throws(() => createDiagnosticsExport(report, {...request, exportId: ["diag-4"] as unknown as string}, policy, now));
+  assert.throws(() => createDiagnosticsExport(report, request, {...policy, policyVersion: ["mobile-realtime-r3-ci-v1"] as unknown as string}, now));
+});
