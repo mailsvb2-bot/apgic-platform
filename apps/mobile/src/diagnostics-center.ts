@@ -42,6 +42,16 @@ export interface DiagnosticsExportRequest {
   ttlSeconds: number;
 }
 
+function allowed<T extends string>(value: unknown, values: readonly T[], fallback: T): T {
+  return values.includes(value as T) ? value as T : fallback;
+}
+
+function safeVersion(value: unknown): string {
+  return typeof value === "string" && /^\d{1,4}(?:\.\d{1,4}){0,3}(?:-ci)?$/.test(value) ? value : "UNKNOWN";
+}
+
+const states = ["PASS", "WARN", "FAIL", "UNKNOWN"] as const;
+
 export function runDiagnostics(source: DiagnosticSource, now: Date): MobileDiagnosticReportV1 {
   if (!source.appVersion || !source.osVersion || Number.isNaN(now.getTime())) {
     throw new Error("invalid diagnostic source");
@@ -53,21 +63,27 @@ export function runDiagnostics(source: DiagnosticSource, now: Date): MobileDiagn
   return {
     contract_version: "mobile-diagnostics-v1",
     platform: source.platform,
-    app_version: source.appVersion,
-    os_version: source.osVersion,
-    network: { ...source.network },
-    push: { ...source.push },
-    permissions: { microphone: source.microphone },
+    app_version: safeVersion(source.appVersion),
+    os_version: safeVersion(source.osVersion),
+    network: {
+      state: allowed(source.network.state, states, "UNKNOWN"),
+      transport: allowed(source.network.transport, ["WIFI", "CELLULAR", "ETHERNET", "UNKNOWN"], "UNKNOWN"),
+    },
+    push: {
+      state: allowed(source.push.state, states, "UNKNOWN"),
+      permission: allowed(source.push.permission, ["GRANTED", "DENIED", "RESTRICTED", "UNKNOWN"], "UNKNOWN"),
+    },
+    permissions: { microphone: allowed(source.microphone, states, "UNKNOWN") },
     realtime: {
-      state: source.realtime.state,
-      phase: source.realtime.phase,
+      state: allowed(source.realtime.state, states, "UNKNOWN"),
+      phase: allowed(source.realtime.phase, ["IDLE", "CONNECTING", "CONNECTED", "RECONNECTING", "DISCONNECTED", "FAILED", "UNKNOWN"], "UNKNOWN"),
       reconnect_attempt: source.realtime.reconnectAttempt,
-      audio_route: source.realtime.audioRoute,
-      app_state: source.realtime.appState,
+      audio_route: allowed(source.realtime.audioRoute, ["SPEAKER", "EARPIECE", "BLUETOOTH", "WIRED_HEADSET", "UNKNOWN"], "UNKNOWN"),
+      app_state: allowed(source.realtime.appState, ["FOREGROUND", "BACKGROUND", "INACTIVE", "UNKNOWN"], "UNKNOWN"),
     },
     compatibility: {
-      state: source.compatibility.state,
-      client_status: source.compatibility.clientStatus,
+      state: allowed(source.compatibility.state, states, "UNKNOWN"),
+      client_status: allowed(source.compatibility.clientStatus, ["SUPPORTED", "DEPRECATED_BUT_SUPPORTED", "UPDATE_REQUIRED", "UNKNOWN"], "UNKNOWN"),
     },
     redaction_applied: true,
     generated_at: now.toISOString(),
