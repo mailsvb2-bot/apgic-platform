@@ -91,3 +91,33 @@ test("diagnostic export cannot exceed policy ttl", () => {
     ),
   );
 });
+
+test("export reprojects tampered reports and drops nested unknown fields", () => {
+  const now = new Date("2026-09-24T12:00:00Z");
+  const input = source();
+  Object.assign(input.network, { token: "secret-network" });
+  Object.assign(input.push, { raw_audio: "secret-audio" });
+  input.realtime.phase = "secret-transcript";
+  input.realtime.audioRoute = "secret-device-name";
+  const report = runDiagnostics(input, now);
+  Object.assign(report, { raw_consultation: "secret-consultation" });
+  Object.assign(report.network, { password: "secret-password" });
+  report.realtime.app_state = "secret-session";
+  const bundle = createDiagnosticsExport(report,
+    {exportId: "diag-3", confirmed: true, ttlSeconds: 300},
+    {policyVersion: "mobile-realtime-r3-ci-v1", maxExportTtlSeconds: 900}, now);
+  assert.equal(JSON.stringify(bundle).includes("secret-"), false);
+  assert.equal(bundle.report.realtime.phase, "UNKNOWN");
+  assert.notEqual(bundle.report, report);
+});
+
+test("export rejects stale reports and caps expiry to original observation", () => {
+  const now = new Date("2026-09-24T12:00:00Z");
+  const report = runDiagnostics(source(), now);
+  const request = {exportId: "diag-4", confirmed: true, ttlSeconds: 300};
+  const policy = {policyVersion: "mobile-realtime-r3-ci-v1", maxExportTtlSeconds: 900};
+  assert.throws(() => createDiagnosticsExport(report, request, policy, new Date(now.getTime() + 900000)));
+  const bundle = createDiagnosticsExport(report, request, policy, new Date(now.getTime() + 800000));
+  assert.equal(bundle.expires_at, "2026-09-24T12:15:00.000Z");
+  assert.throws(() => createDiagnosticsExport(report, {...request, exportId: "secret-token"}, policy, now));
+});
