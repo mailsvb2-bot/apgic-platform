@@ -22,7 +22,10 @@ func (c *Checker) SpecialistWorkspace(ctx context.Context, identityID string, fr
 	defer cancel()
 	rows, err := c.db.QueryContext(ctx, `
 SELECT slot.id::text, COALESCE(booking.id::text,''), COALESCE(booking.state,''),
-       COALESCE(session.state,''), slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,'')
+       COALESCE(session.state,''), slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,''),
+       slot.starts_at > clock_timestamp()+interval '15 minutes'
+       AND NOT EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id)
+       AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id)
 FROM booking_slots slot
 JOIN specialist_profiles profile ON profile.identity_id=slot.specialist_identity_id
 LEFT JOIN specialist_bookable_offers offer ON offer.id=slot.specialist_offer_id
@@ -43,7 +46,7 @@ ORDER BY slot.starts_at ASC,slot.id ASC LIMIT 500`, identityID, from.UTC(), unti
 	for rows.Next() {
 		var entry specialist.WorkspaceEntry
 		if err := rows.Scan(&entry.SlotID, &entry.BookingID, &entry.BookingState,
-			&entry.ConsultationState, &entry.StartsAt, &entry.EndsAt, &entry.TopicID); err != nil {
+			&entry.ConsultationState, &entry.StartsAt, &entry.EndsAt, &entry.TopicID, &entry.Editable); err != nil {
 			return nil, fmt.Errorf("scan specialist booking: %w", err)
 		}
 		entries = append(entries, entry)

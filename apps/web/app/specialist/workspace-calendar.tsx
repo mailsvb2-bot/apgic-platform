@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 
-type Entry = {slot_id:string;booking_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
+type Entry = {slot_id:string;editable?:boolean;booking_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
 function monthRange(month:string){
  const [year,part]=month.split("-").map(Number);
@@ -33,6 +33,12 @@ export function SpecialistWorkspaceCalendar(){
  const [error,setError]=useState("");
  const [loading,setLoading]=useState(true);
  const requestRef=useRef(0);
+ const [editing,setEditing]=useState<Entry|null>(null);
+ const [newStart,setNewStart]=useState("");
+ const [newEnd,setNewEnd]=useState("");
+ const [saving,setSaving]=useState(false);
+ const [mutationError,setMutationError]=useState("");
+ const savingRef=useRef(false);
  const fetchEntries=useCallback(async(signal?:AbortSignal)=>{
   const request=++requestRef.current;
   if(!validMonth(month)){setError("Выберите корректный месяц.");setLoading(false);return;}
@@ -48,6 +54,19 @@ export function SpecialistWorkspaceCalendar(){
   finally{if(!signal?.aborted&&request===requestRef.current)setLoading(false);}
  },[month]);
  useEffect(()=>{const controller=new AbortController();void fetchEntries(controller.signal);return()=>controller.abort();},[fetchEntries]);
+ async function changeSlot(entry:Entry,remove:boolean){
+  if(savingRef.current)return;
+  if(remove&&!window.confirm("Удалить свободное время?"))return;
+  savingRef.current=true;setSaving(true);setMutationError("");
+  try{
+   const start=new Date(newStart),end=new Date(newEnd);
+   if(!remove&&(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<=start))throw new Error("Укажите корректные начало и окончание.");
+   const response=await fetch(`/v1/specialist/slots/${encodeURIComponent(entry.slot_id)}`,{method:remove?"DELETE":"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:remove?undefined:JSON.stringify({starts_at:start.toISOString(),ends_at:end.toISOString()})});
+   if(!response.ok)throw new Error(response.status===409?"Слот занят или имеет историю. Изменение запрещено.":"Не удалось изменить расписание.");
+   setEditing(null);await fetchEntries();
+  }catch(e){setMutationError(e instanceof Error?e.message:"Ошибка изменения.");}
+  finally{savingRef.current=false;setSaving(false);}
+ }
  const booked=useMemo(()=>items.filter(e=>Boolean(e.booking_id)&&e.booking_state!=="CANCELLED"),[items]);
  const completed=booked.filter(e=>e.consultation_state==="COMPLETED");
  const upcoming=booked.filter(e=>e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()>=Date.now());
@@ -86,7 +105,9 @@ export function SpecialistWorkspaceCalendar(){
    <h3>Прошедшие записи без подтверждённого завершения ({history.length})</h3>
    {history.length>0?<ul>{history.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a></li>)}</ul>:<p>Нет.</p>}
    <h3>Свободное время ({items.filter(e=>!e.booking_id).length})</h3>
-   <ul>{items.filter(e=>!e.booking_id).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}</li>)}</ul>
+   {mutationError?<p role="alert">{mutationError}</p>:null}
+   <ul>{items.filter(e=>!e.booking_id).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setEditing(e);setNewStart("");setNewEnd("");setMutationError("");}}>Изменить</button>{" "}<button disabled={saving} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
+   {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
   </div>:null}
  </section>;
 }

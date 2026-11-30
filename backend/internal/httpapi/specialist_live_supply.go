@@ -15,6 +15,7 @@ func registerSpecialistBookableOffers(
 	mux *http.ServeMux, store specialist.Store,
 	sessions *clientSessionManager, sessionConfigErr error,
 ) {
+	registerSpecialistSchedule(mux, store, sessions, sessionConfigErr)
 	supply, ok := store.(specialist.OfferStore)
 	if !ok {
 		return
