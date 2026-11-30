@@ -1051,6 +1051,57 @@ export default function App({
       >
         <Text style={styles.eyebrow}>R0 · Foundation</Text>
         <Text style={styles.title}>APGIC</Text>
+        {showCompatibilityNotice ? (
+          <View style={styles.capability} accessibilityRole="alert">
+            <Text accessibilityLabel={`compatibility-e2e:${compatibility.status}`}>
+              Совместимость приложения: {compatibility.status}
+            </Text>
+            {compatibility.status === "PASS" ? (
+              <>
+                <Text accessibilityLabel={`compatibility-status:${compatibility.decision.status}`}>
+                  {compatibility.decision.status === "SUPPORTED"
+                    ? "Версия приложения поддерживается."
+                    : compatibility.decision.status === "DEPRECATED_BUT_SUPPORTED"
+                      ? "Версия приложения пока поддерживается, но доступно обновление."
+                      : "Нужно обновить приложение, чтобы безопасно продолжить. Данные не изменены."}
+                </Text>
+                <Text accessibilityLabel={`compatibility-reason:${compatibility.decision.reason_code}`}>
+                  {compatibility.decision.reason_code}
+                </Text>
+                <Text accessibilityLabel={`compatibility-policy:${compatibility.decision.policy_version}`}>
+                  Policy: {compatibility.decision.policy_version}
+                </Text>
+                <Text accessibilityLabel={`compatibility-contract:${compatibility.decision.contract_version}`}>
+                  Contract: {compatibility.decision.contract_version}
+                </Text>
+                {compatibility.decision.status === "UPDATE_REQUIRED" ? (
+                  <>
+                    <Text accessibilityLabel={`compatibility-update-reason:${compatibility.decision.update_reason}`}>
+                      {compatibility.decision.update_reason}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="compatibility-update-action"
+                      onPress={() => {
+                        if (compatibility.decision.update_url) {
+                          void Linking.openURL(compatibility.decision.update_url);
+                        }
+                      }}
+                    >
+                      <Text>Обновить приложение</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+              </>
+            ) : null}
+            {compatibility.status === "FAIL" ? (
+              <Text accessibilityLabel={`compatibility-error:${compatibility.reason}`}>
+                Не удалось безопасно проверить совместимость. Повторите попытку позже. Данные не изменены.
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
         <LiveEventsPanel baseURL={demandAPIBaseURL} enabled={liveEventsEnabled} />
         <Text style={styles.body}>
           Одна Identity и одна server truth для iOS, Android, Web и PWA.
@@ -1317,57 +1368,6 @@ export default function App({
             >
               <Text allowFontScaling>Дополнительное действие</Text>
             </Pressable>
-          </View>
-        ) : null}
-
-        {showCompatibilityNotice ? (
-          <View style={styles.capability} accessibilityRole="alert">
-            <Text accessibilityLabel={`compatibility-e2e:${compatibility.status}`}>
-              Совместимость приложения: {compatibility.status}
-            </Text>
-            {compatibility.status === "PASS" ? (
-              <>
-                <Text accessibilityLabel={`compatibility-status:${compatibility.decision.status}`}>
-                  {compatibility.decision.status === "SUPPORTED"
-                    ? "Версия приложения поддерживается."
-                    : compatibility.decision.status === "DEPRECATED_BUT_SUPPORTED"
-                      ? "Версия приложения пока поддерживается, но доступно обновление."
-                      : "Нужно обновить приложение, чтобы безопасно продолжить. Данные не изменены."}
-                </Text>
-                <Text accessibilityLabel={`compatibility-reason:${compatibility.decision.reason_code}`}>
-                  {compatibility.decision.reason_code}
-                </Text>
-                <Text accessibilityLabel={`compatibility-policy:${compatibility.decision.policy_version}`}>
-                  Policy: {compatibility.decision.policy_version}
-                </Text>
-                <Text accessibilityLabel={`compatibility-contract:${compatibility.decision.contract_version}`}>
-                  Contract: {compatibility.decision.contract_version}
-                </Text>
-                {compatibility.decision.status === "UPDATE_REQUIRED" ? (
-                  <>
-                    <Text accessibilityLabel={`compatibility-update-reason:${compatibility.decision.update_reason}`}>
-                      {compatibility.decision.update_reason}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="compatibility-update-action"
-                      onPress={() => {
-                        if (compatibility.decision.update_url) {
-                          void Linking.openURL(compatibility.decision.update_url);
-                        }
-                      }}
-                    >
-                      <Text>Обновить приложение</Text>
-                    </Pressable>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {compatibility.status === "FAIL" ? (
-              <Text accessibilityLabel={`compatibility-error:${compatibility.reason}`}>
-                Не удалось безопасно проверить совместимость. Повторите попытку позже. Данные не изменены.
-              </Text>
-            ) : null}
           </View>
         ) : null}
 
