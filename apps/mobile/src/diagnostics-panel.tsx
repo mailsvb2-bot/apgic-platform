@@ -93,7 +93,7 @@ export default function DiagnosticsPanel({appVersion, compatibilityStatus, media
       {busy ? <Text>Проверяем устройство…</Text> : null}
       {failed ? <Text accessibilityRole="alert">Диагностика недоступна. Повторите проверку.</Text> : null}
       {visibleReport ? <View accessibilityRole="summary">
-        <Text>Сеть: {report.network.state} · {visibleReport.network.transport}</Text>
+        <Text>Сеть: {visibleReport.network.state} · {visibleReport.network.transport}</Text>
         <Text>Микрофон: {visibleReport.permissions.microphone}</Text>
         <Text>Разрешение уведомлений: {visibleReport.push.permission}</Text>
         <Text>Совместимость: {visibleReport.compatibility.client_status}</Text>
