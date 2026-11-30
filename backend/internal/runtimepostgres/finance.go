@@ -901,17 +901,21 @@ func reconcileProviderTx(ctx context.Context, tx *sql.Tx, providerInstanceID str
 		return FinanceReconciliationReport{}, err
 	}
 	report := FinanceReconciliationReport{RunID: runID}
-	result, err := tx.ExecContext(ctx, `
+	// Serialize the same period across worker retries and manual invocations.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('finance-reconcile:' || $1))`, runID); err != nil {
+		return report, fmt.Errorf("lock reconciliation run: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO finance_reconciliation_runs (id, provider_instance_id, period_start, period_end, started_at)
 VALUES ($1::uuid,$2::uuid,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, runID, providerInstanceID, periodStart, periodEnd, now)
 	if err != nil {
 		return report, fmt.Errorf("persist reconciliation run: %w", err)
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		// Idempotent replay: report the recorded outcome, never rewrite it.
-		err := tx.QueryRowContext(ctx, `
+	// Preserve finalized results, but resume instructions whose provider
+	// evidence had not arrived on the previous pass.
+	if err := tx.QueryRowContext(ctx, `
 SELECT count(*) FILTER (WHERE outcome = 'MATCHED'), count(*) FILTER (WHERE outcome = 'MISMATCH')
-  FROM finance_reconciliation_results WHERE run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched)
+  FROM finance_reconciliation_results WHERE run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched); err != nil {
 		return report, err
 	}
 
@@ -919,8 +923,13 @@ SELECT count(*) FILTER (WHERE outcome = 'MATCHED'), count(*) FILTER (WHERE outco
 SELECT i.id::text
   FROM finance_settlement_instructions i
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
- WHERE p.provider_instance_id = $1::uuid AND i.created_at >= $2 AND i.created_at < $3
- ORDER BY i.created_at, i.id`, providerInstanceID, periodStart, periodEnd)
+ WHERE p.provider_instance_id = $1::uuid AND i.created_at < $3
+   AND (i.created_at >= $2 OR NOT EXISTS (
+     SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id = i.id))
+   AND NOT EXISTS (
+     SELECT 1 FROM finance_reconciliation_results done
+      WHERE done.run_id = $4::uuid AND done.settlement_instruction_id = i.id)
+ ORDER BY i.created_at, i.id`, providerInstanceID, periodStart, periodEnd, runID)
 	if err != nil {
 		return report, fmt.Errorf("query reconciliation scope: %w", err)
 	}

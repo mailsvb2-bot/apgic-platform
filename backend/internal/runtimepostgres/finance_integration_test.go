@@ -207,13 +207,21 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("payout status did not preserve missing statement boundary: %+v %v", paid, err)
 	}
 
-	// 6. Reconciliation matches and is replay-safe.
+	// 6. Missing evidence survives a retry of the same durable run.
+	start, end := now.Add(-time.Hour), now.Add(time.Hour)
+	pendingReport, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, now)
+	if err != nil || pendingReport.Pending != 1 || pendingReport.Matched != 0 {
+		t.Fatalf("missing statement was not pending: %+v %v", pendingReport, err)
+	}
+	pendingAgain, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, now)
+	if err != nil || pendingAgain.RunID != pendingReport.RunID || pendingAgain.Pending != 1 {
+		t.Fatalf("pending reconciliation disappeared on replay: %+v %v", pendingAgain, err)
+	}
 	if _, err := record(financeTestProviderB, "b-statement-1", digest("7"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
 		t.Fatal(err)
 	}
-	start, end := now.Add(-time.Hour), now.Add(time.Hour)
 	report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, now)
-	if err != nil || report.Matched != 1 || report.Mismatched != 0 {
+	if err != nil || report.RunID != pendingReport.RunID || report.Matched != 1 || report.Mismatched != 0 || report.Pending != 0 {
 		t.Fatalf("reconciliation did not match: %+v %v", report, err)
 	}
 	again, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, now)
