@@ -149,3 +149,10 @@ export function diagnosticMediaState(observation: MediaObservation | null, now: 
     default: return unknown;
   }
 }
+
+/** A report is an observation, not a live session. Never carry a revoked or expired media observation into a later export. */
+export function refreshDiagnosticMedia(report: MobileDiagnosticReportV1, captured: MediaObservation | null, current: MediaObservation | null, now: number): MobileDiagnosticReportV1 {
+  const valid = captured !== null && current !== null && captured.observedAt === current.observedAt && captured.state === current.state;
+  const media = diagnosticMediaState(valid ? captured : null, now);
+  return {...report, realtime: {state: media.state, phase: media.phase, reconnect_attempt: media.reconnectAttempt, audio_route: report.realtime.audio_route, app_state: report.realtime.app_state}};
+}
