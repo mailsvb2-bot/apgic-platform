@@ -54,15 +54,19 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     pendingKey.current = null;
     if (!bookingID || !enabled) return;
     let active = true;
+    let reading = false;
     const refresh = async () => {
+      if (!active || reading) return;
+      reading = true;
       try {
         const ready = await readConsultationReadiness(config, bookingID);
         if (!active) return;
         setReadiness(ready);
         // Never synthesize completed from the booking's state or a timeout.
         try {
+          const observedAt = Date.now();
           const result = await readProviderConsultationResult(config, bookingID);
-          if (active) { setVerified(result); onMediaObservation?.({state: result.state, observedAt: Date.now()}); }
+          if (active) { setVerified(result); onMediaObservation?.({state: result.state, observedAt}); }
         } catch {
           if (active) { setVerified(null); onMediaObservation?.(null); }
         }
@@ -75,7 +79,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
             ? "Сначала войдите в APGIC как участник записи."
             : "Не удалось проверить запись. Повторите запрос.");
         }
-      }
+      } finally { reading = false; }
     };
     void refresh();
     const timer = setInterval(() => {void refresh();}, 12000);
@@ -90,6 +94,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       setStatus("Введите корректный идентификатор подтверждённой записи.");
       return;
     }
+    if (id !== bookingID) { onMediaObservation?.(null); setReadiness(null); setVerified(null); }
     setStatus("");
     setBookingID(id);
   }

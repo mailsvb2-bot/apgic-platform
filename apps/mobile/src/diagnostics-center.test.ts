@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createDiagnosticsExport,
   diagnosticMediaState,
+  refreshDiagnosticMedia,
   runDiagnostics,
   type DiagnosticSource,
 } from "./diagnostics-center.ts";
@@ -142,4 +143,14 @@ test("media diagnostics uses only fresh provider readback and does not infer hea
   assert.equal(diagnosticMediaState({state: "IN_PROGRESS", observedAt: now - 24000}, now).phase, "UNKNOWN");
   assert.equal(diagnosticMediaState({state: "secret-token", observedAt: now}, now).phase, "UNKNOWN");
   assert.equal(diagnosticMediaState(null, now).phase, "UNKNOWN");
+});
+
+test("expired or replaced consultation observations cannot survive report export", () => {
+  const now = new Date("2026-09-24T12:00:00Z");
+  const observed = {state: "IN_PROGRESS", observedAt: now.getTime()};
+  const report = runDiagnostics({...source(), realtime: diagnosticMediaState(observed, now.getTime())}, now);
+  assert.equal(refreshDiagnosticMedia(report, observed, observed, now.getTime()).realtime.phase, "CONNECTED");
+  assert.equal(refreshDiagnosticMedia(report, observed, null, now.getTime()).realtime.phase, "UNKNOWN");
+  assert.equal(refreshDiagnosticMedia(report, observed, observed, now.getTime() + 24000).realtime.phase, "UNKNOWN");
+  assert.equal(refreshDiagnosticMedia(report, observed, {...observed, state: "COMPLETED"}, now.getTime()).realtime.phase, "UNKNOWN");
 });
