@@ -1,6 +1,7 @@
 package demand
 
 import (
+	"context"
 	"strings"
 	"unicode"
 )
@@ -81,4 +82,77 @@ func isBlank(value string) bool {
 		}
 	}
 	return true
+}
+
+const ReasonInterpretationSemantic = "INTERPRETATION_SEMANTIC_V1"
+const ReasonInterpretationFallback = "INTERPRETATION_LOCAL_FALLBACK"
+
+// SemanticInterpreter proposes only canonical topic codes. It cannot confirm
+// an intent, choose a specialist, set qualification, or change booking state.
+type SemanticInterpreter interface {
+	Topics(context.Context, string, []string) ([]string, error)
+}
+
+// ConfigureSemanticInterpreter uses the existing HelpIntent owner.
+func (s *Service) ConfigureSemanticInterpreter(interpreter SemanticInterpreter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.interpreter = interpreter
+}
+
+func (s *Service) interpretIntent(ctx context.Context, freeText string) suggestion {
+	s.mu.Lock()
+	interpreter := s.interpreter
+	s.mu.Unlock()
+	if interpreter == nil {
+		return interpret(freeText)
+	}
+	allowed := make([]string, 0, len(lexicon))
+	for _, entry := range lexicon {
+		allowed = append(allowed, entry.topic)
+	}
+	topics, err := interpreter.Topics(ctx, freeText, allowed)
+	if err != nil {
+		fallback := interpret(freeText)
+		fallback.ReasonCodes = append(fallback.ReasonCodes, ReasonInterpretationFallback)
+		return fallback
+	}
+	result := suggestion{Topics: []string{}, Goals: []string{}, ReasonCodes: []string{ReasonInterpretationSemantic, ReasonNotADiagnosis}}
+	seen := map[string]bool{}
+	for _, topic := range topics {
+		if seen[topic] {
+			continue
+		}
+		seen[topic] = true
+		for _, entry := range lexicon {
+			if entry.topic == topic {
+				result.Topics = append(result.Topics, topic)
+				result.Goals = append(result.Goals, entry.goal)
+				break
+			}
+		}
+	}
+	if len(result.Topics) == 0 {
+		result.ReasonCodes = append(result.ReasonCodes, ReasonNeedsCorrection)
+	}
+	return result
+}
+
+const interpretationSourceKey = "interpretation_source"
+
+func interpretationReasons(context map[string]string, topics []string, confirmed bool) []string {
+	source := context[interpretationSourceKey]
+	reasons := []string{ReasonInterpretationLexicon, ReasonNotADiagnosis}
+	if source == ReasonInterpretationSemantic {
+		reasons[0] = ReasonInterpretationSemantic
+	}
+	if confirmed {
+		reasons = append(reasons, "HELP_INTENT_CONFIRMED")
+	} else if len(topics) == 0 {
+		reasons = append(reasons, ReasonNeedsCorrection)
+	}
+	if source == ReasonInterpretationFallback {
+		reasons = append(reasons, ReasonInterpretationFallback)
+	}
+	return reasons
 }
