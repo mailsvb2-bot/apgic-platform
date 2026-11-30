@@ -1,6 +1,7 @@
 package demand
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -112,6 +113,7 @@ type Service struct {
 	searchStale     bool
 	deletions       map[string]*AccountDeletion
 	specialistStore PublishedSpecialistStore
+	interpreter     SemanticInterpreter
 }
 
 func NewConformanceService(now func() time.Time) *Service {
@@ -388,7 +390,7 @@ func (s *Service) CreateIntentForIdentity(clientIdentityID, freeText string) (*I
 	if err != nil {
 		return nil, err
 	}
-	suggestion := interpret(freeText)
+	suggestion := s.interpretIntent(context.Background(), freeText)
 	intentID, err := newJourneyID()
 	if err != nil {
 		return nil, err

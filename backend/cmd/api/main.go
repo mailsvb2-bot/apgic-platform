@@ -178,6 +178,14 @@ func main() {
 		demandService = demand.NewConformanceServiceWithLedgerStore(nil, ledgerStore)
 	}
 
+	if model := strings.TrimSpace(os.Getenv("APGIC_LOCAL_INTENT_MODEL")); model != "" {
+		interpreter, err := connector.NewLocalIntentInterpreter(model)
+		if err != nil {
+			log.Fatal("APGIC local intent model configuration invalid")
+		}
+		demandService.ConfigureSemanticInterpreter(interpreter)
+	}
+
 	var roomIssuer communication.RoomIssuer
 	joinURL := strings.TrimSpace(os.Getenv("APGIC_COMM_ISSUER_URL"))
 	joinToken := os.Getenv("APGIC_COMM_ISSUER_TOKEN")
