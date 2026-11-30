@@ -1,3 +1,4 @@
+import type {MediaObservation} from "./diagnostics-center.ts";
 import DiagnosticsPanel from "./diagnostics-panel.tsx";
 import ClientPersonalPanel from "./client-personal-panel.tsx";
 import {AcademySurface} from "./mobile-academy-client.tsx";
@@ -201,6 +202,7 @@ export default function App({
   compatibilityContractVersion = apiContractVersion,
   accessibilityE2EEnabled = false,
 }: AppProps) {
+  const [mediaObservation, setMediaObservation] = useState<MediaObservation | null>(null);
   const decision = decideCapability(deviceCapabilityState);
   const [compatibility, setCompatibility] = useState<
     | {status: "IDLE" | "RUNNING"}
@@ -1214,6 +1216,7 @@ export default function App({
           <NativeConsultationAccess
             baseURL={demandAPIBaseURL}
             sessionCookie={demandE2ESessionCookie}
+            onMediaObservation={setMediaObservation}
             enabled={compatibilityAllowsRuntime && remoteConfigAllowsRealtime}
           />
         ) : null}
@@ -1230,7 +1233,7 @@ export default function App({
         {!infrastructureE2EActive ? <AcademySurface /> : null}
 
         {!infrastructureE2EActive && !demandReviewPending ? (
-          <DiagnosticsPanel appVersion={appVersion} compatibilityStatus={compatibility.status === "PASS" ? compatibility.decision.status : "UNKNOWN"} />
+          <DiagnosticsPanel mediaObservation={compatibilityAllowsRuntime && remoteConfigAllowsRealtime ? mediaObservation : null} appVersion={appVersion} compatibilityStatus={compatibility.status === "PASS" ? compatibility.decision.status : "UNKNOWN"} />
         ) : null}
 
         {!infrastructureE2EActive ? (

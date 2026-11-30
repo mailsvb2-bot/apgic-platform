@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   createDiagnosticsExport,
+  diagnosticMediaState,
   runDiagnostics,
   type DiagnosticSource,
 } from "./diagnostics-center.ts";
@@ -130,4 +131,15 @@ test("export rejects runtime coercion of consent and metadata", () => {
   assert.throws(() => createDiagnosticsExport(report, {...request, confirmed: "false" as unknown as boolean}, policy, now));
   assert.throws(() => createDiagnosticsExport(report, {...request, exportId: ["diag-4"] as unknown as string}, policy, now));
   assert.throws(() => createDiagnosticsExport(report, request, {...policy, policyVersion: ["mobile-realtime-r3-ci-v1"] as unknown as string}, now));
+});
+
+test("media diagnostics uses only fresh provider readback and does not infer healthy tracks", () => {
+  const now = 100000;
+  assert.equal(diagnosticMediaState({state: "IN_PROGRESS", observedAt: now}, now).phase, "CONNECTED");
+  assert.equal(diagnosticMediaState({state: "IN_PROGRESS", observedAt: now}, now).state, "UNKNOWN");
+  assert.equal(diagnosticMediaState({state: "RECOVERING", observedAt: now}, now).phase, "RECONNECTING");
+  assert.equal(diagnosticMediaState({state: "TECHNICAL_FAILURE", observedAt: now}, now).state, "FAIL");
+  assert.equal(diagnosticMediaState({state: "IN_PROGRESS", observedAt: now - 24000}, now).phase, "UNKNOWN");
+  assert.equal(diagnosticMediaState({state: "secret-token", observedAt: now}, now).phase, "UNKNOWN");
+  assert.equal(diagnosticMediaState(null, now).phase, "UNKNOWN");
 });
