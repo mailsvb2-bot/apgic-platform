@@ -241,12 +241,7 @@ func (s *Service) applyJourneySnapshotLocked(snapshot JourneySnapshot) error {
 		copyIntent.CatalogMode = s.catalogMode()
 		copyIntent.Notice = InterpretationNotice
 		copyIntent.DiagnosisAsserted = false
-		if copyIntent.Status == marketplace.HelpIntentConfirmed {
-			copyIntent.ReasonCodes = []string{ReasonInterpretationLexicon, ReasonNotADiagnosis, "HELP_INTENT_CONFIRMED"}
-		} else {
-			suggestion := interpret(copyIntent.FreeText)
-			copyIntent.ReasonCodes = append([]string(nil), suggestion.ReasonCodes...)
-		}
+		copyIntent.ReasonCodes = interpretationReasons(copyIntent.Context, copyIntent.Topics, copyIntent.Status == marketplace.HelpIntentConfirmed)
 		owner, err := identity.New(copyIntent.ClientIdentityID, identity.RoleClient)
 		if err != nil {
 			return err
@@ -421,6 +416,10 @@ func (s *Service) CreateIntentForIdentity(clientIdentityID, freeText string) (*I
 		DiagnosisAsserted: false,
 		CatalogMode:       s.catalogMode(),
 	}
+	intent.Context[interpretationSourceKey] = suggestion.ReasonCodes[0]
+	if len(suggestion.ReasonCodes) > 2 && suggestion.ReasonCodes[len(suggestion.ReasonCodes)-1] == ReasonInterpretationFallback {
+		intent.Context[interpretationSourceKey] = ReasonInterpretationFallback
+	}
 	if s.journeyStore != nil {
 		if err := s.journeyStore.CreateIntent(intent); err != nil {
 			return nil, err
@@ -518,7 +517,7 @@ func (s *Service) ConfirmIntent(id string, topics, goals []string, context map[s
 	updated.Goals = append([]string(nil), domain.Goals...)
 	updated.Context = cloneMap(domain.Context)
 	updated.Status = domain.Status
-	updated.ReasonCodes = []string{ReasonInterpretationLexicon, ReasonNotADiagnosis, "HELP_INTENT_CONFIRMED"}
+	updated.ReasonCodes = interpretationReasons(updated.Context, updated.Topics, true)
 	updated.DiagnosisAsserted = false
 	if s.journeyStore != nil {
 		if err := s.journeyStore.ConfirmIntent(updated, s.now().UTC()); err != nil {

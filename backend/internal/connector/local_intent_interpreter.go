@@ -23,7 +23,7 @@ type LocalIntentInterpreter struct {
 
 func NewLocalIntentInterpreter(model string) (*LocalIntentInterpreter, error) {
 	model = strings.TrimSpace(model)
-	if model == "" || len(model) > 128 || strings.ContainsAny(model, " \t\r\n") || strings.HasSuffix(model, "-cloud") || strings.Contains(model, ":cloud") {
+	if model == "" || len(model) > 128 || strings.ContainsAny(model, " \t\r\n/\\@") || strings.Contains(strings.ToLower(model), "cloud") {
 		return nil, errLocalIntentModel
 	}
 	return &LocalIntentInterpreter{

@@ -137,3 +137,22 @@ func (s *Service) interpretIntent(ctx context.Context, freeText string) suggesti
 	}
 	return result
 }
+
+const interpretationSourceKey = "interpretation_source"
+
+func interpretationReasons(context map[string]string, topics []string, confirmed bool) []string {
+	source := context[interpretationSourceKey]
+	reasons := []string{ReasonInterpretationLexicon, ReasonNotADiagnosis}
+	if source == ReasonInterpretationSemantic {
+		reasons[0] = ReasonInterpretationSemantic
+	}
+	if confirmed {
+		reasons = append(reasons, "HELP_INTENT_CONFIRMED")
+	} else if len(topics) == 0 {
+		reasons = append(reasons, ReasonNeedsCorrection)
+	}
+	if source == ReasonInterpretationFallback {
+		reasons = append(reasons, ReasonInterpretationFallback)
+	}
+	return reasons
+}
