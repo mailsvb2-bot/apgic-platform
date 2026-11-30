@@ -98,6 +98,9 @@ func reconcileAll(ctx context.Context, storage *runtimepostgres.Checker, now tim
 			log.Printf("APGIC finance reconciliation provider=%s failed: %v", provider, err)
 			continue
 		}
+		if report.Pending > 0 {
+			allReconciled = false
+		}
 		log.Printf("APGIC finance reconciliation provider=%s run=%s matched=%d mismatched=%d pending=%d",
 			provider, report.RunID, report.Matched, report.Mismatched, report.Pending)
 	}
