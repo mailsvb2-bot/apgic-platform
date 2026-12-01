@@ -16,7 +16,7 @@ function state(entry:Entry){
  if(entry.booking_state==="COMPLETED")return "Запись завершена; результат уточняется";
  if(entry.booking_state==="CONFIRMED")return "Запись подтверждена";
  if(entry.booking_id)return "Запись: "+entry.booking_state;
- return "Свободное время";
+ return entry.editable?"Свободное время":"Изменение недоступно";
 }
 function dateLabel(value:string){return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short"}).format(new Date(value));}
 function localDay(value:string){
@@ -24,6 +24,10 @@ function localDay(value:string){
  if(!Number.isFinite(date.getTime()))return "";
  const year=date.getFullYear(),month=String(date.getMonth()+1).padStart(2,"0"),day=String(date.getDate()).padStart(2,"0");
  return `${year}-${month}-${day}`;
+}
+function localDateTime(value:string){
+ const date=new Date(value);
+ return `${localDay(value)}T${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}:${String(date.getSeconds()).padStart(2,"0")}`;
 }
 function localMonth(){const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`;}
 function validMonth(value:string){return /^(20[2-9][0-9])-((0[1-9])|(1[0-2]))$/.test(value);}
@@ -81,7 +85,7 @@ export function SpecialistWorkspaceCalendar(){
   <h2>Мои записи и календарь</h2>
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}
-  <input type="month" id="specialist-calendar-month" value={month} onChange={e=>setMonth(e.target.value)} min="2020-01" max="2099-12"/>
+  <input type="month" id="specialist-calendar-month" value={month} disabled={saving} onChange={e=>{setEditing(null);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>
   {" "}<button type="button" disabled={loading} onClick={()=>void fetchEntries()}>Обновить</button>
   {loading?<p role="status">Загрузка расписания…</p>:null}
   {error?<p role="alert">{error}</p>:null}
@@ -104,10 +108,10 @@ export function SpecialistWorkspaceCalendar(){
    {completed.length===0?<p>Завершённых консультаций за этот месяц пока нет.</p>:<ul>{completed.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>История встречи</a></li>)}</ul>}
    <h3>Прошедшие записи без подтверждённого завершения ({history.length})</h3>
    {history.length>0?<ul>{history.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a></li>)}</ul>:<p>Нет.</p>}
-   <h3>Свободное время ({items.filter(e=>!e.booking_id).length})</h3>
+   <h3>Время без записи ({items.filter(e=>!e.booking_id).length})</h3>
    {mutationError?<p role="alert">{mutationError}</p>:null}
-   <ul>{items.filter(e=>!e.booking_id).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setEditing(e);setNewStart("");setNewEnd("");setMutationError("");}}>Изменить</button>{" "}<button disabled={saving} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
-   {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
+   <ul>{items.filter(e=>!e.booking_id).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
+   {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required step={1} type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required step={1} type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
   </div>:null}
  </section>;
 }
