@@ -466,8 +466,11 @@ test("specialist calendar handles locally grouped entries and refresh races", as
     if (call === 2) await new Promise(resolve => setTimeout(resolve, 250));
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
       entries: call === 2 ? [] : [{
-        slot_id: "slot-new", starts_at: new Date().toISOString(), ends_at: new Date(Date.now() + 3600000).toISOString(),
-        topic_id: "anxiety"
+        slot_id: "slot-new", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
+        topic_id: "anxiety", editable: true
+      }, {
+        slot_id: "slot-locked", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
+        topic_id: "anxiety", editable: false
       }]
     }) });
   });
@@ -481,6 +484,9 @@ test("specialist calendar handles locally grouped entries and refresh races", as
   await expect(section.getByText("Свободное время (0)")).toBeVisible();
   await section.getByRole("button", { name: "Обновить" }).click();
   await expect(section.getByText("Свободное время (1)")).toBeVisible();
+  await expect(section.getByRole("heading", { name: "Время без записи, недоступное для изменения" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Изменить", exact: true })).toHaveCount(1);
+  await expect(section.getByRole("button", { name: "Удалить", exact: true })).toHaveCount(1);
 });
 
 
