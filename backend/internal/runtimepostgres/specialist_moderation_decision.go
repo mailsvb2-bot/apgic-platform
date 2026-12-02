@@ -1,0 +1,119 @@
+package runtimepostgres
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base32"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// ProvisionSpecialistModerator is a restricted server operation, never an HTTP grant.
+func (c *Checker) ProvisionSpecialistModerator(ctx context.Context, actor, approver, approval string, key [32]byte) (string, error) {
+	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || strings.TrimSpace(approver) == "" || strings.TrimSpace(approval) == "" {
+		return "", specialist.ErrOfferNotAuthorized
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return "", err
+	}
+	secret := make([]byte, 20)
+	if _, err = rand.Read(secret); err != nil {
+		return "", err
+	}
+	ciphertext, err := financeMFAEncrypt(key, "specialist-moderation:"+id, secret)
+	if err != nil {
+		return "", err
+	}
+	_, err = c.db.ExecContext(ctx, `INSERT INTO specialist_moderator_grants
+ (id,identity_id,granted_by,approval_ref,encrypted_factor) VALUES ($1::uuid,$2::uuid,$3,$4,$5)`, id, actor, approver, approval, ciphertext)
+	if err != nil {
+		return "", err
+	}
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret), nil
+}
+
+// ModerateSpecialist consumes a fresh possession proof and executes the original
+// review owner inside the same transaction as the locked, revocable grant.
+func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind string, approved bool, code string, key [32]byte, now time.Time) error {
+	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(subject) || (kind != "profile" && kind != "evidence") {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var grant string
+	var ciphertext []byte
+	var last int64
+	var failures int
+	var locked sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT id::text,encrypted_factor,last_accepted_step,failure_count,locked_until
+ FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL
+ AND granted_at<=$2 FOR UPDATE`, actor, now.UTC()).Scan(&grant, &ciphertext, &last, &failures, &locked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (len(ciphertext) == 0 || (locked.Valid && locked.Time.After(now)))) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if err != nil {
+		return err
+	}
+	secret, err := financeMFADecrypt(key, "specialist-moderation:"+grant, ciphertext)
+	if err != nil {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if locked.Valid {
+		failures = 0
+	}
+	step := financeMFAMatch(secret, code, now, last)
+	if step < 0 {
+		failures++
+		var until any
+		if failures >= 5 {
+			failures = 5
+			until = now.Add(15 * time.Minute).UTC()
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE specialist_moderator_grants SET failure_count=$2,locked_until=$3 WHERE id=$1::uuid`, grant, failures, until); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		return specialist.ErrOfferNotAuthorized
+	}
+	var targetOwner string
+	if kind == "profile" {
+		targetOwner = subject
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT p.identity_id::text FROM specialist_evidence e
+ JOIN specialist_profiles p ON p.id=e.specialist_id WHERE e.id=$1::uuid`, subject).Scan(&targetOwner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return specialist.ErrEvidenceInvalid
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if targetOwner == actor {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE specialist_moderator_grants SET last_accepted_step=$2,failure_count=0,locked_until=NULL WHERE id=$1::uuid`, grant, step); err != nil {
+		return err
+	}
+	if kind == "profile" {
+		err = reviewSpecialistProfileTx(ctx, tx, subject, approved, actor)
+	} else {
+		err = reviewSpecialistEvidenceTx(ctx, tx, subject, approved, actor)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -15,9 +17,10 @@ type specialistModerationStore interface {
 	audit.Appender
 	ActiveSpecialistModerator(context.Context, string) (bool, error)
 	ModerationQueue(context.Context, string) ([]specialist.Profile, error)
+	ModerateSpecialist(context.Context, string, string, string, bool, string, [32]byte, time.Time) error
 }
 
-func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time) {
+func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
 	mux.HandleFunc("GET /v1/admin/specialists/pending", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
@@ -65,5 +68,38 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"profiles": profiles})
+	})
+	mux.HandleFunc("POST /v1/admin/specialists/{kind}/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(specialistModerationStore)
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "MODERATION_UNAVAILABLE", "Модерация недоступна.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "MODERATION_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Approved *bool `json:"approved"`
+			Code     string `json:"code"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+		decoder.DisallowUnknownFields()
+		var trailing any
+		if decoder.Decode(&body) != nil || body.Approved == nil || len(body.Code) != 6 || decoder.Decode(&trailing) != io.EOF {
+			writeSpecialistError(w, r, http.StatusBadRequest, "MODERATION_REQUEST_INVALID", "Укажите решение и шестизначный код.")
+			return
+		}
+		err := owner.ModerateSpecialist(r.Context(), actor, r.PathValue("id"), r.PathValue("kind"), *body.Approved, body.Code, key, now().UTC())
+		if err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 }

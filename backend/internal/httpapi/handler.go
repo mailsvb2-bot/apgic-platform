@@ -55,6 +55,7 @@ type Options struct {
 	ClientPersonal                clientPersonalStore
 	AccountDeletionIntake         accountDeletionIntakeStore
 	DeletionMFAKey                [32]byte
+	ModerationMFAKey              [32]byte
 	ConformanceProviderEvents     bool
 	BlockSyntheticAccountDeletion bool
 	ProviderWebhookKeys           connector.WebhookPublicKeyResolver
@@ -209,7 +210,7 @@ func New(options Options) http.Handler {
 	registerMobileDeepLinks(mux, options.DeepLinks, options.MobileWorkspaces, deepLinkTokens, deepLinkTokenConfigErr, sessions, sessionConfigErr, options.Now)
 	registerPersona(mux, options.PersonaStore, options.PersonaProvider, personaAPIConfig{Enabled: options.PersonaEnabled, ProviderInstanceID: options.PersonaProviderInstanceID, PolicyVersion: options.PersonaPolicyVersion}, sessions, sessionConfigErr)
 	registerSpecialist(mux, options.Specialists, sessions, sessionConfigErr)
-	registerSpecialistModeration(mux, options.Specialists, sessions, sessionConfigErr, options.Now)
+	registerSpecialistModeration(mux, options.Specialists, sessions, sessionConfigErr, options.Now, options.ModerationMFAKey)
 	registerPublicSpecialists(mux, options.Specialists, sessions, sessionConfigErr)
 	registerPublicSpecialistOffers(mux, options.Specialists)
 	registerSpecialistFeedback(mux, options.Specialists, sessions, sessionConfigErr)
