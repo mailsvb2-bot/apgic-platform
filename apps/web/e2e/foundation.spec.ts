@@ -490,6 +490,46 @@ test("specialist calendar handles locally grouped entries and refresh races", as
 });
 
 
+test("specialist calendar creates a slot through the canonical offer and reads it back", async ({ page }) => {
+  const starts = new Date(Date.now() + 86400000);
+  starts.setSeconds(0, 0);
+  const ends = new Date(starts.getTime() + 3600000);
+  let entries: Array<Record<string, unknown>> = [];
+  let writes = 0;
+  await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: { entries } }));
+  await page.route("**/v1/specialist/offers", route => route.fulfill({ json: { offers: [
+    { id: "paused-offer", topic_id: "sleep", state: "PAUSED" },
+    { id: "active-offer", topic_id: "anxiety", state: "ACTIVE" }
+  ] } }));
+  await page.route("**/v1/specialist/offers/active-offer/slots", async route => {
+    expect(route.request().method()).toBe("POST");
+    const body = route.request().postDataJSON();
+    expect(body).toEqual({ starts_at: starts.toISOString(), ends_at: ends.toISOString() });
+    writes++;
+    if (writes === 1) {
+      await route.fulfill({ status: 409, json: { code: "SPECIALIST_SLOT_CONFLICT" } });
+      return;
+    }
+    entries = [{ slot_id: "saved-slot", ...body, topic_id: "anxiety", editable: true }];
+    await route.fulfill({ status: 201, json: { id: "saved-slot" } });
+  });
+  await page.goto("/specialist");
+  await page.getByRole("navigation", { name: "Навигация кабинета специалиста" }).getByRole("button", { name: "Расписание" }).click();
+  const section = page.getByRole("region", { name: "Календарь и записи специалиста" });
+  await section.getByRole("button", { name: "Добавить свободное время" }).click();
+  await expect(section.getByLabel("Услуга")).toHaveValue("active-offer");
+  await expect(section.getByLabel("Услуга").locator("option")).toHaveCount(1);
+  const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+  await section.getByLabel("Начало").fill(local(starts));
+  await section.getByLabel("Окончание").fill(local(ends));
+  await section.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(section.getByRole("alert")).toContainText("Время пересекается");
+  await expect(section.getByLabel("Начало")).toHaveValue(local(starts));
+  await section.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(section.getByText("Свободное время (1)")).toBeVisible();
+  expect(writes).toBe(2);
+});
+
 test("specialist public editor proves saved state with canonical reload", async ({ page }) => {
   const profile = {
     id: "specialist-persist", identity_id: "identity-persist", display_name: "Анна",
