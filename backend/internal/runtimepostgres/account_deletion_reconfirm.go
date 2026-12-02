@@ -73,6 +73,11 @@ func (c *Checker) confirmDeletion(ctx context.Context, identity, sessionRef stri
 		// by an old proof from a different login.
 		out.Idempotent = true
 	}
+	// Withdraw the account from public activity before committing consent.
+	// Keep the receipt accessible via its dedicated signed-cookie endpoint.
+	if err = withdrawDeletingIdentityTx(ctx, tx, identity); err != nil {
+		return privacy.AccountDeletionReceipt{}, err
+	}
 	if err = tx.Commit(); err != nil {
 		return privacy.AccountDeletionReceipt{}, err
 	}
