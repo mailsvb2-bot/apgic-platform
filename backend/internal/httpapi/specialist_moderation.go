@@ -85,7 +85,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		var body struct {
-			Approved *bool `json:"approved"`
+			Approved *bool  `json:"approved"`
 			Code     string `json:"code"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
