@@ -47,8 +47,8 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		result, err := (authz.Evaluator{PolicyVersion: "authz-policy-v1", Appender: owner}).Authorize(authz.Input{
 			Principal: authz.Principal{ID: actor, TenantID: scope, Permissions: permissions},
-			Resource: authz.ResourceRef{ID: "pending", TenantID: scope},
-			Action: action, Risk: authz.RiskNormal, Now: now().UTC(),
+			Resource:  authz.ResourceRef{ID: "pending", TenantID: scope},
+			Action:    action, Risk: authz.RiskNormal, Now: now().UTC(),
 			CorrelationID: "authz:" + id, AuditRecordID: id,
 		})
 		if err != nil {
