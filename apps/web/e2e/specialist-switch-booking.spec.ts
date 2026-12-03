@@ -18,6 +18,9 @@ test("switching specialist cannot keep previous slot hold, checkout or payment a
   const firstSlotID = await firstSlot.getAttribute("data-slot-id");
   expect(firstSlotID, "slot must have stable server identifier").toBeTruthy();
   await firstSlot.click();
+  await expect(page.locator(`button[data-slot-id="${firstSlotID}"]`)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(`button[data-slot-id="${firstSlotID}"]`)).toHaveText("✓ Время выбрано");
+  await expect(page.locator(`button[data-slot-id="${firstSlotID}"]`)).toBeDisabled();
   await expect(page.getByRole("heading", {name: "Слот удерживается"})).toBeVisible();
 
   // Switching removes all actionable state tied to the previous specialist.
