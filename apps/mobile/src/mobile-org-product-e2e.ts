@@ -39,6 +39,26 @@ export type NativeOrgProductFetch = (
 
 const defaultFetch: NativeOrgProductFetch = (url, options) => fetch(url, options);
 
+function transientTransportFailure(error: unknown): boolean {
+  return error instanceof Error &&
+    /network request (failed|timed out)|network error|fetch failed/i.test(error.message);
+}
+
+async function nativeReadiness(request: NativeOrgProductFetch, baseURL: string, sessionCookie: string): Promise<void> {
+  // Establish the simulator's authenticated HTTPS route before any mutation.
+  // Never replay an ambiguous POST: it may already have committed.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const result = await jsonRequest(request, sessionCookie, "GET", baseURL + "/v1/organizations");
+      requireStatus(result.status, 200, "MOBILE_ORG_PRODUCT_READINESS_DENIED");
+      return;
+    } catch (error) {
+      if (!transientTransportFailure(error) || attempt === 2) throw error;
+      await new Promise<void>(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+    }
+  }
+}
+
 function canonicalBaseURL(raw: string): string {
   const candidate = raw.trim().replace(/\/$/, "");
   let parsed: URL;
@@ -91,16 +111,24 @@ async function jsonRequest(
   url: string,
   body?: unknown,
 ): Promise<{status: number; payload: Record<string, unknown>}> {
-  const response = await request(url, {
-    method,
-    credentials: "include",
-    headers: {
-      Accept: "application/json",
-      Cookie: sessionCookie,
-      ...(body === undefined ? {} : {"Content-Type": "application/json"}),
-    },
-    ...(body === undefined ? {} : {body: JSON.stringify(body)}),
-  });
+  let response: FetchResponse;
+  try {
+    response = await request(url, {
+      method,
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        Cookie: sessionCookie,
+        ...(body === undefined ? {} : {"Content-Type": "application/json"}),
+      },
+      ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+    });
+  } catch (error) {
+    // Include only the route template, never credentials or private IDs.
+    const route = url.replace(/^https?:\/\/[^/]+/, "").replace(/\/[0-9a-f-]{36}(?=\/|$)/gi, "/:id");
+    const detail = transientTransportFailure(error) ? "Network request failed or timed out" : "Transport failure";
+    throw new Error(`MOBILE_ORG_PRODUCT ${method} ${route}: ${detail}`);
+  }
   return {status: response.status, payload: asObject(await response.json())};
 }
 
@@ -127,6 +155,7 @@ export async function runNativeOrgProductE2E(
     "MOBILE_ORG_PRODUCT_SESSION_REQUIRED",
   );
   const suffix = config.surface.toLowerCase();
+  await nativeReadiness(request, baseURL, sessionCookie);
 
   const createdOrganization = await jsonRequest(
     request,
