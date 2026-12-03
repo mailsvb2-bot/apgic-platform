@@ -6,15 +6,14 @@ on:
   push:
     branches:
       - main
-      - 'feat/**'
-      - 'fix/**'
 
 permissions:
   contents: read
 
 concurrency:
-  # Push and pull_request runs for the same branch are independent gates.
-  # A newer run only supersedes an older run of the same event type.
+  # PR commits have one mandatory full gate; merged main commits have their own.
+  # Manual dispatch remains available for a branch without an open PR.
+  # Do not duplicate every PR's costly native simulator jobs on branch pushes.
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
@@ -1013,10 +1012,20 @@ jobs:
 
   mobile-ios-build:
     name: iOS native simulator build
-    runs-on: macos-latest
+    # Use a distinct, explicit hosted ARM64 image instead of the repeatedly
+    # unassigned macos-latest queue; keep the complete native proof mandatory.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Select and report pinned Xcode toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
+          test "$(uname -m)" = arm64
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.1'
