@@ -202,6 +202,8 @@ export function Journey() {
   // replace a newer specialist or resurrect another client's checkout UI.
   const selectedAvailabilityRequest = useRef(0);
   const [hold, setHold] = useState<Hold | null>(null);
+  const [heldSlotID, setHeldSlotID] = useState("");
+  const [acquiringSlotID, setAcquiringSlotID] = useState("");
   const [restoredHold, setRestoredHold] = useState<Hold | null>(null);
   const [restoration, setRestoration] = useState<"CHECKING" | "READY" | "DENIED" | "UNAVAILABLE">("CHECKING");
   const [resumeTarget, setResumeTarget] = useState<HTMLElement | null>(null);
@@ -377,6 +379,8 @@ export function Journey() {
     setSpecialist(null);
     setSlots([]);
     setHold(null);
+    setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -419,6 +423,8 @@ export function Journey() {
     setSpecialist(null);
     setSlots([]);
     setHold(null);
+    setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -514,6 +520,8 @@ export function Journey() {
     setSpecialist(null);
     setSlots([]);
     setHold(null);
+    setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -562,20 +570,22 @@ export function Journey() {
 
   async function acquire(slot: Slot) {
     // Never create a hold from a stale or unverified specialist slot card.
-    if (!intent || slotAvailability !== "AVAILABLE" || !slots.some((item) => item.id === slot.id)) return;
+    if (pending || acquiringSlotID || !intent || slotAvailability !== "AVAILABLE" || !slots.some((item) => item.id === slot.id)) return;
     // Invalidate all in-flight reads associated with a previous booking
     // even when the selected specialist did not change.
-    ++selectedAvailabilityRequest.current;
+    const requestVersion = ++selectedAvailabilityRequest.current;
     setCheckingActiveHold(false);
     setCheckingOrderStatus(false);
     setActiveHoldUnverified(false);
     setError("");
+    setAcquiringSlotID(slot.id);
     setPending(true);
     sessionStorage.removeItem("apgic:current-hold-id");
     setRestoredHold(null);
     // A new slot attempt must not leave the previous payment instruction
     // or confirmed booking visible after an unsuccessful hold.
     setHold(null);
+    setHeldSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -588,9 +598,14 @@ export function Journey() {
         help_intent_id: intent.id,
         slot_id: slot.id,
       });
+      if (requestVersion !== selectedAvailabilityRequest.current) return;
+      if (!created.id || !created.booking_id || !["HELD", "PENDING_PAYMENT", "CONFIRMED"].includes(created.booking_state) || !Number.isFinite(Date.parse(created.expires_at))) {
+        throw new Error("Сервер не подтвердил удержание слота.");
+      }
       sessionStorage.setItem("apgic:current-hold-id", created.id);
       setRestoredHold(null);
       setHold(created);
+      setHeldSlotID(slot.id);
       setActiveHoldUnverified(false);
       setInstruction(null);
       setOrderStatus(null);
@@ -600,12 +615,16 @@ export function Journey() {
       }
       const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`);
       const payload = await listed.json();
+      if (requestVersion !== selectedAvailabilityRequest.current) return;
       if (!listed.ok) throw new Error(payload.message_safe || "Способы оплаты недоступны.");
       setOptions(payload.options);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Слот не удержан.");
+      if (requestVersion === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Слот не удержан.");
     } finally {
-      setPending(false);
+      if (requestVersion === selectedAvailabilityRequest.current) {
+        setAcquiringSlotID("");
+        setPending(false);
+      }
     }
   }
 
@@ -824,6 +843,7 @@ export function Journey() {
     }
   }
 
+  const isSelectedSlot = (id: string) => heldSlotID === id && hold !== null && !activeHoldUnverified && !cancellation && (hold.booking_state === "CONFIRMED" || (!holdTimeExpired && Date.parse(hold.expires_at) > Date.now() && ["HELD", "PENDING_PAYMENT"].includes(hold.booking_state)));
   const currentStep = evidence ? 5 : hold ? 4 : specialist ? 3 : matches ? 2 : 1;
   const selectedTopicLabels = TOPICS
     .filter((topic) => topics.includes(topic.id))
@@ -1076,12 +1096,12 @@ export function Journey() {
           ) : null}
           <ul className="slot-grid">
             {slots.map((slot) => (
-              <li key={slot.id}>
+              <li key={slot.id} className={isSelectedSlot(slot.id) ? "slot-selected" : acquiringSlotID === slot.id ? "slot-acquiring" : undefined}>
                 <span className="slot-day">{when(slot.starts_at).split(",")[0]}</span>
                 <strong>{when(slot.starts_at)}</strong>
                 <small>{slot.exclusive ? "Эксклюзивный слот" : "Доступное время"}</small>
-                <button type="button" data-slot-id={slot.id} onClick={() => acquire(slot)} disabled={pending}>
-                  Удержать слот {when(slot.starts_at)}
+                <button type="button" data-slot-id={slot.id} onClick={() => acquire(slot)} disabled={pending || (isSelectedSlot(slot.id))} aria-pressed={isSelectedSlot(slot.id)}>
+                  {acquiringSlotID === slot.id ? "Резервируем…" : isSelectedSlot(slot.id) ? "✓ Время выбрано" : `Удержать слот ${when(slot.starts_at)}`}
                 </button>
               </li>
             ))}
