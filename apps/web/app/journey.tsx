@@ -599,7 +599,7 @@ export function Journey() {
         slot_id: slot.id,
       });
       if (requestVersion !== selectedAvailabilityRequest.current) return;
-      if (!created.id || !created.booking_id || !["HELD", "PENDING_PAYMENT", "CONFIRMED"].includes(created.booking_state) || (created.booking_state !== "CONFIRMED" && !(Date.parse(created.expires_at) > Date.now()))) {
+      if (!created.id || !created.booking_id || !["HELD", "PENDING_PAYMENT", "CONFIRMED"].includes(created.booking_state) || !Number.isFinite(Date.parse(created.expires_at))) {
         throw new Error("Сервер не подтвердил удержание слота.");
       }
       sessionStorage.setItem("apgic:current-hold-id", created.id);
@@ -843,7 +843,7 @@ export function Journey() {
     }
   }
 
-  const isSelectedSlot = (id: string) => heldSlotID === id && hold !== null && !activeHoldUnverified && !cancellation && (hold.booking_state === "CONFIRMED" || (!holdTimeExpired && ["HELD", "PENDING_PAYMENT"].includes(hold.booking_state)));
+  const isSelectedSlot = (id: string) => heldSlotID === id && hold !== null && !activeHoldUnverified && !cancellation && (hold.booking_state === "CONFIRMED" || (!holdTimeExpired && Date.parse(hold.expires_at) > Date.now() && ["HELD", "PENDING_PAYMENT"].includes(hold.booking_state)));
   const currentStep = evidence ? 5 : hold ? 4 : specialist ? 3 : matches ? 2 : 1;
   const selectedTopicLabels = TOPICS
     .filter((topic) => topics.includes(topic.id))
