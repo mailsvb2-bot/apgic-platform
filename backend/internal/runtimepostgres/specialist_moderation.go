@@ -11,7 +11,8 @@ func (c *Checker) ActiveSpecialistModerator(ctx context.Context, identityID stri
 	var granted bool
 	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid
- AND revoked_at IS NULL AND granted_at<=now())`, identityID).Scan(&granted)
+ AND revoked_at IS NULL AND granted_at<=now()
+ AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, identityID).Scan(&granted)
 	return granted, err
 }
 
@@ -27,7 +28,8 @@ func (c *Checker) ModerationQueue(ctx context.Context, actor string) ([]speciali
 	var allowed bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid
- AND revoked_at IS NULL AND granted_at<=now())`, actor).Scan(&allowed)
+ AND revoked_at IS NULL AND granted_at<=now()
+ AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +37,7 @@ func (c *Checker) ModerationQueue(ctx context.Context, actor string) ([]speciali
 		return nil, specialist.ErrOfferNotAuthorized
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT identity_id::text FROM specialist_profiles p
- WHERE identity_id<>$1::uuid AND (review_state IN ('PENDING','MANUAL_REVIEW')
+ WHERE identity_id<>$1::uuid AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=p.identity_id AND d.state<>'REQUESTED') AND (review_state IN ('PENDING','MANUAL_REVIEW')
  OR EXISTS(SELECT 1 FROM specialist_evidence e WHERE e.specialist_id=p.id AND e.state='SUBMITTED'))
  ORDER BY updated_at,id LIMIT 50`, actor)
 	if err != nil {

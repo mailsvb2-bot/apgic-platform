@@ -37,7 +37,7 @@ export default function AdminPage(){
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
  {notice&&<p role="status">{notice}</p>}
  {profiles.length===0?<p>Нет заявок на проверку.</p>:profiles.map(p=><article key={p.id}><h3>{p.display_name}</h3><p>{p.profession_code} · {p.review_state}</p>
- {p.review_state==="PENDING"&&<><button disabled={disabled||!p.profile_complete} onClick={()=>void decide("profile",p.identity_id,true)}>Одобрить профиль</button><button disabled={disabled} onClick={()=>void decide("profile",p.identity_id,false)}>Отклонить профиль</button></>}
+ {["PENDING","MANUAL_REVIEW"].includes(p.review_state)&&<><button disabled={disabled||!p.profile_complete} onClick={()=>void decide("profile",p.identity_id,true)}>Одобрить профиль</button><button disabled={disabled} onClick={()=>void decide("profile",p.identity_id,false)}>Отклонить профиль</button></>}
  <ul>{p.evidence.map(e=><li key={e.id}>{e.kind} · {e.topic_id} · {e.state} · {e.reference}{e.state==="SUBMITTED"&&<><button disabled={disabled} onClick={()=>void decide("evidence",e.id,true)}>Одобрить документ</button><button disabled={disabled} onClick={()=>void decide("evidence",e.id,false)}>Отклонить документ</button></>}</li>)}</ul></article>)}</>}
  </main>;
 }
