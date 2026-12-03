@@ -380,6 +380,7 @@ export function Journey() {
     setSlots([]);
     setHold(null);
     setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -423,6 +424,7 @@ export function Journey() {
     setSlots([]);
     setHold(null);
     setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -519,6 +521,7 @@ export function Journey() {
     setSlots([]);
     setHold(null);
     setHeldSlotID("");
+    setAcquiringSlotID("");
     setOptions([]);
     setInstruction(null);
     setOrderStatus(null);
@@ -570,7 +573,7 @@ export function Journey() {
     if (pending || acquiringSlotID || !intent || slotAvailability !== "AVAILABLE" || !slots.some((item) => item.id === slot.id)) return;
     // Invalidate all in-flight reads associated with a previous booking
     // even when the selected specialist did not change.
-    ++selectedAvailabilityRequest.current;
+    const requestVersion = ++selectedAvailabilityRequest.current;
     setCheckingActiveHold(false);
     setCheckingOrderStatus(false);
     setActiveHoldUnverified(false);
@@ -595,6 +598,10 @@ export function Journey() {
         help_intent_id: intent.id,
         slot_id: slot.id,
       });
+      if (requestVersion !== selectedAvailabilityRequest.current) return;
+      if (!created.id || !created.booking_id || !["HELD", "PENDING_PAYMENT", "CONFIRMED"].includes(created.booking_state) || (created.booking_state !== "CONFIRMED" && !(Date.parse(created.expires_at) > Date.now()))) {
+        throw new Error("Сервер не подтвердил удержание слота.");
+      }
       sessionStorage.setItem("apgic:current-hold-id", created.id);
       setRestoredHold(null);
       setHold(created);
@@ -608,13 +615,16 @@ export function Journey() {
       }
       const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`);
       const payload = await listed.json();
+      if (requestVersion !== selectedAvailabilityRequest.current) return;
       if (!listed.ok) throw new Error(payload.message_safe || "Способы оплаты недоступны.");
       setOptions(payload.options);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Слот не удержан.");
+      if (requestVersion === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Слот не удержан.");
     } finally {
-      setAcquiringSlotID("");
-      setPending(false);
+      if (requestVersion === selectedAvailabilityRequest.current) {
+        setAcquiringSlotID("");
+        setPending(false);
+      }
     }
   }
 
