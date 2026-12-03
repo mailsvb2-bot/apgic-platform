@@ -36,5 +36,16 @@ func withdrawDeletingIdentityTx(ctx context.Context, tx *sql.Tx, owner string) e
  SET state='PAUSED',paused_at=now() WHERE specialist_identity_id=$1::uuid AND state='ACTIVE'`, owner); err != nil {
 		return fmt.Errorf("withdraw deleting specialist supply: %w", err)
 	}
+	// Revoke delivery and paired login credentials immediately, even when
+	// legal retention or outstanding obligations delay physical erasure.
+	if _, err = tx.ExecContext(ctx, `UPDATE client_installations
+	 SET state='REVOKED',push_endpoint=NULL,push_generation=push_generation+1,updated_at=now()
+	 WHERE identity_id=$1::uuid AND (state<>'REVOKED' OR push_endpoint IS NOT NULL)`, owner); err != nil {
+		return fmt.Errorf("withdraw deleting identity push credentials: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE account_paired_sessions SET revoked_at=now()
+	 WHERE identity_id=$1::uuid AND revoked_at IS NULL`, owner); err != nil {
+		return fmt.Errorf("withdraw deleting identity paired sessions: %w", err)
+	}
 	return nil
 }
