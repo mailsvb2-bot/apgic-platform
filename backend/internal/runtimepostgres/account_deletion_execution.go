@@ -70,9 +70,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	err = tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM bookings
-		          WHERE client_identity_id=$1::uuid
-		            AND state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))`, owner).Scan(&blocked)
+		OR EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+		          WHERE (b.client_identity_id=$1::uuid OR s.specialist_identity_id=$1::uuid)
+		            AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))`, owner).Scan(&blocked)
 	if err != nil {
 		return false, err
 	}
@@ -81,7 +81,7 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 			(request_id,reason_code,retry_after)
 			VALUES($1::uuid,'ACTIVE_OBLIGATION_REVIEW',now()+interval '1 hour')
 			ON CONFLICT(request_id) DO UPDATE SET
-			    retry_after=EXCLUDED.retry_after,updated_at=now()`, requestID)
+			    reason_code=EXCLUDED.reason_code,retry_after=EXCLUDED.retry_after,updated_at=now()`, requestID)
 		if err != nil {
 			return false, err
 		}
