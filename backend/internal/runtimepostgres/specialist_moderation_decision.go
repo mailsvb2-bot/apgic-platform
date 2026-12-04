@@ -30,9 +30,31 @@ func (c *Checker) ProvisionSpecialistModerator(ctx context.Context, actor, appro
 	if err != nil {
 		return "", err
 	}
-	_, err = c.db.ExecContext(ctx, `INSERT INTO specialist_moderator_grants
- (id,identity_id,granted_by,approval_ref,encrypted_factor) VALUES ($1::uuid,$2::uuid,$3,$4,$5)`, id, actor, approver, approval, ciphertext)
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return "", err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO specialist_moderator_grants
+ (id,identity_id,granted_by,approval_ref,encrypted_factor)
+ SELECT $1::uuid,i.id,$3,$4,$5 FROM identities i WHERE i.id=$2::uuid
+ AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`, id, actor, approver, approval, ciphertext)
+	if err != nil {
+		return "", err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if count != 1 {
+		return "", specialist.ErrOfferNotAuthorized
+	}
+	if err = tx.Commit(); err != nil {
 		return "", err
 	}
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret), nil
@@ -130,6 +152,32 @@ func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind s
 	} else {
 		err = reviewSpecialistEvidenceTx(ctx, tx, subject, approved, actor)
 	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RevokeSpecialistModerator removes authority and its possession secret atomically.
+// Historical grant metadata is retained for audit; a revoked factor cannot be used.
+func (c *Checker) RevokeSpecialistModerator(ctx context.Context, actor string) error {
+	if !financeUUIDPattern.MatchString(actor) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE specialist_moderator_grants
+ SET revoked_at=GREATEST(clock_timestamp(),granted_at+interval '1 microsecond'),
+ encrypted_factor=NULL, failure_count=0, locked_until=NULL
+ WHERE identity_id=$1::uuid AND revoked_at IS NULL`, actor)
 	if err != nil {
 		return err
 	}
