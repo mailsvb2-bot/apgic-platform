@@ -58,6 +58,14 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
 		return false, err
 	}
+	// Remove public biography data even if outstanding obligations require
+	// retaining the specialist's canonical identity and historical evidence.
+	// The signed policy has already been verified above; this is not a
+	// terminal erasure receipt and cannot advance an unresolved obligation.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM specialist_public_details d
+	 USING specialist_profiles p WHERE d.specialist_id=p.id AND p.identity_id=$1::uuid`, owner); err != nil {
+		return false, fmt.Errorf("erase specialist biography: %w", err)
+	}
 	// Other canonical owners may require handling legal duties before removing
 	// access. Do not orphan paid appointments or active specialist identities.
 	var blocked bool
