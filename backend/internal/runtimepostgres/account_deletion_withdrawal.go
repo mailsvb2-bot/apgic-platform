@@ -36,6 +36,14 @@ func withdrawDeletingIdentityTx(ctx context.Context, tx *sql.Tx, owner string) e
  SET state='PAUSED',paused_at=now() WHERE specialist_identity_id=$1::uuid AND state='ACTIVE'`, owner); err != nil {
 		return fmt.Errorf("withdraw deleting specialist supply: %w", err)
 	}
+	// Unconsumed reservations must not outlive either participant's withdrawal.
+	// Consumed holds and paid bookings remain with the canonical booking owner.
+	if _, err = tx.ExecContext(ctx, `UPDATE booking_holds h
+	 SET state='RELEASED',updated_at=GREATEST(h.updated_at,now())
+	 WHERE h.state='ACTIVE' AND (h.client_identity_id=$1::uuid OR EXISTS
+	 (SELECT 1 FROM booking_slots s WHERE s.id=h.slot_id AND s.specialist_identity_id=$1::uuid))`, owner); err != nil {
+		return fmt.Errorf("release deleting identity reservations: %w", err)
+	}
 	// Revoke delivery and paired login credentials immediately, even when
 	// legal retention or outstanding obligations delay physical erasure.
 	if _, err = tx.ExecContext(ctx, `UPDATE client_installations
