@@ -24,7 +24,7 @@ type FetchOptions = {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
-  credentials?: "include";
+  credentials?: "omit";
 };
 
 type FetchResponse = {
@@ -37,6 +37,8 @@ export type NativeOrgProductFetch = (
   options?: FetchOptions,
 ) => Promise<FetchResponse>;
 
+// The session is issued explicitly by staging bootstrap. Do not mix it with
+// the native shared cookie jar, which can retain identities across launches.
 const defaultFetch: NativeOrgProductFetch = (url, options) => fetch(url, options);
 
 function transientTransportFailure(error: unknown): boolean {
@@ -115,7 +117,7 @@ async function jsonRequest(
   try {
     response = await request(url, {
       method,
-      credentials: "include",
+      credentials: "omit",
       headers: {
         Accept: "application/json",
         Cookie: sessionCookie,
