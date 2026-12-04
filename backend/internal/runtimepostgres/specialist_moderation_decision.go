@@ -51,6 +51,33 @@ func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind s
 		return err
 	}
 	defer tx.Rollback()
+	// Serialize account withdrawal and moderation of either participant in a
+	// stable order. Resolve evidence ownership before acquiring identity locks.
+	var targetOwner string
+	if kind == "profile" {
+		targetOwner = subject
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT p.identity_id::text FROM specialist_evidence e
+ JOIN specialist_profiles p ON p.id=e.specialist_id WHERE e.id=$1::uuid`, subject).Scan(&targetOwner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return specialist.ErrEvidenceInvalid
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if targetOwner == actor {
+		return specialist.ErrOfferNotAuthorized
+	}
+	first, second := actor, targetOwner
+	if first > second {
+		first, second = second, first
+	}
+	for _, identity := range []string{first, second} {
+		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", identity); err != nil {
+			return err
+		}
+	}
 	var grant string
 	var ciphertext []byte
 	var last int64
@@ -87,19 +114,6 @@ func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind s
 			return err
 		}
 		return specialist.ErrOfferNotAuthorized
-	}
-	var targetOwner string
-	if kind == "profile" {
-		targetOwner = subject
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT p.identity_id::text FROM specialist_evidence e
- JOIN specialist_profiles p ON p.id=e.specialist_id WHERE e.id=$1::uuid`, subject).Scan(&targetOwner)
-		if errors.Is(err, sql.ErrNoRows) {
-			return specialist.ErrEvidenceInvalid
-		}
-		if err != nil {
-			return err
-		}
 	}
 	var deleting bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, targetOwner).Scan(&deleting); err != nil {
