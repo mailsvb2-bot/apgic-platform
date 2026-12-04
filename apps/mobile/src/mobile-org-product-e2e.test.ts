@@ -16,6 +16,8 @@ test("native Organization/Product journey persists explicit ownership through ar
   const calls: Array<{url: string; method: string; body?: unknown}> = [];
 
   const request: NativeOrgProductFetch = async (url, options = {}) => {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.headers?.Cookie, "__Host-apgic_session=signed");
     const method = options.method ?? "GET";
     const body = options.body ? JSON.parse(options.body) : undefined;
     calls.push({url, method, body});
