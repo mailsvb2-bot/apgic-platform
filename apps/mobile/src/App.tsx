@@ -1048,7 +1048,7 @@ export default function App({
       ) : null}
       <ScrollView
         contentContainerStyle={styles.card}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
         keyboardDismissMode="on-drag"
       >
         <Text style={styles.eyebrow}>R0 · Foundation</Text>
