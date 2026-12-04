@@ -1108,28 +1108,47 @@ PY
   fi
 }
 
+# Observe the current IME insets from WindowManager (actual rendered surface).
+# Some Android images no longer expose the legacy InputMethodManager booleans.
+# Never infer a hidden keyboard from missing telemetry.
+android_ime_visibility() {
+  local windows state ime
+  windows="$("$ADB" shell dumpsys window insets 2>/dev/null)" || windows=""
+  ime="$(printf '%s\n' "$windows" | grep -Ei 'InsetsSource.*(type=ime|type=IME|mType=ime|mType=IME)' || true)"
+  if grep -Eq 'visible=true|mVisible=true' <<<"$ime"; then
+    echo visible
+    return 0
+  fi
+  if grep -Eq 'visible=false|mVisible=false' <<<"$ime"; then
+    echo hidden
+    return 0
+  fi
+  state="$("$ADB" shell dumpsys input_method 2>/dev/null)" || return 1
+  if grep -qE 'mInputShown=true|isInputViewShown=true' <<<"$state"; then
+    echo visible
+  elif grep -qE 'mInputShown=false|isInputViewShown=false' <<<"$state"; then
+    echo hidden
+  else
+    return 1
+  fi
+}
+
 dismiss_android_ime() {
-  local state i poll
-  # Read the actual state after each Back, including the final one. The
-  # previous loop reported failure even when its final Back hid the IME.
-  # Wait for the asynchronous hide transition before injecting another Back.
+  local state="" i poll
   for i in 0 1 2 3; do
     for poll in 1 2 3 4 5; do
-      if state="$("$ADB" shell dumpsys input_method 2>/dev/null)" &&
-         grep -qE 'mInputShown=(true|false)|isInputViewShown=(true|false)' <<<"$state" &&
-         ! grep -qE 'mInputShown=true|isInputViewShown=true' <<<"$state"; then
+      state="$(android_ime_visibility)" || state=unknown
+      if [[ "$state" == hidden ]]; then
         return 0
       fi
       sleep 0.4
     done
-    # Do not send Back if the device state is unknown, or after the final
-    # observation: Back with a hidden keyboard can leave the activity.
-    if (( i < 3 )) && grep -qE 'mInputShown=true|isInputViewShown=true' <<<"$state"; then
+    # Back is safe only when actual IME visibility has been established.
+    if (( i < 3 )) && [[ "$state" == visible ]]; then
       "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || return 1
     fi
   done
-  printf '%s\n' "$state" | grep -E 'mInputShown|isInputViewShown' >&2 || true
-  echo "Android IME did not reach a verified hidden state before confirmation" >&2
+  echo "Android IME did not reach a verified hidden state: $state" >&2
   return 1
 }
 
