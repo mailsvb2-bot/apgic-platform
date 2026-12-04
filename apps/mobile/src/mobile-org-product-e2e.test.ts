@@ -16,10 +16,13 @@ test("native Organization/Product journey persists explicit ownership through ar
   const calls: Array<{url: string; method: string; body?: unknown}> = [];
 
   const request: NativeOrgProductFetch = async (url, options = {}) => {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.headers?.Cookie, "__Host-apgic_session=signed");
     const method = options.method ?? "GET";
     const body = options.body ? JSON.parse(options.body) : undefined;
     calls.push({url, method, body});
 
+    if (url.endsWith("/v1/organizations") && method === "GET") return response(200, {organizations: []});
     if (url.endsWith("/v1/organizations") && method === "POST") {
       return response(201, {id: organizationID, status: "ACTIVE", directions: []});
     }
@@ -99,8 +102,8 @@ test("native Organization/Product journey persists explicit ownership through ar
     directionID,
     productID,
   });
-  assert.equal(calls.length, 7);
-  assert.deepEqual(calls[2]?.body, {
+  assert.equal(calls.length, 8);
+  assert.deepEqual(calls[3]?.body, {
     name: "Native IOS Product",
     direction_id: directionID,
     commercial_owner_ref: commercialOwnerRef,
@@ -115,7 +118,8 @@ test("native Organization/Product journey fails closed when ownership readback d
   const productID = "00000000-0000-4000-8000-00000000b003";
   let step = 0;
 
-  const request: NativeOrgProductFetch = async () => {
+  const request: NativeOrgProductFetch = async (url, options) => {
+    if (url.endsWith("/v1/organizations") && options?.method === "GET") return response(200, {organizations: []});
     step += 1;
     switch (step) {
       case 1:
@@ -184,3 +188,22 @@ function response(status: number, payload: unknown) {
     },
   };
 }
+
+test("native readiness retries transient reads but never replays ambiguous create", async () => {
+  let reads = 0;
+  let writes = 0;
+  const request: NativeOrgProductFetch = async (_url, options) => {
+    if (options?.method === "GET") {
+      reads++;
+      if (reads === 1) throw new Error("Network request timed out");
+      return response(200, {organizations: []});
+    }
+    writes++;
+    throw new Error("Network request timed out");
+  };
+  await assert.rejects(runNativeOrgProductE2E({
+    baseURL: "https://apgic.ru", sessionCookie: "secret", surface: "IOS",
+  }, request), /POST \/v1\/organizations: Network request failed or timed out/);
+  assert.equal(reads, 2);
+  assert.equal(writes, 1);
+});
