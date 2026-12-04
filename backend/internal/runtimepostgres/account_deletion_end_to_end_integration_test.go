@@ -394,3 +394,49 @@ func TestR5ProviderErasureRetrySignedProofAndRestartRecovery(t *testing.T) {
 		t.Fatal("provider-proven terminal deletion failed to revoke client sessions")
 	}
 }
+
+func TestR5UnreferencedSpecialistProfileErasure(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	other := createDeletionOwner(t, db)
+	for _, identity := range []string{owner, other} {
+		id, err := persistentid.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.ExecContext(ctx, `INSERT INTO specialist_profiles
+			(id,identity_id,display_name,profession_code) VALUES($1::uuid,$2::uuid,'Private name','PSYCHOLOGIST')`, id, identity); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.ExecContext(ctx, `INSERT INTO specialist_public_details(specialist_id,about) VALUES($1::uuid,'Private biography')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("specialist erasure: moved=%v err=%v", moved, err)
+	}
+	var ownCount, otherCount int
+	if err := db.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE identity_id=$1::uuid),
+		count(*) FILTER(WHERE identity_id=$2::uuid) FROM specialist_profiles`, owner, other).Scan(&ownCount, &otherCount); err != nil || ownCount != 0 || otherCount != 1 {
+		t.Fatalf("specialist profile isolation: owner=%d other=%d err=%v", ownCount, otherCount, err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("specialist terminal erasure: done=%v err=%v", done, err)
+	}
+}
