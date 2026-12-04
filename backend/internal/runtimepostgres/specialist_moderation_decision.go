@@ -148,6 +148,16 @@ func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind s
 		return err
 	}
 	if kind == "profile" {
+		var state string
+		if err = tx.QueryRowContext(ctx, `SELECT review_state FROM specialist_profiles WHERE identity_id=$1::uuid FOR UPDATE`, subject).Scan(&state); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return specialist.ErrProfileNotFound
+			}
+			return err
+		}
+		if state != "PENDING" && state != "MANUAL_REVIEW" {
+			return specialist.ErrProfileInvalid
+		}
 		err = reviewSpecialistProfileTx(ctx, tx, subject, approved, actor)
 	} else {
 		err = reviewSpecialistEvidenceTx(ctx, tx, subject, approved, actor)
