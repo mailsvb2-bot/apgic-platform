@@ -230,6 +230,8 @@ go build -o bin/apgic-event-gateway ./cmd/event-gateway
 go build -o bin/apgic-outbox-worker ./cmd/outbox-worker
 go build -o bin/apgic-finance-worker ./cmd/finance-worker
 go build -o bin/apgic-finance-mfa-admin ./cmd/finance-mfa-admin
+go build -o bin/apgic-specialist-moderator-admin ./cmd/specialist-moderator-admin
+chmod 0700 bin/apgic-specialist-moderator-admin
 
 echo "=== Build Web ==="
 cd "$REPO_ROOT/apps/web"
