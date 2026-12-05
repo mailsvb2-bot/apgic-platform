@@ -23,7 +23,7 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 			AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
 		JOIN payment_effects e ON e.attempt_id=p.id AND e.effect_kind='CAPTURED'
 		JOIN payment_webhook_receipts receipt ON receipt.id=e.receipt_id AND receipt.signature_verified
-		WHERE s.specialist_identity_id=$1::uuid AND b.state='CONFIRMED' AND b.starts_at>now()
+		WHERE s.specialist_identity_id=$1::uuid AND b.state='CONFIRMED' AND b.starts_at>clock_timestamp()
 		AND p.state='SUCCEEDED' AND p.amount_minor=o.amount_minor AND p.currency='RUB' AND o.currency='RUB'
 		AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
 		AND seller.revoked_at IS NULL AND split_part(p.provider_reference,'/',1)='tbank'
@@ -56,7 +56,7 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 	}
 	for _, v := range candidates {
 		result, err := tx.ExecContext(ctx, `UPDATE bookings SET state='CANCELLED',updated_at=GREATEST(now(),updated_at)
-			WHERE id=$1::uuid AND state='CONFIRMED' AND starts_at>now()`, v.booking)
+			WHERE id=$1::uuid AND state='CONFIRMED' AND starts_at>clock_timestamp()`, v.booking)
 		if err != nil {
 			return err
 		}
@@ -79,6 +79,18 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 			'deletion-specialist-undelivered-v1','ALLOW','SPECIALIST_ACCOUNT_DELETION',
 			$7,'EXTERNAL_PROVIDER','REQUESTED',now(),now())`,
 			id, v.booking, v.order, v.attempt, v.config, v.amount, "deletion:"+v.attempt); err != nil {
+			return err
+		}
+		auditID, err := persistentid.New()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+			(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+			VALUES($1::uuid,$2,'BOOKING_WITHDRAWAL','BOOKING',$3,
+			jsonb_build_object('state','CANCELLED','refund_request_id',$4::text),
+			'CONFIRMED_SPECIALIST_ACCOUNT_DELETION','deletion-specialist-undelivered-v1',$5)`,
+			auditID, owner, "booking:"+v.booking, id, "deletion-bank-refund:"+id); err != nil {
 			return err
 		}
 	}
