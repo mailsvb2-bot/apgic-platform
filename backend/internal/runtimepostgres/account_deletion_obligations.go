@@ -93,8 +93,8 @@ func deletionObligationReasonTx(ctx context.Context, tx *sql.Tx, owner string) (
 			AND v.entitlement_kind='SUBSCRIPTION' AND e.kind='SUBSCRIPTION'
 			AND route.selected_rail_code='STORE_BILLING')
 		AND p.amount_minor > COALESCE((SELECT sum(r.amount_minor) FROM refund_requests r
-			JOIN refund_effects e ON e.refund_request_id=r.id
-			WHERE r.original_payment_attempt_id=p.id AND r.state='SUCCEEDED'),0))
+			WHERE r.original_payment_attempt_id=p.id AND r.state='SUCCEEDED'
+			AND EXISTS(SELECT 1 FROM refund_effects e WHERE e.refund_request_id=r.id)),0))
 		THEN 'REFUND_EVIDENCE_PENDING'
 	WHEN EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid AND status='ACTIVE')
 		OR EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
