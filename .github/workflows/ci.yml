@@ -867,7 +867,7 @@ jobs:
 
   mobile-android-build:
     name: Android native debug build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -969,9 +969,15 @@ jobs:
           fi
           echo "Free disk after build-only NDK cleanup:"
           df -h "$SDK_ROOT"
+      - name: Install PostgreSQL 16 for isolated native API
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          echo "APGIC_CI_PG_BIN=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
       - name: Prove native capability, lifecycle and Organization/Product journey on Android emulator
         shell: bash
-        run: bash tools/mobile_android_capability_e2e.sh
+        run: bash tools/mobile_native_postgres_e2e.sh android
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -1094,9 +1100,14 @@ jobs:
           python tools/mobile_build_privacy_inspection.py             --ios-app "$APP"             --canonical-ios-manifest apps/mobile/ios/APGIC/PrivacyInfo.xcprivacy             --output evidence/ios-build-privacy-inspection.json
           ditto -c -k --keepParent "$APP" evidence/APGIC-ios-simulator.zip
           shasum -a 256 evidence/APGIC-ios-simulator.zip > evidence/ios-simulator.sha256
+      - name: Install PostgreSQL 16 for isolated native API
+        shell: bash
+        run: |
+          brew install postgresql@16
+          echo "APGIC_CI_PG_BIN=$(brew --prefix postgresql@16)/bin" >> "$GITHUB_ENV"
       - name: Prove native capability, lifecycle and Organization/Product journey on iOS Simulator
         shell: bash
-        run: bash tools/mobile_ios_capability_e2e.sh
+        run: bash tools/mobile_native_postgres_e2e.sh ios
       # Preserve the AUTH-001 accessibility snapshot and other device proof on
       # failure. The native security test remains mandatory and red when any
       # tenant-isolation or audit assertion cannot be verified.

@@ -1141,19 +1141,17 @@ assert_tenant_isolation() {
 
 assert_organization_product_lifecycle() {
   local headers
-  local staging_session_cookie
+  local org_product_base_url="${APGIC_NATIVE_ORG_PRODUCT_BASE_URL:-}"
+  [[ "$org_product_base_url" == "http://127.0.0.1:43114" ]] || fail "canonical isolated Organization/Product API required"
+  local org_product_session_cookie
   local output="$EVIDENCE_DIR/ios-org-product-e2e.json"
   headers="$(mktemp)"
-  # The remote staging lifecycle must be executed against the REAL HTTPS
-  # endpoint. Retry transient DNS/transport errors only; never substitute
-  # the local fixture or accept an unsuccessful HTTP response.
-  curl -fsS --retry 4 --retry-delay 3 --retry-max-time 60 \
-    --retry-all-errors --connect-timeout 10 --max-time 20 \
+  curl -fsS --connect-timeout 10 --max-time 20 \
     -D "$headers" -o "$EVIDENCE_DIR/ios-org-product-bootstrap.json" \
     -H 'content-type: application/json' \
-    --data '{"free_text":"ios native organization product staging proof"}' \
-    https://apgic.ru/v1/help-intents >/dev/null
-  staging_session_cookie="$(
+    --data '{"free_text":"ios native organization product isolated proof"}' \
+    "$org_product_base_url/v1/help-intents" >/dev/null
+  org_product_session_cookie="$(
     python3 - "$headers" <<'PY'
 import sys
 for raw in open(sys.argv[1], encoding="utf-8", errors="ignore"):
@@ -1165,12 +1163,12 @@ for raw in open(sys.argv[1], encoding="utf-8", errors="ignore"):
 PY
   )"
   rm -f "$headers"
-  [[ -n "$staging_session_cookie" ]] || fail "staging client session cookie was not issued for native Organization/Product proof"
+  [[ -n "$org_product_session_cookie" ]] || fail "isolated client session cookie was not issued for native Organization/Product proof"
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
-  SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_BASE_URL=https://apgic.ru \
-  SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE="$staging_session_cookie" \
+  SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_BASE_URL="$org_product_base_url" \
+  SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE="$org_product_session_cookie" \
   SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SURFACE=IOS \
     xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
 
@@ -1183,14 +1181,14 @@ PY
        json_has_ax_label "$output" "org-product-e2e-direction-archived:true" &&
        json_has_ax_label "$output" "org-product-e2e-product-preserved:true" &&
        json_has_ax_label "$output" "org-product-e2e-explicit-roles:true"; then
-      echo "iOS installed-app staging Organization/Product lifecycle: PASS"
+      echo "iOS installed-app isolated PostgreSQL Organization/Product lifecycle: PASS"
       return 0
     fi
     sleep 1
   done
 
   [[ -f "$output" ]] && cat "$output" >&2 || true
-  fail "installed iOS app did not complete staging Organization/Product lifecycle"
+  fail "installed iOS app did not complete isolated PostgreSQL Organization/Product lifecycle"
 }
 
 assert_account_deletion() {

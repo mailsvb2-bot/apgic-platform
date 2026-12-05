@@ -10,6 +10,23 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
     def _read(self, name: str) -> str:
         return (ROOT / "tools" / name).read_text(encoding="utf-8")
 
+    def test_org_product_uses_candidate_postgres_not_public_endpoint(self) -> None:
+        helper = self._read("mobile_native_postgres_e2e.sh")
+        self.assertIn("go build", helper)
+        self.assertIn("./cmd/api", helper)
+        self.assertIn("initdb", helper)
+        self.assertIn("ON_ERROR_STOP=1", helper)
+        self.assertIn("git -C", helper)
+        for surface in ("ios", "android"):
+            script = self._read(f"mobile_{surface}_capability_e2e.sh")
+            block = script.split("assert_organization_product_lifecycle() {", 1)[1].split("\n}\n", 1)[0]
+            self.assertNotIn("https://apgic.ru", block)
+            self.assertIn("APGIC_NATIVE_ORG_PRODUCT_BASE_URL", block)
+            self.assertIn("org-product-e2e-explicit-roles:true", block)
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for surface in ("ios", "android"):
+            self.assertIn(f"bash tools/mobile_native_postgres_e2e.sh {surface}", workflow)
+
     def test_remote_config_constants_are_declared_before_use(self) -> None:
         for name in (
             "mobile_android_capability_e2e.sh",
