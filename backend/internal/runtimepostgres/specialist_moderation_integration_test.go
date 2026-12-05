@@ -55,6 +55,19 @@ func TestSpecialistModeratorDecisionAndRevocation(t *testing.T) {
 	if err := db.ModerateSpecialist(ctx, actor, other, "profile", false, code, key, now); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("replayed factor: %v", err)
 	}
+	approvalTime := now.Add(30 * time.Second)
+	if err := db.ModerateSpecialist(ctx, actor, other, "profile", true, financeMFACode(secret, approvalTime.Unix()/30), key, approvalTime); err != nil {
+		t.Fatalf("approve specialist: %v", err)
+	}
+	if err := db.db.QueryRowContext(ctx, `SELECT review_state FROM specialist_profiles WHERE identity_id=$1::uuid`, other).Scan(&state); err != nil || state != "APPROVED" {
+		t.Fatalf("approval not persisted: state=%s err=%v", state, err)
+	}
+	var audited bool
+	if err := db.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_records a JOIN specialist_profiles p
+		ON a.resource_ref='specialist:'||p.id::text WHERE p.identity_id=$1::uuid AND a.actor_id=$2
+		AND a.action='SPECIALIST_PROFILE_REVIEW' AND a.new_state->>'review_state'='APPROVED')`, other, actor).Scan(&audited); err != nil || !audited {
+		t.Fatalf("approval audit missing: %v %v", audited, err)
+	}
 	if err := db.RevokeSpecialistModerator(ctx, actor); err != nil {
 		t.Fatal(err)
 	}
