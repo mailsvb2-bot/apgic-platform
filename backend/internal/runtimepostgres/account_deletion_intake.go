@@ -17,6 +17,12 @@ func deletionNoticeFor(state, review string, pending int) string {
 	case "REQUESTED":
 		return deletionIntakeNotice
 	case "IDENTITY_RECONFIRMED":
+		if review == "PAYMENT_OUTCOME_PENDING" {
+			return "Доступ отозван. Ожидается подтверждение результата платежа от платёжной системы."
+		}
+		if review == "REFUND_EVIDENCE_PENDING" {
+			return "Доступ отозван. Ожидается подтверждение возврата или разрешение финансового обязательства."
+		}
 		if review != "" {
 			return "Доступ к аккаунту отозван. Исполнение ожидает разрешения незавершённых обязательств; данные ещё не стёрты."
 		}

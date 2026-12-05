@@ -211,6 +211,13 @@ func (c *Checker) FinalizeVerifiedDeletion(ctx context.Context) (bool, error) {
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
 		return false, err
 	}
+	reason, err := deletionObligationReasonTx(ctx, tx, owner)
+	if err != nil {
+		return false, err
+	}
+	if reason != "" {
+		return false, fmt.Errorf("deletion terminal denied: %s", reason)
+	}
 	personalResidue, err := deletionPersonalResidueTx(ctx, tx, owner)
 	if err != nil {
 		return false, fmt.Errorf("verify deletion terminal residue: %w", err)

@@ -63,23 +63,21 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err = withdrawDeletionOrganizationRolesTx(ctx, tx, owner); err != nil {
 		return false, err
 	}
-	// Other canonical owners may require handling legal duties before removing
-	// access. Do not orphan paid appointments or active specialist identities.
-	var blocked bool
-	err = tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid AND status='ACTIVE')
-		OR EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
-		          WHERE (b.client_identity_id=$1::uuid OR s.specialist_identity_id=$1::uuid)
-		            AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))`, owner).Scan(&blocked)
+	// Close only reservations with no payment order; all other financial
+	// outcomes remain owned by canonical payment and refund evidence.
+	if err = cancelUnfundedDeletionBookingsTx(ctx, tx, owner); err != nil {
+		return false, err
+	}
+	reason, err := deletionObligationReasonTx(ctx, tx, owner)
 	if err != nil {
 		return false, err
 	}
-	if blocked {
+	if reason != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO deletion_processing_holds
 			(request_id,reason_code,retry_after)
-			VALUES($1::uuid,'ACTIVE_OBLIGATION_REVIEW',now()+interval '1 hour')
+			VALUES($1::uuid,$2,now()+interval '1 hour')
 			ON CONFLICT(request_id) DO UPDATE SET
-			    reason_code=EXCLUDED.reason_code,retry_after=EXCLUDED.retry_after,updated_at=now()`, requestID)
+			    reason_code=EXCLUDED.reason_code,retry_after=EXCLUDED.retry_after,updated_at=now()`, requestID, reason)
 		if err != nil {
 			return false, err
 		}
