@@ -16,15 +16,21 @@ func (c *Checker) ActiveSpecialistModerator(ctx context.Context, identityID stri
 	return granted, err
 }
 
-// ModerationQueue reads canonical profiles and evidence in a bounded consistent snapshot.
+// ModerationQueue reads canonical profiles and evidence in a bounded authorization-serialized transaction.
 func (c *Checker) ModerationQueue(ctx context.Context, actor string) ([]specialist.Profile, error) {
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
-	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// The same identity lock is used by grant revocation and account deletion.
+	// Take it before reading private evidence so a completed revocation cannot
+	// be bypassed by a stale repeatable-read authorization snapshot.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return nil, err
+	}
 	var allowed bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid

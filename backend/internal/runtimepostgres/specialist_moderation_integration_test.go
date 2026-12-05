@@ -68,6 +68,37 @@ func TestSpecialistModeratorDecisionAndRevocation(t *testing.T) {
 		AND a.action='SPECIALIST_PROFILE_REVIEW' AND a.new_state->>'review_state'='APPROVED')`, other, actor).Scan(&audited); err != nil || !audited {
 		t.Fatalf("approval audit missing: %v %v", audited, err)
 	}
+	// Exercise both document decisions through the same grant and possession
+	// proof, including a stale decision that must not consume a new code.
+	if _, err := db.DeclareCapability(other, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	for i, approved := range []bool{true, false} {
+		profile, err := db.SubmitEvidence(other, "anxiety", "DIPLOMA", []string{"private-doc-approve", "private-doc-reject"}[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evidenceID string
+		if err := db.db.QueryRowContext(ctx, `SELECT id::text FROM specialist_evidence
+			WHERE specialist_id=$1::uuid AND evidence_ref=$2`, profile.ID, []string{"private-doc-approve", "private-doc-reject"}[i]).Scan(&evidenceID); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(time.Duration(i+2) * 30 * time.Second)
+		if err := db.ModerateSpecialist(ctx, actor, evidenceID, "evidence", approved, financeMFACode(secret, at.Unix()/30), key, at); err != nil {
+			t.Fatalf("document decision: %v", err)
+		}
+		want := "REJECTED"
+		if approved {
+			want = "ACCEPTED"
+		}
+		if err := db.db.QueryRowContext(ctx, `SELECT state FROM specialist_evidence WHERE id=$1::uuid`, evidenceID).Scan(&state); err != nil || state != want {
+			t.Fatalf("document state=%s want=%s err=%v", state, want, err)
+		}
+		next := at.Add(30 * time.Second)
+		if err := db.ModerateSpecialist(ctx, actor, evidenceID, "evidence", approved, financeMFACode(secret, next.Unix()/30), key, next); !errors.Is(err, specialist.ErrEvidenceInvalid) {
+			t.Fatalf("stale document decision: %v", err)
+		}
+	}
 	if err := db.RevokeSpecialistModerator(ctx, actor); err != nil {
 		t.Fatal(err)
 	}

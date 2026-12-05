@@ -160,6 +160,18 @@ func (c *Checker) ModerateSpecialist(ctx context.Context, actor, subject, kind s
 		}
 		err = reviewSpecialistProfileTx(ctx, tx, subject, approved, actor)
 	} else {
+		// The admin decision endpoint is a one-shot transition, not a way
+		// to replay an old document decision using a new possession code.
+		var state string
+		if err = tx.QueryRowContext(ctx, `SELECT state FROM specialist_evidence WHERE id=$1::uuid FOR UPDATE`, subject).Scan(&state); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return specialist.ErrEvidenceInvalid
+			}
+			return err
+		}
+		if state != specialist.EvidenceSubmitted {
+			return specialist.ErrEvidenceInvalid
+		}
 		err = reviewSpecialistEvidenceTx(ctx, tx, subject, approved, actor)
 	}
 	if err != nil {
