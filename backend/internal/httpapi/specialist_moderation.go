@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -97,6 +98,10 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		err := owner.ModerateSpecialist(r.Context(), actor, r.PathValue("id"), r.PathValue("kind"), *body.Approved, body.Code, key, now().UTC())
 		if err != nil {
+			if errors.Is(err, specialist.ErrEvidenceInvalid) || errors.Is(err, specialist.ErrProfileInvalid) {
+				writeSpecialistError(w, r, http.StatusConflict, "MODERATION_DECISION_CONFLICT", "Заявка изменилась. Обновите очередь.")
+				return
+			}
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}

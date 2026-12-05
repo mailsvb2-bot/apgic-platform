@@ -526,13 +526,15 @@ jobs:
           APGIC_ANDROID_UPDATE_URL: https://apgic.ru/update
           APGIC_AUTH001_WEB_E2E: '1'
           APGIC_ORG_PROD_WEB_E2E: '1'
+          APGIC_MODERATION_WEB_E2E: '1'
+          APGIC_MODERATION_MFA_KEY_BASE64: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU=
           # Playwright assigns a run-scoped non-ephemeral port; fixed 43140
           # can collide with earlier sibling HTTP tests in this job.
           APGIC_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           export APGIC_REMOTE_CONFIG_PRIVATE_KEY_BASE64="$(python3 -c 'import base64; print(base64.b64encode(b"a"*32).decode())')"
-          npx playwright test e2e/auth001-postgres.spec.ts e2e/r0-org-product-postgres.spec.ts --project=desktop
+          npx playwright test e2e/auth001-postgres.spec.ts e2e/r0-org-product-postgres.spec.ts e2e/admin-moderation-postgres.spec.ts --project=desktop
 
           cross_count="$(
             psql -h 127.0.0.1 -U apgic -d apgic_ci -tA -v ON_ERROR_STOP=1 -c "
