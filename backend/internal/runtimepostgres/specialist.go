@@ -284,6 +284,13 @@ func (c *Checker) ReviewEvidence(evidenceID string, approved bool, reviewerRef s
 	}
 	defer tx.Rollback()
 
+	if err := reviewSpecialistEvidenceTx(ctx, tx, evidenceID, approved, reviewerRef); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func reviewSpecialistEvidenceTx(ctx context.Context, tx *sql.Tx, evidenceID string, approved bool, reviewerRef string) error {
 	var specialistID, topicID, state string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT specialist_id::text, topic_id, state
@@ -303,7 +310,7 @@ func (c *Checker) ReviewEvidence(evidenceID string, approved bool, reviewerRef s
 	}
 	if state != specialist.EvidenceSubmitted {
 		if state == target {
-			return tx.Commit()
+			return nil
 		}
 		return specialist.ErrEvidenceInvalid
 	}
@@ -387,9 +394,6 @@ func (c *Checker) ReviewEvidence(evidenceID string, approved bool, reviewerRef s
 		return fmt.Errorf("append specialist evidence review audit: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit specialist evidence review: %w", err)
-	}
 	return nil
 }
 
@@ -408,6 +412,13 @@ func (c *Checker) ReviewProfile(identityID string, approved bool, reviewerRef st
 	}
 	defer tx.Rollback()
 
+	if err := reviewSpecialistProfileTx(ctx, tx, identityID, approved, reviewerRef); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func reviewSpecialistProfileTx(ctx context.Context, tx *sql.Tx, identityID string, approved bool, reviewerRef string) error {
 	var specialistID, oldState string
 	var complete bool
 	if err := tx.QueryRowContext(ctx,
@@ -459,9 +470,6 @@ func (c *Checker) ReviewProfile(identityID string, approved bool, reviewerRef st
 		"specialist-review:"+specialistID,
 	); err != nil {
 		return fmt.Errorf("append specialist profile review audit: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit specialist profile review: %w", err)
 	}
 	return nil
 }
