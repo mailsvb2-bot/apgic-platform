@@ -84,6 +84,14 @@ func deletionObligationReasonTx(ctx context.Context, tx *sql.Tx, owner string) (
 		THEN 'REFUND_EVIDENCE_PENDING'
 	WHEN EXISTS(SELECT 1 FROM owned_orders o JOIN payment_attempts p ON p.order_id=o.id
 		WHERE o.booking_state IN ('CANCELLED','EXPIRED') AND p.state='SUCCEEDED'
+		-- Verified store subscriptions have their own external management
+		-- lifecycle, not the consultation cancellation refund contract.
+		AND NOT EXISTS(SELECT 1 FROM store_transaction_verifications v
+			JOIN store_entitlements e ON e.verification_id=v.id AND e.identity_id=v.identity_id
+			JOIN payment_routing_decisions route ON route.id=p.routing_decision_id
+			WHERE v.order_id=o.id AND v.payment_attempt_id=p.id
+			AND v.entitlement_kind='SUBSCRIPTION' AND e.kind='SUBSCRIPTION'
+			AND route.selected_rail_code='STORE_BILLING')
 		AND p.amount_minor > COALESCE((SELECT sum(r.amount_minor) FROM refund_requests r
 			JOIN refund_effects e ON e.refund_request_id=r.id
 			WHERE r.original_payment_attempt_id=p.id AND r.state='SUCCEEDED'),0))
