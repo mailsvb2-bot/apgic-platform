@@ -586,3 +586,44 @@ func TestR5DeletionWithdrawsOrganizationMembershipWithoutDestroyingOrganization(
 		t.Fatalf("terminal deletion: %v %v", done, err)
 	}
 }
+
+func TestR5DeletionArchivesPersonalOrganizationWithoutDeletingHistory(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	org, err := db.CreateOrganization(owner, "Personal practice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.CreateOrganizationDirection(owner, org.ID, "Consultation", "SERVICE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("personal organization deletion: %v %v", moved, err)
+	}
+	var archived, authority, direction bool
+	if err = db.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid AND status='ARCHIVED'),
+		EXISTS(SELECT 1 FROM organization_ownerships WHERE organization_id=$1::uuid AND identity_id=$2::uuid AND status='REVOKED'),
+		EXISTS(SELECT 1 FROM organization_directions WHERE organization_id=$1::uuid AND status='ARCHIVED')`, org.ID, owner).Scan(&archived, &authority, &direction); err != nil || !archived || !authority || !direction {
+		t.Fatalf("archive proof: %v %v %v %v", archived, authority, direction, err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("terminal deletion: %v %v", done, err)
+	}
+}

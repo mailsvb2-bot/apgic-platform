@@ -62,7 +62,39 @@ func withdrawDeletionOrganizationRolesTx(ctx context.Context, tx *sql.Tx, owner 
 			return err
 		}
 		if sole {
-			continue
+			// A business with another active member must not be silently
+			// dissolved. For a personal organization with no remaining
+			// participant, stop new trade while retaining historical records.
+			var shared bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM organization_memberships
+				WHERE organization_id=$1::uuid AND identity_id<>$2::uuid
+				AND status IN ('ACTIVE','INVITED','SUSPENDED'))`, id, owner).Scan(&shared); err != nil {
+				return err
+			}
+			if shared {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE organizations SET status='ARCHIVED',updated_at=now()
+				WHERE id=$1::uuid AND status='ACTIVE'`, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE organization_directions SET status='ARCHIVED',archived_at=COALESCE(archived_at,now())
+				WHERE organization_id=$1::uuid AND status='ACTIVE'`, id); err != nil {
+				return err
+			}
+			auditID, err := persistentid.New()
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+				(id,actor_id,action,scope,resource_ref,old_state,new_state,reason,policy_version,correlation_id)
+				VALUES($1::uuid,$2,'ORGANIZATION_ARCHIVED_ON_OWNER_DELETION','ORGANIZATION',$3,
+				'{"status":"ACTIVE"}'::jsonb,'{"status":"ARCHIVED"}'::jsonb,
+				'CONFIRMED_ACCOUNT_DELETION','deletion-organization-v1',$4)`,
+				auditID, owner, "organization:"+id, "deletion-organization:"+auditID); err != nil {
+				return err
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE organization_ownerships SET status='REVOKED',revoked_at=now()
 			WHERE organization_id=$1::uuid AND identity_id=$2::uuid AND status='ACTIVE'`, id, owner); err != nil {

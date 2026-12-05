@@ -59,7 +59,7 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 		return false, err
 	}
 	// Withdraw ordinary memberships and ownerships that have an independent
-	// surviving owner. A sole active owner still requires explicit succession.
+	// surviving owner, or archive an organization without other participants.
 	if err = withdrawDeletionOrganizationRolesTx(ctx, tx, owner); err != nil {
 		return false, err
 	}
