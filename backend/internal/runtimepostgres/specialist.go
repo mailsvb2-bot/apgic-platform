@@ -42,6 +42,10 @@ func (c *Checker) UpsertProfile(identityID, displayName, professionCode string) 
 	}
 	defer tx.Rollback()
 
+	if err := lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
+		return specialist.Profile{}, err
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO identities (id) VALUES ($1::uuid) ON CONFLICT (id) DO NOTHING`,
 		identityID,
@@ -157,6 +161,10 @@ func (c *Checker) DeclareCapability(identityID, topicID string) (specialist.Prof
 	}
 	defer tx.Rollback()
 
+	if err := lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
+		return specialist.Profile{}, err
+	}
+
 	specialistID, err := specialistIDForIdentity(ctx, tx, identityID)
 	if err != nil {
 		return specialist.Profile{}, err
@@ -202,6 +210,10 @@ func (c *Checker) SubmitEvidence(identityID, topicID, kind, reference string) (s
 		return specialist.Profile{}, fmt.Errorf("begin specialist evidence intake: %w", err)
 	}
 	defer tx.Rollback()
+
+	if err := lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
+		return specialist.Profile{}, err
+	}
 
 	specialistID, err := specialistIDForIdentity(ctx, tx, identityID)
 	if err != nil {
@@ -541,6 +553,10 @@ func (c *Checker) Publish(identityID, topicID string) (specialist.PublishResult,
 		return result, fmt.Errorf("begin specialist publish: %w", err)
 	}
 	defer tx.Rollback()
+
+	if err := lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
+		return result, err
+	}
 
 	var specialistID, profession, reviewState string
 	var complete bool
@@ -949,4 +965,21 @@ func specialistPolicyAllows(profession, topic string) bool {
 	default:
 		return false
 	}
+}
+
+// lockActiveSpecialistIdentityTx serializes specialist writes with confirmed
+// account deletion, including requests already admitted by the HTTP session.
+func lockActiveSpecialistIdentityTx(ctx context.Context, tx *sql.Tx, owner string) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
+		return err
+	}
+	var withdrawn bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, owner).Scan(&withdrawn); err != nil {
+		return err
+	}
+	if withdrawn {
+		return specialist.ErrOfferNotAuthorized
+	}
+	return nil
 }

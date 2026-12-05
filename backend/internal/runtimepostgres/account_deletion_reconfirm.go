@@ -55,6 +55,10 @@ func (c *Checker) confirmDeletion(ctx context.Context, identity, sessionRef stri
 		return out, fmt.Errorf("read canonical deletion request: %w", err)
 	}
 	if out.State == "REQUESTED" {
+		// Use the same identity lock as the approved erasure and paired-device owner.
+		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", identity); err != nil {
+			return privacy.AccountDeletionReceipt{}, err
+		}
 		err = tx.QueryRowContext(ctx, `UPDATE delete_account_requests
 			SET state='IDENTITY_RECONFIRMED', reconfirmed_at=$3::timestamptz,
 			    reconfirmation_method=$5,
@@ -65,6 +69,11 @@ func (c *Checker) confirmDeletion(ctx context.Context, identity, sessionRef stri
 			Scan(&out.ID, &out.State, &out.Source, &out.CreatedAt, &out.UpdatedAt)
 		if err != nil {
 			return privacy.AccountDeletionReceipt{}, fmt.Errorf("persist verified confirmation: %w", err)
+		}
+		// Withdraw the account from public activity before committing consent.
+		// Keep the receipt accessible via its dedicated signed-cookie endpoint.
+		if err = withdrawDeletingIdentityTx(ctx, tx, identity); err != nil {
+			return privacy.AccountDeletionReceipt{}, err
 		}
 	} else if out.State == "IDENTITY_RECONFIRMED" {
 		out.Idempotent = true
