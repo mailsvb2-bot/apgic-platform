@@ -6,6 +6,7 @@ import React, {useCallback, useEffect, useRef, useState} from "react";
 import {LiveEventsPanel} from "./r9-live-events.tsx";
 import {
   AccessibilityInfo,
+  Keyboard,
   Linking,
   PixelRatio,
   Pressable,
@@ -382,6 +383,7 @@ export default function App({
       setDemandError("Опишите, с чем нужна помощь.");
       return;
     }
+    Keyboard.dismiss();
     setDemandError("");
     setDemandStatus("RUNNING");
     try {
@@ -1122,6 +1124,9 @@ export default function App({
                   multiline
                   value={demandText}
                   onChangeText={setDemandText}
+                  returnKeyType="done"
+                  submitBehavior="blurAndSubmit"
+                  onSubmitEditing={() => Keyboard.dismiss()}
                   placeholder="Например: тревожно перед выступлениями и плохо сплю"
                   style={styles.demandInput}
                 />

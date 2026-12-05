@@ -80,6 +80,14 @@ func main() {
 		log.Fatalf("APGIC Growth configuration failed: %v", err)
 	}
 	deepLinkSigningKey := []byte(os.Getenv("APGIC_DEEPLINK_SIGNING_KEY"))
+	var moderationMFAKey [32]byte
+	if encoded := strings.TrimSpace(os.Getenv("APGIC_MODERATION_MFA_KEY_BASE64")); encoded != "" {
+		decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(decoded) != len(moderationMFAKey) {
+			log.Fatal("APGIC moderation MFA key must be a separate base64-encoded 32-byte secret")
+		}
+		copy(moderationMFAKey[:], decoded)
+	}
 	var financeMFAKey [32]byte
 	if encoded := strings.TrimSpace(os.Getenv("APGIC_MFA_ENCRYPTION_KEY_BASE64")); encoded != "" {
 		decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
@@ -298,6 +306,7 @@ func main() {
 		ClientPersonal:              storage,
 		AccountDeletionIntake:       storage,
 		DeletionMFAKey:              deletionMFAKey,
+		ModerationMFAKey:            moderationMFAKey,
 		LaunchConfig: launchconfig.Config{
 			JurisdictionMatrixVersion: os.Getenv("APGIC_JURISDICTION_MATRIX_VERSION"),
 			RetentionPolicyVersion:    os.Getenv("APGIC_RETENTION_POLICY_VERSION"),
