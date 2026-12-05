@@ -58,18 +58,11 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
 		return false, err
 	}
-	// Erase specialist-only personal records when there is no historical
-	// dependency. A retained commercial relationship must be resolved by its
-	// canonical owner, not removed through a cascading privacy operation.
-	if _, err = tx.ExecContext(ctx, `SELECT apgic_erase_unreferenced_specialist($1::uuid)`, owner); err != nil {
-		return false, fmt.Errorf("erase unreferenced specialist: %w", err)
-	}
 	// Other canonical owners may require handling legal duties before removing
 	// access. Do not orphan paid appointments or active specialist identities.
 	var blocked bool
 	err = tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid)
+		EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid AND status='ACTIVE')
 		OR EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		          WHERE (b.client_identity_id=$1::uuid OR s.specialist_identity_id=$1::uuid)
 		            AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))`, owner).Scan(&blocked)
@@ -89,6 +82,15 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 			return false, err
 		}
 		return true, nil
+	}
+	// Historical references no longer own live profile data. Erase only after
+	// active commercial obligations are resolved under the canonical identity lock.
+	var erased bool
+	if err = tx.QueryRowContext(ctx, `SELECT apgic_erase_unreferenced_specialist($1::uuid)`, owner).Scan(&erased); err != nil {
+		return false, fmt.Errorf("erase specialist profile: %w", err)
+	}
+	if !erased {
+		return false, errors.New("specialist profile erasure not verified")
 	}
 	configured, err := persistDeletionSubscriptionExits(ctx, tx, owner, requestID)
 	if err != nil {
@@ -155,7 +157,8 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	}
 	var residue bool
 	err = tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM client_personal_preferences WHERE identity_id=$1::uuid)
+		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM client_personal_preferences WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM finance_operator_mfa_factors WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM client_deletion_mfa_factors WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM client_installations WHERE identity_id=$1::uuid
