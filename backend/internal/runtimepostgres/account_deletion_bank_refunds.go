@@ -35,7 +35,7 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 	}
 	type candidate struct {
 		booking, order, attempt, config string
-		amount                         int64
+		amount                          int64
 	}
 	var candidates []candidate
 	for rows.Next() {
