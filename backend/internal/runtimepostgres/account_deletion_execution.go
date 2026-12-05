@@ -68,6 +68,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err = cancelUnfundedDeletionBookingsTx(ctx, tx, owner); err != nil {
 		return false, err
 	}
+	if err = requestDeletionSpecialistBankRefundsTx(ctx, tx, owner); err != nil {
+		return false, err
+	}
 	reason, err := deletionObligationReasonTx(ctx, tx, owner)
 	if err != nil {
 		return false, err
