@@ -155,17 +155,7 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err != nil {
 		return false, fmt.Errorf("revoke owned paired sessions: %w", err)
 	}
-	var residue bool
-	err = tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM client_personal_preferences WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM finance_operator_mfa_factors WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM client_deletion_mfa_factors WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM client_installations WHERE identity_id=$1::uuid
-			AND (state<>'REVOKED' OR push_endpoint IS NOT NULL))
-		OR EXISTS(SELECT 1 FROM help_intents WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM account_device_pairings WHERE identity_id=$1::uuid)
-		OR EXISTS(SELECT 1 FROM account_paired_sessions WHERE identity_id=$1::uuid AND revoked_at IS NULL)`, owner).Scan(&residue)
+	residue, err := deletionPersonalResidueTx(ctx, tx, owner)
 	if err != nil || residue {
 		return false, fmt.Errorf("post-erasure verification failed: residual=%v err=%w", residue, err)
 	}

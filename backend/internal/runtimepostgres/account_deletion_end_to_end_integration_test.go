@@ -511,6 +511,28 @@ func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T
 		profile.ID, evaluationID, other).Scan(&residue, &history, &isolated); err != nil || residue || !history || !isolated {
 		t.Fatalf("erasure verification: residue=%v history=%v isolated=%v err=%v", residue, history, isolated, err)
 	}
+	// The shared terminal predicate must cover live specialist data, not only
+	// client preferences and session credentials.
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	lateProfile, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO specialist_profiles
+		(id,identity_id,display_name,profession_code)
+		VALUES($1::uuid,$2::uuid,'Late profile','PSYCHOLOGIST')`, lateProfile, owner); err != nil {
+		t.Fatal(err)
+	}
+	if residue, err := deletionPersonalResidueTx(ctx, tx, owner); err != nil || !residue {
+		t.Fatalf("terminal predicate missed specialist residue: %v %v", residue, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
 		t.Fatalf("referenced terminal erasure: done=%v err=%v", done, err)
 	}
