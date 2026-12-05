@@ -537,3 +537,52 @@ func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T
 		t.Fatalf("referenced terminal erasure: done=%v err=%v", done, err)
 	}
 }
+
+func TestR5DeletionWithdrawsOrganizationMembershipWithoutDestroyingOrganization(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	survivor := createDeletionOwner(t, db)
+	org, err := db.CreateOrganization(survivor, "Surviving organization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO organization_memberships(organization_id,identity_id,status)
+		VALUES($1::uuid,$2::uuid,'ACTIVE')`, org.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO organization_ownerships(organization_id,identity_id,status)
+		VALUES($1::uuid,$2::uuid,'ACTIVE')`, org.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("organization withdrawal: %v %v", moved, err)
+	}
+	var membership, ownership string
+	if err = db.db.QueryRowContext(ctx, `SELECT m.status,o.status FROM organization_memberships m
+		JOIN organization_ownerships o USING(organization_id,identity_id)
+		WHERE m.organization_id=$1::uuid AND m.identity_id=$2::uuid`, org.ID, owner).Scan(&membership, &ownership); err != nil || membership != "LEFT" || ownership != "REVOKED" {
+		t.Fatalf("authority remained: %s %s %v", membership, ownership, err)
+	}
+	if _, err = db.Organization(survivor, org.ID); err != nil {
+		t.Fatalf("surviving organization lost: %v", err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("terminal deletion: %v %v", done, err)
+	}
+}

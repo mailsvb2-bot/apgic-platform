@@ -58,6 +58,11 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", owner); err != nil {
 		return false, err
 	}
+	// Withdraw ordinary memberships and ownerships that have an independent
+	// surviving owner. A sole active owner still requires explicit succession.
+	if err = withdrawDeletionOrganizationRolesTx(ctx, tx, owner); err != nil {
+		return false, err
+	}
 	// Other canonical owners may require handling legal duties before removing
 	// access. Do not orphan paid appointments or active specialist identities.
 	var blocked bool
