@@ -440,3 +440,78 @@ func TestR5UnreferencedSpecialistProfileErasure(t *testing.T) {
 		t.Fatalf("specialist terminal erasure: done=%v err=%v", done, err)
 	}
 }
+
+func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	other := createDeletionOwner(t, db)
+	profile, err := db.UpsertProfile(owner, "Private specialist", "PSYCHOLOGIST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.UpsertProfile(other, "Other specialist", "PSYCHOLOGIST"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.DeclareCapability(owner, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO specialist_public_details(specialist_id,about) VALUES($1::uuid,'Private biography')`, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	evidenceID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO specialist_evidence(id,specialist_id,topic_id,kind,evidence_ref)
+		VALUES($1::uuid,$2::uuid,'anxiety','DIPLOMA','private-document-reference')`, evidenceID, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	evaluationID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO qualification_evaluations
+		(id,specialist_id,topic_id,jurisdiction,service_format,age_group,decision,policy_version,reason_codes,evidence_refs,
+		capability_evidence_state,capability_verification_state,evaluated_at)
+		VALUES($1::uuid,$2::uuid,'anxiety','CI','ONLINE','ADULT','MANUAL_REVIEW','qualification-v1',
+		ARRAY['TEST'],ARRAY['private-document-reference'],'SELF_DECLARED','NOT_APPLICABLE',now())`, evaluationID, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.UpsertProfile(owner, "Recreated specialist", "PSYCHOLOGIST"); err == nil {
+		t.Fatal("confirmed deletion allowed profile recreation")
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("referenced erasure: moved=%v err=%v", moved, err)
+	}
+	var residue, history, isolated bool
+	if err = db.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM specialist_profiles WHERE id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_public_details WHERE specialist_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_capabilities WHERE specialist_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_evidence WHERE specialist_id=$1::uuid),
+		EXISTS(SELECT 1 FROM qualification_evaluations WHERE id=$2::uuid AND specialist_id=$1::uuid
+			AND decision='MANUAL_REVIEW' AND cardinality(evidence_refs)=0),
+		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$3::uuid)`,
+		profile.ID, evaluationID, other).Scan(&residue, &history, &isolated); err != nil || residue || !history || !isolated {
+		t.Fatalf("erasure verification: residue=%v history=%v isolated=%v err=%v", residue, history, isolated, err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("referenced terminal erasure: done=%v err=%v", done, err)
+	}
+}
