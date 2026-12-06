@@ -43,9 +43,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
 			AND apgic_live_offer_valid(source.specialist_offer_id)
 			AND NOT EXISTS(SELECT 1 FROM instant_booking_links WHERE booking_id=b.id)
-			AND NOT EXISTS(SELECT 1 FROM consultation_sessions WHERE booking_id=b.id)
-			AND NOT EXISTS(SELECT 1 FROM consultation_participant_readiness WHERE booking_id=b.id)
-			AND NOT EXISTS(SELECT 1 FROM communication_join_authorizations WHERE booking_id=b.id AND decision='ALLOW')
+			AND apgic_reschedule_media_idle(b.id)
 			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs WHERE booking_id=b.id)
 			AND NOT EXISTS(SELECT 1 FROM refund_requests WHERE booking_id=b.id)
 			AND EXISTS(SELECT 1 FROM orders o JOIN payment_attempts a ON a.order_id=o.id JOIN payment_effects e ON e.attempt_id=a.id AND e.effect_kind='CAPTURED' WHERE o.booking_id=b.id AND apgic_live_consultation_payment_authorized(b.id,'ledger/'||e.ledger_entry_id::text,now())) THEN COALESCE((SELECT jsonb_agg(candidate.item ORDER BY candidate.starts_at) FROM (
