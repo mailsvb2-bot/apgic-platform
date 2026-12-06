@@ -14,7 +14,7 @@ const overviewLabels: Record<string,string> = {
 
 const registryLabels: Record<string,string> = {
  users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
- directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", notifications:"Уведомления о записях",
+ directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
 };
 type RegistryItem={slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
@@ -186,7 +186,7 @@ function PlatformRegistry(){
  <label>Раздел <select value={kind} onChange={event=>{setSelectedTransfer(null);setSelectedSlot(null);setSelectedDirection(null);setSelectedAccount(null);setSelectedBooking(null);setOperationNotice("");setData(null);setKind(event.target.value);setCursor("");}}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
  <button onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
  {operationNotice&&<p role="status">{operationNotice}</p>}
- {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления клиента и специалиста поставлены в очередь.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления поставлены в очередь. Состояние календаря доступно в реестре синхронизации.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedBooking&&<BookingCancel key={selectedBooking.id} item={selectedBooking} onClose={()=>setSelectedBooking(null)} onDone={()=>{setSelectedBooking(null);setOperationNotice("Запись отменена. Статус возврата проверяйте в реестре возвратов.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedAccount&&<AccountAction key={selectedAccount.id} item={selectedAccount} onClose={()=>setSelectedAccount(null)} onDone={()=>{setSelectedAccount(null);setOperationNotice("Доступ изменён.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedDirection&&<DirectionAction key={selectedDirection.id} item={selectedDirection} onClose={()=>setSelectedDirection(null)} onDone={()=>{setSelectedDirection(null);setOperationNotice("Направление архивировано.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
