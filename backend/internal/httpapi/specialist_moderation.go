@@ -22,6 +22,43 @@ type specialistModerationStore interface {
 }
 
 func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
+	mux.HandleFunc("POST /v1/admin/slots/{id}/change", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminChangeUnusedSlot(context.Context, string, string, string, string, *time.Time, *time.Time, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление расписанием недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Action string     `json:"action"`
+			Code   string     `json:"code"`
+			Reason string     `json:"reason"`
+			Start  *time.Time `json:"starts_at"`
+			End    *time.Time `json:"ends_at"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 ||
+			!((body.Action == "delete" && body.Start == nil && body.End == nil) || (body.Action == "move" && body.Start != nil && body.End != nil)) {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите действие, причину и код.")
+			return
+		}
+		if err := owner.AdminChangeUnusedSlot(r.Context(), actor, r.PathValue("id"), body.Code, body.Reason, body.Start, body.End, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/admin/records/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
