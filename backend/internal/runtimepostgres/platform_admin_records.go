@@ -37,7 +37,23 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			WHEN s.starts_at<=now()+interval '15 minutes' THEN 'TOO_LATE' ELSE 'UNBOOKED' END) AS item
 			FROM booking_slots s WHERE s.tenant_scope='specialist/live' AND s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'starts_at',starts_at,'ends_at',ends_at) AS item FROM bookings`
+		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
+			'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now() AND source.tenant_scope='specialist/live'
+			AND NOT apgic_account_restricted(b.client_identity_id)
+			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
+			AND apgic_live_offer_valid(source.specialist_offer_id) THEN COALESCE((SELECT jsonb_agg(candidate.item ORDER BY candidate.starts_at) FROM (
+				SELECT target.starts_at,jsonb_build_object('id',target.id,'starts_at',target.starts_at,'ends_at',target.ends_at) AS item
+				FROM booking_slots target WHERE target.id<>source.id AND target.tenant_scope=source.tenant_scope
+				AND target.specialist_identity_id=source.specialist_identity_id AND target.specialist_offer_id=source.specialist_offer_id
+				AND target.exclusive AND target.starts_at>now()+interval '15 minutes'
+				AND target.ends_at-target.starts_at=b.ends_at-b.starts_at
+				AND NOT EXISTS(SELECT 1 FROM bookings occupied WHERE occupied.slot_id=target.id AND occupied.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
+				AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=target.id AND h.state='ACTIVE' AND h.expires_at>now())
+				AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.client_identity_id=b.client_identity_id AND other.id<>b.id
+				AND other.state IN ('HELD','PENDING_PAYMENT','CONFIRMED') AND other.starts_at<target.ends_at AND other.ends_at>target.starts_at)
+				ORDER BY target.starts_at,target.id LIMIT 10
+			) candidate),'[]'::jsonb) ELSE '[]'::jsonb END) AS item
+			FROM bookings b JOIN booking_slots source ON source.id=b.slot_id`
 	case "consultations":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM consultation_sessions`
 	case "payments":
