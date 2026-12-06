@@ -53,43 +53,7 @@ func (c *Checker) AdminChangeUnusedSlot(ctx context.Context, actor, slotID, code
 	if !allowed {
 		return specialist.ErrOfferNotAuthorized
 	}
-	var grant string
-	var ciphertext []byte
-	var last int64
-	var failures int
-	var locked sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT id::text,encrypted_factor,last_accepted_step,failure_count,locked_until
-		FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now() FOR UPDATE`, actor).Scan(&grant, &ciphertext, &last, &failures, &locked)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (len(ciphertext) == 0 || (locked.Valid && locked.Time.After(now)))) {
-		return specialist.ErrOfferNotAuthorized
-	}
-	if err != nil {
-		return err
-	}
-	secret, err := financeMFADecrypt(key, "specialist-moderation:"+grant, ciphertext)
-	if err != nil {
-		return specialist.ErrOfferNotAuthorized
-	}
-	if locked.Valid {
-		failures = 0
-	}
-	step := financeMFAMatch(secret, code, now, last)
-	if step < 0 {
-		failures++
-		var until any
-		if failures >= 5 {
-			failures = 5
-			until = now.Add(15 * time.Minute).UTC()
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE specialist_moderator_grants SET failure_count=$2,locked_until=$3 WHERE id=$1::uuid`, grant, failures, until); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
-			return err
-		}
-		return specialist.ErrOfferNotAuthorized
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE specialist_moderator_grants SET last_accepted_step=$2,failure_count=0,locked_until=NULL WHERE id=$1::uuid`, grant, step); err != nil {
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
 		return err
 	}
 	if err = changeUnusedSlotTx(ctx, tx, owner, slotID, start, end); err != nil {
