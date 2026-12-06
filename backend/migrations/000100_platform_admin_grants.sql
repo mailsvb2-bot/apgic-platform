@@ -10,6 +10,9 @@ CREATE TABLE platform_admin_grants (
 );
 CREATE UNIQUE INDEX platform_admin_active_grant
   ON platform_admin_grants(identity_id) WHERE revoked_at IS NULL;
+-- The platform has exactly one active owner; transfer requires explicit revocation.
+CREATE UNIQUE INDEX platform_admin_single_owner
+  ON platform_admin_grants ((true)) WHERE revoked_at IS NULL;
 
 CREATE FUNCTION apgic_revoke_platform_admin_on_deletion()
 RETURNS trigger LANGUAGE plpgsql AS $$
