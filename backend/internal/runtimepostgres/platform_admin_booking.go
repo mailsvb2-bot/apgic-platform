@@ -85,5 +85,19 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	default:
 		return errAdminCancellationUnavailable
 	}
+	// Persist the canonical customer notification intent in the same transaction.
+	intentID, err := persistentid.FromRef("admin-booking-cancellation-notice", bookingID)
+	if err != nil {
+		return err
+	}
+	var outcome string
+	if err = tx.QueryRowContext(ctx, `SELECT reason_code FROM apgic_create_notification_intent(
+		$1::uuid,$2::uuid,'BOOKING_CANCELLED',$3,'TRANSACTIONAL','notification-v1',clock_timestamp())`,
+		intentID, bookingID, "admin-booking-cancelled:"+bookingID).Scan(&outcome); err != nil {
+		return err
+	}
+	if outcome != "NOTIF_INTENT_CREATED" && outcome != "NOTIF_INTENT_DUPLICATE" {
+		return errAdminCancellationUnavailable
+	}
 	return tx.Commit()
 }
