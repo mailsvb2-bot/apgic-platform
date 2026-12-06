@@ -75,12 +75,7 @@ func withdrawDeletionOrganizationRolesTx(ctx context.Context, tx *sql.Tx, owner 
 			if shared {
 				continue
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE organizations SET status='ARCHIVED',updated_at=now()
-				WHERE id=$1::uuid AND status='ACTIVE'`, id); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE organization_directions SET status='ARCHIVED',archived_at=COALESCE(archived_at,now())
-				WHERE organization_id=$1::uuid AND status='ACTIVE'`, id); err != nil {
+			if err = archiveOrganizationTx(ctx, tx, id); err != nil {
 				return err
 			}
 			auditID, err := persistentid.New()
@@ -126,4 +121,16 @@ func withdrawDeletionOrganizationRolesTx(ctx context.Context, tx *sql.Tx, owner 
 		}
 	}
 	return nil
+}
+
+// archiveOrganizationTx stops new trade while retaining ownership, products,
+// historical bookings and financial obligations. Caller locks the organization.
+func archiveOrganizationTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE organizations SET status='ARCHIVED',updated_at=now()
+		WHERE id=$1::uuid AND status='ACTIVE'`, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE organization_directions SET status='ARCHIVED',archived_at=COALESCE(archived_at,now())
+		WHERE organization_id=$1::uuid AND status='ACTIVE'`, id)
+	return err
 }
