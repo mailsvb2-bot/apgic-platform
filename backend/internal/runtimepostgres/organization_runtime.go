@@ -237,20 +237,8 @@ func (c *Checker) ArchiveOrganizationDirection(identityID, organizationID, direc
 	if !owner {
 		return organization.Snapshot{}, organization.ErrOwnerRequired
 	}
-	result, err := tx.ExecContext(ctx,
-		`UPDATE organization_directions
-		    SET status = 'ARCHIVED',
-		        archived_at = COALESCE(archived_at, now())
-		  WHERE id = $1::uuid
-		    AND organization_id = $2::uuid`,
-		directionID, organizationID,
-	)
-	if err != nil {
-		return organization.Snapshot{}, fmt.Errorf("archive organization direction: %w", err)
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
-		return organization.Snapshot{}, organization.ErrDirectionNotFound
+	if err := archiveOrganizationDirectionTx(ctx, tx, organizationID, directionID); err != nil {
+		return organization.Snapshot{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return organization.Snapshot{}, fmt.Errorf("commit organization direction archive: %w", err)
@@ -276,4 +264,24 @@ func activeOrganizationOwner(ctx context.Context, tx *sql.Tx, identityID, organi
 		return false, fmt.Errorf("read organization ownership: %w", err)
 	}
 	return active, nil
+}
+
+// archiveOrganizationDirectionTx is shared by the organization owner and platform administrator.
+func archiveOrganizationDirectionTx(ctx context.Context, tx *sql.Tx, organizationID, directionID string) error {
+	result, err := tx.ExecContext(ctx,
+		`UPDATE organization_directions
+		    SET status = 'ARCHIVED',
+		        archived_at = COALESCE(archived_at, now())
+		  WHERE id = $1::uuid
+		    AND organization_id = $2::uuid`,
+		directionID, organizationID,
+	)
+	if err != nil {
+		return fmt.Errorf("archive organization direction: %w", err)
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return organization.ErrDirectionNotFound
+	}
+	return nil
 }
