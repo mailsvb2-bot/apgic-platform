@@ -1,0 +1,89 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+var errAdminCancellationUnavailable = specialist.ErrSlotConflict
+
+// AdminCancelFutureBooking cancels an undelivered consultation, never an
+// in-progress session. Captured funds require the verified bank refund owner.
+func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID, code, reason string, key [32]byte, now time.Time) error {
+	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) || len(strings.TrimSpace(reason)) < 3 || len(reason) > 500 {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return err
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants
+		WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now())
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	var state string
+	err = tx.QueryRowContext(ctx, `SELECT b.state FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+		WHERE b.id=$1::uuid AND s.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
+		FOR UPDATE OF b`, bookingID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errAdminCancellationUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	switch state {
+	case "CONFIRMED":
+		if err = requestUndeliveredBankRefundsTx(ctx, tx, "", bookingID, actor, "platform-admin-undelivered-v1", "PLATFORM_ADMIN_CANCEL", reason, "admin"); err != nil {
+			return err
+		}
+	case "HELD", "PENDING_PAYMENT":
+		var resulting string
+		err = tx.QueryRowContext(ctx, `UPDATE bookings b SET
+			state=CASE WHEN GREATEST(clock_timestamp(),b.updated_at)>=b.hold_expires_at THEN 'EXPIRED' ELSE 'CANCELLED' END,
+			updated_at=GREATEST(clock_timestamp(),b.updated_at)
+			WHERE b.id=$1::uuid AND b.state IN ('HELD','PENDING_PAYMENT')
+			AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
+			RETURNING state`, bookingID).Scan(&resulting)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errAdminCancellationUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		id, err := persistentid.New()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+			(id,actor_id,action,scope,resource_ref,old_state,new_state,reason,policy_version,correlation_id)
+			VALUES($1::uuid,$2,'BOOKING_WITHDRAWAL','BOOKING',$3,
+			jsonb_build_object('state',$4::text),jsonb_build_object('state',$5::text),$6,'platform-admin-undelivered-v1',$7)`,
+			id, actor, "booking:"+bookingID, state, resulting, reason, "platform-admin:"+id); err != nil {
+			return err
+		}
+	default:
+		return errAdminCancellationUnavailable
+	}
+	return tx.Commit()
+}
