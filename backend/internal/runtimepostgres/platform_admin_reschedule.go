@@ -117,6 +117,10 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		bookingID, targetID, holdID, expires, newStart, newEnd, changedAt); err != nil {
 		return err
 	}
+	var calendarJobs int
+	if err = tx.QueryRowContext(ctx, "SELECT apgic_enqueue_rescheduled_calendar($1::uuid,$2::uuid)", bookingID, id).Scan(&calendarJobs); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
 		(id, actor_id, action, scope, resource_ref, old_state, new_state, reason, policy_version, correlation_id)
 		VALUES($1::uuid,$2,'platform.admin.booking.reschedule','apgic/platform-admin',$3,
