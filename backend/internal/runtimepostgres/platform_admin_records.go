@@ -25,24 +25,29 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			FROM specialist_profiles p WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=p.identity_id AND d.state<>'REQUESTED')`
 	case "organizations":
 		query = `SELECT id, jsonb_build_object('id',id,'name',name,'status',status,'created_at',created_at) AS item
-			FROM organizations WHERE status='ACTIVE'`
+			FROM organizations`
 	case "directions":
 		query = `SELECT d.id, jsonb_build_object('id',d.id,'name',d.name,'status',d.status,
 			'organization_id',o.id,'organization_name',o.name) AS item
-			FROM organization_directions d JOIN organizations o ON o.id=d.organization_id WHERE o.status='ACTIVE'`
+			FROM organization_directions d JOIN organizations o ON o.id=d.organization_id`
 	case "slots":
 		query = `SELECT s.id, jsonb_build_object('id',s.id,'starts_at',s.starts_at,'ends_at',s.ends_at,
 			'status',CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id  ) THEN 'BOOKED'
 			WHEN EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id) THEN 'HELD' ELSE 'UNBOOKED' END) AS item
 			FROM booking_slots s WHERE s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'starts_at',starts_at,'ends_at',ends_at) AS item FROM bookings WHERE state IN ('HELD','PENDING_PAYMENT','CONFIRMED')`
+		query = `SELECT id, jsonb_build_object('id',id,'status',state,'starts_at',starts_at,'ends_at',ends_at) AS item FROM bookings`
 	case "consultations":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM consultation_sessions WHERE state IN ('SCHEDULED','READY','IN_PROGRESS','RECOVERING','TECHNICAL_FAILURE')`
+		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM consultation_sessions`
 	case "payments":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM payment_attempts`
 	case "refunds":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM refund_requests`
+	case "notifications":
+		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
+			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
+			'action',i.purpose,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
+			FROM notification_intents i WHERE i.purpose='BOOKING_CANCELLED'`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
 			FROM audit_records WHERE action LIKE 'platform.admin.%' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
