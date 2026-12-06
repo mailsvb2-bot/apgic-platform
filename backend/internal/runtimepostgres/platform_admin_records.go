@@ -38,15 +38,23 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			FROM booking_slots s WHERE s.tenant_scope='specialist/live' AND s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
 		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
-			'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now() AND source.tenant_scope='specialist/live'
+			'slot_id',b.slot_id,'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
 			AND NOT apgic_account_restricted(b.client_identity_id)
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
-			AND apgic_live_offer_valid(source.specialist_offer_id) THEN COALESCE((SELECT jsonb_agg(candidate.item ORDER BY candidate.starts_at) FROM (
+			AND apgic_live_offer_valid(source.specialist_offer_id)
+			AND NOT EXISTS(SELECT 1 FROM instant_booking_links WHERE booking_id=b.id)
+			AND NOT EXISTS(SELECT 1 FROM consultation_sessions WHERE booking_id=b.id)
+			AND NOT EXISTS(SELECT 1 FROM consultation_participant_readiness WHERE booking_id=b.id)
+			AND NOT EXISTS(SELECT 1 FROM communication_join_authorizations WHERE booking_id=b.id AND decision='ALLOW')
+			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs WHERE booking_id=b.id)
+			AND NOT EXISTS(SELECT 1 FROM refund_requests WHERE booking_id=b.id)
+			AND EXISTS(SELECT 1 FROM orders o JOIN payment_attempts a ON a.order_id=o.id JOIN payment_effects e ON e.attempt_id=a.id AND e.effect_kind='CAPTURED' WHERE o.booking_id=b.id AND apgic_live_consultation_payment_authorized(b.id,'ledger/'||e.ledger_entry_id::text,now())) THEN COALESCE((SELECT jsonb_agg(candidate.item ORDER BY candidate.starts_at) FROM (
 				SELECT target.starts_at,jsonb_build_object('id',target.id,'starts_at',target.starts_at,'ends_at',target.ends_at) AS item
 				FROM booking_slots target WHERE target.id<>source.id AND target.tenant_scope=source.tenant_scope
 				AND target.specialist_identity_id=source.specialist_identity_id AND target.specialist_offer_id=source.specialist_offer_id
 				AND target.exclusive AND target.starts_at>now()+interval '15 minutes'
 				AND target.ends_at-target.starts_at=b.ends_at-b.starts_at
+				AND NOT EXISTS(SELECT 1 FROM booking_access_entitlement_versions v WHERE v.booking_id=b.id AND NOT EXISTS(SELECT 1 FROM booking_access_entitlement_versions later WHERE later.booking_id=v.booking_id AND later.identity_id=v.identity_id AND later.role=v.role AND later.effective_from>v.effective_from) AND (v.state<>'ACTIVE' OR v.expires_at<target.ends_at))
 				AND NOT EXISTS(SELECT 1 FROM bookings occupied WHERE occupied.slot_id=target.id AND occupied.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
 				AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=target.id AND h.state='ACTIVE' AND h.expires_at>now())
 				AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.client_identity_id=b.client_identity_id AND other.id<>b.id
@@ -64,7 +72,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
 			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
 			'action',i.purpose,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
-			FROM notification_intents i WHERE i.purpose='BOOKING_CANCELLED'`
+			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_RESCHEDULED')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
 			FROM audit_records WHERE action LIKE 'platform.admin.%' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
