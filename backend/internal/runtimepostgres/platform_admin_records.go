@@ -16,7 +16,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 	switch kind {
 	case "users":
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'created_at',i.created_at,
-			'status','ACTIVE','roles',COALESCE((SELECT jsonb_agg(r.role_code ORDER BY r.role_code)
+			'status',CASE WHEN EXISTS(SELECT 1 FROM platform_account_restrictions a WHERE a.identity_id=i.id AND a.restored_at IS NULL) THEN 'RESTRICTED' ELSE 'ACTIVE' END,'roles',COALESCE((SELECT jsonb_agg(r.role_code ORDER BY r.role_code)
 			FROM identity_roles r WHERE r.identity_id=i.id),'[]'::jsonb)) AS item
 			FROM identities i WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`
 	case "specialists":
