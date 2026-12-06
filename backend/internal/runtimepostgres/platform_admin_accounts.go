@@ -12,8 +12,7 @@ import (
 // ClientIdentityRestricted is a session admission check, not an erasure status.
 func (c *Checker) ClientIdentityRestricted(ctx context.Context, identity string) (bool, error) {
 	var restricted bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_account_restrictions
-		WHERE identity_id=$1::uuid AND restored_at IS NULL)`, identity).Scan(&restricted)
+	err := c.db.QueryRowContext(ctx, `SELECT apgic_account_restricted($1::uuid)`, identity).Scan(&restricted)
 	return restricted, err
 }
 
@@ -52,8 +51,12 @@ func (c *Checker) AdminSetAccountRestriction(ctx context.Context, actor, target,
 	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
 		return err
 	}
+	// Match the canonical hold admission lock; a new hold cannot race restriction.
+	if _, err = tx.ExecContext(ctx, `SELECT id FROM identities WHERE id=$1::uuid FOR UPDATE`, target); err != nil {
+		return err
+	}
 	var previous bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_account_restrictions WHERE identity_id=$1::uuid AND restored_at IS NULL)`, target).Scan(&previous)
+	err = tx.QueryRowContext(ctx, `SELECT apgic_account_restricted($1::uuid)`, target).Scan(&previous)
 	if err != nil {
 		return err
 	}
