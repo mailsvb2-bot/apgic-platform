@@ -22,6 +22,30 @@ type specialistModerationStore interface {
 }
 
 func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
+	mux.HandleFunc("GET /v1/admin/records/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminRecords(context.Context, string, string, string) (json.RawMessage, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
+			return
+		}
+		records, err := owner.PlatformAdminRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"))
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
+			return
+		}
+		writeJSON(w, http.StatusOK, records)
+	})
 	mux.HandleFunc("GET /v1/admin/overview", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
