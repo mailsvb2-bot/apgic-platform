@@ -19,37 +19,8 @@ func (c *Checker) PlatformAdminOverview(ctx context.Context, actor string) (map[
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "overview"); err != nil {
 		return nil, err
-	}
-	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants
-		WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now()
-		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d
-			WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
-	if err != nil {
-		return nil, err
-	}
-	id, err := persistentid.New()
-	if err != nil {
-		return nil, err
-	}
-	decision := "DENY"
-	if allowed {
-		decision = "ALLOW"
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
-		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
-		VALUES($1::uuid,$2,'platform.admin.overview','apgic/platform-admin','overview',
-		jsonb_build_object('decision',$3::text),$3,'platform-admin-v1',$4)`,
-		id, actor, decision, "platform-admin:"+id); err != nil {
-		return nil, err
-	}
-	if !allowed {
-		if err = tx.Commit(); err != nil {
-			return nil, err
-		}
-		return nil, specialist.ErrOfferNotAuthorized
 	}
 	var users, specialists, organizations, slots, bookings, consultations, payments, refunds, deletions, outbox int64
 	err = tx.QueryRowContext(ctx, `SELECT
@@ -132,4 +103,41 @@ func (c *Checker) SetPlatformAdminGrant(ctx context.Context, actor, approver, ap
 		return err
 	}
 	return tx.Commit()
+}
+
+// authorizePlatformAdminRead serializes grant revocation and records the resource accessed.
+func authorizePlatformAdminRead(ctx context.Context, tx *sql.Tx, actor, resource string) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return err
+	}
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants
+		WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now()
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d
+			WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	decision := "DENY"
+	if allowed {
+		decision = "ALLOW"
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.read','apgic/platform-admin',$5,
+		jsonb_build_object('decision',$3::text),$3,'platform-admin-v1',$4)`,
+		id, actor, decision, "platform-admin:"+id, resource); err != nil {
+		return err
+	}
+	if !allowed {
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		return specialist.ErrOfferNotAuthorized
+	}
+	return nil
 }
