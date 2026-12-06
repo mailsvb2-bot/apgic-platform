@@ -172,6 +172,11 @@ func New(options Options) http.Handler {
 			if deletions, ok := options.AccountDeletionIntake.(clientIdentityDeletionChecker); ok {
 				sessions.deletions = deletions
 			}
+			if restrictions, ok := options.Specialists.(interface {
+				ClientIdentityRestricted(context.Context, string) (bool, error)
+			}); ok {
+				sessions.restrictions = restrictions
+			}
 			if options.AccountDevicePairing != nil {
 				sessions.pairedSessions = options.AccountDevicePairing
 			}
