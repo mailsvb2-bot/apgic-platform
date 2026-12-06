@@ -18,8 +18,45 @@ const registryLabels: Record<string,string> = {
 };
 type RegistryItem={id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
+function SlotAction({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
+ const [action,setAction]=useState("move");
+ const [start,setStart]=useState("");
+ const [end,setEnd]=useState("");
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const lock=useRef(false);
+ async function submit(){
+  if(lock.current||!/^\d{6}$/.test(code)||reason.trim().length<3)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const body:{action:string;reason:string;code:string;starts_at?:string;ends_at?:string}={action,reason:reason.trim(),code};
+   if(action==="move"){
+    const a=new Date(start),b=new Date(end);
+    if(!Number.isFinite(a.getTime())||!Number.isFinite(b.getTime())||b<=a)throw new Error("Укажите корректные даты.");
+    body.starts_at=a.toISOString();body.ends_at=b.toISOString();
+   }
+   const response=await fetch("/v1/admin/slots/"+encodeURIComponent(item.id)+"/change",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify(body)});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Слот уже используется или пересекается с другим.":response.status===503?"Управление расписанием недоступно.":"Изменение не выполнено.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Изменение слота"><h3>Изменение слота {item.id}</h3>
+ <label>Действие <select value={action} disabled={busy} onChange={e=>setAction(e.target.value)}><option value="move">Изменить время</option><option value="delete">Удалить свободный слот</option></select></label>
+ {action==="move"&&<><label>Начало (местное время) <input type="datetime-local" value={start} onChange={e=>setStart(e.target.value)} disabled={busy}/></label><label>Окончание (местное время) <input type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)} disabled={busy}/></label></>}
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)||(action==="move"&&(!start||!end))} onClick={()=>void submit()}>{action==="delete"?"Подтвердить удаление":"Подтвердить изменение"}</button>
+ <button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
 function PlatformRegistry(){
  const [kind,setKind]=useState("users");
+ const [selectedSlot,setSelectedSlot]=useState<RegistryItem|null>(null);
+ const [operationNotice,setOperationNotice]=useState("");
  const [cursor,setCursor]=useState("");
  const [revision,setRevision]=useState(0);
  const [data,setData]=useState<{items:RegistryItem[];next_cursor:string}|null>(null);
@@ -38,11 +75,13 @@ function PlatformRegistry(){
   void load();return ()=>controller.abort();
  },[kind,cursor,revision]);
  return <section aria-label="Реестры платформы"><h2>Реестры платформы</h2>
- <label>Раздел <select value={kind} onChange={event=>{setData(null);setKind(event.target.value);setCursor("");}}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+ <label>Раздел <select value={kind} onChange={event=>{setSelectedSlot(null);setOperationNotice("");setData(null);setKind(event.target.value);setCursor("");}}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
  <button onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
+ {operationNotice&&<p role="status">{operationNotice}</p>}
+ {selectedSlot&&<SlotAction key={selectedSlot.id} item={selectedSlot} onClose={()=>setSelectedSlot(null)} onDone={()=>{setSelectedSlot(null);setOperationNotice("Расписание изменено.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {status&&<p role="status">{status}</p>}
  {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
- {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}</td></tr>)}
+ {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}{kind==="slots"&&item.status==="UNBOOKED"&&<button onClick={()=>{setOperationNotice("");setSelectedSlot(item);}}>Изменить слот</button>}</td></tr>)}
  </tbody></table></div>}
  {cursor&&<button onClick={()=>{setData(null);setCursor("");}}>Первая страница</button>}
  {data.next_cursor&&<button onClick={()=>{setCursor(data.next_cursor);setData(null);}}>Следующая страница</button>}</>}
