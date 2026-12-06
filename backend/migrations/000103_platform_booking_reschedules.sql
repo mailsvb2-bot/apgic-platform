@@ -1,5 +1,3 @@
-BEGIN;
-
 -- Immutable evidence of each canonical booking schedule revision.
 CREATE TABLE booking_reschedules (
   id uuid PRIMARY KEY,
@@ -156,5 +154,3 @@ BEGIN
   RAISE EXCEPTION 'invalid booking transition: % -> %', OLD.state, NEW.state;
 END;
 $$;
-
-COMMIT;
