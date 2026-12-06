@@ -4,6 +4,73 @@ import {useCallback,useEffect,useRef,useState} from "react";
 
 type Profile={id:string;identity_id:string;display_name:string;profession_code:string;profile_complete:boolean;review_state:string;evidence:{id:string;kind:string;topic_id:string;reference:string;state:string}[]};
 
+const overviewLabels: Record<string,string> = {
+ users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
+ future_slots:"Будущие слоты", active_bookings:"Активные записи",
+ active_consultations:"Активные консультации", pending_payments:"Незавершённые платежи",
+ pending_refunds:"Незавершённые возвраты", pending_deletions:"Запросы на удаление",
+ pending_events:"Ожидающие события",
+};
+
+const registryLabels: Record<string,string> = {
+ users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
+ slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов",
+};
+type RegistryItem={id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
+
+function PlatformRegistry(){
+ const [kind,setKind]=useState("users");
+ const [cursor,setCursor]=useState("");
+ const [revision,setRevision]=useState(0);
+ const [data,setData]=useState<{items:RegistryItem[];next_cursor:string}|null>(null);
+ const [status,setStatus]=useState("Загрузка…");
+ useEffect(()=>{
+  const controller=new AbortController();
+  setData(null);setStatus("Загрузка…");
+  async function load(){
+   try{
+    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?after="+encodeURIComponent(cursor),{credentials:"include",cache:"no-store",signal:controller.signal});
+    if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Реестр недоступен.");
+    const result=await response.json() as {items:RegistryItem[];next_cursor:string};
+    if(!controller.signal.aborted){setData(result);setStatus("");}
+   }catch(error){if(!controller.signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
+  }
+  void load();return ()=>controller.abort();
+ },[kind,cursor,revision]);
+ return <section aria-label="Реестры платформы"><h2>Реестры платформы</h2>
+ <label>Раздел <select value={kind} onChange={event=>{setData(null);setKind(event.target.value);setCursor("");}}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+ <button onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
+ {status&&<p role="status">{status}</p>}
+ {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
+ {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}</td></tr>)}
+ </tbody></table></div>}
+ {cursor&&<button onClick={()=>{setData(null);setCursor("");}}>Первая страница</button>}
+ {data.next_cursor&&<button onClick={()=>{setCursor(data.next_cursor);setData(null);}}>Следующая страница</button>}</>}
+ </section>;
+}
+
+function PlatformOverview(){
+ const [data,setData]=useState<Record<string,number>|null>(null);
+ const [status,setStatus]=useState("Загрузка сводки…");
+ const load=useCallback(async(signal:AbortSignal)=>{
+  try{
+   const response=await fetch("/v1/admin/overview",{credentials:"include",cache:"no-store",signal});
+   if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Сводка недоступна.");
+   const result=await response.json() as Record<string,number>;
+   if(!signal.aborted){setData(result);setStatus("");}
+  }catch(error){if(!signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
+ },[]);
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{const controller=new AbortController();void load(controller.signal);return ()=>controller.abort();},[load,revision]);
+ return <section aria-label="Сводка платформы"><h2>Состояние платформы</h2>
+ <button onClick={()=>setRevision(n=>n+1)}>Обновить сводку</button>
+ {status&&<p role="status">{status}</p>}
+ {data&&<dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>
+ {Object.entries(overviewLabels).map(([key,label])=><div key={key}><dt>{label}</dt><dd style={{fontSize:"1.6rem",margin:0}}>{typeof data[key]==="number"?data[key]:"—"}</dd></div>)}
+ </dl>}
+ </section>;
+}
+
 export default function AdminPage(){
  const [profiles,setProfiles]=useState<Profile[]>([]);
  const [status,setStatus]=useState("Загрузка…");
@@ -34,7 +101,7 @@ export default function AdminPage(){
  }
  const disabled=busy||!/^\d{6}$/.test(code);
  function select(kind:string,id:string,approved:boolean,label:string){if(!busy){setCode("");setNotice("");setSelected({kind,id,approved,label});}}
- return <main className="panel"><h1>Администрирование APGIC</h1><h2>Очередь модерации специалистов</h2>
+ return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><PlatformRegistry/><h2>Очередь модерации специалистов</h2>
  {status?<p role="status">{status}</p>:<><button disabled={busy} onClick={()=>void load()}>Обновить</button>
  {selected&&<section aria-label="Подтверждение решения"><h3>{selected.approved?"Одобрение":"Отклонение"}: {selected.label}</h3>
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>

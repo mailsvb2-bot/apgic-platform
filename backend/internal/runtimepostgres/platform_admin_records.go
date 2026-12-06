@@ -1,0 +1,70 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// PlatformAdminRecords exposes only operational metadata, not contact details,
+// documents, messages, clinical content, payment identifiers or credentials.
+func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after string) (json.RawMessage, error) {
+	var query string
+	switch kind {
+	case "users":
+		query = `SELECT i.id, jsonb_build_object('id',i.id,'created_at',i.created_at,
+			'status','ACTIVE','roles',COALESCE((SELECT jsonb_agg(r.role_code ORDER BY r.role_code)
+			FROM identity_roles r WHERE r.identity_id=i.id),'[]'::jsonb)) AS item
+			FROM identities i WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`
+	case "specialists":
+		query = `SELECT p.id, jsonb_build_object('id',p.id,'name',p.display_name,
+			'status',p.review_state,'profession',p.profession_code) AS item
+			FROM specialist_profiles p WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=p.identity_id AND d.state<>'REQUESTED')`
+	case "organizations":
+		query = `SELECT id, jsonb_build_object('id',id,'name',name,'status',status,'created_at',created_at) AS item
+			FROM organizations WHERE status='ACTIVE'`
+	case "slots":
+		query = `SELECT s.id, jsonb_build_object('id',s.id,'starts_at',s.starts_at,'ends_at',s.ends_at,
+			'status',CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')) THEN 'BOOKED'
+			WHEN EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE' AND h.expires_at>now()) THEN 'HELD' ELSE 'UNBOOKED' END) AS item
+			FROM booking_slots s WHERE s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
+	case "bookings":
+		query = `SELECT id, jsonb_build_object('id',id,'status',state,'starts_at',starts_at,'ends_at',ends_at) AS item FROM bookings WHERE state IN ('HELD','PENDING_PAYMENT','CONFIRMED')`
+	case "consultations":
+		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM consultation_sessions WHERE state IN ('SCHEDULED','READY','IN_PROGRESS','RECOVERING','TECHNICAL_FAILURE')`
+	case "deletions":
+		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM delete_account_requests WHERE state NOT IN ('COMPLETED','PARTIALLY_RETAINED_WITH_REASON')`
+	default:
+		return nil, specialist.ErrOfferNotAuthorized
+	}
+	if after != "" && !financeUUIDPattern.MatchString(after) {
+		return nil, errors.New("invalid admin cursor")
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, kind); err != nil {
+		return nil, err
+	}
+	// The SQL fragment is selected exclusively by the fixed switch above.
+	var result []byte
+	err = tx.QueryRowContext(ctx, `WITH records AS (`+query+`),
+		page AS (SELECT id,item FROM records WHERE ($1='' OR id>NULLIF($1,'')::uuid) ORDER BY id LIMIT 51),
+		visible AS (SELECT id,item FROM page ORDER BY id LIMIT 50)
+		SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg(item ORDER BY id) FROM visible),'[]'::jsonb),
+			'next_cursor',CASE WHEN (SELECT count(*) FROM page)>50 THEN (SELECT id::text FROM visible ORDER BY id DESC LIMIT 1) ELSE '' END)`, after).Scan(&result)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(result), nil
+}
