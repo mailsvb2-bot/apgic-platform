@@ -26,6 +26,10 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 	case "organizations":
 		query = `SELECT id, jsonb_build_object('id',id,'name',name,'status',status,'created_at',created_at) AS item
 			FROM organizations WHERE status='ACTIVE'`
+	case "directions":
+		query = `SELECT d.id, jsonb_build_object('id',d.id,'name',d.name,'status',d.status,
+			'organization_id',o.id,'organization_name',o.name) AS item
+			FROM organization_directions d JOIN organizations o ON o.id=d.organization_id WHERE o.status='ACTIVE'`
 	case "slots":
 		query = `SELECT s.id, jsonb_build_object('id',s.id,'starts_at',s.starts_at,'ends_at',s.ends_at,
 			'status',CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')) THEN 'BOOKED'
