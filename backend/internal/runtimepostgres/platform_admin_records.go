@@ -72,7 +72,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
 			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
 			'action',i.purpose,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
-			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_RESCHEDULED')`
+			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
 			FROM audit_records WHERE action LIKE 'platform.admin.%' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
