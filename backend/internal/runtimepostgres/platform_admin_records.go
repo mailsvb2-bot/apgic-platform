@@ -33,8 +33,9 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 	case "slots":
 		query = `SELECT s.id, jsonb_build_object('id',s.id,'starts_at',s.starts_at,'ends_at',s.ends_at,
 			'status',CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id  ) THEN 'BOOKED'
-			WHEN EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id) THEN 'HELD' ELSE 'UNBOOKED' END) AS item
-			FROM booking_slots s WHERE s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
+			WHEN EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id) THEN 'HELD'
+			WHEN s.starts_at<=now()+interval '15 minutes' THEN 'TOO_LATE' ELSE 'UNBOOKED' END) AS item
+			FROM booking_slots s WHERE s.tenant_scope='specialist/live' AND s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'starts_at',starts_at,'ends_at',ends_at) AS item FROM bookings`
 	case "consultations":
