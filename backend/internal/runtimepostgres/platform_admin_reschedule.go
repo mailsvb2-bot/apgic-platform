@@ -74,7 +74,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		WHERE dst.id=$2::uuid AND dst.tenant_scope='specialist/live' AND src.tenant_scope=dst.tenant_scope
 		AND dst.specialist_identity_id=src.specialist_identity_id AND dst.specialist_offer_id=src.specialist_offer_id
 		AND dst.starts_at>clock_timestamp()+interval '15 minutes' AND dst.ends_at-dst.starts_at=src.ends_at-src.starts_at
-		FOR UPDATE OF dst`, sourceID, targetID).Scan(&newStart,&newEnd)
+		FOR UPDATE OF dst`, sourceID, targetID).Scan(&newStart, &newEnd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return specialist.ErrSlotConflict
 	}
@@ -89,7 +89,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	var acquired bool
 	var outcome string
 	if err = tx.QueryRowContext(ctx, `SELECT acquired, reason_code FROM apgic_acquire_slot_hold($1::uuid,$2::uuid,$3::uuid,$4,$5)`,
-		holdID, targetID, client, expires, changedAt).Scan(&acquired,&outcome); err != nil {
+		holdID, targetID, client, expires, changedAt).Scan(&acquired, &outcome); err != nil {
 		return err
 	}
 	if !acquired {
@@ -108,7 +108,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		(id, booking_id, actor_id, old_slot_id, new_slot_id, old_hold_id, new_hold_id, old_starts_at, old_ends_at, new_starts_at, new_ends_at, applied_at, reason)
 		VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,$9,$10,$11,$12,$13)`,
 		id, bookingID, actor, sourceID, targetID, oldHold, holdID, oldStart, oldEnd, newStart, newEnd, changedAt, reason); err != nil {
-		if strings.Contains(err.Error(),"booking reschedule unavailable") {
+		if strings.Contains(err.Error(), "booking reschedule unavailable") {
 			return specialist.ErrSlotConflict
 		}
 		return err
@@ -122,7 +122,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		VALUES($1::uuid,$2,'platform.admin.booking.reschedule','apgic/platform-admin',$3,
 		jsonb_build_object('slot_id',$4::text,'starts_at',$5::timestamptz,'ends_at',$6::timestamptz),
 		jsonb_build_object('slot_id',$7::text,'starts_at',$8::timestamptz,'ends_at',$9::timestamptz),$10,'platform-admin-v1',$11)`,
-		id, actor,"booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason,"platform-admin:"+id); err != nil {
+		id, actor, "booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason, "platform-admin:"+id); err != nil {
 		return err
 	}
 	notice, err := persistentid.New()
@@ -131,7 +131,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT reason_code FROM apgic_create_notification_intent(
 		$1::uuid,$2::uuid,'BOOKING_RESCHEDULED',$3,'TRANSACTIONAL','notification-v1',$4)`,
-		notice, bookingID,"booking-rescheduled:"+id, changedAt).Scan(&outcome); err != nil {
+		notice, bookingID, "booking-rescheduled:"+id, changedAt).Scan(&outcome); err != nil {
 		return err
 	}
 	if outcome != "NOTIF_INTENT_CREATED" {
