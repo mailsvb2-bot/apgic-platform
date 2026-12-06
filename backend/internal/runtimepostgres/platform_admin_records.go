@@ -44,7 +44,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			AND apgic_live_offer_valid(source.specialist_offer_id)
 			AND NOT EXISTS(SELECT 1 FROM instant_booking_links WHERE booking_id=b.id)
 			AND apgic_reschedule_media_idle(b.id)
-			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs WHERE booking_id=b.id)
+			AND apgic_reschedule_calendar_ready(b.id)
 			AND NOT EXISTS(SELECT 1 FROM refund_requests WHERE booking_id=b.id)
 			AND EXISTS(SELECT 1 FROM orders o JOIN payment_attempts a ON a.order_id=o.id JOIN payment_effects e ON e.attempt_id=a.id AND e.effect_kind='CAPTURED' WHERE o.booking_id=b.id AND apgic_live_consultation_payment_authorized(b.id,'ledger/'||e.ledger_entry_id::text,now())) THEN COALESCE((SELECT jsonb_agg(candidate.item ORDER BY candidate.starts_at) FROM (
 				SELECT target.starts_at,jsonb_build_object('id',target.id,'starts_at',target.starts_at,'ends_at',target.ends_at) AS item
@@ -66,6 +66,10 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM payment_attempts`
 	case "refunds":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM refund_requests`
+	case "calendar":
+		query = `SELECT j.id, jsonb_build_object('id',j.id,'status',j.state,'resource_ref','booking:'||j.booking_id::text,
+			'action','CALENDAR_VERSION_'||j.booking_version::text,'created_at',j.created_at,'updated_at',j.updated_at) AS item
+			FROM calendar_sync_jobs j`
 	case "notifications":
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
 			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
