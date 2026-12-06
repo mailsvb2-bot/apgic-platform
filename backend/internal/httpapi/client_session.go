@@ -35,6 +35,9 @@ type clientSessionManager struct {
 	key            []byte
 	now            func() time.Time
 	deletions      clientIdentityDeletionChecker
+	restrictions   interface {
+		ClientIdentityRestricted(context.Context, string) (bool, error)
+	}
 	pairedSessions pairedSessionVerifier
 }
 
@@ -129,6 +132,12 @@ func (m *clientSessionManager) identityAndReferenceFromRequest(r *http.Request) 
 	if m.deletions != nil {
 		deleted, lookupErr := m.deletions.ClientIdentityDeleted(r.Context(), identityID)
 		if lookupErr != nil || deleted {
+			return "", "", ErrClientSessionInvalid
+		}
+	}
+	if m.restrictions != nil {
+		restricted, lookupErr := m.restrictions.ClientIdentityRestricted(r.Context(), identityID)
+		if lookupErr != nil || restricted {
 			return "", "", ErrClientSessionInvalid
 		}
 	}
