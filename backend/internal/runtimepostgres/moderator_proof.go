@@ -19,7 +19,9 @@ func consumeModeratorProofTx(ctx context.Context, tx *sql.Tx, actor, code string
 	var failures int
 	var locked sql.NullTime
 	err := tx.QueryRowContext(ctx, `SELECT id::text,encrypted_factor,last_accepted_step,failure_count,locked_until
-		FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now() FOR UPDATE`, actor).Scan(&grant, &ciphertext, &last, &failures, &locked)
+		FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now()
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED')
+		AND NOT apgic_account_restricted(identity_id) FOR UPDATE`, actor).Scan(&grant, &ciphertext, &last, &failures, &locked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (len(ciphertext) == 0 || (locked.Valid && locked.Time.After(now)))) {
 		return specialist.ErrOfferNotAuthorized
 	}
