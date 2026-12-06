@@ -32,6 +32,9 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 		AND p.provider_reference='tbank/'||seller.terminal_key||'/'||split_part(p.provider_reference,'/',3)
 		AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
 		AND NOT EXISTS(SELECT 1 FROM refund_requests r WHERE r.original_payment_attempt_id=p.id)
+		AND NOT EXISTS(SELECT 1 FROM payment_attempts other
+			WHERE other.order_id=o.id AND other.id<>p.id
+			AND other.state IN ('CREATED','SENT','PENDING','AMBIGUOUS','SUCCEEDED'))
 		ORDER BY b.id FOR UPDATE OF b,p`, owner)
 	if err != nil {
 		return err
