@@ -22,6 +22,39 @@ type specialistModerationStore interface {
 }
 
 func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
+	mux.HandleFunc("POST /v1/admin/organizations/{org}/directions/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminArchiveOrganizationDirection(context.Context, string, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление организациями недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите причину и код.")
+			return
+		}
+		if err := owner.AdminArchiveOrganizationDirection(r.Context(), actor, r.PathValue("org"), r.PathValue("id"), body.Code, body.Reason, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /v1/admin/slots/{id}/change", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
