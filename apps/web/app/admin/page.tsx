@@ -4,6 +4,36 @@ import {useCallback,useEffect,useRef,useState} from "react";
 
 type Profile={id:string;identity_id:string;display_name:string;profession_code:string;profile_complete:boolean;review_state:string;evidence:{id:string;kind:string;topic_id:string;reference:string;state:string}[]};
 
+const overviewLabels: Record<string,string> = {
+ users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
+ future_slots:"Будущие слоты", active_bookings:"Активные записи",
+ active_consultations:"Активные консультации", pending_payments:"Незавершённые платежи",
+ pending_refunds:"Незавершённые возвраты", pending_deletions:"Запросы на удаление",
+ pending_events:"Ожидающие события",
+};
+
+function PlatformOverview(){
+ const [data,setData]=useState<Record<string,number>|null>(null);
+ const [status,setStatus]=useState("Загрузка сводки…");
+ const load=useCallback(async(signal:AbortSignal)=>{
+  try{
+   const response=await fetch("/v1/admin/overview",{credentials:"include",cache:"no-store",signal});
+   if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Сводка недоступна.");
+   const result=await response.json() as Record<string,number>;
+   if(!signal.aborted){setData(result);setStatus("");}
+  }catch(error){if(!signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
+ },[]);
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{const controller=new AbortController();void load(controller.signal);return ()=>controller.abort();},[load,revision]);
+ return <section aria-label="Сводка платформы"><h2>Состояние платформы</h2>
+ <button onClick={()=>setRevision(n=>n+1)}>Обновить сводку</button>
+ {status&&<p role="status">{status}</p>}
+ {data&&<dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>
+ {Object.entries(overviewLabels).map(([key,label])=><div key={key}><dt>{label}</dt><dd style={{fontSize:"1.6rem",margin:0}}>{typeof data[key]==="number"?data[key]:"—"}</dd></div>)}
+ </dl>}
+ </section>;
+}
+
 export default function AdminPage(){
  const [profiles,setProfiles]=useState<Profile[]>([]);
  const [status,setStatus]=useState("Загрузка…");
@@ -34,7 +64,7 @@ export default function AdminPage(){
  }
  const disabled=busy||!/^\d{6}$/.test(code);
  function select(kind:string,id:string,approved:boolean,label:string){if(!busy){setCode("");setNotice("");setSelected({kind,id,approved,label});}}
- return <main className="panel"><h1>Администрирование APGIC</h1><h2>Очередь модерации специалистов</h2>
+ return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><h2>Очередь модерации специалистов</h2>
  {status?<p role="status">{status}</p>:<><button disabled={busy} onClick={()=>void load()}>Обновить</button>
  {selected&&<section aria-label="Подтверждение решения"><h3>{selected.approved?"Одобрение":"Отклонение"}: {selected.label}</h3>
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
