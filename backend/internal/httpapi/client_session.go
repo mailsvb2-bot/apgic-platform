@@ -35,10 +35,12 @@ type clientSessionManager struct {
 	key            []byte
 	now            func() time.Time
 	deletions      clientIdentityDeletionChecker
-	restrictions   interface {
-		ClientIdentityRestricted(context.Context, string) (bool, error)
-	}
+	restrictions   clientIdentityRestrictionChecker
 	pairedSessions pairedSessionVerifier
+}
+
+type clientIdentityRestrictionChecker interface {
+	ClientIdentityRestricted(context.Context, string) (bool, error)
 }
 
 type pairedSessionVerifier interface {
