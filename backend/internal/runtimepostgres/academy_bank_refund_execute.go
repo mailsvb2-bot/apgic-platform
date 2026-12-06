@@ -33,7 +33,8 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
  AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
  WHERE r.id=$1::uuid AND r.state='REQUESTED' AND r.provider_reference IS NULL
  AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
- AND r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL
+ AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED')))
  AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
@@ -97,8 +98,8 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	return nil
 }
 
-// AcademyExecutePendingBankRefunds drains only policy-approved direct Academy
-// refunds through the existing atomic claim. A concurrent worker may select
+// AcademyExecutePendingBankRefunds drains only policy-approved canonical
+// bank refunds through the existing atomic claim. A concurrent worker may select
 // the same ID, but only one can transition REQUESTED to SENT and call Cancel.
 func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit int) (int, error) {
 	if os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") != "true" {
@@ -120,7 +121,8 @@ func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit in
  AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
  WHERE r.state='REQUESTED' AND r.provider_reference IS NULL
  AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
- AND r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL
+ AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED')))
  AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'

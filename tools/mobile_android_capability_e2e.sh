@@ -1464,14 +1464,17 @@ assert_tenant_isolation() {
 
 assert_organization_product_lifecycle() {
   local headers
-  local staging_session_cookie
+  local org_product_base_url="${APGIC_NATIVE_ORG_PRODUCT_BASE_URL:-}"
+  [[ "$org_product_base_url" == "http://127.0.0.1:43114" ]] || fail "canonical isolated Organization/Product API required"
+  "$ADB" reverse tcp:43114 tcp:43114
+  local org_product_session_cookie
   local output="$EVIDENCE_DIR/android-org-product-e2e.xml"
   headers="$(mktemp)"
   curl -fsS -D "$headers" -o "$EVIDENCE_DIR/android-org-product-bootstrap.json" \
     -H 'content-type: application/json' \
-    --data '{"free_text":"android native organization product staging proof"}' \
-    https://apgic.ru/v1/help-intents >/dev/null
-  staging_session_cookie="$(
+    --data '{"free_text":"android native organization product isolated proof"}' \
+    "$org_product_base_url/v1/help-intents" >/dev/null
+  org_product_session_cookie="$(
     python3 - "$headers" <<'PY'
 import sys
 for raw in open(sys.argv[1], encoding="utf-8", errors="ignore"):
@@ -1483,14 +1486,14 @@ for raw in open(sys.argv[1], encoding="utf-8", errors="ignore"):
 PY
   )"
   rm -f "$headers"
-  [[ -n "$staging_session_cookie" ]] || fail "staging client session cookie was not issued for native Organization/Product proof"
+  [[ -n "$org_product_session_cookie" ]] || fail "isolated client session cookie was not issued for native Organization/Product proof"
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W \
     -n com.apgic.ci/.MainActivity \
     --es APGIC_E2E_CAPABILITY_STATE GRANTED \
-    --es APGIC_E2E_ORG_PRODUCT_BASE_URL https://apgic.ru \
-    --es APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE "$staging_session_cookie" \
+    --es APGIC_E2E_ORG_PRODUCT_BASE_URL "$org_product_base_url" \
+    --es APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE "$org_product_session_cookie" \
     --es APGIC_E2E_ORG_PRODUCT_SURFACE ANDROID \
     >/dev/null
 
@@ -1502,12 +1505,12 @@ PY
        'org-product-e2e-direction-archived:true' \
        'org-product-e2e-product-preserved:true' \
        'org-product-e2e-explicit-roles:true'; then
-    echo "Android installed-app staging Organization/Product lifecycle: PASS"
+    echo "Android installed-app isolated PostgreSQL Organization/Product lifecycle: PASS"
     return 0
   fi
 
   [[ -f "$output" ]] && cat "$output" >&2 || true
-  fail "installed Android app did not complete staging Organization/Product lifecycle"
+  fail "installed Android app did not complete isolated PostgreSQL Organization/Product lifecycle"
 }
 
 assert_account_deletion() {

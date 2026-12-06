@@ -411,7 +411,7 @@ jobs:
         working-directory: backend
         env:
           APGIC_PERSONAL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
-        run: go test ./internal/runtimepostgres -run 'TestClientPersonalOwnerIsolationAndRestartReadback|TestAccountDeletionDurableOwnerIsolationAndConcurrency|TestR5CanonicalDeletionTransactionAndVerifiedTerminalRevocation|TestR5ProviderErasureRetrySignedProofAndRestartRecovery|TestR5ClientDeletionTOTPIsEncryptedDelayedBoundedAndNonReplayable' -count=1 -v
+        run: go test ./internal/runtimepostgres -run 'TestClientPersonalOwnerIsolationAndRestartReadback|TestAccountDeletionDurableOwnerIsolationAndConcurrency|TestR5CanonicalDeletionTransactionAndVerifiedTerminalRevocation|TestR5ProviderErasureRetrySignedProofAndRestartRecovery|TestR5ClientDeletionTOTPIsEncryptedDelayedBoundedAndNonReplayable|TestR5UnreferencedSpecialistProfileErasure|TestR5ReferencedSpecialistErasurePreservesQualificationHistory|TestR5DeletionWithdrawsOrganizationMembershipWithoutDestroyingOrganization|TestR5DeletionArchivesPersonalOrganizationWithoutDeletingHistory|TestR5DeletionFinancialEvidencePostgres' -count=1 -v
       - name: Prove DATA-001 consent grant revoke and active lookup in PostgreSQL
         working-directory: backend
         env:
@@ -869,7 +869,7 @@ jobs:
 
   mobile-android-build:
     name: Android native debug build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -928,8 +928,8 @@ jobs:
           log_file="$(mktemp)"
           trap 'rm -f "$log_file"' EXIT
 
-          for attempt in 1 2 3; do
-            echo "Android Gradle build attempt $attempt/3"
+          for attempt in 1 2 3 4; do
+            echo "Android Gradle build attempt $attempt/4"
             if ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$log_file"; then
               exit 0
             fi
@@ -939,12 +939,18 @@ jobs:
               exit 1
             fi
 
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 10))
+            if [ "$attempt" -lt 4 ]; then
+              if grep -Eq 'status code 429|Too Many Requests|HTTP 429' "$log_file"; then
+                delay=$((60 * (1 << (attempt - 1)) + RANDOM % 20))
+                echo "Repository rate limit; backing off for ${delay}s."
+              else
+                delay=$((attempt * 15))
+              fi
+              sleep "$delay"
             fi
           done
 
-          echo "Android dependency/plugin resolution failed after 3 attempts." >&2
+          echo "Android dependency/plugin resolution failed after 4 attempts." >&2
           exit 1
       - shell: bash
         run: |
@@ -971,9 +977,15 @@ jobs:
           fi
           echo "Free disk after build-only NDK cleanup:"
           df -h "$SDK_ROOT"
+      - name: Install PostgreSQL 16 for isolated native API
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          echo "APGIC_CI_PG_BIN=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
       - name: Prove native capability, lifecycle and Organization/Product journey on Android emulator
         shell: bash
-        run: bash tools/mobile_android_capability_e2e.sh
+        run: bash tools/mobile_native_postgres_e2e.sh android
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -1096,9 +1108,14 @@ jobs:
           python tools/mobile_build_privacy_inspection.py             --ios-app "$APP"             --canonical-ios-manifest apps/mobile/ios/APGIC/PrivacyInfo.xcprivacy             --output evidence/ios-build-privacy-inspection.json
           ditto -c -k --keepParent "$APP" evidence/APGIC-ios-simulator.zip
           shasum -a 256 evidence/APGIC-ios-simulator.zip > evidence/ios-simulator.sha256
+      - name: Install PostgreSQL 16 for isolated native API
+        shell: bash
+        run: |
+          brew install postgresql@16
+          echo "APGIC_CI_PG_BIN=$(brew --prefix postgresql@16)/bin" >> "$GITHUB_ENV"
       - name: Prove native capability, lifecycle and Organization/Product journey on iOS Simulator
         shell: bash
-        run: bash tools/mobile_ios_capability_e2e.sh
+        run: bash tools/mobile_native_postgres_e2e.sh ios
       # Preserve the AUTH-001 accessibility snapshot and other device proof on
       # failure. The native security test remains mandatory and red when any
       # tenant-isolation or audit assertion cannot be verified.

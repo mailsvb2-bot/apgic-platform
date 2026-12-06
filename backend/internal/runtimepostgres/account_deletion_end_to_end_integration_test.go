@@ -394,3 +394,236 @@ func TestR5ProviderErasureRetrySignedProofAndRestartRecovery(t *testing.T) {
 		t.Fatal("provider-proven terminal deletion failed to revoke client sessions")
 	}
 }
+
+func TestR5UnreferencedSpecialistProfileErasure(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	other := createDeletionOwner(t, db)
+	for _, identity := range []string{owner, other} {
+		id, err := persistentid.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.ExecContext(ctx, `INSERT INTO specialist_profiles
+			(id,identity_id,display_name,profession_code) VALUES($1::uuid,$2::uuid,'Private name','PSYCHOLOGIST')`, id, identity); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.ExecContext(ctx, `INSERT INTO specialist_public_details(specialist_id,about) VALUES($1::uuid,'Private biography')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("specialist erasure: moved=%v err=%v", moved, err)
+	}
+	var ownCount, otherCount int
+	if err := db.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE identity_id=$1::uuid),
+		count(*) FILTER(WHERE identity_id=$2::uuid) FROM specialist_profiles`, owner, other).Scan(&ownCount, &otherCount); err != nil || ownCount != 0 || otherCount != 1 {
+		t.Fatalf("specialist profile isolation: owner=%d other=%d err=%v", ownCount, otherCount, err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("specialist terminal erasure: done=%v err=%v", done, err)
+	}
+}
+
+func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	other := createDeletionOwner(t, db)
+	profile, err := db.UpsertProfile(owner, "Private specialist", "PSYCHOLOGIST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.UpsertProfile(other, "Other specialist", "PSYCHOLOGIST"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.DeclareCapability(owner, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO specialist_public_details(specialist_id,about) VALUES($1::uuid,'Private biography')`, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	evidenceID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO specialist_evidence(id,specialist_id,topic_id,kind,evidence_ref)
+		VALUES($1::uuid,$2::uuid,'anxiety','DIPLOMA','private-document-reference')`, evidenceID, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	evaluationID, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO qualification_evaluations
+		(id,specialist_id,topic_id,jurisdiction,service_format,age_group,decision,policy_version,reason_codes,evidence_refs,
+		capability_evidence_state,capability_verification_state,evaluated_at)
+		VALUES($1::uuid,$2::uuid,'anxiety','CI','ONLINE','ADULT','MANUAL_REVIEW','qualification-v1',
+		ARRAY['TEST'],ARRAY['private-document-reference'],'SELF_DECLARED','NOT_APPLICABLE',now())`, evaluationID, profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.UpsertProfile(owner, "Recreated specialist", "PSYCHOLOGIST"); err == nil {
+		t.Fatal("confirmed deletion allowed profile recreation")
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("referenced erasure: moved=%v err=%v", moved, err)
+	}
+	var residue, history, isolated bool
+	if err = db.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM specialist_profiles WHERE id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_public_details WHERE specialist_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_capabilities WHERE specialist_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_evidence WHERE specialist_id=$1::uuid),
+		EXISTS(SELECT 1 FROM qualification_evaluations WHERE id=$2::uuid AND specialist_id=$1::uuid
+			AND decision='MANUAL_REVIEW' AND cardinality(evidence_refs)=0),
+		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$3::uuid)`,
+		profile.ID, evaluationID, other).Scan(&residue, &history, &isolated); err != nil || residue || !history || !isolated {
+		t.Fatalf("erasure verification: residue=%v history=%v isolated=%v err=%v", residue, history, isolated, err)
+	}
+	// The shared terminal predicate must cover live specialist data, not only
+	// client preferences and session credentials.
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	lateProfile, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO specialist_profiles
+		(id,identity_id,display_name,profession_code)
+		VALUES($1::uuid,$2::uuid,'Late profile','PSYCHOLOGIST')`, lateProfile, owner); err != nil {
+		t.Fatal(err)
+	}
+	if residue, err := deletionPersonalResidueTx(ctx, tx, owner); err != nil || !residue {
+		t.Fatalf("terminal predicate missed specialist residue: %v %v", residue, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("referenced terminal erasure: done=%v err=%v", done, err)
+	}
+}
+
+func TestR5DeletionWithdrawsOrganizationMembershipWithoutDestroyingOrganization(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	survivor := createDeletionOwner(t, db)
+	org, err := db.CreateOrganization(survivor, "Surviving organization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO organization_memberships(organization_id,identity_id,status)
+		VALUES($1::uuid,$2::uuid,'ACTIVE')`, org.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO organization_ownerships(organization_id,identity_id,status)
+		VALUES($1::uuid,$2::uuid,'ACTIVE')`, org.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("organization withdrawal: %v %v", moved, err)
+	}
+	var membership, ownership string
+	if err = db.db.QueryRowContext(ctx, `SELECT m.status,o.status FROM organization_memberships m
+		JOIN organization_ownerships o USING(organization_id,identity_id)
+		WHERE m.organization_id=$1::uuid AND m.identity_id=$2::uuid`, org.ID, owner).Scan(&membership, &ownership); err != nil || membership != "LEFT" || ownership != "REVOKED" {
+		t.Fatalf("authority remained: %s %s %v", membership, ownership, err)
+	}
+	if _, err = db.Organization(survivor, org.ID); err != nil {
+		t.Fatalf("surviving organization lost: %v", err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("terminal deletion: %v %v", done, err)
+	}
+}
+
+func TestR5DeletionArchivesPersonalOrganizationWithoutDeletingHistory(t *testing.T) {
+	url := os.Getenv("APGIC_PERSONAL_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PostgreSQL deletion proof URL not configured")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := createDeletionOwner(t, db)
+	org, err := db.CreateOrganization(owner, "Personal practice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.CreateOrganizationDirection(owner, org.ID, "Consultation", "SERVICE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReconfirmAccountDeletionRequest(ctx, owner, "session:"+strings.Repeat("c", 48), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signed, pub, version := deletionTestPolicy(t, nil, true)
+	if moved, err := db.AdvanceApprovedDeletion(ctx, signed, pub, version); err != nil || !moved {
+		t.Fatalf("personal organization deletion: %v %v", moved, err)
+	}
+	var archived, authority, direction bool
+	if err = db.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid AND status='ARCHIVED'),
+		EXISTS(SELECT 1 FROM organization_ownerships WHERE organization_id=$1::uuid AND identity_id=$2::uuid AND status='REVOKED'),
+		EXISTS(SELECT 1 FROM organization_directions WHERE organization_id=$1::uuid AND status='ARCHIVED')`, org.ID, owner).Scan(&archived, &authority, &direction); err != nil || !archived || !authority || !direction {
+		t.Fatalf("archive proof: %v %v %v %v", archived, authority, direction, err)
+	}
+	if done, err := db.FinalizeVerifiedDeletion(ctx); err != nil || !done {
+		t.Fatalf("terminal deletion: %v %v", done, err)
+	}
+}

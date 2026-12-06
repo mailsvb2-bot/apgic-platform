@@ -27,8 +27,10 @@ const academyBankRefundQuery = `SELECT r.id::text,pa.id::text,pa.provider_refere
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  JOIN payment_effects e ON e.attempt_id=pa.id AND e.effect_kind='CAPTURED'
  JOIN ledger_entries l ON l.id=e.ledger_entry_id
- WHERE o.id=$1::uuid AND o.booking_id IS NULL AND r.booking_id IS NULL
- AND o.direct_buyer_identity_id IS NOT NULL AND pa.state='SUCCEEDED'
+ WHERE o.id=$1::uuid
+ AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED')))
+ AND pa.state='SUCCEEDED'
  AND ci.provider_kind='TBANK' AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
  AND route.selected_method_code='BANK_CARD' AND r.amount_minor=pa.amount_minor
  AND r.currency='RUB' AND pa.currency='RUB'

@@ -37,7 +37,7 @@ export type NativeOrgProductFetch = (
   options?: FetchOptions,
 ) => Promise<FetchResponse>;
 
-// The session is issued explicitly by staging bootstrap. Do not mix it with
+// The session is issued explicitly by the canonical E2E API bootstrap. Do not mix it with
 // the native shared cookie jar, which can retain identities across launches.
 const defaultFetch: NativeOrgProductFetch = (url, options) => fetch(url, options);
 
