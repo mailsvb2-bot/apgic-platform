@@ -137,5 +137,15 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	if outcome != "NOTIF_INTENT_CREATED" {
 		return specialist.ErrSlotConflict
 	}
+	specialistNotice, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO notification_intents
+		(id, booking_id, recipient_identity_id, purpose, idempotency_key, transactional, data_class, channel_policy_version, created_at)
+		VALUES($1::uuid,$2::uuid,$3::uuid,'BOOKING_RESCHEDULED_SPECIALIST',$4,true,'TRANSACTIONAL','notification-v1',$5)`,
+		specialistNotice, bookingID, owner, "booking-rescheduled-specialist:"+id, changedAt); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
