@@ -30,6 +30,7 @@ WITH eligible AS (
    AND decision.specialist_id=profile.id AND decision.topic_id=publication.topic_id
  WHERE profile.profile_complete AND profile.review_state='APPROVED'
    AND NOT EXISTS (SELECT 1 FROM delete_account_requests r WHERE r.identity_id=profile.identity_id AND r.state<>'REQUESTED')
+   AND NOT apgic_account_restricted(profile.identity_id)
    AND ((profile.profession_code='PSYCHOLOGIST' AND publication.topic_id IN ('anxiety','sleep','relationships'))
         OR (profile.profession_code='CAREER_COACH' AND publication.topic_id='career'))
 )
@@ -238,6 +239,7 @@ func (c *Checker) RegisteredProfiles(ctx context.Context, topic string, limit in
  FROM specialist_profiles p
  WHERE p.profile_complete
    AND NOT EXISTS (SELECT 1 FROM delete_account_requests r WHERE r.identity_id=p.identity_id AND r.state<>'REQUESTED')
+   AND NOT apgic_account_restricted(p.identity_id)
    AND p.review_state <> 'REJECTED'
    AND NOT EXISTS (SELECT 1 FROM specialist_publications pub WHERE pub.specialist_id=p.id)
    AND ($1::text='' OR EXISTS (
