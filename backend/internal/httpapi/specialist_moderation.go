@@ -207,7 +207,21 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
 			return
 		}
-		records, err := owner.PlatformAdminRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"))
+		var records json.RawMessage
+		var err error
+		field, value := r.URL.Query().Get("field"), r.URL.Query().Get("value")
+		if field != "" || value != "" {
+			filtered, ok := store.(interface {
+				PlatformAdminFilteredRecords(context.Context, string, string, string, string, string) (json.RawMessage, error)
+			})
+			if !ok {
+				writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Фильтрация недоступна.")
+				return
+			}
+			records, err = filtered.PlatformAdminFilteredRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"), field, value)
+		} else {
+			records, err = owner.PlatformAdminRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"))
+		}
 		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
 			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
 			return
