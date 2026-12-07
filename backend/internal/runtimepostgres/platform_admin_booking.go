@@ -46,14 +46,21 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	var state string
 	err = tx.QueryRowContext(ctx, `SELECT b.state FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		WHERE b.id=$1::uuid AND s.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
-		AND apgic_reschedule_media_idle(b.id)
-		AND apgic_reschedule_calendar_ready(b.id)
 		FOR UPDATE OF b`, bookingID).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errAdminCancellationUnavailable
 	}
 	if err != nil {
 		return err
+	}
+	// Recheck after acquiring the booking lock: provider facts and calendar
+	// acknowledgements may have committed while this transaction was waiting.
+	var idle, calendarReady bool
+	if err = tx.QueryRowContext(ctx, `SELECT apgic_reschedule_media_idle($1::uuid), apgic_reschedule_calendar_ready($1::uuid)`, bookingID).Scan(&idle, &calendarReady); err != nil {
+		return err
+	}
+	if !idle || !calendarReady {
+		return errAdminCancellationUnavailable
 	}
 	switch state {
 	case "CONFIRMED":
@@ -62,12 +69,7 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 		}
 	case "HELD", "PENDING_PAYMENT":
 		var resulting string
-		err = tx.QueryRowContext(ctx, `UPDATE bookings b SET
-			state=CASE WHEN GREATEST(clock_timestamp(),b.updated_at)>=b.hold_expires_at THEN 'EXPIRED' ELSE 'CANCELLED' END,
-			updated_at=GREATEST(clock_timestamp(),b.updated_at)
-			WHERE b.id=$1::uuid AND b.state IN ('HELD','PENDING_PAYMENT')
-			AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
-			RETURNING state`, bookingID).Scan(&resulting)
+		resulting, err = cancelUnfundedBookingTx(ctx, tx, bookingID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errAdminCancellationUnavailable
 		}

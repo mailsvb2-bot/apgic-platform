@@ -54,7 +54,13 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 	case "bookings":
 		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
 			'slot_id',b.slot_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',source.specialist_identity_id,
-			'can_cancel',source.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
+			'cancellation_blocker',CASE
+			WHEN source.tenant_scope<>'specialist/live' OR b.starts_at<=clock_timestamp() THEN 'NOT_FUTURE_LIVE_BOOKING'
+			WHEN NOT apgic_reschedule_media_idle(b.id) THEN 'CONSULTATION_ACTIVE'
+			WHEN NOT apgic_reschedule_calendar_ready(b.id) THEN 'CALENDAR_UNSETTLED'
+			WHEN b.state IN ('HELD','PENDING_PAYMENT') AND EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id) THEN 'PAYMENT_REVIEW'
+			WHEN b.state='CONFIRMED' AND b.id NOT IN (SELECT b.id ` + undeliveredBankRefundCandidatesSQL + ` GROUP BY b.id HAVING count(*)=1) THEN 'REFUND_UNAVAILABLE'
+			ELSE '' END,'can_cancel',source.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
 			AND apgic_reschedule_media_idle(b.id) AND apgic_reschedule_calendar_ready(b.id) AND (CASE WHEN b.state IN ('HELD','PENDING_PAYMENT')
 			THEN NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
 			WHEN b.state='CONFIRMED' THEN b.id IN (SELECT b.id ` + undeliveredBankRefundCandidatesSQL + ` GROUP BY b.id HAVING count(*)=1)
