@@ -1,0 +1,248 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"net"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/identity"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+)
+
+type accountEmailStore interface {
+	AccountEmailBudget(context.Context, string, int) (bool, error)
+	AccountEmailStart(context.Context, string, string, string, string, string) (bool, error)
+	AccountEmailComplete(context.Context, string, string, string) error
+	AccountEmailLookup(context.Context, string) (string, string, error)
+	AccountEmailSession(context.Context, string, string, string, string, string, time.Time, [32]byte, time.Time) error
+	AccountEmailLegacyBlocked(context.Context, string) (bool, error)
+	AccountEmailLogout(context.Context, string, string) error
+}
+
+type AccountEmailSender func(context.Context, string, string) error
+
+func normalizeAccountEmail(raw string) string {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	parsed, err := mail.ParseAddress(email)
+	if err != nil || parsed.Address != email || len(email) > 254 || strings.ContainsAny(email, "\r\n") {
+		return ""
+	}
+	for _, c := range email {
+		if c > 127 {
+			return ""
+		}
+	}
+	return email
+}
+
+func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender AccountEmailSender, sessions *clientSessionManager, key [32]byte) {
+	if store == nil || sessions == nil {
+		return
+	}
+	// Bounded memory for concurrent Argon2id work.
+	slots := make(chan struct{}, 2)
+	fail := func(w http.ResponseWriter, r *http.Request, status int) {
+		writeDemandError(w, r, status, "ACCOUNT_EMAIL_REQUEST", "Не удалось выполнить операцию. Проверьте данные или повторите позже.", false, nil)
+	}
+	type request struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		Token    string `json:"token"`
+		Code     string `json:"code"`
+	}
+	prepare := func(w http.ResponseWriter, r *http.Request, body *request) bool {
+		w.Header().Set("Cache-Control", "no-store")
+		if !accountPairOrigin(r) {
+			fail(w, r, 403)
+			return false
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if !accountPairBody(r, body) {
+			fail(w, r, 400)
+			return false
+		}
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && net.ParseIP(r.Header.Get("X-Real-IP")) != nil {
+			host = r.Header.Get("X-Real-IP")
+		}
+		allowed, err := store.AccountEmailBudget(r.Context(), accountPairDigest("email-ip:"+host), 30)
+		if err != nil || !allowed {
+			fail(w, r, 429)
+			return false
+		}
+		if body.Email != "" {
+			body.Email = normalizeAccountEmail(body.Email)
+			if body.Email == "" {
+				fail(w, r, 400)
+				return false
+			}
+			allowed, err = store.AccountEmailBudget(r.Context(), accountPairDigest("email-target:"+body.Email), 8)
+			if err != nil || !allowed {
+				fail(w, r, 429)
+				return false
+			}
+		}
+		return true
+	}
+	acquire := func(w http.ResponseWriter, r *http.Request) bool {
+		select {
+		case slots <- struct{}{}:
+			return true
+		default:
+			fail(w, r, 429)
+			return false
+		}
+	}
+	current := func(r *http.Request) string {
+		actor, _ := sessions.identityFromRequest(r)
+		return actor
+	}
+	clear := func(w http.ResponseWriter) {
+		http.SetCookie(w, &http.Cookie{Name: clientSessionCookieName, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	}
+	start := func(purpose string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var body request
+			if !prepare(w, r, &body) {
+				return
+			}
+			if sender == nil || body.Email == "" {
+				fail(w, r, 503)
+				return
+			}
+			hash := ""
+			actor := current(r)
+			if purpose == "REGISTER" {
+				if !acquire(w, r) {
+					return
+				}
+				var err error
+				hash, err = identity.HashAccountPassword(body.Password)
+				<-slots
+				if err != nil {
+					fail(w, r, 400)
+					return
+				}
+			}
+			raw := make([]byte, 32)
+			if _, err := rand.Read(raw); err != nil {
+				fail(w, r, 503)
+				return
+			}
+			token := base64.RawURLEncoding.EncodeToString(raw)
+			send, err := store.AccountEmailStart(r.Context(), body.Email, actor, accountPairDigest(token), hash, purpose)
+			if err != nil {
+				fail(w, r, 503)
+				return
+			}
+			if send {
+				// Fragment keeps the secret out of HTTP request and access logs.
+				link := "https://apgic.ru/account#"+strings.ToLower(purpose)+"="+token
+				// Do not expose recipient existence through provider errors.
+				_ = sender(r.Context(), body.Email, link)
+			}
+			writeJSON(w, 202, map[string]bool{"accepted": true})
+		}
+	}
+	mux.HandleFunc("POST /v1/account/email/register", start("REGISTER"))
+	mux.HandleFunc("POST /v1/account/email/reset", start("RESET"))
+	mux.HandleFunc("POST /v1/account/email/complete", func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if !prepare(w, r, &body) {
+			return
+		}
+		if len(body.Token) != 43 {
+			fail(w, r, 400)
+			return
+		}
+		hash := ""
+		if body.Password != "" {
+			if !acquire(w, r) {
+				return
+			}
+			var err error
+			hash, err = identity.HashAccountPassword(body.Password)
+			<-slots
+			if err != nil {
+				fail(w, r, 400)
+				return
+			}
+		}
+		if err := store.AccountEmailComplete(r.Context(), accountPairDigest(body.Token), current(r), hash); err != nil {
+			fail(w, r, 400)
+			return
+		}
+		clear(w)
+		writeJSON(w, 200, map[string]bool{"completed": true})
+	})
+	mux.HandleFunc("POST /v1/account/email/login", func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if !prepare(w, r, &body) {
+			return
+		}
+		if body.Email == "" || !acquire(w, r) {
+			if body.Email == "" {
+				fail(w, r, 400)
+			}
+			return
+		}
+		actor, hash, err := store.AccountEmailLookup(r.Context(), body.Email)
+		if hash == "" {
+			hash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		}
+		valid := identity.VerifyAccountPassword(body.Password, hash)
+		<-slots
+		if err != nil || !valid || actor == "" {
+			fail(w, r, 403)
+			return
+		}
+		if existing := current(r); existing != "" && existing != actor {
+			fail(w, r, 409)
+			return
+		}
+		cookie, err := sessions.issuePaired(actor)
+		if err != nil {
+			fail(w, r, 503)
+			return
+		}
+		id, err := persistentid.New()
+		if err != nil {
+			fail(w, r, 503)
+			return
+		}
+		if err = store.AccountEmailSession(r.Context(), actor, hash, body.Code, id, accountPairDigest(cookie.Value), cookie.Expires, key, time.Now().UTC()); err != nil {
+			fail(w, r, 403)
+			return
+		}
+		http.SetCookie(w, cookie)
+		writeJSON(w, 200, map[string]bool{"authenticated": true})
+	})
+	mux.HandleFunc("POST /v1/account/email/logout", func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if !prepare(w, r, &body) {
+			return
+		}
+		actor := current(r)
+		cookie, err := r.Cookie(clientSessionCookieName)
+		if actor != "" && err == nil && strings.HasPrefix(cookie.Value, pairedSessionVersion+".") {
+			if err = store.AccountEmailLogout(r.Context(), actor, accountPairDigest(cookie.Value)); err != nil {
+				fail(w, r, 503)
+				return
+			}
+		} else if actor != "" {
+			// A legacy session may be the only key to existing data.
+			fail(w, r, 409)
+			return
+		}
+		clear(w)
+		writeJSON(w, 200, map[string]bool{"signed_out": true})
+	})
+}

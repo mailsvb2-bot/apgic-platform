@@ -161,6 +161,13 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	if err != nil {
 		return false, fmt.Errorf("revoke owned paired sessions: %w", err)
 	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM account_email_challenges WHERE identity_id=$1::uuid OR email IN (SELECT email FROM account_email_credentials WHERE identity_id=$1::uuid)", owner); err != nil {
+		return false, err
+	}
+	emailCredentials, err := tx.ExecContext(ctx, "DELETE FROM account_email_credentials WHERE identity_id=$1::uuid", owner)
+	if err != nil {
+		return false, err
+	}
 	residue, err := deletionPersonalResidueTx(ctx, tx, owner)
 	if err != nil || residue {
 		return false, fmt.Errorf("post-erasure verification failed: residual=%v err=%w", residue, err)
@@ -173,7 +180,8 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	nCreds += nInstallations
 	nPairs, _ := pairs.RowsAffected()
 	nSessions, _ := sessions.RowsAffected()
-	nCreds += nPairs + nSessions
+	nEmailCredentials, _ := emailCredentials.RowsAffected()
+	nCreds += nPairs + nSessions + nEmailCredentials
 	_, err = tx.ExecContext(ctx, `INSERT INTO deletion_local_erasure_receipts
 		(request_id,policy_version,approval_sha256,preferences_erased,
 		 help_intents_anonymized,credentials_erased,no_external_data)

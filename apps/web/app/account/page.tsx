@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback,useEffect,useState,type FormEvent} from "react";
+import {EmailAccount} from "./email-account";
 
 type Challenge={pair_id:string;code:string;proof:string;expires_at:string};
 type PairedDevice={id:string;created_at:string;expires_at:string};
@@ -77,6 +78,7 @@ export default function AccountPage(){
    <nav className="top-nav"><a href="/academy">Обучение</a><a href="/organization">Организация</a><a href="/specialist">Специалист</a><a href="/personal">Личный кабинет</a></nav>
   </header>
   <section className="how-section">
+   <EmailAccount/>
    <h1>Один аккаунт на нескольких устройствах</h1>
    <p>Без передачи пароля или cookie. Ваши курсы, организации и личные данные остаются привязаны к одной подтверждённой учётной записи.</p>
    <div className="how-grid">
