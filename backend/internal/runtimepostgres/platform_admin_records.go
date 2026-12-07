@@ -12,6 +12,21 @@ import (
 // PlatformAdminRecords exposes only operational metadata, not contact details,
 // documents, messages, clinical content, payment identifiers or credentials.
 func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after string) (json.RawMessage, error) {
+	return c.PlatformAdminFilteredRecords(ctx, actor, kind, after, "", "")
+}
+
+// PlatformAdminFilteredRecords applies exact relationship filters before pagination.
+func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind, after, field, value string) (json.RawMessage, error) {
+	if field != "" || value != "" {
+		switch field {
+		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id":
+		default:
+			return nil, specialist.ErrOfferNotAuthorized
+		}
+		if !financeUUIDPattern.MatchString(value) {
+			return nil, specialist.ErrOfferNotAuthorized
+		}
+	}
 	var query string
 	switch kind {
 	case "users":
@@ -61,19 +76,21 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			) candidate),'[]'::jsonb) ELSE '[]'::jsonb END) AS item
 			FROM bookings b JOIN booking_slots source ON source.id=b.slot_id`
 	case "consultations":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM consultation_sessions`
+		query = `SELECT c.id, jsonb_build_object('id',c.id,'status',c.state,'created_at',c.created_at,'updated_at',c.updated_at,
+			'booking_id',c.booking_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',s.specialist_identity_id) AS item
+			FROM consultation_sessions c JOIN bookings b ON b.id=c.booking_id JOIN booking_slots s ON s.id=b.slot_id`
 	case "payments":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM payment_attempts`
 	case "refunds":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM refund_requests`
 	case "calendar":
-		query = `SELECT j.id, jsonb_build_object('id',j.id,'status',j.state,'resource_ref','booking:'||j.booking_id::text,
+		query = `SELECT j.id, jsonb_build_object('id',j.id,'status',j.state,'booking_id',j.booking_id,'resource_ref','booking:'||j.booking_id::text,
 			'action','CALENDAR_VERSION_'||j.booking_version::text,'created_at',j.created_at,'updated_at',j.updated_at) AS item
 			FROM calendar_sync_jobs j`
 	case "notifications":
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
 			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
-			'action',i.purpose,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
+			'action',i.purpose,'booking_id',i.booking_id,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
 			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
@@ -99,10 +116,11 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 	// The SQL fragment is selected exclusively by the fixed switch above.
 	var result []byte
 	err = tx.QueryRowContext(ctx, `WITH records AS (`+query+`),
-		page AS (SELECT id,item FROM records WHERE ($1='' OR id>NULLIF($1,'')::uuid) ORDER BY id LIMIT 51),
+		page AS (SELECT id,item FROM records WHERE ($1='' OR id>NULLIF($1,'')::uuid)
+		AND ($2='' OR lower(item->>$2)=lower($3)) ORDER BY id LIMIT 51),
 		visible AS (SELECT id,item FROM page ORDER BY id LIMIT 50)
 		SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg(item ORDER BY id) FROM visible),'[]'::jsonb),
-			'next_cursor',CASE WHEN (SELECT count(*) FROM page)>50 THEN (SELECT id::text FROM visible ORDER BY id DESC LIMIT 1) ELSE '' END)`, after).Scan(&result)
+			'next_cursor',CASE WHEN (SELECT count(*) FROM page)>50 THEN (SELECT id::text FROM visible ORDER BY id DESC LIMIT 1) ELSE '' END)`, after, field, value).Scan(&result)
 	if err != nil {
 		return nil, err
 	}
