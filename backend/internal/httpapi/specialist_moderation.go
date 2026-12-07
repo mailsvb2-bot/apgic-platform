@@ -299,6 +299,63 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		writeJSON(w, http.StatusOK, records)
 	})
+	mux.HandleFunc("GET /v1/admin/operations", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminOperations(context.Context, string) (json.RawMessage, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Мониторинг недоступен.")
+			return
+		}
+		result, err := owner.PlatformAdminOperations(r.Context(), actor)
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Мониторинг недоступен.")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+	mux.HandleFunc("POST /v1/admin/operations/{kind}/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminPrioritizeRetry(context.Context, string, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Повтор недоступен.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите причину и код.")
+			return
+		}
+		if err := owner.AdminPrioritizeRetry(r.Context(), actor, r.PathValue("kind"), r.PathValue("id"), body.Code, body.Reason, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
 	mux.HandleFunc("GET /v1/admin/overview", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")

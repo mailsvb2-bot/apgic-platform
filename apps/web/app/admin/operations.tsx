@@ -1,0 +1,60 @@
+"use client";
+
+import {useEffect,useRef,useState} from "react";
+
+type Snapshot={observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>};
+const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий"};
+const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
+const counts:Record<string,string>={outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
+
+export function OperationsPanel(){
+ const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+ const [error,setError]=useState("");
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{
+  const controller=new AbortController();
+  let active=false;
+  async function load(){
+   if(active||controller.signal.aborted)return;
+   active=true;
+   try{
+    const response=await fetch("/v1/admin/operations",{credentials:"include",cache:"no-store",signal:controller.signal});
+    if(!response.ok)throw new Error(response.status===403?"Нет полномочий.":"Мониторинг недоступен; состояние платформы неизвестно.");
+    const result=await response.json() as Snapshot;
+    if(!controller.signal.aborted){setSnapshot(result);setError("");}
+   }catch(e){if(!controller.signal.aborted){setSnapshot(null);setError(e instanceof Error?e.message:"Нет данных.");}}
+   finally{active=false;}
+  }
+  void load();const timer=setInterval(()=>{if(document.visibilityState==="visible")void load();},60000);
+  return ()=>{clearInterval(timer);controller.abort();};
+ },[revision]);
+ return <section aria-label="Мониторинг и аварийные операции"><h2>Мониторинг и аварийные операции</h2>
+ <button onClick={()=>setRevision(n=>n+1)}>Обновить мониторинг</button>
+ {error&&<p role="alert">{error}</p>}
+ {!snapshot&&!error&&<p role="status">Загрузка мониторинга…</p>}
+ {snapshot&&<><p>API и PostgreSQL ответили. Снимок: {new Date(snapshot.observed_at).toLocaleString("ru-RU")}. Это не подтверждение доступности всех внешних провайдеров.</p>
+ <div style={{overflowX:"auto"}}><table><thead><tr><th>Исполнитель</th><th>Состояние</th><th>Последнее наблюдение</th><th>Обработано за цикл</th></tr></thead><tbody>
+ {snapshot.workers.map(w=><tr key={w.name}><td>{names[w.name]??w.name}</td><td>{states[w.status]??w.status}</td><td>{w.last_seen?new Date(w.last_seen).toLocaleString("ru-RU"):"—"}</td><td>{w.processed??"—"}</td></tr>)}</tbody></table></div>
+ <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
+ <p>Для безопасного повтора откройте реестр событий или календаря. Платежи, возвраты и уведомления с неопределённым исходом требуют сверки; повторное отправление не разрешено.</p></>}
+ </section>;
+}
+
+export function RetryOperation({kind,id,onDone,onClose}:{kind:string;id:string;onDone:()=>void;onClose:()=>void}){
+ const [reason,setReason]=useState("");const [code,setCode]=useState("");const [busy,setBusy]=useState(false);const [error,setError]=useState("");const lock=useRef(false);
+ async function submit(){
+  if(lock.current||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/operations/"+encodeURIComponent(kind)+"/"+encodeURIComponent(id)+"/retry",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===409?"Операция уже обработана, поставлена в очередь или недоступна для повтора.":response.status===403?"Нет полномочий или код недействителен.":"Не удалось установить приоритет.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Повтор операции"><h3>Приоритетный повтор {id}</h3><p>Исходный идентификатор и история сохраняются. Штатный обработчик проверит допустимость и порядок исполнения; подтверждение не означает успешную доставку.</p>
+ <label>Причина <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label>
+ <label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить повтор</button><button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}

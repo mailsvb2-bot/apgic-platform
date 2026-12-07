@@ -52,6 +52,7 @@ func main() {
 	var nextReconcileAt time.Time // Zero means reconcile immediately on startup.
 	for {
 		outcomes, err := storage.SettleCompletedConsultations(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-settlement", len(outcomes), err, false)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("APGIC finance settlement cycle incomplete: processed=%d error=%v", len(outcomes), err)
 		}
@@ -62,6 +63,7 @@ func main() {
 		// canonical durable refund claim. Settlement is confirmed separately
 		// by the signed webhook and independent provider readback.
 		refundCount, refundErr := storage.AcademyExecutePendingBankRefunds(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-refunds", refundCount, refundErr, os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") != "true")
 		if refundErr != nil && ctx.Err() == nil {
 			log.Printf("APGIC Academy bank refund cycle incomplete: submitted=%d error=%v", refundCount, refundErr)
 		} else if refundCount > 0 {
@@ -72,6 +74,13 @@ func main() {
 		// movements unexamined for an entire reconciliation interval.
 		if now := time.Now().UTC(); !now.Before(nextReconcileAt) {
 			reconciled := reconcileAll(ctx, storage, now, cfg.reconcileInterval)
+			status := "OK"
+			if !reconciled {
+				status = "ERROR"
+			}
+			if err := storage.RecordWorkerObservation(ctx, "finance-reconciliation", status, 0); err != nil && ctx.Err() == nil {
+				log.Print("APGIC reconciliation observation unavailable")
+			}
 			nextReconcileAt = nextFinanceReconcileAttempt(now, cfg.reconcileInterval, reconciled)
 		}
 		select {
@@ -152,4 +161,16 @@ func workerSettings() (settings, error) {
 		cfg.reconcileInterval = time.Duration(value) * time.Minute
 	}
 	return cfg, nil
+}
+
+func recordObservation(ctx context.Context, storage *runtimepostgres.Checker, component string, processed int, cycleErr error, disabled bool) {
+	status := "OK"
+	if disabled {
+		status = "DISABLED"
+	} else if cycleErr != nil {
+		status = "ERROR"
+	}
+	if err := storage.RecordWorkerObservation(ctx, component, status, processed); err != nil && ctx.Err() == nil {
+		log.Printf("APGIC worker observation unavailable: component=%s", component)
+	}
 }

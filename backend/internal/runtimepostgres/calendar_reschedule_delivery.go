@@ -20,7 +20,7 @@ func (c *Checker) DeliverCalendarReschedules(ctx context.Context, instance conne
 	rows, err := c.db.QueryContext(ctx, `SELECT j.id::text FROM calendar_sync_jobs j
 		WHERE j.provider_instance_id=$1::uuid AND (j.idempotency_key LIKE 'calendar-reschedule:%' OR j.idempotency_key LIKE 'calendar-cancel:%')
 		AND (j.state='PENDING' OR (j.state='FAILED_RETRYABLE' AND j.updated_at<clock_timestamp()-interval '1 minute'))
-		ORDER BY j.created_at,j.id LIMIT $2`, instance.ID, limit)
+		ORDER BY j.operator_retry_requested_at ASC NULLS LAST,j.created_at,j.id LIMIT $2`, instance.ID, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -120,7 +120,7 @@ func (c *Checker) deliverCalendarReschedule(parent context.Context, instance con
 			next = "FAILED_RETRYABLE"
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE calendar_sync_jobs SET state=$2,updated_at=clock_timestamp()
+	if _, err = tx.ExecContext(ctx, `UPDATE calendar_sync_jobs SET state=$2,updated_at=clock_timestamp(),operator_retry_requested_at=NULL
 		WHERE id=$1::uuid`, id, next); err != nil {
 		return false, err
 	}

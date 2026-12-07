@@ -119,9 +119,29 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			'payment_attempt_id',r.original_payment_attempt_id,'client_identity_id',b.client_identity_id,
 			'specialist_identity_id',s.specialist_identity_id) AS item FROM refund_requests r
 			LEFT JOIN bookings b ON b.id=r.booking_id LEFT JOIN booking_slots s ON s.id=b.slot_id`
+	case "outbox":
+		query = `SELECT e.event_id AS id,jsonb_build_object('id',e.event_id,'status',e.delivery_status,
+			'action',e.event_type,'attempts',e.attempts,'created_at',e.produced_at,
+			'retry_queued',e.operator_retry_requested_at IS NOT NULL,
+			'can_retry',e.delivery_status='PENDING' AND e.attempts>0 AND e.operator_retry_requested_at IS NULL
+			AND NOT EXISTS(SELECT 1 FROM outbox_events earlier WHERE earlier.aggregate_ref=e.aggregate_ref
+			AND earlier.delivery_status='PENDING' AND (earlier.aggregate_version,earlier.produced_at,earlier.event_id)<(e.aggregate_version,e.produced_at,e.event_id))) AS item
+			FROM outbox_events e WHERE e.delivery_status='PENDING'`
+	case "connectors":
+		query = `SELECT id,jsonb_build_object('id',id,'name',provider_kind,'status',status,'action',capability_class,'created_at',created_at) AS item
+			FROM connector_instances`
+	case "notification_deliveries":
+		query = `SELECT d.id,jsonb_build_object('id',d.id,'status',d.state,'action',d.channel,
+			'booking_id',i.booking_id,'created_at',d.created_at,'updated_at',d.updated_at) AS item
+			FROM notification_deliveries d JOIN notification_intents i ON i.id=d.intent_id
+			WHERE d.state IN ('PENDING','SENT','FAILED_RETRYABLE')`
 	case "calendar":
 		query = `SELECT j.id, jsonb_build_object('id',j.id,'status',j.state,'booking_id',j.booking_id,'resource_ref','booking:'||j.booking_id::text,
-			'action','CALENDAR_VERSION_'||j.booking_version::text,'created_at',j.created_at,'updated_at',j.updated_at) AS item
+			'action','CALENDAR_VERSION_'||j.booking_version::text,'created_at',j.created_at,'updated_at',j.updated_at,
+			'retry_queued',j.operator_retry_requested_at IS NOT NULL,'can_retry',j.state='FAILED_RETRYABLE' AND j.operator_retry_requested_at IS NULL
+			AND (j.idempotency_key LIKE 'calendar-reschedule:%' OR j.idempotency_key LIKE 'calendar-cancel:%')
+			AND EXISTS(SELECT 1 FROM connector_instances ci WHERE ci.id=j.provider_instance_id AND ci.status='ACTIVE')
+			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs newer WHERE newer.booking_id=j.booking_id AND newer.provider_instance_id=j.provider_instance_id AND newer.target_ref=j.target_ref AND newer.booking_version>j.booking_version)) AS item
 			FROM calendar_sync_jobs j`
 	case "notifications":
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'

@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback,useEffect,useRef,useState} from "react";
+import {OperationsPanel, RetryOperation} from "./operations";
 
 type Profile={id:string;identity_id:string;display_name:string;profession_code:string;profile_complete:boolean;review_state:string;evidence:{id:string;kind:string;topic_id:string;reference:string;state:string}[]};
 
@@ -14,9 +15,9 @@ const overviewLabels: Record<string,string> = {
 
 const registryLabels: Record<string,string> = {
  users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
- organization_members:"Участники организаций", organization_products:"Продукты организаций", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
+ organization_members:"Участники организаций", organization_products:"Продукты организаций", outbox:"Очередь событий", connectors:"Интеграции", notification_deliveries:"Неподтверждённые доставки", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
 };
-type RegistryItem={registration_state?:string;email_hint?:string;verified_at?:string;active_sessions?:number;identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
+type RegistryItem={registration_state?:string;email_hint?:string;verified_at?:string;active_sessions?:number;attempts?:number;can_retry?:boolean;retry_queued?:boolean;identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
 function SlotAction({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
  const [action,setAction]=useState("move");
@@ -164,6 +165,7 @@ function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>v
 }
 
 function PlatformRegistry(){
+ const [selectedRetry,setSelectedRetry]=useState<RegistryItem|null>(null);
  const [selectedTransfer,setSelectedTransfer]=useState<RegistryItem|null>(null);
  const [kind,setKind]=useState("users");
  const [filter,setFilter]=useState<{field:string;value:string}|null>(null);
@@ -179,7 +181,7 @@ function PlatformRegistry(){
  const [revision,setRevision]=useState(0);
  const [data,setData]=useState<{items:RegistryItem[];next_cursor:string}|null>(null);
  const [status,setStatus]=useState("Загрузка…");
- const actionOpen=Boolean(selectedTransfer||selectedSlot||selectedBooking||selectedAccount||selectedDirection);
+ const actionOpen=Boolean(selectedRetry||selectedTransfer||selectedSlot||selectedBooking||selectedAccount||selectedDirection);
  function navigate(next:string,field="",value=""){
   if(actionOpen)return;
   setHistory(h=>[...h,{kind,filter}]);setKind(next);setFilter(field?{field,value}:null);setCursor("");setData(null);setOperationNotice("");setLookup("");
@@ -210,6 +212,7 @@ function PlatformRegistry(){
  <label>Найти запись по ID <input value={lookup} onChange={e=>setLookup(e.target.value)} disabled={actionOpen}/></label>
  <button disabled={actionOpen||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim())}>Найти</button></form>
  {operationNotice&&<p role="status">{operationNotice}</p>}
+ {selectedRetry&&<RetryOperation kind={kind} id={selectedRetry.id} onClose={()=>setSelectedRetry(null)} onDone={()=>{setSelectedRetry(null);setOperationNotice("Приоритет повтора сохранён. Исполнение и результат подтверждает штатный обработчик.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления поставлены в очередь. Состояние календаря доступно в реестре синхронизации.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedBooking&&<BookingCancel key={selectedBooking.id} item={selectedBooking} onClose={()=>setSelectedBooking(null)} onDone={()=>{setSelectedBooking(null);setOperationNotice("Запись отменена. Статус возврата проверяйте в реестре возвратов.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedAccount&&<AccountAction member={kind==="organization_members"} key={selectedAccount.id} item={selectedAccount} onClose={()=>setSelectedAccount(null)} onDone={()=>{setSelectedAccount(null);setOperationNotice("Доступ изменён.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
@@ -218,6 +221,7 @@ function PlatformRegistry(){
  {status&&<p role="status">{status}</p>}
  {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
  {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.action,item.resource_ref,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.registration_state==="VERIFIED_EMAIL"?"Email подтверждён":item.registration_state==="LEGACY"?"Без email":null,item.email_hint,typeof item.active_sessions==="number"?`Активные сессии: ${item.active_sessions}`:null,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}
+ {typeof item.attempts==="number"&&<p>Попыток: {item.attempts}</p>}{item.retry_queued&&<p>Приоритет повтора установлен</p>}{(kind==="outbox"||kind==="calendar")&&item.can_retry&&<button disabled={actionOpen} onClick={()=>setSelectedRetry(item)}>Приоритетный повтор</button>}
  <div aria-label="Связанные записи">
  {item.specialist_identity_id&&<>{["payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"specialist_identity_id",item.specialist_identity_id!)}>{registryLabels[section]} по записям специалиста</button>)}<button disabled={actionOpen} onClick={()=>navigate("users","id",item.specialist_identity_id!)}>Аккаунт специалиста</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.specialist_identity_id!)}>Профиль специалиста</button><button disabled={actionOpen} onClick={()=>navigate("slots","specialist_identity_id",item.specialist_identity_id!)}>Расписание специалиста</button><button disabled={actionOpen} onClick={()=>navigate("bookings","specialist_identity_id",item.specialist_identity_id!)}>Записи специалиста</button></>}
  {item.client_identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.client_identity_id!)}>Аккаунт клиента</button>}
@@ -292,7 +296,7 @@ export default function AdminPage(){
  }
  const disabled=busy||!/^\d{6}$/.test(code);
  function select(kind:string,id:string,approved:boolean,label:string){if(!busy){setCode("");setNotice("");setSelected({kind,id,approved,label});}}
- return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><PlatformRegistry/><h2>Очередь модерации специалистов</h2>
+ return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><OperationsPanel/><PlatformRegistry/><h2>Очередь модерации специалистов</h2>
  {status?<p role="status">{status}</p>:<><button disabled={busy} onClick={()=>void load()}>Обновить</button>
  {selected&&<section aria-label="Подтверждение решения"><h3>{selected.approved?"Одобрение":"Отклонение"}: {selected.label}</h3>
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
