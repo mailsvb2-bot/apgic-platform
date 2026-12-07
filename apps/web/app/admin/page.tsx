@@ -136,16 +136,19 @@ function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>v
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const lock=useRef(false);
+ const operation=useRef<{fingerprint:string;id:string}|null>(null);
  const valid=Boolean(item.slot_id&&item.transfer_candidates?.some(slot=>slot.id===target)&&reason.trim().length>=3&&/^\d{6}$/.test(code));
  async function submit(){
   if(lock.current||!valid)return;
   lock.current=true;setBusy(true);setError("");
   try{
-   const response=await fetch("/v1/admin/bookings/"+encodeURIComponent(item.id)+"/reschedule",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({source_slot_id:item.slot_id,target_slot_id:target,reason:reason.trim(),code})});
+   const fingerprint=JSON.stringify([item.id,item.slot_id,target,reason.trim()]);
+   if(operation.current?.fingerprint!==fingerprint)operation.current={fingerprint,id:crypto.randomUUID()};
+   const response=await fetch("/v1/admin/bookings/"+encodeURIComponent(item.id)+"/reschedule",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1","Idempotency-Key":operation.current.id},body:JSON.stringify({source_slot_id:item.slot_id,target_slot_id:target,reason:reason.trim(),code})});
    if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Запись или слот изменились. Обновите реестр.":"Перенос не выполнен. Проверьте актуальное состояние записи.");
    onDone();
-  }catch(e){setError(e instanceof Error?e.message:"Ошибка переноса.");}
-  finally{setCode("");setBusy(false);lock.current=false;}
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка переноса. Повторите тот же запрос для проверки результата.");}
+  finally{setBusy(false);lock.current=false;}
  }
  return <section aria-label="Перенос консультации"><h3>Перенос консультации</h3>
  <p>Текущее время: {item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU")}. Специалист, услуга и оплата сохраняются.</p>
