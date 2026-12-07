@@ -19,6 +19,8 @@ func deletionPersonalResidueTx(ctx context.Context, tx *sql.Tx, owner string) (b
 		OR EXISTS(SELECT 1 FROM client_installations WHERE identity_id=$1::uuid
 			AND (state<>'REVOKED' OR push_endpoint IS NOT NULL))
 		OR EXISTS(SELECT 1 FROM help_intents WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM account_email_challenges WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM account_device_pairings WHERE identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM account_paired_sessions WHERE identity_id=$1::uuid AND revoked_at IS NULL)`, owner).Scan(&residue)
 	return residue, err

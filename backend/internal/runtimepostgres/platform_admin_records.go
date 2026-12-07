@@ -31,9 +31,12 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 	switch kind {
 	case "users":
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'created_at',i.created_at,
+			'registration_state',CASE WHEN e.identity_id IS NULL THEN 'LEGACY' ELSE 'VERIFIED_EMAIL' END,
+			'verified_at',e.verified_at,'email_hint',CASE WHEN e.identity_id IS NULL THEN NULL ELSE left(e.email,1)||'***@'||split_part(e.email,'@',2) END,
+			'active_sessions',(SELECT count(*) FROM account_paired_sessions s WHERE s.identity_id=i.id AND s.revoked_at IS NULL AND s.expires_at>now()),
 			'status',CASE WHEN apgic_account_restricted(i.id) THEN 'RESTRICTED' ELSE 'ACTIVE' END,'roles',COALESCE((SELECT jsonb_agg(r.role_code ORDER BY r.role_code)
 			FROM identity_roles r WHERE r.identity_id=i.id),'[]'::jsonb)) AS item
-			FROM identities i WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`
+			FROM identities i LEFT JOIN account_email_credentials e ON e.identity_id=i.id WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`
 	case "specialists":
 		query = `SELECT p.id, jsonb_build_object('id',p.id,'name',p.display_name,
 			'status',p.review_state,'profession',p.profession_code,'specialist_identity_id',p.identity_id) AS item

@@ -303,6 +303,7 @@ func main() {
 		Products:                    storage,
 		Academy:                     storage,
 		AccountDevicePairing:        storage,
+		AccountEmailSender:          httpapi.NewAccountEmailSender(os.Getenv("APGIC_SMTP_ADDRESS"), os.Getenv("APGIC_SMTP_USERNAME"), os.Getenv("APGIC_SMTP_PASSWORD"), os.Getenv("APGIC_SMTP_FROM")),
 		ClientPersonal:              storage,
 		AccountDeletionIntake:       storage,
 		DeletionMFAKey:              deletionMFAKey,

@@ -47,7 +47,7 @@ func (c *Checker) ApproveAccountDevicePair(codeDigest, identity string) (bool, e
 	result, err := tx.ExecContext(ctx, `UPDATE account_device_pairings
  SET identity_id=$2::uuid, approved_at=now()
  WHERE code_digest=$1 AND identity_id IS NULL AND consumed_at IS NULL
- AND expires_at > now() AND EXISTS(SELECT 1 FROM identities WHERE id=$2::uuid) AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$2::uuid)
+ AND expires_at > now() AND NOT EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$2::uuid) AND EXISTS(SELECT 1 FROM identities WHERE id=$2::uuid) AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$2::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests r JOIN deletion_local_erasure_receipts e ON e.request_id=r.id WHERE r.identity_id=$2::uuid)`, codeDigest, identity)
 	if err != nil {
 		return false, err
@@ -97,7 +97,7 @@ func (c *Checker) RegisterAccountPairedSession(id, actor, digest string, expires
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO account_paired_sessions(id,identity_id,cookie_digest,expires_at)
- SELECT $1::uuid,$2::uuid,$3,$4 WHERE true AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$2::uuid)
+ SELECT $1::uuid,$2::uuid,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$2::uuid) AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$2::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests r JOIN deletion_local_erasure_receipts e ON e.request_id=r.id WHERE r.identity_id=$2::uuid)`, id, actor, digest, expires)
 	if err != nil {
 		return err
@@ -120,6 +120,9 @@ func (c *Checker) AccountPairedSessionActive(actor, digest string) (bool, error)
 	var active bool
 	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_paired_sessions
  WHERE identity_id=$1::uuid AND cookie_digest=$2 AND revoked_at IS NULL AND expires_at>now()
+ AND (email_mfa_verified OR NOT EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$1::uuid)
+ OR (NOT EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$1::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests r JOIN deletion_local_erasure_receipts e ON e.request_id=r.id WHERE r.identity_id=$1::uuid))`, actor, digest).Scan(&active)
 	return active, err

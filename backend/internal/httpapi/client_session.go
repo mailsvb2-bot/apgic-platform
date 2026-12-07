@@ -37,6 +37,7 @@ type clientSessionManager struct {
 	deletions      clientIdentityDeletionChecker
 	restrictions   clientIdentityRestrictionChecker
 	pairedSessions pairedSessionVerifier
+	emailAccounts  accountEmailStore
 }
 
 type clientIdentityRestrictionChecker interface {
@@ -140,6 +141,12 @@ func (m *clientSessionManager) identityAndReferenceFromRequest(r *http.Request) 
 	if m.restrictions != nil {
 		restricted, lookupErr := m.restrictions.ClientIdentityRestricted(r.Context(), identityID)
 		if lookupErr != nil || restricted {
+			return "", "", ErrClientSessionInvalid
+		}
+	}
+	if m.emailAccounts != nil && !strings.HasPrefix(cookie.Value, pairedSessionVersion+".") {
+		blocked, lookupErr := m.emailAccounts.AccountEmailLegacyBlocked(r.Context(), identityID)
+		if lookupErr != nil || blocked {
 			return "", "", ErrClientSessionInvalid
 		}
 	}

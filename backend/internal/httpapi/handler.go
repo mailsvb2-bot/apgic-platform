@@ -51,6 +51,7 @@ type Options struct {
 	ProductOwnership              productOwnershipStore
 	Products                      organizationProductStore
 	Academy                       academyStore
+	AccountEmailSender            AccountEmailSender
 	AccountDevicePairing          accountDevicePairingStore
 	ClientPersonal                clientPersonalStore
 	AccountDeletionIntake         accountDeletionIntakeStore
@@ -103,6 +104,15 @@ func New(options Options) http.Handler {
 		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
 			if v.IsNil() {
 				options.AccountDeletionIntake = nil
+			}
+		}
+	}
+	if options.AccountDevicePairing != nil {
+		v := reflect.ValueOf(options.AccountDevicePairing)
+		switch v.Kind() {
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+			if v.IsNil() {
+				options.AccountDevicePairing = nil
 			}
 		}
 	}
@@ -223,6 +233,10 @@ func New(options Options) http.Handler {
 	registerAcademySessionStart(mux, options.Academy, sessions, sessionConfigErr)
 	registerAcademy(mux, options.Academy, sessions, sessionConfigErr)
 	registerAccountDevicePairing(mux, options.AccountDevicePairing, sessions, sessionConfigErr)
+	if emailStore, ok := options.AccountDevicePairing.(accountEmailStore); ok && sessions != nil && sessionConfigErr == nil {
+		sessions.emailAccounts = emailStore
+		registerAccountEmail(mux, emailStore, options.AccountEmailSender, sessions, options.ModerationMFAKey)
+	}
 	registerHighRiskProductOwnership(mux, options.ProductOwnership, sessions, stepUp, sessionConfigErr, options.Now)
 	registerClientPersonal(mux, options.ClientPersonal, sessions, sessionConfigErr, options.Now)
 	return limitRequestBodies(observeRuntimeSLI(mux, sli), maxRequestBodyBytes)

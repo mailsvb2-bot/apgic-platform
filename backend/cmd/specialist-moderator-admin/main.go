@@ -13,16 +13,26 @@ import (
 
 func main() {
 	actor := flag.String("identity-id", "", "Moderator identity UUID")
+	email := flag.String("verified-email", "", "Resolve confirmed email instead of UUID")
 	approver := flag.String("approved-by", "", "Approving operator")
 	approval := flag.String("approval-ref", "", "Controlled approval reference")
 	revoke := flag.Bool("revoke", false, "Revoke moderator authority and erase its possession factor")
 	flag.Parse()
+	if (*actor == "") == (*email == "") {
+		log.Fatal("provide exactly one of -identity-id or -verified-email")
+	}
 	if *revoke {
 		store, err := runtimepostgres.Open(context.Background(), os.Getenv("APGIC_DATABASE_URL"))
 		if err != nil {
 			log.Fatal(err)
 		}
 		defer store.Close()
+		if *email != "" {
+			*actor, err = store.VerifiedAccountIdentity(context.Background(), *email)
+			if err != nil {
+				log.Fatal("confirmed active email account not found")
+			}
+		}
 		if err := store.RevokeSpecialistModerator(context.Background(), *actor); err != nil {
 			log.Fatal(err)
 		}
@@ -40,6 +50,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.Close()
+	if *email != "" {
+		*actor, err = store.VerifiedAccountIdentity(context.Background(), *email)
+		if err != nil {
+			log.Fatal("confirmed active email account not found")
+		}
+	}
 	secret, err := store.ProvisionSpecialistModerator(context.Background(), *actor, *approver, *approval, key)
 	if err != nil {
 		log.Fatal(err)

@@ -12,6 +12,7 @@ import {useCallback, useEffect, useState} from "react";
  */
 export default function PersonalNavLink() {
   const [authorized, setAuthorized] = useState(false);
+  const [emailAvailable, setEmailAvailable] = useState(false);
   const check = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await fetch("/v1/client/personal", {
@@ -25,7 +26,20 @@ export default function PersonalNavLink() {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    const refresh = () => void check(controller.signal);
+    const refresh = () => {
+      void check(controller.signal);
+      void fetch("/v1/account/email/status", {
+        credentials: "include", cache: "no-store", signal: controller.signal,
+        headers: {Accept: "application/json"},
+      }).then(async response => {
+        const status = response.ok ? await response.json() : null;
+        if (!controller.signal.aborted) setEmailAvailable(
+          status?.registration_available === true || status?.authenticated === true,
+        );
+      }).catch(() => {
+        if (!controller.signal.aborted) setEmailAvailable(false);
+      });
+    };
     refresh();
     window.addEventListener("apgic:client-session-established", refresh);
     window.addEventListener("focus", refresh);
@@ -35,5 +49,5 @@ export default function PersonalNavLink() {
       window.removeEventListener("focus", refresh);
     };
   }, [check]);
-  return authorized ? <a href="/personal">Мой кабинет</a> : null;
+  return <>{authorized ? <a href="/personal">Мой кабинет</a> : null}{emailAvailable ? <a href="/account">Вход и регистрация</a> : null}</>;
 }
