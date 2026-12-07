@@ -247,6 +247,17 @@ func (c *Checker) ArchiveOrganizationDirection(identityID, organizationID, direc
 }
 
 func activeOrganizationOwner(ctx context.Context, tx *sql.Tx, identityID, organizationID string) (bool, error) {
+	// Serialize owner writes with organization archival before reading authority.
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM organizations WHERE id=$1::uuid FOR UPDATE`, organizationID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if status != "ACTIVE" {
+		return false, nil
+	}
 	var active bool
 	if err := tx.QueryRowContext(ctx,
 		`SELECT EXISTS (
@@ -258,6 +269,8 @@ func activeOrganizationOwner(ctx context.Context, tx *sql.Tx, identityID, organi
 			 WHERE ownership.organization_id = $1::uuid
 			   AND ownership.identity_id = $2::uuid
 			   AND ownership.status = 'ACTIVE'
+			   AND NOT apgic_account_restricted(ownership.identity_id)
+			   AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=ownership.identity_id AND d.state<>'REQUESTED')
 		)`,
 		organizationID, identityID,
 	).Scan(&active); err != nil {

@@ -43,6 +43,7 @@ func (c *Checker) ProvisionSpecialistModerator(ctx context.Context, actor, appro
 	result, err := tx.ExecContext(ctx, `INSERT INTO specialist_moderator_grants
  (id,identity_id,granted_by,approval_ref,encrypted_factor)
  SELECT $1::uuid,i.id,$3,$4,$5 FROM identities i WHERE i.id=$2::uuid
+ AND NOT apgic_account_restricted(i.id)
  AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`, id, actor, approver, approval, ciphertext)
 	if err != nil {
 		return "", err

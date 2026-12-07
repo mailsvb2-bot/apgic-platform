@@ -41,7 +41,7 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if _, err := db.PlatformAdminOverview(ctx, actor); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"users", "specialists", "organizations", "directions", "slots", "bookings", "consultations", "payments", "refunds", "calendar", "notifications", "audit", "deletions"} {
+	for _, kind := range []string{"users", "specialists", "organizations", "organization_members", "organization_products", "directions", "slots", "bookings", "consultations", "payments", "refunds", "calendar", "notifications", "audit", "deletions"} {
 		if _, err := db.PlatformAdminRecords(ctx, actor, kind, ""); err != nil {
 			t.Fatalf("registry %s: %v", kind, err)
 		}

@@ -19,7 +19,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind, after, field, value string) (json.RawMessage, error) {
 	if field != "" || value != "" {
 		switch field {
-		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id", "order_id", "payment_attempt_id":
+		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id", "order_id", "payment_attempt_id", "identity_id", "direction_id":
 		default:
 			return nil, specialist.ErrOfferNotAuthorized
 		}
@@ -41,6 +41,20 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 	case "organizations":
 		query = `SELECT id, jsonb_build_object('id',id,'name',name,'status',status,'created_at',created_at) AS item
 			FROM organizations`
+	case "organization_members":
+		query = `SELECT md5(m.organization_id::text||':'||m.identity_id::text)::uuid AS id,
+			jsonb_build_object('id',md5(m.organization_id::text||':'||m.identity_id::text)::uuid,
+			'organization_id',m.organization_id,'organization_name',o.name,'identity_id',m.identity_id,
+			'status',m.status,'action',CASE WHEN EXISTS(SELECT 1 FROM organization_ownerships w
+			WHERE w.organization_id=m.organization_id AND w.identity_id=m.identity_id AND w.status='ACTIVE') THEN 'OWNER' ELSE 'MEMBER' END,
+			'created_at',m.created_at) AS item
+			FROM organization_memberships m JOIN organizations o ON o.id=m.organization_id
+			WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=m.identity_id AND d.state<>'REQUESTED')`
+	case "organization_products":
+		query = `SELECT p.id,jsonb_build_object('id',p.id,'name',p.name,'status',p.status,
+			'organization_id',p.owner_id,'organization_name',o.name,'direction_id',p.organization_direction_id,
+			'created_at',p.created_at) AS item FROM products p JOIN organizations o ON o.id=p.owner_id
+			WHERE p.owner_type='ORGANIZATION'`
 	case "directions":
 		query = `SELECT d.id, jsonb_build_object('id',d.id,'name',d.name,'status',d.status,
 			'organization_id',o.id,'organization_name',o.name) AS item
