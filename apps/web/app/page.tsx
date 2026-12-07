@@ -30,7 +30,6 @@ export default function Home() {
           <nav className="top-nav" aria-label="Разделы">
             <a href="#how">Как это работает</a>
             <PersonalNavLink />
-            <a href="/account">Вход и регистрация</a>
             <a href="/specialists">Подобрать специалиста</a>
             <a href="/now">Поговорить сейчас</a>
             <a href="/academy">Обучение</a>
