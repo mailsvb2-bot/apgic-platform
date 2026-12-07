@@ -24,3 +24,18 @@ CREATE TABLE account_email_rate_limits (
  attempts integer NOT NULL CHECK(attempts>0)
 );
 REVOKE ALL ON account_email_credentials,account_email_challenges,account_email_rate_limits FROM PUBLIC;
+
+ALTER TABLE account_paired_sessions ADD COLUMN email_mfa_verified boolean NOT NULL DEFAULT false;
+CREATE FUNCTION apgic_revoke_sessions_on_privileged_grant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.revoked_at IS NULL THEN
+  UPDATE account_paired_sessions SET revoked_at=now() WHERE identity_id=NEW.identity_id AND revoked_at IS NULL;
+  DELETE FROM account_device_pairings WHERE identity_id=NEW.identity_id;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER platform_admin_email_session_guard AFTER INSERT ON platform_admin_grants
+ FOR EACH ROW EXECUTE FUNCTION apgic_revoke_sessions_on_privileged_grant();
+CREATE TRIGGER moderator_email_session_guard AFTER INSERT ON specialist_moderator_grants
+ FOR EACH ROW EXECUTE FUNCTION apgic_revoke_sessions_on_privileged_grant();

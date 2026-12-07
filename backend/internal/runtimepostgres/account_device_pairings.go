@@ -120,6 +120,9 @@ func (c *Checker) AccountPairedSessionActive(actor, digest string) (bool, error)
 	var active bool
 	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_paired_sessions
  WHERE identity_id=$1::uuid AND cookie_digest=$2 AND revoked_at IS NULL AND expires_at>now()
+ AND (email_mfa_verified OR NOT EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$1::uuid)
+ OR (NOT EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$1::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests r JOIN deletion_local_erasure_receipts e ON e.request_id=r.id WHERE r.identity_id=$1::uuid))`, actor, digest).Scan(&active)
 	return active, err

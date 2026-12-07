@@ -129,11 +129,11 @@ func (c *Checker) AccountEmailComplete(ctx context.Context, digest, actor, newHa
 		return identity.ErrEmailCredential
 	}
 	if purpose == "REGISTER" {
-		if hash == "" || newHash != "" {
+		if hash != "" || newHash == "" {
 			return identity.ErrEmailCredential
 		}
 		result, err = tx.ExecContext(ctx, `INSERT INTO account_email_credentials(identity_id,email,password_hash,verified_at)
-			VALUES($1::uuid,$2,$3,now()) ON CONFLICT DO NOTHING`, bound, email, hash)
+			VALUES($1::uuid,$2,$3,now()) ON CONFLICT DO NOTHING`, bound, email, newHash)
 	} else if purpose == "RESET" && newHash != "" {
 		result, err = tx.ExecContext(ctx, `UPDATE account_email_credentials SET password_hash=$3,updated_at=now()
 			WHERE identity_id=$1::uuid AND email=$2`, bound, email, newHash)
@@ -203,8 +203,8 @@ func (c *Checker) AccountEmailSession(ctx context.Context, actor, hash, code, id
 			return identity.ErrEmailCredential
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO account_paired_sessions(id,identity_id,cookie_digest,expires_at)
-		VALUES($1::uuid,$2::uuid,$3,$4)`, id, actor, digest, expires); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_paired_sessions(id,identity_id,cookie_digest,expires_at,email_mfa_verified)
+		VALUES($1::uuid,$2::uuid,$3,$4,$5)`, id, actor, digest, expires, privileged); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -219,4 +219,12 @@ func (c *Checker) AccountEmailLegacyBlocked(ctx context.Context, actor string) (
 func (c *Checker) AccountEmailLogout(ctx context.Context, actor, digest string) error {
 	_, err := c.db.ExecContext(ctx, "UPDATE account_paired_sessions SET revoked_at=now() WHERE identity_id=$1::uuid AND cookie_digest=$2 AND revoked_at IS NULL", actor, digest)
 	return err
+}
+
+func (c *Checker) VerifiedAccountIdentity(ctx context.Context, email string) (string, error) {
+	var actor string
+	err := c.db.QueryRowContext(ctx, `SELECT identity_id::text FROM account_email_credentials
+		WHERE email=$1 AND NOT apgic_account_restricted(identity_id)
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=account_email_credentials.identity_id AND state<>'REQUESTED')`, email).Scan(&actor)
+	return actor, err
 }

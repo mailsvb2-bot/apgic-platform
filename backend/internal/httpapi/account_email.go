@@ -120,17 +120,9 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			}
 			hash := ""
 			actor := current(r)
-			if purpose == "REGISTER" {
-				if !acquire(w, r) {
-					return
-				}
-				var err error
-				hash, err = identity.HashAccountPassword(body.Password)
-				<-slots
-				if err != nil {
-					fail(w, r, 400)
-					return
-				}
+			if purpose == "REGISTER" && body.Password != "" {
+				fail(w, r, 400)
+				return
 			}
 			raw := make([]byte, 32)
 			if _, err := rand.Read(raw); err != nil {
@@ -145,7 +137,7 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			}
 			if send {
 				// Fragment keeps the secret out of HTTP request and access logs.
-				link := "https://apgic.ru/account#"+strings.ToLower(purpose)+"="+token
+				link := "https://apgic.ru/account#" + strings.ToLower(purpose) + "=" + token
 				// Do not expose recipient existence through provider errors.
 				_ = sender(r.Context(), body.Email, link)
 			}
