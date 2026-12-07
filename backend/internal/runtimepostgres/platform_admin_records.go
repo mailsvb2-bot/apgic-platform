@@ -21,7 +21,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			FROM identities i WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`
 	case "specialists":
 		query = `SELECT p.id, jsonb_build_object('id',p.id,'name',p.display_name,
-			'status',p.review_state,'profession',p.profession_code) AS item
+			'status',p.review_state,'profession',p.profession_code,'specialist_identity_id',p.identity_id) AS item
 			FROM specialist_profiles p WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=p.identity_id AND d.state<>'REQUESTED')`
 	case "organizations":
 		query = `SELECT id, jsonb_build_object('id',id,'name',name,'status',status,'created_at',created_at) AS item
@@ -31,14 +31,14 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 			'organization_id',o.id,'organization_name',o.name) AS item
 			FROM organization_directions d JOIN organizations o ON o.id=d.organization_id`
 	case "slots":
-		query = `SELECT s.id, jsonb_build_object('id',s.id,'starts_at',s.starts_at,'ends_at',s.ends_at,
+		query = `SELECT s.id, jsonb_build_object('id',s.id,'specialist_identity_id',s.specialist_identity_id,'starts_at',s.starts_at,'ends_at',s.ends_at,
 			'status',CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id  ) THEN 'BOOKED'
 			WHEN EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id) THEN 'HELD'
 			WHEN s.starts_at<=now()+interval '15 minutes' THEN 'TOO_LATE' ELSE 'UNBOOKED' END) AS item
 			FROM booking_slots s WHERE s.tenant_scope='specialist/live' AND s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
 		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
-			'slot_id',b.slot_id,'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
+			'slot_id',b.slot_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',source.specialist_identity_id,'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
 			AND NOT apgic_account_restricted(b.client_identity_id)
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
 			AND apgic_live_offer_valid(source.specialist_offer_id)
