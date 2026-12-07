@@ -22,6 +22,307 @@ type specialistModerationStore interface {
 }
 
 func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
+	mux.HandleFunc("POST /v1/admin/bookings/{id}/reschedule", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminRescheduleBooking(context.Context, string, string, string, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Перенос консультации недоступен.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Source string `json:"source_slot_id"`
+			Target string `json:"target_slot_id"`
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 || body.Source == "" || body.Target == "" {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите новый слот, причину и код.")
+			return
+		}
+		if err := owner.AdminRescheduleBooking(r.Context(), actor, r.PathValue("id"), body.Source, body.Target, body.Code, body.Reason, r.Header.Get("Idempotency-Key"), key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/bookings/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminCancelFutureBooking(context.Context, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Отмена консультации недоступна.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите причину и код.")
+			return
+		}
+		if err := owner.AdminCancelFutureBooking(r.Context(), actor, r.PathValue("id"), body.Code, body.Reason, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/organizations/{org}/members/{id}/restriction", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminSetOrganizationMemberSuspended(context.Context, string, string, string, string, string, bool, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление доступом недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Restricted *bool  `json:"restricted"`
+			Code       string `json:"code"`
+			Reason     string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Restricted == nil || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите действие, причину и код.")
+			return
+		}
+		if err := owner.AdminSetOrganizationMemberSuspended(r.Context(), actor, r.PathValue("org"), r.PathValue("id"), body.Code, body.Reason, *body.Restricted, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/users/{id}/restriction", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminSetAccountRestriction(context.Context, string, string, string, string, bool, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление доступом недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Restricted *bool  `json:"restricted"`
+			Code       string `json:"code"`
+			Reason     string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Restricted == nil || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите действие, причину и код.")
+			return
+		}
+		if err := owner.AdminSetAccountRestriction(r.Context(), actor, r.PathValue("id"), body.Code, body.Reason, *body.Restricted, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/organizations/{org}/archive", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminArchiveOrganization(context.Context, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление организациями недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите причину и код.")
+			return
+		}
+		if err := owner.AdminArchiveOrganization(r.Context(), actor, r.PathValue("org"), body.Code, body.Reason, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/organizations/{org}/directions/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminArchiveOrganizationDirection(context.Context, string, string, string, string, string, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление организациями недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите причину и код.")
+			return
+		}
+		if err := owner.AdminArchiveOrganizationDirection(r.Context(), actor, r.PathValue("org"), r.PathValue("id"), body.Code, body.Reason, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/admin/slots/{id}/change", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminChangeUnusedSlot(context.Context, string, string, string, string, *time.Time, *time.Time, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление расписанием недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Action string     `json:"action"`
+			Code   string     `json:"code"`
+			Reason string     `json:"reason"`
+			Start  *time.Time `json:"starts_at"`
+			End    *time.Time `json:"ends_at"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 ||
+			!((body.Action == "delete" && body.Start == nil && body.End == nil) || (body.Action == "move" && body.Start != nil && body.End != nil)) {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите действие, причину и код.")
+			return
+		}
+		if err := owner.AdminChangeUnusedSlot(r.Context(), actor, r.PathValue("id"), body.Code, body.Reason, body.Start, body.End, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/admin/records/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminRecords(context.Context, string, string, string) (json.RawMessage, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
+			return
+		}
+		var records json.RawMessage
+		var err error
+		field, value := r.URL.Query().Get("field"), r.URL.Query().Get("value")
+		if field != "" || value != "" {
+			filtered, ok := store.(interface {
+				PlatformAdminFilteredRecords(context.Context, string, string, string, string, string) (json.RawMessage, error)
+			})
+			if !ok {
+				writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Фильтрация недоступна.")
+				return
+			}
+			records, err = filtered.PlatformAdminFilteredRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"), field, value)
+		} else {
+			records, err = owner.PlatformAdminRecords(r.Context(), actor, r.PathValue("kind"), r.URL.Query().Get("after"))
+		}
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
+			return
+		}
+		writeJSON(w, http.StatusOK, records)
+	})
+	mux.HandleFunc("GET /v1/admin/overview", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminOverview(context.Context, string) (map[string]int64, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Администрирование недоступно.")
+			return
+		}
+		overview, err := owner.PlatformAdminOverview(r.Context(), actor)
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Нет полномочий администратора платформы.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Сводка недоступна.")
+			return
+		}
+		writeJSON(w, http.StatusOK, overview)
+	})
 	mux.HandleFunc("GET /v1/admin/specialists/pending", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")

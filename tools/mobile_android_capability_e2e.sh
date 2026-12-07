@@ -1492,6 +1492,8 @@ PY
   "$ADB" shell am start -W \
     -n com.apgic.ci/.MainActivity \
     --es APGIC_E2E_CAPABILITY_STATE GRANTED \
+    --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL" \
+    --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION" \
     --es APGIC_E2E_ORG_PRODUCT_BASE_URL "$org_product_base_url" \
     --es APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE "$org_product_session_cookie" \
     --es APGIC_E2E_ORG_PRODUCT_SURFACE ANDROID \

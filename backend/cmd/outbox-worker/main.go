@@ -48,6 +48,11 @@ func main() {
 		log.Fatalf("APGIC outbox event gateway configuration failed: %v", err)
 	}
 
+	calendar, err := configuredCalendarRuntime(time.Now().UTC())
+	if err != nil {
+		log.Fatalf("APGIC calendar configuration failed: %v", err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	log.Printf("APGIC outbox worker started batch=%d poll=%s", batchSize, pollInterval)
@@ -64,6 +69,12 @@ func main() {
 		delivered, err := storage.DeliverPendingOutbox(ctx, batchSize, deliverer.Deliver)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("APGIC outbox delivery cycle incomplete: delivered=%d error=%v", delivered, err)
+		}
+		if calendar != nil {
+			synced, calendarErr := calendar.deliver(ctx, storage, batchSize)
+			if calendarErr != nil && ctx.Err() == nil {
+				log.Printf("APGIC calendar delivery incomplete: synced=%d error=%v", synced, calendarErr)
+			}
 		}
 		select {
 		case <-ctx.Done():

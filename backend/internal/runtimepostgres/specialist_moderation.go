@@ -12,6 +12,7 @@ func (c *Checker) ActiveSpecialistModerator(ctx context.Context, identityID stri
 	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid
  AND revoked_at IS NULL AND granted_at<=now()
+ AND NOT apgic_account_restricted(identity_id)
  AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, identityID).Scan(&granted)
 	return granted, err
 }
@@ -35,6 +36,7 @@ func (c *Checker) ModerationQueue(ctx context.Context, actor string) ([]speciali
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid
  AND revoked_at IS NULL AND granted_at<=now()
+ AND NOT apgic_account_restricted(identity_id)
  AND NOT EXISTS (SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
 	if err != nil {
 		return nil, err

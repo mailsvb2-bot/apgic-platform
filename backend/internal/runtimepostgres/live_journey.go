@@ -29,32 +29,40 @@ func (c *Checker) LoadLiveJourney() (demand.JourneySnapshot, error) {
 	holds, err := tx.QueryContext(ctx, `
       SELECT h.id::text,offer.specialist_id::text,s.starts_at,
              h.client_identity_id::text,h.state,h.expires_at,
-             COALESCE(h.help_intent_id::text,''), COALESCE(h.specialist_offer_id::text,'')
+             COALESCE(h.help_intent_id::text,''), COALESCE(h.specialist_offer_id::text,''),
+             COALESCE(b.id::text,''), COALESCE(b.state,'')
         FROM booking_holds h
         JOIN booking_slots s ON s.id=h.slot_id
         JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id
+        LEFT JOIN bookings b ON b.hold_id=h.id
        WHERE s.tenant_scope='specialist/live'
+         AND NOT EXISTS (SELECT 1 FROM booking_reschedules r WHERE r.old_hold_id=h.id)
        ORDER BY h.created_at,h.id`)
 	if err != nil {
 		return snapshot, fmt.Errorf("read live holds: %w", err)
 	}
 	for holds.Next() {
 		var hold demand.Hold
-		var specialistID string
+		var specialistID, canonicalBookingID, canonicalState string
 		var start time.Time
 		if err := holds.Scan(&hold.ID, &specialistID, &start, &hold.ClientIdentityID, &hold.State, &hold.ExpiresAt,
-			&hold.IntentID, &hold.OfferID); err != nil {
+			&hold.IntentID, &hold.OfferID, &canonicalBookingID, &canonicalState); err != nil {
 			holds.Close()
 			return snapshot, err
 		}
 		hold.SlotID = publicSlotRef(specialistID, start)
-		hold.BookingID, err = demandBookingIDForHold(hold.ID)
-		if err != nil {
-			holds.Close()
-			return snapshot, err
+		hold.BookingID = canonicalBookingID
+		if hold.BookingID == "" {
+			hold.BookingID, err = demandBookingIDForHold(hold.ID)
+			if err != nil {
+				holds.Close()
+				return snapshot, err
+			}
 		}
 		hold.BookingState = booking.StateHeld
-		if hold.State == "EXPIRED" {
+		if canonicalState != "" {
+			hold.BookingState = booking.State(canonicalState)
+		} else if hold.State == "EXPIRED" {
 			hold.BookingState = booking.StateExpired
 		}
 		hold.ReasonCode = "BOOK_HOLD_ACQUIRED"

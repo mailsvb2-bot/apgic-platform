@@ -1,0 +1,124 @@
+package runtimepostgres
+
+import (
+	"context"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/organization"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
+	url := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("no isolated specialist PostgreSQL integration database")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	actor := createDeletionOwner(t, db)
+	target := createDeletionOwner(t, db)
+	other := createDeletionOwner(t, db)
+	if err := db.SetPlatformAdminGrant(ctx, actor, "test-operator", "test-approval", false); err != nil {
+		t.Fatal(err)
+	}
+	key := [32]byte{1, 2, 3}
+	encoded, err := db.ProvisionSpecialistModerator(ctx, actor, "test-operator", "test-approval", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PlatformAdminOverview(ctx, actor); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"users", "specialists", "organizations", "organization_members", "organization_products", "directions", "slots", "bookings", "consultations", "payments", "refunds", "calendar", "notifications", "audit", "deletions"} {
+		if _, err := db.PlatformAdminRecords(ctx, actor, kind, ""); err != nil {
+			t.Fatalf("registry %s: %v", kind, err)
+		}
+	}
+	readTarget := func(want string) {
+		t.Helper()
+		raw, err := db.PlatformAdminFilteredRecords(ctx, actor, "users", "", "id", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Items []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 1 || page.Items[0].ID != target || page.Items[0].Status != want {
+			t.Fatalf("filtered registry: %s", raw)
+		}
+	}
+	readTarget("ACTIVE")
+	if _, err := db.PlatformAdminRecords(ctx, other, "users", ""); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("unauthorized registry: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := db.AdminSetAccountRestriction(ctx, actor, target, financeMFACode(secret, now.Unix()/30), "test restriction", true, key, now); err != nil {
+		t.Fatal(err)
+	}
+	readTarget("RESTRICTED")
+	if err := db.SetPlatformAdminGrant(ctx, target, "test-operator", "test-approval", false); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("restricted grant: %v", err)
+	}
+	now = now.Add(30 * time.Second)
+	if err := db.AdminSetAccountRestriction(ctx, actor, target, financeMFACode(secret, now.Unix()/30), "test restoration", false, key, now); err != nil {
+		t.Fatal(err)
+	}
+	readTarget("ACTIVE")
+	org, err := db.CreateOrganization(target, "Admin archival acceptance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, "INSERT INTO organization_memberships(organization_id,identity_id,status) VALUES($1::uuid,$2::uuid,'ACTIVE')", org.ID, other); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, target, financeMFACode(secret, now.Unix()/30), "owner protection", true, key, now); !errors.Is(err, specialist.ErrSlotConflict) {
+		t.Fatalf("owner suspension was not denied: %v", err)
+	}
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, other, financeMFACode(secret, now.Unix()/30), "member suspension", true, key, now); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := db.ActiveOrganizationMembership(other, org.ID); err != nil || active {
+		t.Fatalf("suspended membership remains active: %v %v", active, err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, other, financeMFACode(secret, now.Unix()/30), "member restoration", false, key, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminArchiveOrganization(ctx, actor, org.ID, financeMFACode(secret, now.Unix()/30), "test organization archival", key, now); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := db.Organization(target, org.ID)
+	if err != nil || snapshot.Status != "ARCHIVED" {
+		t.Fatalf("historical organization snapshot: %+v %v", snapshot, err)
+	}
+	if _, err = db.CreateOrganizationDirection(target, org.ID, "Forbidden new direction", "GENERAL"); !errors.Is(err, organization.ErrOwnerRequired) {
+		t.Fatalf("archived organization accepted owner write: %v", err)
+	}
+	if err := db.SetPlatformAdminGrant(ctx, actor, "test-operator", "test-approval", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PlatformAdminOverview(ctx, actor); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("revoked overview: %v", err)
+	}
+}

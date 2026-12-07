@@ -4,6 +4,264 @@ import {useCallback,useEffect,useRef,useState} from "react";
 
 type Profile={id:string;identity_id:string;display_name:string;profession_code:string;profile_complete:boolean;review_state:string;evidence:{id:string;kind:string;topic_id:string;reference:string;state:string}[]};
 
+const overviewLabels: Record<string,string> = {
+ users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
+ future_slots:"Будущие слоты", active_bookings:"Активные записи",
+ active_consultations:"Активные консультации", pending_payments:"Незавершённые платежи",
+ pending_refunds:"Незавершённые возвраты", pending_deletions:"Запросы на удаление",
+ pending_events:"Ожидающие события",
+};
+
+const registryLabels: Record<string,string> = {
+ users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
+ organization_members:"Участники организаций", organization_products:"Продукты организаций", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
+};
+type RegistryItem={identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
+
+function SlotAction({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
+ const [action,setAction]=useState("move");
+ const [start,setStart]=useState("");
+ const [end,setEnd]=useState("");
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const lock=useRef(false);
+ async function submit(){
+  if(lock.current||!/^\d{6}$/.test(code)||reason.trim().length<3)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const body:{action:string;reason:string;code:string;starts_at?:string;ends_at?:string}={action,reason:reason.trim(),code};
+   if(action==="move"){
+    const a=new Date(start),b=new Date(end);
+    if(!Number.isFinite(a.getTime())||!Number.isFinite(b.getTime())||b<=a)throw new Error("Укажите корректные даты.");
+    body.starts_at=a.toISOString();body.ends_at=b.toISOString();
+   }
+   const response=await fetch("/v1/admin/slots/"+encodeURIComponent(item.id)+"/change",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify(body)});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Слот уже используется или пересекается с другим.":response.status===503?"Управление расписанием недоступно.":"Изменение не выполнено.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Изменение слота"><h3>Изменение слота {item.id}</h3>
+ <label>Действие <select value={action} disabled={busy} onChange={e=>setAction(e.target.value)}><option value="move">Изменить время</option><option value="delete">Удалить свободный слот</option></select></label>
+ {action==="move"&&<><label>Начало (местное время) <input type="datetime-local" value={start} onChange={e=>setStart(e.target.value)} disabled={busy}/></label><label>Окончание (местное время) <input type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)} disabled={busy}/></label></>}
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)||(action==="move"&&(!start||!end))} onClick={()=>void submit()}>{action==="delete"?"Подтвердить удаление":"Подтвердить изменение"}</button>
+ <button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
+function DirectionAction({item,onDone,onClose,organization=false}:{item:RegistryItem;onDone:()=>void;onClose:()=>void;organization?:boolean}){
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [error,setError]=useState("");
+ const [busy,setBusy]=useState(false);
+ const lock=useRef(false);
+ async function submit(){
+  if(lock.current||(!organization&&!item.organization_id)||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const path=organization?"/v1/admin/organizations/"+encodeURIComponent(item.id)+"/archive":"/v1/admin/organizations/"+encodeURIComponent(item.organization_id!)+"/directions/"+encodeURIComponent(item.id)+"/archive";
+   const response=await fetch(path,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Объект уже изменён.":"Архивирование не выполнено.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label={organization?"Архивирование организации":"Архивирование направления"}><h3>Архивировать {item.name||item.id}</h3>
+ <p>{organization?"Организация и её направления будут архивированы.":"Направление будет архивировано."} История и существующие обязательства сохранятся.</p>
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить архивирование</button>
+ <button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
+function AccountAction({item,onDone,onClose,member=false}:{item:RegistryItem;onDone:()=>void;onClose:()=>void;member?:boolean}){
+ const restricted=item.status!==(member?"SUSPENDED":"RESTRICTED");
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [error,setError]=useState("");
+ const [busy,setBusy]=useState(false);
+ const lock=useRef(false);
+ async function submit(){
+  if(lock.current||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const path=member?"/v1/admin/organizations/"+encodeURIComponent(item.organization_id!)+"/members/"+encodeURIComponent(item.identity_id!)+"/restriction":"/v1/admin/users/"+encodeURIComponent(item.id)+"/restriction";
+   const response=await fetch(path,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({restricted,reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Статус уже изменился.":"Операция не выполнена.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Управление доступом"><h3>{restricted?"Ограничить доступ":"Восстановить доступ"}: {item.id}</h3>
+ <p>Операция не удаляет данные и не отменяет финансовые обязательства.</p>
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить</button>
+ <button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
+const cancellationBlockers:Record<string,string>={NOT_FUTURE_LIVE_BOOKING:"Запись не относится к будущим консультациям",CONSULTATION_ACTIVE:"Консультация уже активна или выдан доступ",CALENDAR_UNSETTLED:"Календарь ожидает подтверждения провайдера",PAYMENT_REVIEW:"Требуется проверка платежа",REFUND_UNAVAILABLE:"Нет подтверждённого основания для полного банковского возврата"};
+function BookingCancel({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [error,setError]=useState("");
+ const [busy,setBusy]=useState(false);
+ const lock=useRef(false);
+ async function submit(){
+  if(lock.current||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/bookings/"+encodeURIComponent(item.id)+"/cancel",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Отмена невозможна: проверьте состояние записи и платежа.":"Отмена не выполнена.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка операции.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Отмена консультации"><h3>Отменить запись {item.id}</h3>
+ <p>Для оплаченной записи будет создан запрос на возврат. Возврат не считается выполненным до подтверждения провайдера.</p>
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить отмену консультации</button>
+ <button disabled={busy} onClick={onClose}>Назад</button></section>;
+}
+
+function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
+ const [target,setTarget]=useState("");
+ const [reason,setReason]=useState("");
+ const [code,setCode]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const lock=useRef(false);
+ const operation=useRef<{fingerprint:string;id:string}|null>(null);
+ const valid=Boolean(item.slot_id&&item.transfer_candidates?.some(slot=>slot.id===target)&&reason.trim().length>=3&&/^\d{6}$/.test(code));
+ async function submit(){
+  if(lock.current||!valid)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const fingerprint=JSON.stringify([item.id,item.slot_id,target,reason.trim()]);
+   if(operation.current?.fingerprint!==fingerprint)operation.current={fingerprint,id:crypto.randomUUID()};
+   const response=await fetch("/v1/admin/bookings/"+encodeURIComponent(item.id)+"/reschedule",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1","Idempotency-Key":operation.current.id},body:JSON.stringify({source_slot_id:item.slot_id,target_slot_id:target,reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Запись или слот изменились. Обновите реестр.":"Перенос не выполнен. Проверьте актуальное состояние записи.");
+   onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Ошибка переноса. Повторите тот же запрос для проверки результата.");}
+  finally{setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Перенос консультации"><h3>Перенос консультации</h3>
+ <p>Текущее время: {item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU")}. Специалист, услуга и оплата сохраняются.</p>
+ <label>Новое время <select value={target} disabled={busy} onChange={e=>setTarget(e.target.value)}><option value="">Выберите слот</option>{item.transfer_candidates?.map(slot=><option key={slot.id} value={slot.id}>{new Date(slot.starts_at).toLocaleString("ru-RU")} — {new Date(slot.ends_at).toLocaleTimeString("ru-RU")}</option>)}</select></label>
+ <label>Причина <input value={reason} maxLength={500} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+ <label>Одноразовый код <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy} onChange={e=>setCode(e.target.value)}/></label>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy||!valid} onClick={()=>void submit()}>Подтвердить перенос</button>
+ <button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
+function PlatformRegistry(){
+ const [selectedTransfer,setSelectedTransfer]=useState<RegistryItem|null>(null);
+ const [kind,setKind]=useState("users");
+ const [filter,setFilter]=useState<{field:string;value:string}|null>(null);
+ const [history,setHistory]=useState<{kind:string;filter:{field:string;value:string}|null}[]>([]);
+ const [lookup,setLookup]=useState("");
+
+ const [selectedSlot,setSelectedSlot]=useState<RegistryItem|null>(null);
+ const [selectedBooking,setSelectedBooking]=useState<RegistryItem|null>(null);
+ const [selectedAccount,setSelectedAccount]=useState<RegistryItem|null>(null);
+ const [selectedDirection,setSelectedDirection]=useState<RegistryItem|null>(null);
+ const [operationNotice,setOperationNotice]=useState("");
+ const [cursor,setCursor]=useState("");
+ const [revision,setRevision]=useState(0);
+ const [data,setData]=useState<{items:RegistryItem[];next_cursor:string}|null>(null);
+ const [status,setStatus]=useState("Загрузка…");
+ const actionOpen=Boolean(selectedTransfer||selectedSlot||selectedBooking||selectedAccount||selectedDirection);
+ function navigate(next:string,field="",value=""){
+  if(actionOpen)return;
+  setHistory(h=>[...h,{kind,filter}]);setKind(next);setFilter(field?{field,value}:null);setCursor("");setData(null);setOperationNotice("");setLookup("");
+ }
+ function back(){
+  const previous=history[history.length-1];if(!previous||actionOpen)return;
+  setHistory(h=>h.slice(0,-1));setKind(previous.kind);setFilter(previous.filter);setCursor("");setData(null);setLookup("");setOperationNotice("");
+ }
+ useEffect(()=>{
+  const controller=new AbortController();
+  setData(null);setStatus("Загрузка…");
+  async function load(){
+   try{
+    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?"+new URLSearchParams({after:cursor,...(filter||{})}).toString(),{credentials:"include",cache:"no-store",signal:controller.signal});
+    if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Реестр недоступен.");
+    const result=await response.json() as {items:RegistryItem[];next_cursor:string};
+    if(!controller.signal.aborted){setData(result);setStatus("");}
+   }catch(error){if(!controller.signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
+  }
+  void load();return ()=>controller.abort();
+ },[kind,cursor,revision,filter]);
+ return <section aria-label="Реестры платформы"><h2>Реестры платформы</h2>
+ <label>Раздел <select value={kind} disabled={actionOpen} onChange={event=>navigate(event.target.value)}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+ <button disabled={actionOpen} onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
+ <button disabled={actionOpen||history.length===0} onClick={back}>Назад по связям</button>
+ {filter&&<p>Фильтр: {filter.field} · <code>{filter.value}</code> <button disabled={actionOpen} onClick={()=>navigate(kind)}>Все записи</button></p>}
+ <form onSubmit={e=>{e.preventDefault();if(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim()))navigate(kind,"id",lookup.trim());}}>
+ <label>Найти запись по ID <input value={lookup} onChange={e=>setLookup(e.target.value)} disabled={actionOpen}/></label>
+ <button disabled={actionOpen||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim())}>Найти</button></form>
+ {operationNotice&&<p role="status">{operationNotice}</p>}
+ {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления поставлены в очередь. Состояние календаря доступно в реестре синхронизации.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {selectedBooking&&<BookingCancel key={selectedBooking.id} item={selectedBooking} onClose={()=>setSelectedBooking(null)} onDone={()=>{setSelectedBooking(null);setOperationNotice("Запись отменена. Статус возврата проверяйте в реестре возвратов.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {selectedAccount&&<AccountAction member={kind==="organization_members"} key={selectedAccount.id} item={selectedAccount} onClose={()=>setSelectedAccount(null)} onDone={()=>{setSelectedAccount(null);setOperationNotice("Доступ изменён.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {selectedDirection&&<DirectionAction organization={kind==="organizations"} key={selectedDirection.id} item={selectedDirection} onClose={()=>setSelectedDirection(null)} onDone={()=>{setSelectedDirection(null);setOperationNotice(kind==="organizations"?"Организация архивирована.":"Направление архивировано.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {selectedSlot&&<SlotAction key={selectedSlot.id} item={selectedSlot} onClose={()=>setSelectedSlot(null)} onDone={()=>{setSelectedSlot(null);setOperationNotice("Расписание изменено.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
+ {status&&<p role="status">{status}</p>}
+ {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
+ {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.action,item.resource_ref,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}
+ <div aria-label="Связанные записи">
+ {item.specialist_identity_id&&<>{["payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"specialist_identity_id",item.specialist_identity_id!)}>{registryLabels[section]} по записям специалиста</button>)}<button disabled={actionOpen} onClick={()=>navigate("users","id",item.specialist_identity_id!)}>Аккаунт специалиста</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.specialist_identity_id!)}>Профиль специалиста</button><button disabled={actionOpen} onClick={()=>navigate("slots","specialist_identity_id",item.specialist_identity_id!)}>Расписание специалиста</button><button disabled={actionOpen} onClick={()=>navigate("bookings","specialist_identity_id",item.specialist_identity_id!)}>Записи специалиста</button></>}
+ {item.client_identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.client_identity_id!)}>Аккаунт клиента</button>}
+ {kind==="users"&&<>{["payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"client_identity_id",item.id)}>{registryLabels[section]} клиента</button>)}<button disabled={actionOpen} onClick={()=>navigate("bookings","client_identity_id",item.id)}>Записи клиента</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.id)}>Профиль специалиста</button></>}
+ {kind==="slots"&&<button disabled={actionOpen} onClick={()=>navigate("bookings","slot_id",item.id)}>Записи слота</button>}
+ {item.slot_id&&<button disabled={actionOpen} onClick={()=>navigate("slots","id",item.slot_id!)}>Слот</button>}
+ {item.payment_attempt_id&&<button disabled={actionOpen} onClick={()=>navigate("payments","id",item.payment_attempt_id!)}>Исходный платёж</button>}
+ {kind==="payments"&&<button disabled={actionOpen} onClick={()=>navigate("refunds","payment_attempt_id",item.id)}>Возвраты платежа</button>}
+ {item.order_id&&<><button disabled={actionOpen} onClick={()=>navigate("payments","order_id",item.order_id!)}>Платежи заказа</button><button disabled={actionOpen} onClick={()=>navigate("refunds","order_id",item.order_id!)}>Возвраты заказа</button></>}
+ {item.booking_id&&<button disabled={actionOpen} onClick={()=>navigate("bookings","id",item.booking_id!)}>Запись</button>}
+ {kind==="bookings"&&<>{["consultations","calendar","notifications","payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"booking_id",item.id)}>{registryLabels[section]}</button>)}</>}
+ {kind==="organizations"&&<>{["directions","organization_members","organization_products"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"organization_id",item.id)}>{registryLabels[section]}</button>)}</>}
+ {item.identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.identity_id!)}>Аккаунт участника</button>}
+ {item.direction_id&&<button disabled={actionOpen} onClick={()=>navigate("directions","id",item.direction_id!)}>Направление продукта</button>}
+ {item.organization_id&&<button disabled={actionOpen} onClick={()=>navigate("organizations","id",item.organization_id!)}>Организация</button>}
+ </div>{kind==="bookings"&&item.status==="CONFIRMED"&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button disabled={actionOpen||!item.transfer_candidates?.length||!item.slot_id} onClick={()=>{setOperationNotice("");setSelectedTransfer(item);}}>Перенести консультацию ({item.transfer_candidates?.length??0})</button>}{kind==="bookings"&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(item.status)&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button disabled={actionOpen||item.can_cancel!==true} title={item.can_cancel===true?"":cancellationBlockers[item.cancellation_blocker??""]??"Отмена недоступна"} onClick={()=>{setOperationNotice("");setSelectedBooking(item);}}>Отменить запись</button>}{kind==="bookings"&&item.can_cancel!==true&&item.cancellation_blocker&&<p role="status">{cancellationBlockers[item.cancellation_blocker]??"Отмена недоступна"}</p>}{(kind==="users"||(kind==="organization_members"&&item.action==="MEMBER"&&["ACTIVE","SUSPENDED"].includes(item.status)))&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedAccount(item);}}>{["RESTRICTED","SUSPENDED"].includes(item.status)?"Восстановить доступ":"Ограничить доступ"}</button>}{(kind==="directions"||kind==="organizations")&&item.status==="ACTIVE"&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedDirection(item);}}>Архивировать</button>}{kind==="slots"&&item.status==="UNBOOKED"&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedSlot(item);}}>Изменить слот</button>}</td></tr>)}
+ </tbody></table></div>}
+ {cursor&&<button disabled={actionOpen} onClick={()=>{setData(null);setCursor("");}}>Первая страница</button>}
+ {data.next_cursor&&<button disabled={actionOpen} onClick={()=>{setCursor(data.next_cursor);setData(null);}}>Следующая страница</button>}</>}
+ </section>;
+}
+
+function PlatformOverview(){
+ const [data,setData]=useState<Record<string,number>|null>(null);
+ const [status,setStatus]=useState("Загрузка сводки…");
+ const load=useCallback(async(signal:AbortSignal)=>{
+  try{
+   const response=await fetch("/v1/admin/overview",{credentials:"include",cache:"no-store",signal});
+   if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Сводка недоступна.");
+   const result=await response.json() as Record<string,number>;
+   if(!signal.aborted){setData(result);setStatus("");}
+  }catch(error){if(!signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
+ },[]);
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{const controller=new AbortController();void load(controller.signal);return ()=>controller.abort();},[load,revision]);
+ return <section aria-label="Сводка платформы"><h2>Состояние платформы</h2>
+ <button onClick={()=>setRevision(n=>n+1)}>Обновить сводку</button>
+ {status&&<p role="status">{status}</p>}
+ {data&&<dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>
+ {Object.entries(overviewLabels).map(([key,label])=><div key={key}><dt>{label}</dt><dd style={{fontSize:"1.6rem",margin:0}}>{typeof data[key]==="number"?data[key]:"—"}</dd></div>)}
+ </dl>}
+ </section>;
+}
+
 export default function AdminPage(){
  const [profiles,setProfiles]=useState<Profile[]>([]);
  const [status,setStatus]=useState("Загрузка…");
@@ -34,7 +292,7 @@ export default function AdminPage(){
  }
  const disabled=busy||!/^\d{6}$/.test(code);
  function select(kind:string,id:string,approved:boolean,label:string){if(!busy){setCode("");setNotice("");setSelected({kind,id,approved,label});}}
- return <main className="panel"><h1>Администрирование APGIC</h1><h2>Очередь модерации специалистов</h2>
+ return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><PlatformRegistry/><h2>Очередь модерации специалистов</h2>
  {status?<p role="status">{status}</p>:<><button disabled={busy} onClick={()=>void load()}>Обновить</button>
  {selected&&<section aria-label="Подтверждение решения"><h3>{selected.approved?"Одобрение":"Отклонение"}: {selected.label}</h3>
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>

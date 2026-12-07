@@ -10,10 +10,13 @@ const academyPublishedProductEligibility = `p.status='PUBLISHED'
  AND ((p.owner_type='IDENTITY' AND p.owner_id=$1::uuid)
  OR (p.owner_type='ORGANIZATION' AND EXISTS (
    SELECT 1 FROM organization_ownerships o
+   JOIN organizations org ON org.id=o.organization_id AND org.status='ACTIVE'
    JOIN organization_memberships m
      ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id
    WHERE o.organization_id=p.owner_id AND o.identity_id=$1::uuid
      AND o.status='ACTIVE' AND m.status='ACTIVE'
+     AND NOT apgic_account_restricted(o.identity_id)
+     AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=o.identity_id AND d.state<>'REQUESTED')
  )))`
 
 // AcademyAuthorProducts lists only products for which AcademyCreateCourse

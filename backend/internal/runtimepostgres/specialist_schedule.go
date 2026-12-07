@@ -31,9 +31,23 @@ func (c *Checker) ChangeUnusedSlot(ctx context.Context, identityID, slotID strin
 	}
 	defer tx.Rollback()
 
+	if err = changeUnusedSlotTx(ctx, tx, identityID, slotID, start, end); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// changeUnusedSlotTx is the single slot mutation owner for both self-service and administration.
+func changeUnusedSlotTx(ctx context.Context, tx *sql.Tx, identityID, slotID string, start, end *time.Time) error {
+	if (start == nil) != (end == nil) {
+		return specialist.ErrSlotInvalid
+	}
+	if start != nil && (!start.After(time.Now().UTC().Add(15*time.Minute)) || !end.After(*start) || end.Sub(*start) > 4*time.Hour) {
+		return specialist.ErrSlotInvalid
+	}
 	// Lock the offer before the slot, matching the existing creation owner.
 	var offerID, profileID string
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 SELECT offer.id::text, offer.specialist_id::text
 FROM specialist_bookable_offers offer JOIN booking_slots slot ON slot.specialist_offer_id=offer.id
 WHERE slot.id::text=$1 AND slot.specialist_identity_id::text=$2 AND slot.tenant_scope='specialist/live'
@@ -88,5 +102,5 @@ VALUES ($1::uuid,$2::uuid,'specialist/live',$3,$4,true,$5::uuid)`, newID, identi
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
