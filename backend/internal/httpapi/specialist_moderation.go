@@ -29,7 +29,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		owner, supported := store.(interface {
-			AdminRescheduleBooking(context.Context, string, string, string, string, string, string, [32]byte, time.Time) error
+			AdminRescheduleBooking(context.Context, string, string, string, string, string, string, string, [32]byte, time.Time) error
 		})
 		if !supported || key == ([32]byte{}) {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Перенос консультации недоступен.")
@@ -51,7 +51,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите новый слот, причину и код.")
 			return
 		}
-		if err := owner.AdminRescheduleBooking(r.Context(), actor, r.PathValue("id"), body.Source, body.Target, body.Code, body.Reason, key, now().UTC()); err != nil {
+		if err := owner.AdminRescheduleBooking(r.Context(), actor, r.PathValue("id"), body.Source, body.Target, body.Code, body.Reason, r.Header.Get("Idempotency-Key"), key, now().UTC()); err != nil {
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}
