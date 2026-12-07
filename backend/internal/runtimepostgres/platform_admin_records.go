@@ -52,7 +52,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 				AND target.specialist_identity_id=source.specialist_identity_id AND target.specialist_offer_id=source.specialist_offer_id
 				AND target.exclusive AND target.starts_at>now()+interval '15 minutes'
 				AND target.ends_at-target.starts_at=b.ends_at-b.starts_at
-				AND NOT EXISTS(SELECT 1 FROM booking_access_entitlement_versions v WHERE v.booking_id=b.id AND NOT EXISTS(SELECT 1 FROM booking_access_entitlement_versions later WHERE later.booking_id=v.booking_id AND later.identity_id=v.identity_id AND later.role=v.role AND later.effective_from>v.effective_from) AND (v.state<>'ACTIVE' OR v.expires_at<target.ends_at))
+				AND apgic_reschedule_entitlements_valid(b.id,clock_timestamp())
 				AND NOT EXISTS(SELECT 1 FROM bookings occupied WHERE occupied.slot_id=target.id AND occupied.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
 				AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=target.id AND h.state='ACTIVE' AND h.expires_at>now())
 				AND NOT EXISTS(SELECT 1 FROM bookings other WHERE other.client_identity_id=b.client_identity_id AND other.id<>b.id
