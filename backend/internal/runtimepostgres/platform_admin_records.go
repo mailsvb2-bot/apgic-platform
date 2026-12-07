@@ -53,7 +53,12 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			FROM booking_slots s WHERE s.tenant_scope='specialist/live' AND s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')`
 	case "bookings":
 		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
-			'slot_id',b.slot_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',source.specialist_identity_id,'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
+			'slot_id',b.slot_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',source.specialist_identity_id,
+			'can_cancel',source.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
+			AND apgic_reschedule_media_idle(b.id) AND (CASE WHEN b.state IN ('HELD','PENDING_PAYMENT')
+			THEN NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
+			WHEN b.state='CONFIRMED' THEN b.id IN (SELECT b.id `+undeliveredBankRefundCandidatesSQL+` GROUP BY b.id HAVING count(*)=1)
+			ELSE false END),'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
 			AND NOT apgic_account_restricted(b.client_identity_id)
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
 			AND apgic_live_offer_valid(source.specialist_offer_id)

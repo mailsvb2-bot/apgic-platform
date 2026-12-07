@@ -46,6 +46,7 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	var state string
 	err = tx.QueryRowContext(ctx, `SELECT b.state FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		WHERE b.id=$1::uuid AND s.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
+		AND apgic_reschedule_media_idle(b.id)
 		FOR UPDATE OF b`, bookingID).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errAdminCancellationUnavailable
