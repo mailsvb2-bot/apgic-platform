@@ -16,7 +16,7 @@ const registryLabels: Record<string,string> = {
  users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
  directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
 };
-type RegistryItem={specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
+type RegistryItem={booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
 function SlotAction({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
  const [action,setAction]=useState("move");
@@ -163,6 +163,10 @@ function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>v
 function PlatformRegistry(){
  const [selectedTransfer,setSelectedTransfer]=useState<RegistryItem|null>(null);
  const [kind,setKind]=useState("users");
+ const [filter,setFilter]=useState<{field:string;value:string}|null>(null);
+ const [history,setHistory]=useState<{kind:string;filter:{field:string;value:string}|null}[]>([]);
+ const [lookup,setLookup]=useState("");
+
  const [selectedSlot,setSelectedSlot]=useState<RegistryItem|null>(null);
  const [selectedBooking,setSelectedBooking]=useState<RegistryItem|null>(null);
  const [selectedAccount,setSelectedAccount]=useState<RegistryItem|null>(null);
@@ -172,22 +176,36 @@ function PlatformRegistry(){
  const [revision,setRevision]=useState(0);
  const [data,setData]=useState<{items:RegistryItem[];next_cursor:string}|null>(null);
  const [status,setStatus]=useState("Загрузка…");
+ const actionOpen=Boolean(selectedTransfer||selectedSlot||selectedBooking||selectedAccount||selectedDirection);
+ function navigate(next:string,field="",value=""){
+  if(actionOpen)return;
+  setHistory(h=>[...h,{kind,filter}]);setKind(next);setFilter(field?{field,value}:null);setCursor("");setData(null);setOperationNotice("");setLookup("");
+ }
+ function back(){
+  const previous=history[history.length-1];if(!previous||actionOpen)return;
+  setHistory(h=>h.slice(0,-1));setKind(previous.kind);setFilter(previous.filter);setCursor("");setData(null);setLookup("");setOperationNotice("");
+ }
  useEffect(()=>{
   const controller=new AbortController();
   setData(null);setStatus("Загрузка…");
   async function load(){
    try{
-    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?after="+encodeURIComponent(cursor),{credentials:"include",cache:"no-store",signal:controller.signal});
+    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?"+new URLSearchParams({after:cursor,...(filter||{})}).toString(),{credentials:"include",cache:"no-store",signal:controller.signal});
     if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Реестр недоступен.");
     const result=await response.json() as {items:RegistryItem[];next_cursor:string};
     if(!controller.signal.aborted){setData(result);setStatus("");}
    }catch(error){if(!controller.signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
   }
   void load();return ()=>controller.abort();
- },[kind,cursor,revision]);
+ },[kind,cursor,revision,filter]);
  return <section aria-label="Реестры платформы"><h2>Реестры платформы</h2>
- <label>Раздел <select value={kind} onChange={event=>{setSelectedTransfer(null);setSelectedSlot(null);setSelectedDirection(null);setSelectedAccount(null);setSelectedBooking(null);setOperationNotice("");setData(null);setKind(event.target.value);setCursor("");}}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
- <button onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
+ <label>Раздел <select value={kind} disabled={actionOpen} onChange={event=>navigate(event.target.value)}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+ <button disabled={actionOpen} onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
+ <button disabled={actionOpen||history.length===0} onClick={back}>Назад по связям</button>
+ {filter&&<p>Фильтр: {filter.field} · <code>{filter.value}</code> <button disabled={actionOpen} onClick={()=>navigate(kind)}>Все записи</button></p>}
+ <form onSubmit={e=>{e.preventDefault();if(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim()))navigate(kind,"id",lookup.trim());}}>
+ <label>Найти запись по ID <input value={lookup} onChange={e=>setLookup(e.target.value)} disabled={actionOpen}/></label>
+ <button disabled={actionOpen||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim())}>Найти</button></form>
  {operationNotice&&<p role="status">{operationNotice}</p>}
  {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления поставлены в очередь. Состояние календаря доступно в реестре синхронизации.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedBooking&&<BookingCancel key={selectedBooking.id} item={selectedBooking} onClose={()=>setSelectedBooking(null)} onDone={()=>{setSelectedBooking(null);setOperationNotice("Запись отменена. Статус возврата проверяйте в реестре возвратов.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
@@ -196,10 +214,21 @@ function PlatformRegistry(){
  {selectedSlot&&<SlotAction key={selectedSlot.id} item={selectedSlot} onClose={()=>setSelectedSlot(null)} onDone={()=>{setSelectedSlot(null);setOperationNotice("Расписание изменено.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {status&&<p role="status">{status}</p>}
  {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
- {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.action,item.resource_ref,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}{kind==="bookings"&&item.status==="CONFIRMED"&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button disabled={!item.transfer_candidates?.length||!item.slot_id} onClick={()=>{setOperationNotice("");setSelectedTransfer(item);}}>Перенести консультацию ({item.transfer_candidates?.length??0})</button>}{kind==="bookings"&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(item.status)&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button onClick={()=>{setOperationNotice("");setSelectedBooking(item);}}>Отменить запись</button>}{kind==="users"&&<button onClick={()=>{setOperationNotice("");setSelectedAccount(item);}}>{item.status==="RESTRICTED"?"Восстановить доступ":"Ограничить доступ"}</button>}{kind==="directions"&&item.status==="ACTIVE"&&<button onClick={()=>{setOperationNotice("");setSelectedDirection(item);}}>Архивировать</button>}{kind==="slots"&&item.status==="UNBOOKED"&&<button onClick={()=>{setOperationNotice("");setSelectedSlot(item);}}>Изменить слот</button>}</td></tr>)}
+ {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{item.status}</td><td>{[item.action,item.resource_ref,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}
+ <div aria-label="Связанные записи">
+ {item.specialist_identity_id&&<><button disabled={actionOpen} onClick={()=>navigate("users","id",item.specialist_identity_id!)}>Аккаунт специалиста</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.specialist_identity_id!)}>Профиль специалиста</button><button disabled={actionOpen} onClick={()=>navigate("slots","specialist_identity_id",item.specialist_identity_id!)}>Расписание специалиста</button><button disabled={actionOpen} onClick={()=>navigate("bookings","specialist_identity_id",item.specialist_identity_id!)}>Записи специалиста</button></>}
+ {item.client_identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.client_identity_id!)}>Аккаунт клиента</button>}
+ {kind==="users"&&<><button disabled={actionOpen} onClick={()=>navigate("bookings","client_identity_id",item.id)}>Записи клиента</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.id)}>Профиль специалиста</button></>}
+ {kind==="slots"&&<button disabled={actionOpen} onClick={()=>navigate("bookings","slot_id",item.id)}>Записи слота</button>}
+ {item.slot_id&&<button disabled={actionOpen} onClick={()=>navigate("slots","id",item.slot_id!)}>Слот</button>}
+ {item.booking_id&&<button disabled={actionOpen} onClick={()=>navigate("bookings","id",item.booking_id!)}>Запись</button>}
+ {kind==="bookings"&&<>{["consultations","calendar","notifications"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"booking_id",item.id)}>{registryLabels[section]}</button>)}</>}
+ {kind==="organizations"&&<button disabled={actionOpen} onClick={()=>navigate("directions","organization_id",item.id)}>Направления</button>}
+ {item.organization_id&&<button disabled={actionOpen} onClick={()=>navigate("organizations","id",item.organization_id!)}>Организация</button>}
+ </div>{kind==="bookings"&&item.status==="CONFIRMED"&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button disabled={actionOpen||!item.transfer_candidates?.length||!item.slot_id} onClick={()=>{setOperationNotice("");setSelectedTransfer(item);}}>Перенести консультацию ({item.transfer_candidates?.length??0})</button>}{kind==="bookings"&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(item.status)&&item.starts_at&&new Date(item.starts_at).getTime()>Date.now()&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedBooking(item);}}>Отменить запись</button>}{kind==="users"&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedAccount(item);}}>{item.status==="RESTRICTED"?"Восстановить доступ":"Ограничить доступ"}</button>}{kind==="directions"&&item.status==="ACTIVE"&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedDirection(item);}}>Архивировать</button>}{kind==="slots"&&item.status==="UNBOOKED"&&<button disabled={actionOpen} onClick={()=>{setOperationNotice("");setSelectedSlot(item);}}>Изменить слот</button>}</td></tr>)}
  </tbody></table></div>}
- {cursor&&<button onClick={()=>{setData(null);setCursor("");}}>Первая страница</button>}
- {data.next_cursor&&<button onClick={()=>{setCursor(data.next_cursor);setData(null);}}>Следующая страница</button>}</>}
+ {cursor&&<button disabled={actionOpen} onClick={()=>{setData(null);setCursor("");}}>Первая страница</button>}
+ {data.next_cursor&&<button disabled={actionOpen} onClick={()=>{setCursor(data.next_cursor);setData(null);}}>Следующая страница</button>}</>}
  </section>;
 }
 
