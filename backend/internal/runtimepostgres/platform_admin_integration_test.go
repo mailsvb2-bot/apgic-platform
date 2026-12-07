@@ -87,6 +87,23 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.db.ExecContext(ctx, "INSERT INTO organization_memberships(organization_id,identity_id,status) VALUES($1::uuid,$2::uuid,'ACTIVE')", org.ID, other); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, target, financeMFACode(secret, now.Unix()/30), "owner protection", true, key, now); !errors.Is(err, specialist.ErrSlotConflict) {
+		t.Fatalf("owner suspension was not denied: %v", err)
+	}
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, other, financeMFACode(secret, now.Unix()/30), "member suspension", true, key, now); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := db.ActiveOrganizationMembership(other, org.ID); err != nil || active {
+		t.Fatalf("suspended membership remains active: %v %v", active, err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminSetOrganizationMemberSuspended(ctx, actor, org.ID, other, financeMFACode(secret, now.Unix()/30), "member restoration", false, key, now); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(30 * time.Second)
 	if err = db.AdminArchiveOrganization(ctx, actor, org.ID, financeMFACode(secret, now.Unix()/30), "test organization archival", key, now); err != nil {
 		t.Fatal(err)

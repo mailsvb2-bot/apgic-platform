@@ -60,6 +60,7 @@ func (c *Checker) ListLiveEvents(ctx context.Context) ([]liveevents.Event, error
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT id::text FROM live_events
  WHERE state IN ('PUBLISHED','LIVE') AND ends_at>now()
+ AND EXISTS(SELECT 1 FROM organizations o WHERE o.id=live_events.organization_id AND o.status='ACTIVE')
  ORDER BY starts_at,id LIMIT 100`)
 	if err != nil {
 		return nil, fmt.Errorf("list events: %w", err)
@@ -127,10 +128,8 @@ func (c *Checker) CreateLiveEvent(ctx context.Context, actor, org, idem string, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Event{}, err
 	}
-	var allowed bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_ownerships o
- JOIN organizations g ON g.id=o.organization_id AND g.status='ACTIVE'
- WHERE o.organization_id=$1::uuid AND o.identity_id=$2::uuid AND o.status='ACTIVE')`, org, actor).Scan(&allowed); err != nil {
+	allowed, err := activeOrganizationOwner(ctx, tx, actor, org)
+	if err != nil {
 		return liveevents.Event{}, err
 	}
 	if !allowed {
@@ -201,6 +200,15 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	}
 	if !eligible {
 		return liveevents.Event{}, liveevents.ErrForbidden
+	}
+	if target == liveevents.Published {
+		allowed, err := activeOrganizationOwner(ctx, tx, actor, org)
+		if err != nil {
+			return liveevents.Event{}, err
+		}
+		if !allowed {
+			return liveevents.Event{}, liveevents.ErrForbidden
+		}
 	}
 	if !liveevents.CanTransition(old, target) {
 		return liveevents.Event{}, liveevents.ErrConflict
@@ -273,6 +281,9 @@ func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, 
 			}
 			return out, nil
 		}
+		if err = requireLiveRegistrationScope(ctx, tx, org); err != nil {
+			return liveevents.Registration{}, err
+		}
 		if out.State != "CANCELLED" {
 			return liveevents.Registration{}, liveevents.ErrConflict
 		}
@@ -299,6 +310,9 @@ SET state='REGISTERED',registered_at=$2,cancelled_at=NULL WHERE id=$1::uuid`, ou
 		return out, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return liveevents.Registration{}, err
+	}
+	if err = requireLiveRegistrationScope(ctx, tx, org); err != nil {
 		return liveevents.Registration{}, err
 	}
 	var count int
@@ -492,4 +506,16 @@ func (c *Checker) ApplyLiveProviderWebhook(ctx context.Context, envelope connect
 		}
 		return nil
 	})
+}
+
+// New seats serialize with archival; existing registrations retain their rights.
+func requireLiveRegistrationScope(ctx context.Context, tx *sql.Tx, org string) error {
+	var status string
+	if err := tx.QueryRowContext(ctx, "SELECT status FROM organizations WHERE id=$1::uuid FOR SHARE", org).Scan(&status); err != nil {
+		return err
+	}
+	if status != "ACTIVE" {
+		return liveevents.ErrConflict
+	}
+	return nil
 }
