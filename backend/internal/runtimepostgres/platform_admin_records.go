@@ -57,7 +57,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			'can_cancel',source.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
 			AND apgic_reschedule_media_idle(b.id) AND (CASE WHEN b.state IN ('HELD','PENDING_PAYMENT')
 			THEN NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
-			WHEN b.state='CONFIRMED' THEN b.id IN (SELECT b.id `+undeliveredBankRefundCandidatesSQL+` GROUP BY b.id HAVING count(*)=1)
+			WHEN b.state='CONFIRMED' THEN b.id IN (SELECT b.id ` + undeliveredBankRefundCandidatesSQL + ` GROUP BY b.id HAVING count(*)=1)
 			ELSE false END),'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
 			AND NOT apgic_account_restricted(b.client_identity_id)
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,source.specialist_identity_id) AND d.state<>'REQUESTED')
