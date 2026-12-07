@@ -111,6 +111,7 @@ func (c *Checker) AcademyPrepareBankAttempt(buyer, courseID, idempotency string,
  FROM academy_courses c JOIN products p ON p.id=c.product_id
  JOIN commerce_product_access_terms t ON t.product_id=p.id
  WHERE c.id=$1::uuid AND c.state='PUBLISHED' AND p.status='PUBLISHED'
+ AND apgic_lock_product_scope(p.id)
  AND t.access_mode='PAID' AND t.currency='RUB' AND t.price_minor>0
  AND EXISTS(SELECT 1 FROM academy_course_versions v
   WHERE v.course_id=c.id AND v.state='PUBLISHED'

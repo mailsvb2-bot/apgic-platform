@@ -120,7 +120,7 @@ func (c *Checker) AcademyStartBankCheckout(
  JOIN payment_provider_config_versions cfg ON cfg.id=seller.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  WHERE course.id=$1::uuid AND course.state='PUBLISHED'
-  AND product.status='PUBLISHED' AND seller.revoked_at IS NULL
+  AND product.status='PUBLISHED' AND apgic_product_scope_active(product.id) AND seller.revoked_at IS NULL
   AND cfg.credential_version_ref=seller.credential_version_ref
   AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
   AND ci.capability_class='PAYMENT_PROVIDER' AND ci.provider_kind='TBANK'

@@ -85,6 +85,10 @@ func academyAuthor(ctx context.Context, tx *sql.Tx, actor, courseID string) (boo
 // academyOwnedProduct proves the canonical Commerce owner without requiring the
 // underlying product to be offered for sale. Publication does not mutate Commerce.
 func academyOwnedProduct(ctx context.Context, tx *sql.Tx, actor, productID string) (bool, error) {
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT apgic_lock_product_scope($1::uuid)`, productID).Scan(&active); err != nil || !active {
+		return false, err
+	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM products p WHERE p.id=$2::uuid AND
@@ -95,11 +99,17 @@ func academyOwnedProduct(ctx context.Context, tx *sql.Tx, actor, productID strin
  ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id
  WHERE o.organization_id=p.owner_id AND o.identity_id=$1::uuid
  AND o.status='ACTIVE' AND m.status='ACTIVE'
+ AND NOT apgic_account_restricted(o.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=o.identity_id AND d.state<>'REQUESTED')
  ))))`, actor, productID).Scan(&allowed)
 	return allowed, err
 }
 
 func academyPublishedProductOwner(ctx context.Context, tx *sql.Tx, actor, productID string) (bool, error) {
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT apgic_lock_product_scope($1::uuid)`, productID).Scan(&active); err != nil || !active {
+		return false, err
+	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM products p WHERE p.id=$2::uuid AND `+academyPublishedProductEligibility+`
@@ -490,6 +500,7 @@ func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
   SELECT id,version_no FROM academy_course_versions
   WHERE course_id=c.id AND state='PUBLISHED' ORDER BY version_no DESC LIMIT 1
  )v ON true WHERE c.state='PUBLISHED' AND terms.access_mode IN ('FREE','PAID')
+ AND apgic_product_scope_active(p.id)
  ORDER BY c.title,c.id LIMIT 100`)
 	if err != nil {
 		return nil, err
@@ -536,6 +547,7 @@ func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, err
  JOIN academy_course_versions v ON v.course_id=c.id AND v.state='PUBLISHED'
  WHERE c.id=$1::uuid AND c.state='PUBLISHED'
  AND terms.access_mode='FREE' AND terms.price_minor=0
+ AND apgic_lock_product_scope(c.product_id)
  AND academy_video_learner_delivery_ready(v.id)
  ORDER BY v.version_no DESC LIMIT 1`, courseID).Scan(&freeProductID, &freeVersionID)
 	if err == nil {

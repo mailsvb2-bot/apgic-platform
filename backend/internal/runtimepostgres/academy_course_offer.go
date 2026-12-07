@@ -112,7 +112,7 @@ func (c *Checker) AcademyCheckoutOffer(courseID string) (academy.CourseOffer, er
                 FROM academy_course_versions newest WHERE newest.course_id=c.id
                   AND newest.state='PUBLISHED')
               AND academy_video_learner_delivery_ready(v.id))
- AND p.status='PUBLISHED' AND terms.access_mode='PAID'
+ AND p.status='PUBLISHED' AND apgic_product_scope_active(p.id) AND terms.access_mode='PAID'
  AND terms.price_minor>0`, courseID).Scan(
 		&offer.CourseID, &offer.AccessMode, &offer.PriceMinor, &offer.Currency, &offer.Revision)
 	if errors.Is(err, sql.ErrNoRows) {

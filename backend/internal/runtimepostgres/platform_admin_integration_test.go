@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/organization"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
@@ -82,6 +83,21 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 		t.Fatal(err)
 	}
 	readTarget("ACTIVE")
+	org, err := db.CreateOrganization(target, "Admin archival acceptance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Second)
+	if err = db.AdminArchiveOrganization(ctx, actor, org.ID, financeMFACode(secret, now.Unix()/30), "test organization archival", key, now); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := db.Organization(target, org.ID)
+	if err != nil || snapshot.Status != "ARCHIVED" {
+		t.Fatalf("historical organization snapshot: %+v %v", snapshot, err)
+	}
+	if _, err = db.CreateOrganizationDirection(target, org.ID, "Forbidden new direction", "GENERAL"); !errors.Is(err, organization.ErrOwnerRequired) {
+		t.Fatalf("archived organization accepted owner write: %v", err)
+	}
 	if err := db.SetPlatformAdminGrant(ctx, actor, "test-operator", "test-approval", true); err != nil {
 		t.Fatal(err)
 	}
