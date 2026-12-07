@@ -78,7 +78,8 @@ func (c *Checker) SetPlatformAdminGrant(ctx context.Context, actor, approver, ap
 		result, err = tx.ExecContext(ctx, `INSERT INTO platform_admin_grants
 			(id,identity_id,granted_by,approval_ref)
 			SELECT $1::uuid,i.id,$3,$4 FROM identities i WHERE i.id=$2::uuid
-			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')`,
+			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')
+			AND NOT apgic_account_restricted(i.id)`,
 			id, actor, approver, approval)
 	}
 	if err != nil {
@@ -113,6 +114,7 @@ func authorizePlatformAdminRead(ctx context.Context, tx *sql.Tx, actor, resource
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants
 		WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now()
+		AND NOT apgic_account_restricted($1::uuid)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d
 			WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
 	if err != nil {
