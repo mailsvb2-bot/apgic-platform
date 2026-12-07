@@ -77,7 +77,7 @@ func (c *Checker) deliverCalendarReschedule(parent context.Context, instance con
 		JOIN connector_instances ci ON ci.id=j.provider_instance_id
 		JOIN booking_reschedules r ON r.booking_id=b.id AND split_part(j.idempotency_key,':',2)=r.id::text
 		WHERE j.id=$1::uuid AND j.provider_instance_id=$2::uuid AND ci.capability_class='CALENDAR_PROVIDER'
-		AND j.state IN ('PENDING','FAILED_RETRYABLE') AND b.slot_id=r.new_slot_id
+		AND (j.state='PENDING' OR (j.state='FAILED_RETRYABLE' AND j.updated_at<clock_timestamp()-interval '1 minute')) AND b.slot_id=r.new_slot_id
 		AND b.starts_at=r.new_starts_at AND b.ends_at=r.new_ends_at
 		AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs newer WHERE newer.booking_id=j.booking_id
 			AND newer.provider_instance_id=j.provider_instance_id AND newer.target_ref=j.target_ref AND newer.booking_version>j.booking_version)
