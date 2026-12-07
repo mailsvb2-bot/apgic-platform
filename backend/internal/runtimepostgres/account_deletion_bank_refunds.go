@@ -34,83 +34,7 @@ const undeliveredBankRefundCandidatesSQL = `
 		AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
 		AND seller.revoked_at IS NULL AND split_part(p.provider_reference,'/',1)='tbank'
 		AND split_part(p.provider_reference,'/',2)=seller.terminal_key
-		AND split_part(p.provider_reference,'/',3) ~ '^[0-9]{1,20} the single cancellation/refund transaction owner.
-// Exactly one selector is supplied: specialist account withdrawal or explicit booking.
-func requestUndeliveredBankRefundsTx(ctx context.Context, tx *sql.Tx, owner, bookingID, actor, policy, reasonCode, auditReason, namespace string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT b.id::text,o.id::text,p.id::text,cfg.id::text,p.amount_minor`+undeliveredBankRefundCandidatesSQL+`
-		AND (($1<>'' AND s.specialist_identity_id::text=$1) OR ($2<>'' AND b.id::text=$2))
-		ORDER BY b.id FOR UPDATE OF b,p`, owner, bookingID)
-	if err != nil {
-		return err
-	}
-	type candidate struct {
-		booking, order, attempt, config string
-		amount                          int64
-	}
-	var candidates []candidate
-	for rows.Next() {
-		var v candidate
-		if err = rows.Scan(&v.booking, &v.order, &v.attempt, &v.config, &v.amount); err != nil {
-			rows.Close()
-			return err
-		}
-		candidates = append(candidates, v)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if bookingID != "" && len(candidates) != 1 {
-		return errAdminCancellationUnavailable
-	}
-	for _, v := range candidates {
-		result, err := tx.ExecContext(ctx, `UPDATE bookings SET state='CANCELLED',updated_at=GREATEST(now(),updated_at)
-			WHERE id=$1::uuid AND state='CONFIRMED' AND starts_at>clock_timestamp()
-			AND apgic_reschedule_media_idle(id)`, v.booking)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			if bookingID != "" {
-				return errAdminCancellationUnavailable
-			}
-			continue
-		}
-		id, err := persistentid.FromRef(namespace+"-bank-refund", v.attempt)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO refund_requests
-			(id,booking_id,order_id,original_payment_attempt_id,original_provider_config_id,
-			amount_minor,currency,policy_version,policy_decision,reason_code,idempotency_key,
-			execution_owner,state,created_at,updated_at)
-			VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,'RUB',
-			$7,'ALLOW',$8,
-			$9,'EXTERNAL_PROVIDER','REQUESTED',now(),now())`,
-			id, v.booking, v.order, v.attempt, v.config, v.amount, policy, reasonCode, namespace+":"+v.attempt); err != nil {
-			return err
-		}
-		auditID, err := persistentid.New()
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
-			(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
-			VALUES($1::uuid,$2,'BOOKING_WITHDRAWAL','BOOKING',$3,
-			jsonb_build_object('state','CANCELLED','refund_request_id',$4::text),
-			$5,$6,$7)`,
-			auditID, actor, "booking:"+v.booking, id, auditReason, policy, namespace+"-bank-refund:"+id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+		AND split_part(p.provider_reference,'/',3) ~ '^[0-9]{1,20}$'
 		AND p.provider_reference='tbank/'||seller.terminal_key||'/'||split_part(p.provider_reference,'/',3)
 		AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
 		AND NOT EXISTS(SELECT 1 FROM refund_requests r WHERE r.original_payment_attempt_id=p.id)
@@ -151,7 +75,8 @@ func requestUndeliveredBankRefundsTx(ctx context.Context, tx *sql.Tx, owner, boo
 	}
 	for _, v := range candidates {
 		result, err := tx.ExecContext(ctx, `UPDATE bookings SET state='CANCELLED',updated_at=GREATEST(now(),updated_at)
-			WHERE id=$1::uuid AND state='CONFIRMED' AND starts_at>clock_timestamp()`, v.booking)
+			WHERE id=$1::uuid AND state='CONFIRMED' AND starts_at>clock_timestamp()
+			AND apgic_reschedule_media_idle(id)`, v.booking)
 		if err != nil {
 			return err
 		}
