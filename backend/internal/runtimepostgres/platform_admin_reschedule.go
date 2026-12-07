@@ -22,11 +22,15 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
-	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// Serialize exact operation retries before any mutable booking lookup.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "apgic:booking-reschedule:"+operationID); err != nil {
+		return err
+	}
 	var client, owner string
 	err = tx.QueryRowContext(ctx, `SELECT b.client_identity_id::text, s.specialist_identity_id::text
 		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$1::uuid`, bookingID).Scan(&client, &owner)
