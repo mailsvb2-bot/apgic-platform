@@ -62,19 +62,26 @@ func main() {
 	for {
 		if os.Getenv("APGIC_LIVE_EVENTS_ENABLED") == "1" {
 			queued, queueErr := storage.QueueDueLiveReminders(ctx, time.Now().UTC(), batchSize)
+			recordObservation(ctx, storage, "live-reminders", queued, queueErr, false)
 			if queueErr != nil && ctx.Err() == nil {
 				log.Printf("R9 live reminder enqueue failed: queued=%d error=%v", queued, queueErr)
 			}
+		} else {
+			recordObservation(ctx, storage, "live-reminders", 0, nil, true)
 		}
 		delivered, err := storage.DeliverPendingOutbox(ctx, batchSize, deliverer.Deliver)
+		recordObservation(ctx, storage, "outbox", delivered, err, false)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("APGIC outbox delivery cycle incomplete: delivered=%d error=%v", delivered, err)
 		}
 		if calendar != nil {
 			synced, calendarErr := calendar.deliver(ctx, storage, batchSize)
+			recordObservation(ctx, storage, "calendar", synced, calendarErr, false)
 			if calendarErr != nil && ctx.Err() == nil {
 				log.Printf("APGIC calendar delivery incomplete: synced=%d error=%v", synced, calendarErr)
 			}
+		} else {
+			recordObservation(ctx, storage, "calendar", 0, nil, true)
 		}
 		select {
 		case <-ctx.Done():
@@ -131,4 +138,16 @@ func gatewayHTTPClient(endpoint, localDial string) (*http.Client, error) {
 		return dialer.DialContext(ctx, "tcp", localDial)
 	}
 	return &http.Client{Timeout: 10 * time.Second, Transport: transport}, nil
+}
+
+func recordObservation(ctx context.Context, storage *runtimepostgres.Checker, component string, processed int, cycleErr error, disabled bool) {
+	status := "OK"
+	if disabled {
+		status = "DISABLED"
+	} else if cycleErr != nil {
+		status = "ERROR"
+	}
+	if err := storage.RecordWorkerObservation(ctx, component, status, processed); err != nil && ctx.Err() == nil {
+		log.Printf("APGIC worker observation unavailable: component=%s", component)
+	}
 }

@@ -118,7 +118,7 @@ func (c *Checker) PendingOutbox(limit int) ([]eventspine.OutboxRecord, error) {
 		   SELECT event_id, idempotency_key, event_type, schema_version, aggregate_ref,
 		          aggregate_version, tenant_scope, correlation_id, causation_id,
 		          occurred_at, produced_at, producer, payload, delivery_status, attempts,
-		          delivered_at,
+		          delivered_at, operator_retry_requested_at,
 		          ROW_NUMBER() OVER (
 		            PARTITION BY aggregate_ref
 		            ORDER BY aggregate_version, produced_at, event_id
@@ -132,7 +132,7 @@ func (c *Checker) PendingOutbox(limit int) ([]eventspine.OutboxRecord, error) {
 		        delivery_status, attempts, delivered_at
 		   FROM aggregate_heads
 		  WHERE aggregate_position = 1
-		  ORDER BY produced_at, event_id
+		  ORDER BY operator_retry_requested_at ASC NULLS LAST, produced_at, event_id
 		  LIMIT $1`,
 		limit,
 	)
@@ -240,7 +240,7 @@ func (c *Checker) deliverOneOutbox(parent context.Context, eventID string, deliv
 	}
 	attemptResult, err := conn.ExecContext(ctx,
 		`UPDATE outbox_events
-		    SET attempts = attempts + 1
+		    SET attempts = attempts + 1, operator_retry_requested_at = NULL
 		  WHERE event_id = $1::uuid
 		    AND delivery_status = 'PENDING'`,
 		eventID,
