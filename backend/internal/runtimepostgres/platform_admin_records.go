@@ -19,7 +19,7 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind, after, field, value string) (json.RawMessage, error) {
 	if field != "" || value != "" {
 		switch field {
-		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id":
+		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id", "order_id", "payment_attempt_id":
 		default:
 			return nil, specialist.ErrOfferNotAuthorized
 		}
@@ -80,9 +80,17 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			'booking_id',c.booking_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',s.specialist_identity_id) AS item
 			FROM consultation_sessions c JOIN bookings b ON b.id=c.booking_id JOIN booking_slots s ON s.id=b.slot_id`
 	case "payments":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM payment_attempts`
+		query = `SELECT p.id, jsonb_build_object('id',p.id,'status',p.state,'amount_minor',p.amount_minor,'currency',p.currency,
+			'created_at',p.created_at,'updated_at',p.updated_at,'order_id',p.order_id,'booking_id',o.booking_id,
+			'client_identity_id',b.client_identity_id,'specialist_identity_id',s.specialist_identity_id) AS item
+			FROM payment_attempts p LEFT JOIN orders o ON o.id=p.order_id
+			LEFT JOIN bookings b ON b.id=o.booking_id LEFT JOIN booking_slots s ON s.id=b.slot_id`
 	case "refunds":
-		query = `SELECT id, jsonb_build_object('id',id,'status',state,'amount_minor',amount_minor,'currency',currency,'created_at',created_at,'updated_at',updated_at) AS item FROM refund_requests`
+		query = `SELECT r.id, jsonb_build_object('id',r.id,'status',r.state,'amount_minor',r.amount_minor,'currency',r.currency,
+			'created_at',r.created_at,'updated_at',r.updated_at,'order_id',r.order_id,'booking_id',r.booking_id,
+			'payment_attempt_id',r.original_payment_attempt_id,'client_identity_id',b.client_identity_id,
+			'specialist_identity_id',s.specialist_identity_id) AS item FROM refund_requests r
+			LEFT JOIN bookings b ON b.id=r.booking_id LEFT JOIN booking_slots s ON s.id=b.slot_id`
 	case "calendar":
 		query = `SELECT j.id, jsonb_build_object('id',j.id,'status',j.state,'booking_id',j.booking_id,'resource_ref','booking:'||j.booking_id::text,
 			'action','CALENDAR_VERSION_'||j.booking_version::text,'created_at',j.created_at,'updated_at',j.updated_at) AS item
