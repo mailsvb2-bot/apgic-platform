@@ -14,10 +14,10 @@ import (
 
 // AdminRescheduleBooking preserves the order and booking IDs. The new hold is
 // acquired by the canonical hold owner; the original hold remains historical.
-func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, sourceID, targetID, code, reason string, key [32]byte, now time.Time) error {
+func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, sourceID, targetID, code, reason, operationID string, key [32]byte, now time.Time) error {
 	reason = strings.TrimSpace(reason)
 	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) ||
-		!financeUUIDPattern.MatchString(sourceID) || !financeUUIDPattern.MatchString(targetID) || sourceID == targetID || len(reason) < 3 || len(reason) > 500 {
+		!financeUUIDPattern.MatchString(sourceID) || !financeUUIDPattern.MatchString(targetID) || sourceID == targetID || !financeUUIDPattern.MatchString(operationID) || len(reason) < 3 || len(reason) > 500 {
 		return specialist.ErrOfferNotAuthorized
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
@@ -29,7 +29,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	defer tx.Rollback()
 	var client, owner string
 	err = tx.QueryRowContext(ctx, `SELECT b.client_identity_id::text, s.specialist_identity_id::text
-		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$1::uuid AND b.slot_id=$2::uuid`, bookingID, sourceID).Scan(&client, &owner)
+		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$1::uuid`, bookingID).Scan(&client, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return specialist.ErrSlotConflict
 	}
@@ -55,6 +55,22 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	}
 	if !allowed {
 		return specialist.ErrOfferNotAuthorized
+	}
+	// The operation ID is the immutable revision primary key. Replays are
+	// accepted only for the same actor and exact request, before consuming OTP.
+	var same bool
+	err = tx.QueryRowContext(ctx, `SELECT actor_id=$2::uuid AND booking_id=$3::uuid
+		AND old_slot_id=$4::uuid AND new_slot_id=$5::uuid AND reason=$6
+		FROM booking_reschedules WHERE id=$1::uuid`,
+		operationID, actor, bookingID, sourceID, targetID, reason).Scan(&same)
+	if err == nil {
+		if !same {
+			return specialist.ErrSlotConflict
+		}
+		return tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
 		return err
@@ -100,10 +116,7 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		FROM booking_holds origin WHERE h.id=$1::uuid AND origin.id=$2::uuid`, holdID, oldHold, changedAt); err != nil {
 		return err
 	}
-	id, err := persistentid.New()
-	if err != nil {
-		return err
-	}
+	id := operationID
 	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_reschedules
 		(id, booking_id, actor_id, old_slot_id, new_slot_id, old_hold_id, new_hold_id, old_starts_at, old_ends_at, new_starts_at, new_ends_at, applied_at, reason)
 		VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,$9,$10,$11,$12,$13)`,
