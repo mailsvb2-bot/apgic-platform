@@ -1,0 +1,131 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// RecordWorkerObservation records actual completed cycles, not provider health
+// guesses. No error strings, credentials or customer payloads enter the panel.
+func (c *Checker) RecordWorkerObservation(parent context.Context, component, status string, processed int) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	_, err := c.db.ExecContext(ctx, `INSERT INTO platform_worker_observations(component,observed_at,status,processed)
+		VALUES($1,clock_timestamp(),$2,$3)
+		ON CONFLICT(component) DO UPDATE SET observed_at=EXCLUDED.observed_at,status=EXCLUDED.status,processed=EXCLUDED.processed
+		WHERE platform_worker_observations.status<>EXCLUDED.status
+		OR platform_worker_observations.observed_at<EXCLUDED.observed_at-interval '15 seconds'`, component, status, processed)
+	return err
+}
+
+func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "operations"); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
+		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
+		('finance-reconciliation',90000),('live-reminders',120))
+		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
+		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
+		'status',CASE WHEN w.observed_at IS NULL THEN 'UNKNOWN'
+		WHEN w.observed_at<clock_timestamp()-make_interval(secs=>c.stale_seconds) THEN 'STALE'
+		ELSE w.status END,'processed',w.processed) ORDER BY c.name)
+		FROM components c LEFT JOIN platform_worker_observations w ON w.component=c.name),
+		'counts',jsonb_build_object(
+		'outbox_pending',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING'),
+		'outbox_failed',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND attempts>0),
+		'outbox_old',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND produced_at<now()-interval '5 minutes'),
+		'calendar_failed',(SELECT count(*) FROM calendar_sync_jobs WHERE state IN ('FAILED_RETRYABLE','CONFLICT')),
+		'notification_unconfirmed',(SELECT count(*) FROM notification_deliveries WHERE state IN ('PENDING','SENT','FAILED_RETRYABLE') AND updated_at<now()-interval '5 minutes'),
+		'payment_uncertain',(SELECT count(*) FROM payment_attempts WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
+		'refund_uncertain',(SELECT count(*) FROM refund_requests WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
+		'connector_degraded',(SELECT count(*) FROM connector_instances WHERE status='DEGRADED'),
+		'consultation_recovering',(SELECT count(*) FROM consultation_sessions WHERE state='RECOVERING'),
+		'deletion_delayed',(SELECT count(*) FROM delete_account_requests WHERE state NOT IN ('COMPLETED','PARTIALLY_RETAINED_WITH_REASON') AND updated_at<now()-interval '1 day')
+		))`).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+// AdminPrioritizeRetry only changes scheduling metadata. Existing executors
+// still own delivery, ordering, idempotency, provider proof and terminal states.
+func (c *Checker) AdminPrioritizeRetry(ctx context.Context, actor, kind, id, code, reason string, key [32]byte, now time.Time) error {
+	reason = strings.TrimSpace(reason)
+	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(id) || len(reason) < 3 || len(reason) > 500 || (kind != "outbox" && kind != "calendar") {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "retry/"+kind); err != nil {
+		return err
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	var result sql.Result
+	switch kind {
+	case "outbox":
+		var locked bool
+		if err = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))", "apgic:outbox:"+strings.ToLower(id)).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return specialist.ErrSlotConflict
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE outbox_events e SET operator_retry_requested_at=clock_timestamp()
+			WHERE event_id=$1::uuid AND delivery_status='PENDING' AND attempts>0 AND operator_retry_requested_at IS NULL
+			AND NOT EXISTS(SELECT 1 FROM outbox_events earlier WHERE earlier.aggregate_ref=e.aggregate_ref
+			AND earlier.delivery_status='PENDING' AND (earlier.aggregate_version,earlier.produced_at,earlier.event_id)<(e.aggregate_version,e.produced_at,e.event_id))`, id)
+	case "calendar":
+		result, err = tx.ExecContext(ctx, `UPDATE calendar_sync_jobs j SET operator_retry_requested_at=clock_timestamp()
+			WHERE id=$1::uuid AND state='FAILED_RETRYABLE' AND operator_retry_requested_at IS NULL
+			AND (idempotency_key LIKE 'calendar-reschedule:%' OR idempotency_key LIKE 'calendar-cancel:%')
+			AND EXISTS(SELECT 1 FROM connector_instances ci WHERE ci.id=j.provider_instance_id AND ci.status='ACTIVE')
+			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs newer WHERE newer.booking_id=j.booking_id
+			AND newer.provider_instance_id=j.provider_instance_id AND newer.target_ref=j.target_ref AND newer.booking_version>j.booking_version)`, id)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return specialist.ErrSlotConflict
+	}
+	auditID, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.operation.retry','apgic/platform-admin',$3,
+		'{"decision":"QUEUED"}'::jsonb,$4,'platform-admin-v1',$5)`, auditID, actor, kind+"/"+id, reason, "platform-admin:"+auditID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

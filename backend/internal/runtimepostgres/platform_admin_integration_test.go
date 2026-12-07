@@ -39,10 +39,19 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := db.RecordWorkerObservation(ctx, "outbox", "OK", 0); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := db.PlatformAdminOperations(ctx, actor); err != nil || !json.Valid(raw) {
+		t.Fatalf("operations snapshot: %s %v", raw, err)
+	}
+	if _, err := db.PlatformAdminOperations(ctx, other); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("unauthorized operations: %v", err)
+	}
 	if _, err := db.PlatformAdminOverview(ctx, actor); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"users", "specialists", "organizations", "organization_members", "organization_products", "directions", "slots", "bookings", "consultations", "payments", "refunds", "calendar", "notifications", "audit", "deletions"} {
+	for _, kind := range []string{"users", "specialists", "organizations", "organization_members", "organization_products", "directions", "slots", "bookings", "consultations", "payments", "refunds", "calendar", "notifications", "notification_deliveries", "outbox", "connectors", "audit", "deletions"} {
 		if _, err := db.PlatformAdminRecords(ctx, actor, kind, ""); err != nil {
 			t.Fatalf("registry %s: %v", kind, err)
 		}
