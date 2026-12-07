@@ -17,11 +17,12 @@ import (
 type accountEmailStore interface {
 	AccountEmailBudget(context.Context, string, int) (bool, error)
 	AccountEmailStart(context.Context, string, string, string, string, string) (bool, error)
-	AccountEmailComplete(context.Context, string, string, string) error
+	AccountEmailComplete(context.Context, string, string, string) (string, error)
 	AccountEmailLookup(context.Context, string) (string, string, error)
 	AccountEmailSession(context.Context, string, string, string, string, string, time.Time, [32]byte, time.Time) error
 	AccountEmailLegacyBlocked(context.Context, string) (bool, error)
 	AccountEmailLogout(context.Context, string, string) error
+	AccountEmailStatus(context.Context, string) (string, bool, error)
 }
 
 type AccountEmailSender func(context.Context, string, string) error
@@ -144,6 +145,20 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			writeJSON(w, 202, map[string]bool{"accepted": true})
 		}
 	}
+	mux.HandleFunc("GET /v1/account/email/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor := current(r)
+		email, privileged := "", false
+		if actor != "" {
+			var err error
+			email, privileged, err = store.AccountEmailStatus(r.Context(), actor)
+			if err != nil {
+				fail(w, r, 503)
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]any{"registration_available": sender != nil, "authenticated": actor != "" && email != "", "legacy_session": actor != "" && email == "", "email": email, "privileged": privileged})
+	})
 	mux.HandleFunc("POST /v1/account/email/register", start("REGISTER"))
 	mux.HandleFunc("POST /v1/account/email/reset", start("RESET"))
 	mux.HandleFunc("POST /v1/account/email/complete", func(w http.ResponseWriter, r *http.Request) {
@@ -168,11 +183,15 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				return
 			}
 		}
-		if err := store.AccountEmailComplete(r.Context(), accountPairDigest(body.Token), current(r), hash); err != nil {
+		actor := current(r)
+		completed, err := store.AccountEmailComplete(r.Context(), accountPairDigest(body.Token), actor, hash)
+		if err != nil {
 			fail(w, r, 400)
 			return
 		}
-		clear(w)
+		if completed == actor {
+			clear(w)
+		}
 		writeJSON(w, 200, map[string]bool{"completed": true})
 	})
 	mux.HandleFunc("POST /v1/account/email/login", func(w http.ResponseWriter, r *http.Request) {

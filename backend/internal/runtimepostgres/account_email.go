@@ -77,60 +77,60 @@ func (c *Checker) AccountEmailStart(ctx context.Context, email, actor, digest, h
 
 // AccountEmailComplete consumes an email proof exactly once, with the original
 // browser identity binding for legacy registration. No account merge is allowed.
-func (c *Checker) AccountEmailComplete(ctx context.Context, digest, actor, newHash string) error {
+func (c *Checker) AccountEmailComplete(ctx context.Context, digest, actor, newHash string) (string, error) {
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
 	var email, bound, hash, purpose string
 	err = tx.QueryRowContext(ctx, `SELECT email,coalesce(identity_id::text,''),password_hash,purpose
 		FROM account_email_challenges WHERE token_digest=$1 AND expires_at>now()`, digest).Scan(&email, &bound, &hash, &purpose)
 	if errors.Is(err, sql.ErrNoRows) {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,7310))", email); err != nil {
-		return err
+		return "", err
 	}
 	if purpose == "REGISTER" && bound != actor {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	if purpose == "REGISTER" && bound == "" {
 		bound, err = persistentid.New()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO identities(id) VALUES($1::uuid)", bound); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,7301))", bound); err != nil {
-		return err
+		return "", err
 	}
 	var allowed bool
 	err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')
 		AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$1::uuid)`, bound).Scan(&allowed)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !allowed {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	result, err := tx.ExecContext(ctx, "DELETE FROM account_email_challenges WHERE token_digest=$1 AND expires_at>now()", digest)
 	if err != nil {
-		return err
+		return "", err
 	}
 	n, err := result.RowsAffected()
 	if err != nil || n != 1 {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	if purpose == "REGISTER" {
 		if hash != "" || newHash == "" {
-			return identity.ErrEmailCredential
+			return "", identity.ErrEmailCredential
 		}
 		result, err = tx.ExecContext(ctx, `INSERT INTO account_email_credentials(identity_id,email,password_hash,verified_at)
 			VALUES($1::uuid,$2,$3,now()) ON CONFLICT DO NOTHING`, bound, email, newHash)
@@ -138,25 +138,28 @@ func (c *Checker) AccountEmailComplete(ctx context.Context, digest, actor, newHa
 		result, err = tx.ExecContext(ctx, `UPDATE account_email_credentials SET password_hash=$3,updated_at=now()
 			WHERE identity_id=$1::uuid AND email=$2`, bound, email, newHash)
 	} else {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	n, err = result.RowsAffected()
 	if err != nil || n != 1 {
-		return identity.ErrEmailCredential
+		return "", identity.ErrEmailCredential
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM account_email_challenges WHERE email=$1 OR identity_id=$2::uuid", email, bound); err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE account_paired_sessions SET revoked_at=now() WHERE identity_id=$1::uuid AND revoked_at IS NULL", bound); err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM account_device_pairings WHERE identity_id=$1::uuid", bound); err != nil {
-		return err
+		return "", err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	return bound, nil
 }
 
 func (c *Checker) AccountEmailLookup(ctx context.Context, email string) (string, string, error) {
@@ -211,6 +214,9 @@ func (c *Checker) AccountEmailSession(ctx context.Context, actor, hash, code, id
 }
 
 func (c *Checker) AccountEmailLegacyBlocked(ctx context.Context, actor string) (bool, error) {
+	if c == nil || c.db == nil {
+		return false, errors.New("email storage unavailable")
+	}
 	var blocked bool
 	err := c.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$1::uuid)", actor).Scan(&blocked)
 	return blocked, err
@@ -227,4 +233,13 @@ func (c *Checker) VerifiedAccountIdentity(ctx context.Context, email string) (st
 		WHERE email=$1 AND NOT apgic_account_restricted(identity_id)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=account_email_credentials.identity_id AND state<>'REQUESTED')`, email).Scan(&actor)
 	return actor, err
+}
+
+func (c *Checker) AccountEmailStatus(ctx context.Context, actor string) (string, bool, error) {
+	var email string
+	var privileged bool
+	err := c.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT email FROM account_email_credentials WHERE identity_id=$1::uuid),''),
+		EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)
+		OR EXISTS(SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)`, actor).Scan(&email, &privileged)
+	return email, privileged, err
 }

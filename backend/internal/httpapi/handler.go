@@ -107,6 +107,15 @@ func New(options Options) http.Handler {
 			}
 		}
 	}
+	if options.AccountDevicePairing != nil {
+		v := reflect.ValueOf(options.AccountDevicePairing)
+		switch v.Kind() {
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+			if v.IsNil() {
+				options.AccountDevicePairing = nil
+			}
+		}
+	}
 	if options.Now == nil {
 		options.Now = time.Now
 	}
