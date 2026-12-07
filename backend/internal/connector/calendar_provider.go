@@ -54,7 +54,7 @@ func (p *HTTPCalendarProvider) Execute(ctx context.Context, capability Capabilit
 	}
 	decoder := json.NewDecoder(bytes.NewReader(request.Payload))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&update) != nil || update.Operation != "update_existing" ||
+	if decoder.Decode(&update) != nil || (update.Operation != "update_existing" && update.Operation != "delete_existing") ||
 		strings.TrimSpace(update.TargetRef) == "" || strings.TrimSpace(update.ProviderEventRef) == "" ||
 		update.StartsAt.IsZero() || !update.EndsAt.After(update.StartsAt) {
 		return Result{}, ErrInvalidRequest
@@ -84,6 +84,7 @@ func (p *HTTPCalendarProvider) Execute(ctx context.Context, capability Capabilit
 	}
 	var receipt struct {
 		EventRef       string    `json:"provider_event_ref"`
+		Deleted        bool      `json:"deleted"`
 		IdempotencyKey string    `json:"idempotency_key"`
 		StartsAt       time.Time `json:"starts_at"`
 		EndsAt         time.Time `json:"ends_at"`
@@ -93,7 +94,8 @@ func (p *HTTPCalendarProvider) Execute(ctx context.Context, capability Capabilit
 	var trailing any
 	if decoder.Decode(&receipt) != nil || !errors.Is(decoder.Decode(&trailing), io.EOF) ||
 		receipt.EventRef != update.ProviderEventRef || receipt.IdempotencyKey != request.IdempotencyKey ||
-		!receipt.StartsAt.Equal(update.StartsAt) || !receipt.EndsAt.Equal(update.EndsAt) {
+		(update.Operation == "delete_existing" && !receipt.Deleted) ||
+		(update.Operation == "update_existing" && (receipt.Deleted || !receipt.StartsAt.Equal(update.StartsAt) || !receipt.EndsAt.Equal(update.EndsAt))) {
 		return Result{Outcome: OutcomeAmbiguous}, nil
 	}
 	return Result{Outcome: OutcomeSuccess, ProviderReference: receipt.EventRef}, nil

@@ -55,7 +55,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 		query = `SELECT b.id, jsonb_build_object('id',b.id,'status',b.state,'starts_at',b.starts_at,'ends_at',b.ends_at,
 			'slot_id',b.slot_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',source.specialist_identity_id,
 			'can_cancel',source.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
-			AND apgic_reschedule_media_idle(b.id) AND (CASE WHEN b.state IN ('HELD','PENDING_PAYMENT')
+			AND apgic_reschedule_media_idle(b.id) AND apgic_reschedule_calendar_ready(b.id) AND (CASE WHEN b.state IN ('HELD','PENDING_PAYMENT')
 			THEN NOT EXISTS(SELECT 1 FROM orders o WHERE o.booking_id=b.id)
 			WHEN b.state='CONFIRMED' THEN b.id IN (SELECT b.id ` + undeliveredBankRefundCandidatesSQL + ` GROUP BY b.id HAVING count(*)=1)
 			ELSE false END),'transfer_candidates',CASE WHEN b.state='CONFIRMED' AND b.starts_at>now()+interval '15 minutes' AND source.tenant_scope='specialist/live'
@@ -104,7 +104,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
 			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
 			'action',i.purpose,'booking_id',i.booking_id,'resource_ref','booking:'||i.booking_id::text,'created_at',i.created_at) AS item
-			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')`
+			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
 			FROM audit_records WHERE action LIKE 'platform.admin.%' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`

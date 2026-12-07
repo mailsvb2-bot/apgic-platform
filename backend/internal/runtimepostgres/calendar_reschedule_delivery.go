@@ -18,7 +18,7 @@ func (c *Checker) DeliverCalendarReschedules(ctx context.Context, instance conne
 		return 0, connector.ErrInvalidConnector
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT j.id::text FROM calendar_sync_jobs j
-		WHERE j.provider_instance_id=$1::uuid AND j.idempotency_key LIKE 'calendar-reschedule:%'
+		WHERE j.provider_instance_id=$1::uuid AND (j.idempotency_key LIKE 'calendar-reschedule:%' OR j.idempotency_key LIKE 'calendar-cancel:%')
 		AND (j.state='PENDING' OR (j.state='FAILED_RETRYABLE' AND j.updated_at<clock_timestamp()-interval '1 minute'))
 		ORDER BY j.created_at,j.id LIMIT $2`, instance.ID, limit)
 	if err != nil {
@@ -71,17 +71,19 @@ func (c *Checker) deliverCalendarReschedule(parent context.Context, instance con
 	}
 	var target, eventRef, key, state, kind, config, status string
 	var starts, ends time.Time
+	var cancellation bool
 	err = tx.QueryRowContext(ctx, `SELECT j.target_ref,j.provider_event_ref,j.idempotency_key,b.state,
-		ci.provider_kind,ci.config_ref,ci.status,r.new_starts_at,r.new_ends_at
+		ci.provider_kind,ci.config_ref,ci.status,b.starts_at,b.ends_at,j.idempotency_key LIKE 'calendar-cancel:%'
 		FROM calendar_sync_jobs j JOIN bookings b ON b.id=j.booking_id
 		JOIN connector_instances ci ON ci.id=j.provider_instance_id
-		JOIN booking_reschedules r ON r.booking_id=b.id AND split_part(j.idempotency_key,':',2)=r.id::text
+		LEFT JOIN booking_reschedules r ON r.booking_id=b.id AND split_part(j.idempotency_key,':',2)=r.id::text
 		WHERE j.id=$1::uuid AND j.provider_instance_id=$2::uuid AND ci.capability_class='CALENDAR_PROVIDER'
-		AND (j.state='PENDING' OR (j.state='FAILED_RETRYABLE' AND j.updated_at<clock_timestamp()-interval '1 minute')) AND b.slot_id=r.new_slot_id
-		AND b.starts_at=r.new_starts_at AND b.ends_at=r.new_ends_at
+		AND (j.state='PENDING' OR (j.state='FAILED_RETRYABLE' AND j.updated_at<clock_timestamp()-interval '1 minute')) AND ((j.idempotency_key LIKE 'calendar-cancel:%' AND b.state IN ('CANCELLED','EXPIRED'))
+		OR (j.idempotency_key LIKE 'calendar-reschedule:%' AND b.slot_id=r.new_slot_id
+		AND b.starts_at=r.new_starts_at AND b.ends_at=r.new_ends_at))
 		AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs newer WHERE newer.booking_id=j.booking_id
 			AND newer.provider_instance_id=j.provider_instance_id AND newer.target_ref=j.target_ref AND newer.booking_version>j.booking_version)
-		FOR UPDATE OF j`, id, instance.ID).Scan(&target, &eventRef, &key, &state, &kind, &config, &status, &starts, &ends)
+		FOR UPDATE OF j`, id, instance.ID).Scan(&target, &eventRef, &key, &state, &kind, &config, &status, &starts, &ends, &cancellation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -93,8 +95,12 @@ func (c *Checker) deliverCalendarReschedule(parent context.Context, instance con
 	}
 	instance.Status = connector.Status(status)
 	next := "CONFLICT"
-	if state == "CONFIRMED" {
-		payload, err := json.Marshal(map[string]any{"operation": "update_existing", "target_ref": target,
+	if state == "CONFIRMED" || cancellation {
+		operation := "update_existing"
+		if cancellation {
+			operation = "delete_existing"
+		}
+		payload, err := json.Marshal(map[string]any{"operation": operation, "target_ref": target,
 			"provider_event_ref": eventRef, "starts_at": starts.UTC(), "ends_at": ends.UTC()})
 		if err != nil {
 			return false, err

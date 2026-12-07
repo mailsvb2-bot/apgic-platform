@@ -47,6 +47,7 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	err = tx.QueryRowContext(ctx, `SELECT b.state FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		WHERE b.id=$1::uuid AND s.tenant_scope='specialist/live' AND b.starts_at>clock_timestamp()
 		AND apgic_reschedule_media_idle(b.id)
+		AND apgic_reschedule_calendar_ready(b.id)
 		FOR UPDATE OF b`, bookingID).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errAdminCancellationUnavailable
@@ -87,6 +88,10 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	default:
 		return errAdminCancellationUnavailable
 	}
+	// Calendar and participant notices are committed with the withdrawal.
+	if _, err = tx.ExecContext(ctx, "SELECT apgic_enqueue_cancelled_calendar($1::uuid)", bookingID); err != nil {
+		return err
+	}
 	// Persist the canonical customer notification intent in the same transaction.
 	intentID, err := persistentid.FromRef("admin-booking-cancellation-notice", bookingID)
 	if err != nil {
@@ -100,6 +105,17 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	}
 	if outcome != "NOTIF_INTENT_CREATED" && outcome != "NOTIF_INTENT_DUPLICATE" {
 		return errAdminCancellationUnavailable
+	}
+	specialistNotice, err := persistentid.FromRef("admin-booking-cancellation-specialist", bookingID)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO notification_intents
+		(id,booking_id,recipient_identity_id,purpose,idempotency_key,transactional,data_class,channel_policy_version,created_at)
+		SELECT $1::uuid,b.id,s.specialist_identity_id,'BOOKING_CANCELLED_SPECIALIST',$2,true,'TRANSACTIONAL','notification-v1',clock_timestamp()
+		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$3::uuid
+		ON CONFLICT (idempotency_key) DO NOTHING`, specialistNotice, "admin-booking-cancelled-specialist:"+bookingID, bookingID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
