@@ -75,6 +75,14 @@ func (c *Checker) AdminSetAccountRestriction(ctx context.Context, actor, target,
 	if err != nil {
 		return err
 	}
+	if restrict {
+		if _, err = tx.ExecContext(ctx, "UPDATE account_paired_sessions SET revoked_at=now() WHERE identity_id=$1::uuid AND revoked_at IS NULL", target); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM account_device_pairings WHERE identity_id=$1::uuid", target); err != nil {
+			return err
+		}
+	}
 	id, err := persistentid.New()
 	if err != nil {
 		return err

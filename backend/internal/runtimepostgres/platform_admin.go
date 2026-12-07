@@ -22,9 +22,10 @@ func (c *Checker) PlatformAdminOverview(ctx context.Context, actor string) (map[
 	if err = authorizePlatformAdminRead(ctx, tx, actor, "overview"); err != nil {
 		return nil, err
 	}
-	var users, specialists, organizations, slots, bookings, consultations, payments, refunds, deletions, outbox int64
+	var users, registered, specialists, organizations, slots, bookings, consultations, payments, refunds, deletions, outbox int64
 	err = tx.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM identities i WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')),
+		(SELECT count(*) FROM account_email_credentials e WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED')),
 		(SELECT count(*) FROM specialist_profiles p WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=p.identity_id AND d.state<>'REQUESTED')),
 		(SELECT count(*) FROM organizations WHERE status='ACTIVE'),
 		(SELECT count(*) FROM booking_slots s WHERE s.starts_at>now() AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=s.specialist_identity_id AND d.state<>'REQUESTED')),
@@ -33,7 +34,7 @@ func (c *Checker) PlatformAdminOverview(ctx context.Context, actor string) (map[
 		(SELECT count(*) FROM payment_attempts WHERE state IN ('CREATED','SENT','PENDING','AMBIGUOUS')),
 		(SELECT count(*) FROM refund_requests WHERE state IN ('REQUESTED','SENT','PENDING','AMBIGUOUS')),
 		(SELECT count(*) FROM delete_account_requests WHERE state NOT IN ('COMPLETED','PARTIALLY_RETAINED_WITH_REASON')),
-		(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING')`).Scan(&users, &specialists, &organizations, &slots, &bookings, &consultations, &payments, &refunds, &deletions, &outbox)
+		(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING')`).Scan(&users, &registered, &specialists, &organizations, &slots, &bookings, &consultations, &payments, &refunds, &deletions, &outbox)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +42,7 @@ func (c *Checker) PlatformAdminOverview(ctx context.Context, actor string) (map[
 		return nil, err
 	}
 	return map[string]int64{
-		"users": users, "specialists": specialists, "organizations": organizations,
+		"users": users, "registered_users": registered, "specialists": specialists, "organizations": organizations,
 		"future_slots": slots, "active_bookings": bookings, "active_consultations": consultations,
 		"pending_payments": payments, "pending_refunds": refunds, "pending_deletions": deletions,
 		"pending_events": outbox,
