@@ -328,6 +328,11 @@ func TestAcademyStoreVerifiedPaidJourneySurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	var commercialScopeActive bool
+	if err := store.db.QueryRowContext(ctx, `SELECT apgic_product_scope_active($1::uuid)`, product).Scan(&commercialScopeActive); err != nil || commercialScopeActive {
+		t.Fatalf("archived direction must not accept new commerce: active=%v err=%v", commercialScopeActive, err)
+	}
+	// The existing verified learner purchase still requires course fulfillment.
 	course, err := store.AcademyCreateCourse(author, academy.Course{ProductID: product, Title: "Verified paid course", Description: "Commercial learning journey"})
 	if err != nil {
 		t.Fatalf("author cannot create the store-bound course: %v", err)
