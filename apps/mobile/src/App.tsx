@@ -1,6 +1,7 @@
 import type {MediaObservation} from "./diagnostics-center.ts";
 import DiagnosticsPanel from "./diagnostics-panel.tsx";
 import ClientPersonalPanel from "./client-personal-panel.tsx";
+import NativeEmailAccount from "./native-email-account.tsx";
 import {AcademySurface} from "./mobile-academy-client.tsx";
 import React, {useCallback, useEffect, useRef, useState} from "react";
 import {LiveEventsPanel} from "./r9-live-events.tsx";
@@ -149,7 +150,13 @@ const actionCopy = {
   FALLBACK: "Используется безопасный fallback.",
 } as const;
 
-export default function App({
+export default function App(props: AppProps) {
+  const [accountEpoch, setAccountEpoch] = useState(0);
+  return <AppRuntime key={accountEpoch} {...props} onAccountChanged={() => setAccountEpoch(value => value + 1)} />;
+}
+
+function AppRuntime({
+  onAccountChanged,
   liveEventsEnabled = false,
   deviceCapability = "MICROPHONE",
   deviceCapabilityState = "UNKNOWN",
@@ -202,7 +209,7 @@ export default function App({
   buildNumber,
   compatibilityContractVersion = apiContractVersion,
   accessibilityE2EEnabled = false,
-}: AppProps) {
+}: AppProps & {onAccountChanged: () => void}) {
   const [mediaObservation, setMediaObservation] = useState<MediaObservation | null>(null);
   const decision = decideCapability(deviceCapabilityState);
   const [compatibility, setCompatibility] = useState<
@@ -1302,7 +1309,7 @@ export default function App({
             >
               <Text>{personalPanelOpen ? "Закрыть личный кабинет" : "Личный кабинет"}</Text>
             </Pressable>
-            {personalPanelOpen ? <ClientPersonalPanel baseURL={demandAPIBaseURL} /> : null}
+            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} /><ClientPersonalPanel baseURL={demandAPIBaseURL} /></View> : null}
           </View>
         ) : null}
 
