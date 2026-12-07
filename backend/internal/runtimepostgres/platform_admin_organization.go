@@ -29,6 +29,7 @@ func (c *Checker) AdminArchiveOrganizationDirection(ctx context.Context, actor, 
 	var allowed bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants
 		WHERE identity_id=$1::uuid AND revoked_at IS NULL AND granted_at<=now())
+		AND NOT apgic_account_restricted($1::uuid)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed)
 	if err != nil {
 		return err
