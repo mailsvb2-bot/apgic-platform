@@ -289,3 +289,25 @@ func (c *Checker) AccountEmailPending(ctx context.Context, browser, actor string
 		AND coalesce(identity_id::text,'')=$2 AND expires_at>now())`, browser, actor).Scan(&pending)
 	return pending, err
 }
+
+// RecordAccountEmailDelivery stores aggregate observations only. SMTP acceptance
+// does not imply inbox delivery. Retention is bounded to 30 days on writes.
+func (c *Checker) RecordAccountEmailDelivery(ctx context.Context, purpose string, accepted bool) error {
+	if purpose != "REGISTER" && purpose != "RESET" && purpose != "RESEND" {
+		return errors.New("invalid email delivery purpose")
+	}
+	if c == nil || c.db == nil {
+		return errors.New("email storage unavailable")
+	}
+	_, err := c.db.ExecContext(ctx, `WITH cleanup AS (
+		DELETE FROM account_email_delivery_observations WHERE bucket_hour<now()-interval '30 days'
+	)
+	INSERT INTO account_email_delivery_observations(bucket_hour,purpose,accepted,failed,last_attempt_at)
+	VALUES(date_trunc('hour',clock_timestamp(),'UTC'),$1,CASE WHEN $2::boolean THEN 1 ELSE 0 END,
+	CASE WHEN $2::boolean THEN 0 ELSE 1 END,clock_timestamp())
+	ON CONFLICT(bucket_hour,purpose) DO UPDATE SET
+	accepted=account_email_delivery_observations.accepted+EXCLUDED.accepted,
+	failed=account_email_delivery_observations.failed+EXCLUDED.failed,
+	last_attempt_at=greatest(account_email_delivery_observations.last_attempt_at,EXCLUDED.last_attempt_at)`, purpose, accepted)
+	return err
+}

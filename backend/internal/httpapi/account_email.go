@@ -117,9 +117,21 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		}
 		return actor, true
 	}
-	deliver := func(ctx context.Context, email, link string) {
-		if err := sender(ctx, email, link); err != nil {
+	deliver := func(ctx context.Context, purpose, email, link string) {
+		err := sender(ctx, email, link)
+		if err != nil {
 			log.Print("account email delivery failed")
+		}
+		if observer, ok := store.(interface {
+			RecordAccountEmailDelivery(context.Context, string, bool) error
+		}); ok {
+			// A disconnected browser must not discard the observation of a
+			// completed provider attempt. No recipient or provider error is stored.
+			observationCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if observer.RecordAccountEmailDelivery(observationCtx, purpose, err == nil) != nil {
+				log.Print("account email delivery observation failed")
+			}
 		}
 	}
 	clear := func(w http.ResponseWriter) {
@@ -188,7 +200,7 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				// Fragment keeps the secret out of HTTP request and access logs.
 				link := "https://apgic.ru/account#" + fragment + "=" + token
 				// Do not expose recipient existence through provider errors.
-				deliver(r.Context(), body.Email, link)
+				deliver(r.Context(), purpose, body.Email, link)
 			}
 			writeJSON(w, 202, map[string]bool{"accepted": true})
 		}
@@ -251,7 +263,7 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		}
 		if email != "" {
 			http.SetCookie(w, &http.Cookie{Name: "__Host-apgic_register", Value: browser.Value, Path: "/", MaxAge: 1200, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-			deliver(r.Context(), email, "https://apgic.ru/account#verify="+token)
+			deliver(r.Context(), "RESEND", email, "https://apgic.ru/account#verify="+token)
 		}
 		writeJSON(w, 202, map[string]bool{"accepted": true})
 	})
