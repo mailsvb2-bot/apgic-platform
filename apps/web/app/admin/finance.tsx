@@ -10,7 +10,9 @@ function money(raw:string,currency:string){
  const n=BigInt(raw);
  const negative=n<0n;
  const abs=negative?-n:n;
- return (negative?"−":"")+(abs/100n).toLocaleString("ru-RU")+","+String(abs%100n).padStart(2,"0")+" "+currency;
+ const digits=new Intl.NumberFormat("ru-RU",{style:"currency",currency}).resolvedOptions().maximumFractionDigits??2;
+ const scale=10n**BigInt(digits);
+ return (negative?"−":"")+(abs/scale).toLocaleString("ru-RU")+(digits?","+String(abs%scale).padStart(digits,"0"):"")+" "+currency;
 }
 function chartWidth(value:string,max:bigint){return max===0n?0:Number(BigInt(value)*10000n/max)/100;}
 export function FinancePanel(){
