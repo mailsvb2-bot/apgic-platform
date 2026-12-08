@@ -174,6 +174,10 @@ func (c *Checker) SavePublicDetails(ctx context.Context, identityID string, valu
 		return specialist.PublicDetails{}, err
 	}
 	defer tx.Rollback()
+	// Public profile changes must share the specialist identity lifecycle lock.
+	if err = lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
+		return specialist.PublicDetails{}, err
+	}
 	var profileID string
 	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM specialist_profiles
  WHERE identity_id::text=$1 FOR UPDATE`, identityID).Scan(&profileID); err != nil {
