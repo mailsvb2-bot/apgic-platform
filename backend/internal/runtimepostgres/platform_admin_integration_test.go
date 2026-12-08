@@ -48,6 +48,43 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if _, err := db.PlatformAdminOperations(ctx, other); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("unauthorized operations: %v", err)
 	}
+	for _, days := range []int{7, 30, 90} {
+		raw, err := db.PlatformAdminFinance(ctx, actor, days)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report struct {
+			Days       int    `json:"days"`
+			Timezone   string `json:"timezone"`
+			Currencies []struct {
+				Currency string `json:"currency"`
+				Series   []struct {
+					Day      string `json:"day"`
+					Captured string `json:"captured_minor"`
+					Refunded string `json:"refunded_minor"`
+				} `json:"series"`
+			} `json:"currencies"`
+		}
+		if err = json.Unmarshal(raw, &report); err != nil || report.Days != days || report.Timezone != "UTC" || report.Currencies == nil {
+			t.Fatalf("invalid finance report: %s %v", raw, err)
+		}
+		for _, currency := range report.Currencies {
+			if len(currency.Series) != days {
+				t.Fatalf("incomplete daily series: %s", raw)
+			}
+			for i, point := range currency.Series {
+				if point.Captured == "" || point.Refunded == "" || (i > 0 && point.Day <= currency.Series[i-1].Day) {
+					t.Fatalf("invalid daily data: %s", raw)
+				}
+			}
+		}
+	}
+	if _, err := db.PlatformAdminFinance(ctx, other, 30); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("unauthorized finance: %v", err)
+	}
+	if _, err := db.PlatformAdminFinance(ctx, actor, 365); err == nil {
+		t.Fatal("unbounded finance period accepted")
+	}
 	if _, err := db.PlatformAdminOverview(ctx, actor); err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +163,9 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	}
 	if err := db.SetPlatformAdminGrant(ctx, actor, "test-operator", "test-approval", true); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.PlatformAdminFinance(ctx, actor, 30); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("revoked finance: %v", err)
 	}
 	if _, err := db.PlatformAdminOverview(ctx, actor); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("revoked overview: %v", err)

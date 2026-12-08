@@ -2,6 +2,9 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {OperationsPanel, RetryOperation} from "./operations";
+import {EmailAccount} from "../account/email-account";
+import "./admin.css";
+import {FinancePanel} from "./finance";
 
 type Profile={id:string;identity_id:string;display_name:string;profession_code:string;profile_complete:boolean;review_state:string;evidence:{id:string;kind:string;topic_id:string;reference:string;state:string}[]};
 
@@ -164,10 +167,10 @@ function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>v
  <button disabled={busy} onClick={onClose}>Отмена</button></section>;
 }
 
-function PlatformRegistry(){
+function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
  const [selectedRetry,setSelectedRetry]=useState<RegistryItem|null>(null);
  const [selectedTransfer,setSelectedTransfer]=useState<RegistryItem|null>(null);
- const [kind,setKind]=useState("users");
+ const [kind,setKind]=useState(initialKind);
  const [filter,setFilter]=useState<{field:string;value:string}|null>(null);
  const [history,setHistory]=useState<{kind:string;filter:{field:string;value:string}|null}[]>([]);
  const [lookup,setLookup]=useState("");
@@ -266,7 +269,7 @@ function PlatformOverview(){
  </section>;
 }
 
-export default function AdminPage(){
+function ModerationPanel(){
  const [profiles,setProfiles]=useState<Profile[]>([]);
  const [status,setStatus]=useState("Загрузка…");
  const [code,setCode]=useState("");
@@ -296,7 +299,7 @@ export default function AdminPage(){
  }
  const disabled=busy||!/^\d{6}$/.test(code);
  function select(kind:string,id:string,approved:boolean,label:string){if(!busy){setCode("");setNotice("");setSelected({kind,id,approved,label});}}
- return <main className="panel"><h1>Администрирование APGIC</h1><PlatformOverview/><OperationsPanel/><PlatformRegistry/><h2>Очередь модерации специалистов</h2>
+ return <section aria-label="Очередь модерации специалистов"><h2>Очередь модерации специалистов</h2>
  {status?<p role="status">{status}</p>:<><button disabled={busy} onClick={()=>void load()}>Обновить</button>
  {selected&&<section aria-label="Подтверждение решения"><h3>{selected.approved?"Одобрение":"Отклонение"}: {selected.label}</h3>
  <label>Одноразовый код модератора <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
@@ -306,5 +309,43 @@ export default function AdminPage(){
  {profiles.length===0?<p>Нет заявок на проверку.</p>:profiles.map(p=><article key={p.id}><h3>{p.display_name}</h3><p>{p.profession_code} · {p.review_state}</p>
  {["PENDING","MANUAL_REVIEW"].includes(p.review_state)&&<><button disabled={busy||!p.profile_complete} onClick={()=>select("profile",p.identity_id,true,p.display_name)}>Одобрить профиль</button><button disabled={busy} onClick={()=>select("profile",p.identity_id,false,p.display_name)}>Отклонить профиль</button></>}
  <ul>{p.evidence.map(e=><li key={e.id}>{e.kind} · {e.topic_id} · {e.state} · {e.reference}{e.state==="SUBMITTED"&&<><button disabled={busy} onClick={()=>select("evidence",e.id,true,p.display_name+" · "+e.reference)}>Одобрить документ</button><button disabled={busy} onClick={()=>select("evidence",e.id,false,p.display_name+" · "+e.reference)}>Отклонить документ</button></>}</li>)}</ul></article>)}</>}
- </main>;
+ </section>;
+}
+
+type Access="loading"|"owner"|"moderator"|"denied"|"signin"|"error";
+const sections=[{id:"overview",label:"Обзор",icon:"◈"},{id:"operations",label:"Мониторинг",icon:"◉"},{id:"users",label:"Пользователи",icon:"◎"},{id:"specialists",label:"Специалисты",icon:"◇"},{id:"organizations",label:"Организации",icon:"▦"},{id:"bookings",label:"Записи",icon:"▣"},{id:"payments",label:"Финансы",icon:"₽"},{id:"moderation",label:"Модерация",icon:"✓"},{id:"audit",label:"Журнал",icon:"≡"}];
+export default function AdminPage(){
+ const [access,setAccess]=useState<Access>("loading");
+ const [section,setSection]=useState("overview");
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{
+  const controller=new AbortController();
+  let checking=false;
+  async function check(){
+   if(checking||controller.signal.aborted)return;
+   checking=true;
+   try{
+    const options={credentials:"include" as const,cache:"no-store" as const,signal:controller.signal};
+    const owner=await fetch("/v1/admin/overview",options);
+    if(controller.signal.aborted)return;
+    if(owner.ok){setAccess("owner");return;}
+    if(owner.status!==401&&owner.status!==403){setAccess("error");return;}
+    const moderator=await fetch("/v1/admin/specialists/pending",options);
+    if(controller.signal.aborted)return;
+    if(moderator.ok){setAccess("moderator");setSection("moderation");return;}
+    setAccess(moderator.status===401?"signin":moderator.status===403?"denied":"error");
+   }catch{if(!controller.signal.aborted)setAccess("error");}
+   finally{checking=false;}
+  }
+  void check();
+  const focus=()=>void check();
+  const timer=setInterval(()=>{if(document.visibilityState==="visible")void check();},30000);
+  window.addEventListener("focus",focus);
+  return()=>{controller.abort();clearInterval(timer);window.removeEventListener("focus",focus);};
+ },[revision]);
+ if(access!=="owner"&&access!=="moderator")return <main className="apgic-admin-login"><div className="admin-login-card"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><h1>Администрирование APGIC</h1>
+ {access==="loading"?<p role="status">Проверяем полномочия…</p>:access==="error"?<><p role="alert">Сервис проверки доступа недоступен.</p><button onClick={()=>setRevision(n=>n+1)}>Повторить проверку</button></>:<><p role="status">{access==="denied"?"Нет полномочий администратора платформы или модератора. Войдите в аккаунт с назначенными полномочиями.":"Войдите в защищённый кабинет."}</p><EmailAccount loginDestination="/admin"/><a href="/account">Регистрация и восстановление доступа</a></>}
+ </div></main>;
+ const visible=access==="moderator"?sections.filter(x=>x.id==="moderation"):sections;
+ return <main className="apgic-admin"><aside className="admin-sidebar"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><p className="admin-role">{access==="owner"?"Администратор платформы":"Модератор"}</p><nav aria-label="Разделы управления">{visible.map(x=><button key={x.id} type="button" aria-current={section===x.id?"page":undefined} onClick={()=>setSection(x.id)}><span aria-hidden="true">{x.icon}</span>{x.label}</button>)}</nav><a href="/account">Учётная запись и выход</a><a href="/">На сайт</a></aside><div className="admin-workspace"><header className="admin-topbar"><div><p>Панель управления</p><h1>Администрирование APGIC</h1></div><button onClick={()=>{setAccess("loading");setRevision(n=>n+1)}}>Проверить доступ</button></header><div className="admin-content" key={section}>{access==="moderator"||section==="moderation"?<ModerationPanel/>:section==="overview"?<PlatformOverview/>:section==="operations"?<><OperationsPanel/><PlatformRegistry initialKind="outbox"/></>:section==="payments"?<><FinancePanel/><PlatformRegistry initialKind="payments"/></>:<PlatformRegistry initialKind={section}/>}</div></div></main>;
 }
