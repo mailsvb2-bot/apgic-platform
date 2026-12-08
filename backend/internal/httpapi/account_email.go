@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/mail"
@@ -107,9 +109,30 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			return false
 		}
 	}
-	current := func(r *http.Request) string {
-		actor, _ := sessions.identityFromRequest(r)
-		return actor
+	current := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+		actor, err := sessions.identityFromRequest(r)
+		if errors.Is(err, ErrClientSessionUnavailable) {
+			fail(w, r, 503)
+			return "", false
+		}
+		return actor, true
+	}
+	deliver := func(ctx context.Context, purpose, email, link string) {
+		err := sender(ctx, email, link)
+		if err != nil {
+			log.Print("account email delivery failed")
+		}
+		if observer, ok := store.(interface {
+			RecordAccountEmailDelivery(context.Context, string, bool) error
+		}); ok {
+			// A disconnected browser must not discard the observation of a
+			// completed provider attempt. No recipient or provider error is stored.
+			observationCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if observer.RecordAccountEmailDelivery(observationCtx, purpose, err == nil) != nil {
+				log.Print("account email delivery observation failed")
+			}
+		}
 	}
 	clear := func(w http.ResponseWriter) {
 		http.SetCookie(w, &http.Cookie{Name: clientSessionCookieName, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
@@ -125,7 +148,10 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				return
 			}
 			hash := ""
-			actor := current(r)
+			actor, ok := current(w, r)
+			if !ok {
+				return
+			}
 			if purpose == "REGISTER" && body.Password != "" {
 				if !acquire(w, r) {
 					return
@@ -174,14 +200,17 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				// Fragment keeps the secret out of HTTP request and access logs.
 				link := "https://apgic.ru/account#" + fragment + "=" + token
 				// Do not expose recipient existence through provider errors.
-				_ = sender(r.Context(), body.Email, link)
+				deliver(r.Context(), purpose, body.Email, link)
 			}
 			writeJSON(w, 202, map[string]bool{"accepted": true})
 		}
 	}
 	mux.HandleFunc("GET /v1/account/email/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		actor := current(r)
+		actor, ok := current(w, r)
+		if !ok {
+			return
+		}
 		email, privileged := "", false
 		if actor != "" {
 			var err error
@@ -191,7 +220,19 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				return
 			}
 		}
-		writeJSON(w, 200, map[string]any{"registration_available": sender != nil, "authenticated": actor != "" && email != "", "legacy_session": actor != "" && email == "", "email": email, "privileged": privileged})
+		pending := false
+		if browser, err := r.Cookie("__Host-apgic_register"); err == nil && len(browser.Value) == 43 {
+			if owner, ok := store.(interface {
+				AccountEmailPending(context.Context, string, string) (bool, error)
+			}); ok {
+				pending, err = owner.AccountEmailPending(r.Context(), accountPairDigest("registration-browser:"+browser.Value), actor)
+				if err != nil {
+					fail(w, r, 503)
+					return
+				}
+			}
+		}
+		writeJSON(w, 200, map[string]any{"registration_pending": pending, "registration_available": sender != nil, "authenticated": actor != "" && email != "", "legacy_session": actor != "" && email == "", "email": email, "privileged": privileged})
 	})
 	mux.HandleFunc("POST /v1/account/email/register", start("REGISTER"))
 	mux.HandleFunc("POST /v1/account/email/reset", start("RESET"))
@@ -211,14 +252,18 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			return
 		}
 		token := base64.RawURLEncoding.EncodeToString(raw[:])
-		email, err := store.AccountEmailResend(r.Context(), accountPairDigest("registration-browser:"+browser.Value), accountPairDigest(token+":"+browser.Value), current(r))
+		actor, ok := current(w, r)
+		if !ok {
+			return
+		}
+		email, err := store.AccountEmailResend(r.Context(), accountPairDigest("registration-browser:"+browser.Value), accountPairDigest(token+":"+browser.Value), actor)
 		if err != nil {
 			fail(w, r, 429)
 			return
 		}
 		if email != "" {
 			http.SetCookie(w, &http.Cookie{Name: "__Host-apgic_register", Value: browser.Value, Path: "/", MaxAge: 1200, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-			_ = sender(r.Context(), email, "https://apgic.ru/account#verify="+token)
+			deliver(r.Context(), "RESEND", email, "https://apgic.ru/account#verify="+token)
 		}
 		writeJSON(w, 202, map[string]bool{"accepted": true})
 	})
@@ -244,7 +289,10 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				return
 			}
 		}
-		actor := current(r)
+		actor, ok := current(w, r)
+		if !ok {
+			return
+		}
 		digest := accountPairDigest(body.Token)
 		if body.Verify {
 			browser, err := r.Cookie("__Host-apgic_register")
@@ -314,7 +362,11 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			fail(w, r, 403)
 			return
 		}
-		if existing := current(r); existing != "" && existing != actor {
+		existing, ok := current(w, r)
+		if !ok {
+			return
+		}
+		if existing != "" && existing != actor {
 			fail(w, r, 409)
 			return
 		}
@@ -358,7 +410,10 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		if !prepare(w, r, &body) {
 			return
 		}
-		actor := current(r)
+		actor, ok := current(w, r)
+		if !ok {
+			return
+		}
 		cookie, err := r.Cookie(clientSessionCookieName)
 		if actor != "" && err == nil && strings.HasPrefix(cookie.Value, pairedSessionVersion+".") {
 			if err = store.AccountEmailLogout(r.Context(), actor, accountPairDigest(cookie.Value)); err != nil {

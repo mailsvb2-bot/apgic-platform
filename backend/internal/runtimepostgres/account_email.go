@@ -258,20 +258,56 @@ func (c *Checker) AccountEmailBindRegistration(ctx context.Context, digest, brow
 	return err
 }
 
-// Resend rotates the same pending registration without reading the password
-// from the client. The original creation time caps the total lifetime.
+// AccountEmailResend reserves a bounded additional proof without invalidating
+// the previous delivered proof. Completion consumes all sibling challenges.
 func (c *Checker) AccountEmailResend(ctx context.Context, browser, digest, actor string) (string, error) {
 	var email string
-	err := c.db.QueryRowContext(ctx, `UPDATE account_email_challenges
-		SET token_digest=$2, expires_at=least(now()+interval '20 minutes',created_at+interval '1 hour'),
-			last_sent_at=now(), resend_count=resend_count+1
+	err := c.db.QueryRowContext(ctx, `WITH reserved AS (
+		UPDATE account_email_challenges
+		SET last_sent_at=now(), resend_count=resend_count+1, expires_at=least(now()+interval '20 minutes',created_at+interval '1 hour')
 		WHERE browser_digest=$1 AND purpose='REGISTER' AND password_hash<>''
 			AND coalesce(identity_id::text,'')=$3 AND expires_at>now()
 			AND created_at>now()-interval '1 hour'
 			AND last_sent_at<=now()-interval '60 seconds' AND resend_count<4
-		RETURNING email`, browser, digest, actor).Scan(&email)
+		RETURNING email,identity_id,password_hash,created_at
+	)
+	INSERT INTO account_email_challenges(token_digest,email,identity_id,password_hash,purpose,expires_at,created_at)
+	SELECT $2,email,identity_id,password_hash,'REGISTER',least(now()+interval '20 minutes',created_at+interval '1 hour'),created_at FROM reserved
+	RETURNING email`, browser, digest, actor).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", identity.ErrEmailCredential
 	}
 	return email, err
+}
+
+// AccountEmailPending returns only browser-bound registration state, never
+// a recipient address, password hash or proof.
+func (c *Checker) AccountEmailPending(ctx context.Context, browser, actor string) (bool, error) {
+	var pending bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_email_challenges
+		WHERE browser_digest=$1 AND purpose='REGISTER' AND password_hash<>''
+		AND coalesce(identity_id::text,'')=$2 AND expires_at>now())`, browser, actor).Scan(&pending)
+	return pending, err
+}
+
+// RecordAccountEmailDelivery stores aggregate observations only. SMTP acceptance
+// does not imply inbox delivery. Retention is bounded to 30 days on writes.
+func (c *Checker) RecordAccountEmailDelivery(ctx context.Context, purpose string, accepted bool) error {
+	if purpose != "REGISTER" && purpose != "RESET" && purpose != "RESEND" {
+		return errors.New("invalid email delivery purpose")
+	}
+	if c == nil || c.db == nil {
+		return errors.New("email storage unavailable")
+	}
+	_, err := c.db.ExecContext(ctx, `WITH cleanup AS (
+		DELETE FROM account_email_delivery_observations WHERE bucket_hour<now()-interval '30 days'
+	)
+	INSERT INTO account_email_delivery_observations(bucket_hour,purpose,accepted,failed,last_attempt_at)
+	VALUES(date_trunc('hour',clock_timestamp(),'UTC'),$1,CASE WHEN $2::boolean THEN 1 ELSE 0 END,
+	CASE WHEN $2::boolean THEN 0 ELSE 1 END,clock_timestamp())
+	ON CONFLICT(bucket_hour,purpose) DO UPDATE SET
+	accepted=account_email_delivery_observations.accepted+EXCLUDED.accepted,
+	failed=account_email_delivery_observations.failed+EXCLUDED.failed,
+	last_attempt_at=greatest(account_email_delivery_observations.last_attempt_at,EXCLUDED.last_attempt_at)`, purpose, accepted)
+	return err
 }

@@ -25,10 +25,11 @@ const (
 )
 
 var (
-	ErrClientSessionKeyInvalid = errors.New("client session signing key must be at least 32 bytes")
-	ErrClientSessionMissing    = errors.New("client session is missing")
-	ErrClientSessionInvalid    = errors.New("client session is invalid")
-	ErrClientSessionExpired    = errors.New("client session is expired")
+	ErrClientSessionKeyInvalid  = errors.New("client session signing key must be at least 32 bytes")
+	ErrClientSessionMissing     = errors.New("client session is missing")
+	ErrClientSessionInvalid     = errors.New("client session is invalid")
+	ErrClientSessionExpired     = errors.New("client session is expired")
+	ErrClientSessionUnavailable = fmt.Errorf("%w: session storage unavailable", ErrClientSessionInvalid)
 )
 
 type clientSessionManager struct {
@@ -134,19 +135,28 @@ func (m *clientSessionManager) identityAndReferenceFromRequest(r *http.Request) 
 	}
 	if m.deletions != nil {
 		deleted, lookupErr := m.deletions.ClientIdentityDeleted(r.Context(), identityID)
-		if lookupErr != nil || deleted {
+		if lookupErr != nil {
+			return "", "", ErrClientSessionUnavailable
+		}
+		if deleted {
 			return "", "", ErrClientSessionInvalid
 		}
 	}
 	if m.restrictions != nil {
 		restricted, lookupErr := m.restrictions.ClientIdentityRestricted(r.Context(), identityID)
-		if lookupErr != nil || restricted {
+		if lookupErr != nil {
+			return "", "", ErrClientSessionUnavailable
+		}
+		if restricted {
 			return "", "", ErrClientSessionInvalid
 		}
 	}
 	if m.emailAccounts != nil && !strings.HasPrefix(cookie.Value, pairedSessionVersion+".") {
 		blocked, lookupErr := m.emailAccounts.AccountEmailLegacyBlocked(r.Context(), identityID)
-		if lookupErr != nil || blocked {
+		if lookupErr != nil {
+			return "", "", ErrClientSessionUnavailable
+		}
+		if blocked {
 			return "", "", ErrClientSessionInvalid
 		}
 	}
@@ -156,7 +166,10 @@ func (m *clientSessionManager) identityAndReferenceFromRequest(r *http.Request) 
 			return "", "", ErrClientSessionInvalid
 		}
 		active, verifyErr := m.pairedSessions.AccountPairedSessionActive(identityID, fmt.Sprintf("%x", digest[:]))
-		if verifyErr != nil || !active {
+		if verifyErr != nil {
+			return "", "", ErrClientSessionUnavailable
+		}
+		if !active {
 			return "", "", ErrClientSessionInvalid
 		}
 	}

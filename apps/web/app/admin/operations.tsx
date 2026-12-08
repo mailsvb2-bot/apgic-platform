@@ -2,7 +2,7 @@
 
 import {useEffect,useRef,useState} from "react";
 
-type Snapshot={observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>};
+type Snapshot={observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
 const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий"};
 const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
 const counts:Record<string,string>={outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
@@ -36,6 +36,9 @@ export function OperationsPanel(){
  <div style={{overflowX:"auto"}}><table><thead><tr><th>Исполнитель</th><th>Состояние</th><th>Последнее наблюдение</th><th>Обработано за цикл</th></tr></thead><tbody>
  {snapshot.workers.map(w=><tr key={w.name}><td>{names[w.name]??w.name}</td><td>{states[w.status]??w.status}</td><td>{w.last_seen?new Date(w.last_seen).toLocaleString("ru-RU"):"—"}</td><td>{w.processed??"—"}</td></tr>)}</tbody></table></div>
  <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
+ <section aria-label="Доставка писем аккаунта"><h3>Доставка писем аккаунта</h3>
+ {snapshot.account_email_delivery?<><p>Последние 24 часовых интервала · SMTP, не подтверждение получения письма.</p><dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}><div><dt>Принято SMTP</dt><dd>{snapshot.account_email_delivery.accepted}</dd></div><div><dt>Ошибки отправки</dt><dd>{snapshot.account_email_delivery.failed}</dd></div><div><dt>Последняя попытка</dt><dd>{snapshot.account_email_delivery.last_attempt_at?new Date(snapshot.account_email_delivery.last_attempt_at).toLocaleString("ru-RU"):"Нет наблюдений"}</dd></div></dl>{snapshot.account_email_delivery.failed>0&&<p role="status">Зафиксированы ошибки отправки. Проверьте SMTP и журналы сервиса. Пользователь может повторно запросить письмо.</p>}</>:<p>Нет данных о доставке.</p>}
+ </section>
  <p>Для безопасного повтора откройте реестр событий или календаря. Платежи, возвраты и уведомления с неопределённым исходом требуют сверки; повторное отправление не разрешено.</p></>}
  </section>;
 }

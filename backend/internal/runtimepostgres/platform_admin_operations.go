@@ -45,6 +45,10 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		WHEN w.observed_at<clock_timestamp()-make_interval(secs=>c.stale_seconds) THEN 'STALE'
 		ELSE w.status END,'processed',w.processed) ORDER BY c.name)
 		FROM components c LEFT JOIN platform_worker_observations w ON w.component=c.name),
+		'account_email_delivery',(SELECT jsonb_build_object(
+		'window_hours',24,'last_attempt_at',max(last_attempt_at),
+		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
+		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
 		'counts',jsonb_build_object(
 		'outbox_pending',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING'),
 		'outbox_failed',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND attempts>0),

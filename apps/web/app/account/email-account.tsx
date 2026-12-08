@@ -16,7 +16,7 @@ function signedInDestination(fallback:string){
 type Mode="login"|"register"|"reset"|"confirm"|"new-password"|"verify"|"sent"|"mfa";
 export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
  const [mode,setMode]=useState<Mode>("login");
- const [account,setAccount]=useState<{authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean}|null>(null);
+ const [account,setAccount]=useState<{authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;registration_pending?:boolean;privileged:boolean}|null>(null);
  const [email,setEmail]=useState("");
  const [showPassword,setShowPassword]=useState(false);
  const [password,setPassword]=useState("");
@@ -29,9 +29,9 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  const locked=useRef(false);
  useEffect(()=>{
   let active=true;
-  fetch("/v1/account/email/status",{credentials:"same-origin",cache:"no-store"}).then(async r=>{if(r.ok&&active)setAccount(await r.json())}).catch(()=>{});
+  fetch("/v1/account/email/status",{credentials:"same-origin",cache:"no-store"}).then(async r=>{if(r.ok&&active){const value=await r.json();if(!active)return;setAccount(value);if(value.registration_pending&&!value.authenticated&&loginDestination!=="/admin")setMode(previous=>previous==="login"?"sent":previous)}}).catch(()=>{});
   return()=>{active=false};
- },[]);
+ },[loginDestination]);
  useEffect(()=>{
   const match=window.location.hash.match(/^#(register|reset|verify)=([A-Za-z0-9_-]{43})$/);
   if(match){setToken(match[2]);setMode(match[1]==="verify"?"verify":match[1]==="register"?"confirm":"new-password");window.history.replaceState(null,"",window.location.pathname+window.location.search);}
@@ -71,7 +71,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  async function resend(){
   if(locked.current)return;
   locked.current=true;setBusy(true);
-  try{await request("resend",{});setNotice("Новое письмо запрошено. Используйте последнюю ссылку.");}
+  try{await request("resend",{});setNotice("Новое письмо запрошено. Можно открыть любую действующую ссылку.");}
   catch{setNotice("Повторная отправка пока недоступна. Подождите минуту или начните регистрацию заново, если срок истёк.");}
   finally{locked.current=false;setBusy(false);}
  }
@@ -85,9 +85,9 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong> · <a href="/personal">Личный кабинет</a></p>}
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
- <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
+ <h2>{account?.authenticated&&loginDestination!=="/admin"&&mode==="login"?"Ваш аккаунт":({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
  {(!account?.authenticated||loginDestination==="/admin"||mode==="verify"||mode==="confirm"||mode==="new-password"||mode==="mfa")&&<>
- {mode==="sent"&&<><p>Откройте последнее письмо в этом же браузере.</p><button type="button" disabled={busy} onClick={()=>void resend()}>Отправить письмо повторно</button></>}
+ {mode==="sent"&&<><p>Откройте письмо в этом же браузере. Если письмо не пришло, запросите повторную отправку.</p><button type="button" disabled={busy} onClick={()=>void resend()}>Отправить письмо повторно</button></>}
  {mode!=="sent"&&mode!=="verify"&&<form onSubmit={submit}>
  {["login","register","reset"].includes(mode)&&<label>Email <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy}/></label>}
  {["login","register","confirm","new-password"].includes(mode)&&<label>Пароль <input type={showPassword?"text":"password"} autoComplete={mode==="login"?"current-password":"new-password"} required maxLength={256} minLength={mode==="login"?1:12} value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/></label>}

@@ -262,12 +262,52 @@ func registerAccountDevicePairing(mux *http.ServeMux, store accountDevicePairing
 		if !ok {
 			return
 		}
-		devices, err := store.ListAccountPairedSessions(actor)
+		var devices []identity.PairedDevice
+		var err error
+		if owner, ok := store.(interface {
+			ListAccountPairedSessionsForCookie(string, string) ([]identity.PairedDevice, error)
+		}); ok {
+			cookie, _ := r.Cookie(clientSessionCookieName)
+			digest := ""
+			if cookie != nil {
+				digest = accountPairDigest(cookie.Value)
+			}
+			devices, err = owner.ListAccountPairedSessionsForCookie(actor, digest)
+		} else {
+			devices, err = store.ListAccountPairedSessions(actor)
+		}
 		if err != nil {
 			fail(w, r, 503, "ACCOUNT_PAIRING_UNAVAILABLE", "Список устройств недоступен.")
 			return
 		}
 		writeJSON(w, 200, map[string]any{"devices": devices})
+	})
+	mux.HandleFunc("POST /v1/account/devices/revoke-others", func(w http.ResponseWriter, r *http.Request) {
+		if !available(w, r) {
+			return
+		}
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		cookie, err := r.Cookie(clientSessionCookieName)
+		owner, supported := store.(interface {
+			RevokeOtherAccountPairedSessions(string, string) (int64, error)
+		})
+		if err != nil || !strings.HasPrefix(cookie.Value, pairedSessionVersion+".") || !supported {
+			fail(w, r, 403, "ACCOUNT_PAIRING_DENIED", "Требуется подтверждённый вход по email.")
+			return
+		}
+		count, err := owner.RevokeOtherAccountPairedSessions(actor, accountPairDigest(cookie.Value))
+		if errors.Is(err, identity.ErrEmailCredential) {
+			fail(w, r, 403, "ACCOUNT_PAIRING_DENIED", "Требуется подтверждённый вход по email.")
+			return
+		}
+		if err != nil {
+			fail(w, r, 503, "ACCOUNT_PAIRING_UNAVAILABLE", "Отзыв сессий временно недоступен.")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"revoked_count": count})
 	})
 	mux.HandleFunc("POST /v1/account/devices/{deviceID}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if !available(w, r) {

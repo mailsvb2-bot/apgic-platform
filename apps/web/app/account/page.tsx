@@ -4,7 +4,7 @@ import {useCallback,useEffect,useState,type FormEvent} from "react";
 import {EmailAccount} from "./email-account";
 
 type Challenge={pair_id:string;code:string;proof:string;expires_at:string};
-type PairedDevice={id:string;created_at:string;expires_at:string};
+type PairedDevice={id:string;created_at:string;expires_at:string;current?:boolean};
 async function post<T>(path:string,body?:unknown):Promise<T>{
  const response=await fetch(path,{
   method:"POST",credentials:"same-origin",cache:"no-store",
@@ -40,6 +40,12 @@ export default function AccountPage(){
    await refreshDevices();
   }catch(error){setNotice(String(error))}
   finally{setBusy(false)}
+ }
+ async function revokeOthers(){
+  if(busy||!window.confirm("Завершить все остальные сеансы? На этом устройстве вы останетесь в аккаунте."))return;
+  setBusy(true);setNotice("");
+  try{const result=await post<{revoked_count:number}>("/v1/account/devices/revoke-others");setNotice("Завершено сеансов: "+result.revoked_count);await refreshDevices();}
+  catch(error){setNotice(String(error))}finally{setBusy(false)}
  }
  async function start(){
   if(busy)return;
@@ -106,11 +112,12 @@ export default function AccountPage(){
    </div>
    <p role="status" aria-live="polite">{notice}</p>
    {devicesLoaded?<section className="panel" aria-label="Подключённые устройства">
-    <h2>Устройства с подтверждённым входом</h2>
-    <p>Здесь показаны только устройства, подключённые через новый защищённый вход. Старые сессии не перечислены.</p>
+    <h2>Активные сеансы аккаунта</h2>
+    {devices.some(device=>device.current)&&devices.some(device=>!device.current)&&<button type="button" disabled={busy} onClick={()=>void revokeOthers()}>Завершить все остальные сеансы</button>}
+    <p>Каждый вход имеет собственный срок действия. Вы можете отозвать доступ других устройств.</p>
     {devices.length===0?<p>Дополнительных устройств нет.</p>:devices.map(device=><div key={device.id}>
      <span>Подключено: {new Date(device.created_at).toLocaleString("ru-RU")} · Доступ до {new Date(device.expires_at).toLocaleDateString("ru-RU")}</span>
-     <button type="button" disabled={busy} onClick={()=>void revokeDevice(device.id)}>Отозвать доступ</button>
+     {device.current?<strong> · Текущий сеанс</strong>:<button type="button" disabled={busy} onClick={()=>void revokeDevice(device.id)}>Отозвать доступ</button>}
     </div>)}
    </section>:null}
    <p>Если на новом устройстве уже есть отдельный аккаунт, его автоматическая замена заблокирована ради сохранности данных. Это не объединение аккаунтов.</p>
