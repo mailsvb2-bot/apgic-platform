@@ -3,6 +3,15 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import "./email-account.css";
 
+function signedInDestination(fallback:string){
+ const query=new URLSearchParams(window.location.search);
+ const candidate=query.get("return_to")||fallback;
+ const safe=candidate.startsWith("/")&&!candidate.startsWith("//")&&!candidate.includes("\\")&&!/[\x00-\x1f]/.test(candidate)?candidate:fallback;
+ const target=new URL(safe,window.location.origin);
+ if(target.origin!==window.location.origin||target.pathname==="/account")return "/?signed_in=1";
+ target.searchParams.set("signed_in","1");return target.pathname+target.search+target.hash;
+}
+
 type Mode="login"|"register"|"reset"|"confirm"|"new-password"|"verify"|"sent"|"mfa";
 export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
  const [mode,setMode]=useState<Mode>("login");
@@ -36,7 +45,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   locked.current=true;setBusy(true);
   void request("complete",{token,verify:true}).then(result=>{
    setToken("");window.history.replaceState(null,"",window.location.pathname+window.location.search);
-   if(result.authenticated)window.location.assign(loginDestination);
+   if(result.authenticated)window.location.assign(signedInDestination(loginDestination));
    else{setMode("login");setNotice("Почта подтверждена. Войдите в аккаунт.");}
   }).catch(()=>{setNotice("Не удалось подтвердить почту. Откройте свежую ссылку в браузере, где начали регистрацию.");}).finally(()=>{locked.current=false;setBusy(false);});
  },[mode,token,loginDestination]);
@@ -49,7 +58,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
    if(mode==="login"||mode==="mfa"){
     const result=await request("login",mode==="mfa"?{email,code,login_proof:loginProof}:{email,password});
     if(result.mfa_required&&result.login_proof){setLoginProof(result.login_proof);setMode("mfa");}
-    else if(result.authenticated){setLoginProof("");window.location.assign(loginDestination);}
+    else if(result.authenticated){setLoginProof("");window.location.assign(signedInDestination(loginDestination));}
     else throw new Error("Не удалось войти.");
    }
    else if(mode==="register"){await request(mode,{email,password});setMode("sent");setNotice("Если запрос допустим, письмо отправлено. Откройте ссылку в этом же браузере.");}
@@ -72,7 +81,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   finally{setBusy(false);locked.current=false;}
  }
  return <section className="panel apgic-email-account" aria-label="Вход и регистрация">
- {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong>{account.privileged&&<> · <a href="/admin">Управление платформой</a></>}</p>}
+ {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong> · <a href="/personal">Личный кабинет</a></p>}
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
  <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
