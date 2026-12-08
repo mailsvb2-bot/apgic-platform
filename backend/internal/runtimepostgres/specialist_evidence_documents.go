@@ -29,13 +29,37 @@ func (c *Checker) ReadEvidenceDocument(ctx context.Context, actor, evidenceID st
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
-	tx, err := c.db.BeginTx(ctx, nil)
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return "", nil, err
 	}
 	defer tx.Rollback()
-	if err = lockActiveSpecialistIdentityTx(ctx, tx, actor); err != nil {
+	// Resolve ownership without reading document bytes, then serialize both
+	// identities in the same order used by the moderation decision owner.
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT p.identity_id::text
+	FROM specialist_evidence e JOIN specialist_profiles p ON p.id=e.specialist_id
+	WHERE e.id=$1::uuid`, evidenceID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, specialist.ErrOfferNotAuthorized
+	}
+	if err != nil {
 		return "", nil, err
+	}
+	if (!moderator && owner != actor) || (moderator && owner == actor) {
+		return "", nil, specialist.ErrOfferNotAuthorized
+	}
+	first, second := actor, owner
+	if first > second {
+		first, second = second, first
+	}
+	if err = lockActiveSpecialistIdentityTx(ctx, tx, first); err != nil {
+		return "", nil, err
+	}
+	if second != first {
+		if err = lockActiveSpecialistIdentityTx(ctx, tx, second); err != nil {
+			return "", nil, err
+		}
 	}
 	var media string
 	var payload []byte
