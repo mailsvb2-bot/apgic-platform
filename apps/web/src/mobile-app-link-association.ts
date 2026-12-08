@@ -56,7 +56,7 @@ export function appleAppSiteAssociationFromEnv() {
       apps: [],
       details: appIDs.map((appID) => ({
         appID,
-        paths: ["/l/*"],
+        paths: ["/l/*", "/account"],
       })),
     },
   };

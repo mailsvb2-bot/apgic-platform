@@ -155,3 +155,9 @@ export async function resolveCanonicalUniversalLink(
   }
   return resolveNativeDeepLink(resolution);
 }
+
+export function extractAccountEmailLink(raw: string): {purpose:"verify"|"register"|"reset"; token:string}|null {
+  const match = /^https:\/\/apgic\.ru\/account#(verify|register|reset)=([A-Za-z0-9_-]{43})$/.exec(raw);
+  if (!match) return null;
+  return {purpose:match[1] as "verify"|"register"|"reset",token:match[2]};
+}

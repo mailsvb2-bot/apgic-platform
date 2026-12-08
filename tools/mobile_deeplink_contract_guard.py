@@ -12,6 +12,7 @@ checks = {
         'android:scheme="https"',
         'android:host="apgic.ru"',
         'android:pathPrefix="/l/"',
+        'android:path="/account"',
     ],
     "apps/mobile/ios/APGIC/APGIC.entitlements": [
         "com.apple.developer.associated-domains",
@@ -28,7 +29,7 @@ checks = {
         "APGIC_ANDROID_APP_LINK_PACKAGE_NAME",
         "APGIC_ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS",
         "APGIC_IOS_APP_LINK_APP_IDS",
-        'paths: ["/l/*"]',
+        'paths: ["/l/*", "/account"]',
     ],
     "apps/web/app/.well-known/assetlinks.json/route.ts": [
         "androidAssetLinksFromEnv",
@@ -37,6 +38,13 @@ checks = {
     "apps/web/app/.well-known/apple-app-site-association/route.ts": [
         "appleAppSiteAssociationFromEnv",
         "APP_LINK_ASSOCIATION_NOT_CONFIGURED",
+    ],
+    "apps/mobile/src/mobile-deep-link-client.ts": [
+        "extractAccountEmailLink",
+    ],
+    "apps/mobile/src/App.tsx": [
+        "extractAccountEmailLink(url)",
+        "incomingLink={accountLink}",
     ],
     "backend/internal/mobile/deeplink.go": [
         "LinkFinanceOrder",

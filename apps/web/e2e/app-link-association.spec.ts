@@ -61,7 +61,7 @@ test("verified-domain association routes fail closed without release identity", 
   expect(apple.headers.get("cache-control")).toBe("no-store");
 });
 
-test("verified-domain association payloads bind exact app identities and /l path", async () => {
+test("verified-domain association payloads bind exact app identities and allowed account and resource paths", async () => {
   configureAssociationEnv();
   const fingerprint = process.env.APGIC_ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS!;
 
@@ -81,7 +81,7 @@ test("verified-domain association payloads bind exact app identities and /l path
       details: [
         {
           appID: "ABCDEFGHIJ.com.apgic.ci",
-          paths: ["/l/*"],
+          paths: ["/l/*", "/account"],
         },
       ],
     },
