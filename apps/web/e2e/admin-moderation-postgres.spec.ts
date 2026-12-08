@@ -47,12 +47,17 @@ test("moderator can approve a real profile through UI and revoked moderator cann
   });
   const revoke = () => provision(["-identity-id", actor.identity_id, "-revoke"]);
   await adminPage.goto("/admin");
-  await expect(adminPage.getByText("Нет полномочий модератора.")).toBeVisible();
+  await expect(adminPage.getByRole("region",{name:"Вход и регистрация"})).toBeVisible();
+  await expect(adminPage.getByRole("navigation",{name:"Разделы управления"})).toHaveCount(0);
+  expect(await adminPage.evaluate(async()=> (await fetch("/v1/admin/specialists/pending")).status)).toBe(403);
   const output = provision(["-identity-id", actor.identity_id, "-approved-by", "CI independent operator", "-approval-ref", "CI isolated acceptance"]);
   try {
     const secret = /TOTP_SECRET_BASE32=([A-Z2-7]+)/.exec(output)?.[1];
     if (!secret) throw new Error("moderator provisioning failed");
     await adminPage.reload();
+    await expect(adminPage.getByRole("navigation",{name:"Разделы управления"})).toBeVisible();
+    await expect(adminPage.getByRole("button",{name:"Модерация",exact:true})).toBeVisible();
+    await expect(adminPage.getByRole("button",{name:"Финансы",exact:true})).toHaveCount(0);
     const card = adminPage.locator("article").filter({hasText: name});
     await expect(card).toBeVisible();
     await card.getByRole("button", {name: "Одобрить профиль"}).click();
@@ -67,10 +72,14 @@ test("moderator can approve a real profile through UI and revoked moderator cann
     });
     expect(state).toBe("APPROVED");
     await applicantPage.goto("/admin");
-    await expect(applicantPage.getByText("Нет полномочий модератора.")).toBeVisible();
+    await expect(applicantPage.getByRole("region",{name:"Вход и регистрация"})).toBeVisible();
+    await expect(applicantPage.getByRole("navigation",{name:"Разделы управления"})).toHaveCount(0);
+    expect(await applicantPage.evaluate(async()=> (await fetch("/v1/admin/specialists/pending")).status)).toBe(403);
     revoke();
     await adminPage.reload();
-    await expect(adminPage.getByText("Нет полномочий модератора.")).toBeVisible();
+    await expect(adminPage.getByRole("region",{name:"Вход и регистрация"})).toBeVisible();
+  await expect(adminPage.getByRole("navigation",{name:"Разделы управления"})).toHaveCount(0);
+  expect(await adminPage.evaluate(async()=> (await fetch("/v1/admin/specialists/pending")).status)).toBe(403);
   } finally {
     revoke();
     await admin.close();

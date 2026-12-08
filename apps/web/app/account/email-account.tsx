@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useRef,useState,type FormEvent} from "react";
+import "./email-account.css";
 
 type Mode="login"|"register"|"reset"|"confirm"|"new-password";
 export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
@@ -45,7 +46,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   catch(e){setNotice(e instanceof Error?e.message:"Выход недоступен.");}
   finally{setBusy(false);locked.current=false;}
  }
- return <section className="panel" aria-label="Вход и регистрация">
+ return <section className="panel apgic-email-account" aria-label="Вход и регистрация">
  {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong>{account.privileged&&<> · <a href="/admin">Управление платформой</a></>}</p>}
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
@@ -57,7 +58,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {mode==="login"&&<label>Код администратора (если назначен) <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,""))} disabled={busy}/></label>}
  <button type="submit" disabled={busy||((mode==="register"||mode==="reset")&&account?.registration_available===false)}>{mode==="login"?"Войти":mode==="register"||mode==="reset"?"Отправить письмо":"Подтвердить"}</button>
  </form>
- <div><button disabled={busy} onClick={()=>change("login")}>Вход</button><button disabled={busy} onClick={()=>change("register")}>Регистрация</button><button disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button><button disabled={busy} onClick={()=>void logout()}>Выйти</button></div>
+ <div className="email-account-actions"><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button>{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
  <p role="status">{notice}</p>
  </section>;
 }

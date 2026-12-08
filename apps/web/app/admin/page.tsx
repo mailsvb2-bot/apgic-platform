@@ -319,7 +319,10 @@ export default function AdminPage(){
  const [revision,setRevision]=useState(0);
  useEffect(()=>{
   const controller=new AbortController();
+  let checking=false;
   async function check(){
+   if(checking||controller.signal.aborted)return;
+   checking=true;
    try{
     const options={credentials:"include" as const,cache:"no-store" as const,signal:controller.signal};
     const owner=await fetch("/v1/admin/overview",options);
@@ -331,14 +334,16 @@ export default function AdminPage(){
     if(moderator.ok){setAccess("moderator");setSection("moderation");return;}
     setAccess(moderator.status===401?"signin":moderator.status===403?"denied":"error");
    }catch{if(!controller.signal.aborted)setAccess("error");}
+   finally{checking=false;}
   }
   void check();
   const focus=()=>void check();
+  const timer=setInterval(()=>{if(document.visibilityState==="visible")void check();},30000);
   window.addEventListener("focus",focus);
-  return()=>{controller.abort();window.removeEventListener("focus",focus);};
+  return()=>{controller.abort();clearInterval(timer);window.removeEventListener("focus",focus);};
  },[revision]);
  if(access!=="owner"&&access!=="moderator")return <main className="apgic-admin-login"><div className="admin-login-card"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><h1>Администрирование APGIC</h1>
- {access==="loading"?<p role="status">Проверяем полномочия…</p>:access==="error"?<><p role="alert">Сервис проверки доступа недоступен.</p><button onClick={()=>setRevision(n=>n+1)}>Повторить проверку</button></>:<><p>{access==="denied"?"Для управления платформой необходимы отдельно назначенные полномочия. Войдите в аккаунт администратора.":"Войдите в защищённый кабинет."}</p><EmailAccount loginDestination="/admin"/><a href="/account">Регистрация и восстановление доступа</a></>}
+ {access==="loading"?<p role="status">Проверяем полномочия…</p>:access==="error"?<><p role="alert">Сервис проверки доступа недоступен.</p><button onClick={()=>setRevision(n=>n+1)}>Повторить проверку</button></>:<><p role="status">{access==="denied"?"Нет полномочий администратора платформы или модератора. Войдите в аккаунт с назначенными полномочиями.":"Войдите в защищённый кабинет."}</p><EmailAccount loginDestination="/admin"/><a href="/account">Регистрация и восстановление доступа</a></>}
  </div></main>;
  const visible=access==="moderator"?sections.filter(x=>x.id==="moderation"):sections;
  return <main className="apgic-admin"><aside className="admin-sidebar"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><p className="admin-role">{access==="owner"?"Администратор платформы":"Модератор"}</p><nav aria-label="Разделы управления">{visible.map(x=><button key={x.id} type="button" aria-current={section===x.id?"page":undefined} onClick={()=>setSection(x.id)}><span aria-hidden="true">{x.icon}</span>{x.label}</button>)}</nav><a href="/account">Учётная запись и выход</a><a href="/">На сайт</a></aside><div className="admin-workspace"><header className="admin-topbar"><div><p>Панель управления</p><h1>Администрирование APGIC</h1></div><button onClick={()=>{setAccess("loading");setRevision(n=>n+1)}}>Проверить доступ</button></header><div className="admin-content" key={section}>{access==="moderator"||section==="moderation"?<ModerationPanel/>:section==="overview"?<PlatformOverview/>:section==="operations"?<><OperationsPanel/><PlatformRegistry initialKind="outbox"/></>:<PlatformRegistry initialKind={section}/>}</div></div></main>;
