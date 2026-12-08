@@ -97,3 +97,57 @@ func TestVerifiedEmailLifecyclePostgres(t *testing.T) {
 		t.Fatalf("privileged login without MFA: %v", err)
 	}
 }
+
+func TestRegistrationResendPreservesDeliveredProofPostgres(t *testing.T) {
+	dsn := os.Getenv("APGIC_ORGANIZATION_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("migrated PostgreSQL required")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	id, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := id + "@example.test"
+	original, browser, replacement := strings.Repeat("a", 28)+id, strings.Repeat("b", 28)+id, strings.Repeat("c", 28)+id
+	hash, err := identity.HashAccountPassword("resend-password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.AccountEmailStart(ctx, email, "", original, hash, "REGISTER"); err != nil || !ok {
+		t.Fatalf("start: %v %v", ok, err)
+	}
+	if err := db.AccountEmailBindRegistration(ctx, original, browser); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.AccountEmailPending(ctx, browser, ""); err != nil || !ok {
+		t.Fatalf("pending: %v %v", ok, err)
+	}
+	if _, err := db.AccountEmailResend(ctx, browser, replacement, ""); !errors.Is(err, identity.ErrEmailCredential) {
+		t.Fatalf("cooldown not enforced: %v", err)
+	}
+	if _, err := db.db.ExecContext(ctx, "UPDATE account_email_challenges SET last_sent_at=now()-interval '61 seconds' WHERE token_digest=$1", original); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.AccountEmailResend(ctx, browser, replacement, ""); err != nil || got != email {
+		t.Fatalf("resend: %s %v", got, err)
+	}
+	if _, err := db.AccountEmailRegistrationHash(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	// The second delivery may fail; the originally delivered proof still works.
+	if _, err := db.AccountEmailComplete(ctx, original, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AccountEmailComplete(ctx, replacement, "", ""); !errors.Is(err, identity.ErrEmailCredential) {
+		t.Fatalf("sibling replay: %v", err)
+	}
+	if pending, err := db.AccountEmailPending(ctx, browser, ""); err != nil || pending {
+		t.Fatalf("pending after completion: %v %v", pending, err)
+	}
+}

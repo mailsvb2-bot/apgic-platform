@@ -4,7 +4,7 @@ import {canonicalAPGICOrigin,extractAccountEmailLink} from "./mobile-deep-link-c
 import {clearUserScopedLocalState,secureCredentialStorage} from "./secure-local-storage.ts";
 
 type Mode="login"|"register"|"reset"|"complete"|"mfa";
-export type AccountStatus={authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean};
+export type AccountStatus={authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;registration_pending?:boolean;privileged:boolean};
 
 export async function accountRequest(path:string,body?:object):Promise<Response>{
  return fetch(new URL("/v1/account/email/"+path,canonicalAPGICOrigin).toString(),{
@@ -30,7 +30,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
  const lock=useRef(false);
  useEffect(()=>{
   let active=true;
-  accountRequest("status").then(async r=>{if(r.ok&&active)setAccount(await r.json() as AccountStatus)}).catch(()=>{});
+  accountRequest("status").then(async r=>{if(r.ok&&active){const value=await r.json() as AccountStatus;if(!active)return;setAccount(value);if(value.registration_pending&&!value.authenticated&&!incomingLink&&!lock.current){setPendingVerify(true);setMode(previous=>previous==="login"?"complete":previous)}}}).catch(()=>{});
   return()=>{active=false};
  },[]);
  useEffect(()=>{
@@ -59,11 +59,13 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
  async function submit(){
   if(lock.current)return;
   if((mode==="register"||(mode==="complete"&&!pendingVerify))&&(password.length<12||password!==repeat)){setNotice("Пароли должны совпадать, не менее 12 символов.");return;}
+  const pasted=extractAccountEmailLink(proof.trim());
+  const verify=pasted?pasted.purpose==="verify":pendingVerify;
   const token=proof.trim().match(/^(?:https:\/\/apgic\.ru\/account#(?:register|reset|verify)=)?([A-Za-z0-9_-]{43})$/)?.[1];
   if(mode==="complete"&&!token){setNotice("Вставьте ссылку или код из письма.");return;}
   lock.current=true;setBusy(true);setNotice("");
   try{
-   const body=mode==="mfa"?{email,code,login_proof:loginProof}:mode==="login"?{email,password}:mode==="complete"?(pendingVerify?{token,verify:true}:{token,password}):mode==="register"?{email,password}:{email};
+   const body=mode==="mfa"?{email,code,login_proof:loginProof}:mode==="login"?{email,password}:mode==="complete"?(verify?{token,verify:true}:{token,password}):mode==="register"?{email,password}:{email};
    const r=await accountRequest(mode==="mfa"?"login":mode,body);
    if(!r.ok)throw new Error(r.status===429?"Слишком много попыток.":r.status===409?"Сначала сохраните доступ к текущему аккаунту.":"Не удалось выполнить запрос.");
    if(mode==="login"||mode==="mfa"||mode==="complete"){
@@ -85,7 +87,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
   try{
    const r=await accountRequest("resend",{});
    if(!r.ok)throw new Error("Подождите минуту или начните регистрацию заново, если срок истёк.");
-   setNotice("Новое письмо запрошено. Откройте последнюю ссылку.");
+   setNotice("Новое письмо запрошено. Можно открыть любую действующую ссылку.");
   }catch(e){setNotice(e instanceof Error?e.message:"Повторная отправка недоступна.");}
   finally{lock.current=false;setBusy(false);}
  }
@@ -107,7 +109,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
   {(!account?.authenticated||mode==="complete"||mode==="mfa")&&<>
   {mode!=="complete"&&mode!=="mfa"?<TextInput accessibilityLabel="Email" autoCapitalize="none" keyboardType="email-address" autoCorrect={false} value={email} onChangeText={setEmail} editable={!busy} placeholder="Email"/>:null}
   {mode==="complete"&&pendingVerify?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void resend()}><Text>Отправить письмо повторно</Text></Pressable>:null}
-  {mode==="complete"?<TextInput accessibilityLabel="Ссылка из письма" autoCapitalize="none" autoCorrect={false} value={proof} onChangeText={setProof} editable={!busy} placeholder="Ссылка или код из письма"/>:null}
+  {mode==="complete"?<TextInput accessibilityLabel="Ссылка из письма" autoCapitalize="none" autoCorrect={false} value={proof} onChangeText={value=>{setProof(value);const parsed=extractAccountEmailLink(value.trim());if(parsed)setPendingVerify(parsed.purpose==="verify")}} editable={!busy} placeholder="Ссылка или код из письма"/>:null}
   {mode==="login"||mode==="register"||(mode==="complete"&&!pendingVerify)?<TextInput accessibilityLabel="Пароль" secureTextEntry={!showPassword} value={password} onChangeText={setPassword} editable={!busy} placeholder="Пароль"/>:null}
   {mode==="register"||(mode==="complete"&&!pendingVerify)?<TextInput accessibilityLabel="Повторите пароль" secureTextEntry={!showPassword} value={repeat} onChangeText={setRepeat} editable={!busy} placeholder="Повторите пароль"/>:null}
   {mode!=="reset"&&mode!=="mfa"&&!(mode==="complete"&&pendingVerify)?<Pressable accessibilityRole="button" onPress={()=>setShowPassword(v=>!v)}><Text>{showPassword?"Скрыть пароль":"Показать пароль"}</Text></Pressable>:null}
