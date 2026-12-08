@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   extractCanonicalDeepLinkToken,
+  extractAccountEmailLink,
   resolveCanonicalUniversalLink,
 } from "./mobile-deep-link-client.ts";
 
@@ -184,4 +185,21 @@ test("native client accepts canonical owner-scoped finance order path", async ()
     }),
   });
   assert.deepEqual(action, {action: "OPEN_APP_PATH", target: "/orders/00000000-0000-0000-0000-000000000711/finance"});
+});
+
+test("account email links accept only exact canonical origin, path and proof", () => {
+  const proof = "A".repeat(43);
+  for (const purpose of ["verify", "register", "reset"] as const) {
+    assert.deepEqual(extractAccountEmailLink("https://apgic.ru/account#" + purpose + "=" + proof), {purpose, token: proof});
+  }
+  for (const url of [
+    "https://evil.example/account#verify=" + proof,
+    "https://apgic.ru.evil.example/account#verify=" + proof,
+    "http://apgic.ru/account#verify=" + proof,
+    "https://user@apgic.ru/account#verify=" + proof,
+    "https://apgic.ru/account?next=evil#verify=" + proof,
+    "https://apgic.ru/account#verify=" + proof + "A",
+    "https://apgic.ru/account#login=" + proof,
+    "https://apgic.ru/other#verify=" + proof,
+  ]) assert.equal(extractAccountEmailLink(url), null);
 });
