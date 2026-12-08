@@ -99,8 +99,45 @@ func TestSpecialistModeratorDecisionAndRevocation(t *testing.T) {
 			t.Fatalf("stale document decision: %v", err)
 		}
 	}
+	// Exercise the actual binary document owner, not just reference metadata.
+	payload := []byte("%PDF-1.4\nqualification integration fixture\n%%EOF\n")
+	profile, err := db.SubmitEvidenceDocument(other, "anxiety", "DIPLOMA", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documentID string
+	if err := db.db.QueryRowContext(ctx, `SELECT e.id::text FROM specialist_evidence e JOIN specialist_evidence_documents d ON d.evidence_id=e.id WHERE e.specialist_id=$1::uuid`, profile.ID).Scan(&documentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SubmitEvidenceDocument(other, "anxiety", "DIPLOMA", payload); err != nil {
+		t.Fatal(err)
+	}
+	var documents int
+	if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM specialist_evidence e JOIN specialist_evidence_documents d ON d.evidence_id=e.id WHERE e.specialist_id=$1::uuid`, profile.ID).Scan(&documents); err != nil || documents != 1 {
+		t.Fatalf("document retry duplicated storage: %d %v", documents, err)
+	}
+	for _, reader := range []struct {
+		id        string
+		moderator bool
+	}{{other, false}, {actor, true}} {
+		media, got, err := db.ReadEvidenceDocument(ctx, reader.id, documentID, reader.moderator)
+		if err != nil || media != "application/pdf" || string(got) != string(payload) {
+			t.Fatalf("authorized document read: %s %v", media, err)
+		}
+	}
+	for _, reader := range []struct {
+		id        string
+		moderator bool
+	}{{target, false}, {target, true}, {other, true}, {actor, false}} {
+		if _, _, err := db.ReadEvidenceDocument(ctx, reader.id, documentID, reader.moderator); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			t.Fatalf("unauthorized document read: %v", err)
+		}
+	}
 	if err := db.RevokeSpecialistModerator(ctx, actor); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err := db.ReadEvidenceDocument(ctx, actor, documentID, true); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("revoked moderator retained private document access: %v", err)
 	}
 	if active, err := db.ActiveSpecialistModerator(ctx, actor); err != nil || active {
 		t.Fatalf("revoked moderator active: %v %v", active, err)
