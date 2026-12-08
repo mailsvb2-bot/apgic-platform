@@ -49,6 +49,12 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err := store.ReviewProfile(specialistIdentityID, true, "reviewer:postgres-live-test"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.SavePublicDetails(context.Background(), specialistIdentityID, specialist.PublicDetails{Languages: []string{"ru", "en"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReviewProfile(specialistIdentityID, true, "reviewer:postgres-live-test"); err != nil {
+		t.Fatal(err)
+	}
 	published, err := store.Publish(specialistIdentityID, "anxiety")
 	if err != nil || !published.Allowed {
 		t.Fatalf("publish reviewed specialist: %#v, %v", published, err)
@@ -110,6 +116,9 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 			if candidate.PriceMinor != 190000 || candidate.Profile.ID != created.ID ||
 				len(candidate.Slots) != 1 || candidate.Slots[0].ID != slot.ID {
 				t.Fatalf("live offer not sourced from canonical price and slot: %#v", candidate)
+			}
+			if len(candidate.Languages) != 2 || candidate.Languages[0] != "ru" || candidate.Languages[1] != "en" {
+				t.Fatalf("canonical profile languages missing from matching supply: %v", candidate.Languages)
 			}
 			found = true
 		}

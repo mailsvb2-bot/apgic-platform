@@ -245,11 +245,13 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
       SELECT offer.id::text, sp.id::text,sp.identity_id::text,sp.display_name,
              sp.profession_code,offer.topic_id,offer.price_minor,offer.currency,
              to_json(cap.evidence_refs)::text,
+             COALESCE(to_json(details.languages)::text,'["ru"]'),
              slot.starts_at,slot.ends_at,slot.exclusive,
              COALESCE(outcomes.completed,0),COALESCE(outcomes.no_show,0),
              COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0)
         FROM specialist_bookable_offers offer
         JOIN specialist_profiles sp ON sp.id=offer.specialist_id
+        LEFT JOIN specialist_public_details details ON details.specialist_id=sp.id
         JOIN specialist_capabilities cap
           ON cap.specialist_id=sp.id AND cap.topic_id=offer.topic_id
         JOIN booking_slots slot
@@ -290,13 +292,13 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 	result := make([]demand.BookableOffer, 0)
 	positions := make(map[string]int)
 	for rows.Next() {
-		var offerID, profileID, identityID, displayName, profession, topic, currency, evidenceJSON string
+		var offerID, profileID, identityID, displayName, profession, topic, currency, evidenceJSON, languagesJSON string
 		var price int64
 		var starts, ends time.Time
 		var exclusive bool
 		var completed, noShow, reviewCount, reviewTotal int64
 		if err := rows.Scan(&offerID, &profileID, &identityID, &displayName, &profession,
-			&topic, &price, &currency, &evidenceJSON, &starts, &ends, &exclusive,
+			&topic, &price, &currency, &evidenceJSON, &languagesJSON, &starts, &ends, &exclusive,
 			&completed, &noShow, &reviewCount, &reviewTotal); err != nil {
 			rows.Close()
 			return nil, err
@@ -305,6 +307,11 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 		if !exists {
 			var refs []string
 			if err := json.Unmarshal([]byte(evidenceJSON), &refs); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			var languages []string
+			if err := json.Unmarshal([]byte(languagesJSON), &languages); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -328,6 +335,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 			positions[offerID] = pos
 			result = append(result, demand.BookableOffer{
 				ID: offerID, Profile: *profile, Topic: topic, PriceMinor: price, Currency: currency,
+				Languages: languages,
 				CompletedConsultations: completed, NoShowConsultations: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
 			})
