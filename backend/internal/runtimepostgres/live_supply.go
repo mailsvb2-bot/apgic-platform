@@ -335,7 +335,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 			positions[offerID] = pos
 			result = append(result, demand.BookableOffer{
 				ID: offerID, Profile: *profile, Topic: topic, PriceMinor: price, Currency: currency,
-				Languages: languages,
+				Languages:              languages,
 				CompletedConsultations: completed, NoShowConsultations: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
 			})
