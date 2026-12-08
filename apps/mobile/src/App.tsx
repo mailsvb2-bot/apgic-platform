@@ -35,6 +35,7 @@ import {
 import {
   canonicalAPGICOrigin,
   resolveCanonicalUniversalLink,
+  extractAccountEmailLink,
 } from "./mobile-deep-link-client.ts";
 import {
   fetchClientCompatibility,
@@ -276,6 +277,8 @@ function AppRuntime({
   const [demandTouchEvidence, setDemandTouchEvidence] = useState({down: 0, up: 0, press: 0});
   // Explicit private panel: do not displace the primary HelpIntent journey.
   const [personalPanelOpen, setPersonalPanelOpen] = useState(false);
+  const [accountLink,setAccountLink]=useState("");
+  const lastAccountLink=useRef("");
   const [demandE2E, setDemandE2E] = useState<
     | {status: "IDLE" | "RUNNING"}
     | ({status: "PASS"} & MobileDemandE2EResult)
@@ -471,6 +474,10 @@ function AppRuntime({
 
   const handleDeepLink = useCallback(
     async (url: string) => {
+      if(extractAccountEmailLink(url)){
+        if(lastAccountLink.current===url)return;
+        lastAccountLink.current=url;setAccountLink(url);setPersonalPanelOpen(true);return;
+      }
       setDeepLinkState({status: "RESOLVING"});
       try {
         const action = await resolveCanonicalUniversalLink(url, {
@@ -1309,7 +1316,7 @@ function AppRuntime({
             >
               <Text>{personalPanelOpen ? "Закрыть личный кабинет" : "Личный кабинет"}</Text>
             </Pressable>
-            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} /><ClientPersonalPanel baseURL={demandAPIBaseURL} /></View> : null}
+            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel baseURL={demandAPIBaseURL} /></View> : null}
           </View>
         ) : null}
 

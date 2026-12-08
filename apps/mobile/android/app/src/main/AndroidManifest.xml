@@ -30,6 +30,7 @@
                 android:scheme="https"
                 android:host="apgic.ru"
                 android:pathPrefix="/l/" />
+            <data android:scheme="https" android:host="apgic.ru" android:path="/account" />
         </intent-filter>
       </activity>
     </application>

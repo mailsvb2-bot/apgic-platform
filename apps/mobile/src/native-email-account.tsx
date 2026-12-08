@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import {Pressable,Text,TextInput,View} from "react-native";
-import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
+import {canonicalAPGICOrigin,extractAccountEmailLink} from "./mobile-deep-link-client.ts";
 import {clearUserScopedLocalState,secureCredentialStorage} from "./secure-local-storage.ts";
 
 type Mode="login"|"register"|"reset"|"complete"|"mfa";
@@ -14,7 +14,7 @@ async function accountRequest(path:string,body?:object):Promise<Response>{
  });
 }
 
-export default function NativeEmailAccount({onChanged}:{onChanged:()=>void}){
+export default function NativeEmailAccount({onChanged,incomingLink="",onLinkConsumed}:{onChanged:()=>void;incomingLink?:string;onLinkConsumed?:()=>void}){
  const [mode,setMode]=useState<Mode>("login");
  const [email,setEmail]=useState("");
  const [showPassword,setShowPassword]=useState(false);
@@ -33,6 +33,28 @@ export default function NativeEmailAccount({onChanged}:{onChanged:()=>void}){
   accountRequest("status").then(async r=>{if(r.ok&&active)setAccount(await r.json() as AccountStatus)}).catch(()=>{});
   return()=>{active=false};
  },[]);
+ useEffect(()=>{
+  if(!incomingLink||lock.current)return;
+  const link=extractAccountEmailLink(incomingLink);
+  if(!link)return;
+  onLinkConsumed?.();
+  setProof(link.token);setPendingVerify(link.purpose==="verify");setMode("complete");
+  if(link.purpose!=="verify"){setNotice("Установите новый пароль.");return;}
+  lock.current=true;setBusy(true);
+  void (async()=>{
+   try{
+    const r=await accountRequest("complete",{token:link.token,verify:true});
+    if(!r.ok)throw new Error("Подтверждение не удалось. Используйте последнюю ссылку на устройстве, где начали регистрацию.");
+    const result=await r.json() as {authenticated?:boolean};
+    setProof("");setPendingVerify(false);setMode("login");
+    if(result.authenticated){
+     try{await clearUserScopedLocalState();await secureCredentialStorage.clear();}
+     finally{onChanged();}
+    }else setNotice("Почта подтверждена. Войдите в аккаунт.");
+   }catch(e){setNotice(e instanceof Error?e.message:"Не удалось подтвердить почту.");}
+   finally{lock.current=false;setBusy(false);}
+  })();
+ },[incomingLink,busy,onChanged,onLinkConsumed]);
  function change(next:Mode){setLoginProof("");setMode(next);setPassword("");setRepeat("");setCode("");setNotice("");}
  async function submit(){
   if(lock.current)return;
@@ -53,9 +75,19 @@ export default function NativeEmailAccount({onChanged}:{onChanged:()=>void}){
     try{await clearUserScopedLocalState();await secureCredentialStorage.clear();}
     finally{onChanged();}
    }
-   else{setPendingVerify(mode==="register");change("complete");setNotice("Скопируйте ссылку из письма в приложение. Не передавайте её другим.");}
+   else{setPendingVerify(mode==="register");change("complete");setNotice("Откройте ссылку из письма. Если приложение не открылось, скопируйте ссылку сюда.");}
   }catch(e){setNotice(e instanceof Error?e.message:"Не удалось выполнить запрос.");}
   finally{setPassword("");setRepeat("");setCode("");setBusy(false);lock.current=false;}
+ }
+ async function resend(){
+  if(lock.current)return;
+  lock.current=true;setBusy(true);
+  try{
+   const r=await accountRequest("resend",{});
+   if(!r.ok)throw new Error("Подождите минуту или начните регистрацию заново, если срок истёк.");
+   setNotice("Новое письмо запрошено. Откройте последнюю ссылку.");
+  }catch(e){setNotice(e instanceof Error?e.message:"Повторная отправка недоступна.");}
+  finally{lock.current=false;setBusy(false);}
  }
  async function logout(){
   if(lock.current)return;
@@ -73,6 +105,7 @@ export default function NativeEmailAccount({onChanged}:{onChanged:()=>void}){
   {account?.legacy_session?<Text>Привяжите email, чтобы сохранить текущий аккаунт.</Text>:null}
   {account?.registration_available===false?<Text>Отправка писем временно недоступна.</Text>:null}
   {mode!=="complete"&&mode!=="mfa"?<TextInput accessibilityLabel="Email" autoCapitalize="none" keyboardType="email-address" autoCorrect={false} value={email} onChangeText={setEmail} editable={!busy} placeholder="Email"/>:null}
+  {mode==="complete"&&pendingVerify?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void resend()}><Text>Отправить письмо повторно</Text></Pressable>:null}
   {mode==="complete"?<TextInput accessibilityLabel="Ссылка из письма" autoCapitalize="none" autoCorrect={false} value={proof} onChangeText={setProof} editable={!busy} placeholder="Ссылка или код из письма"/>:null}
   {mode==="login"||mode==="register"||(mode==="complete"&&!pendingVerify)?<TextInput accessibilityLabel="Пароль" secureTextEntry={!showPassword} value={password} onChangeText={setPassword} editable={!busy} placeholder="Пароль"/>:null}
   {mode==="register"||(mode==="complete"&&!pendingVerify)?<TextInput accessibilityLabel="Повторите пароль" secureTextEntry={!showPassword} value={repeat} onChangeText={setRepeat} editable={!busy} placeholder="Повторите пароль"/>:null}
