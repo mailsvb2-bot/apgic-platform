@@ -1,0 +1,42 @@
+
+.apgic-admin,.apgic-admin-login{--admin-ink:#17263a;--admin-muted:#617185;--admin-accent:#176c59;--admin-line:#dce4eb;color:var(--admin-ink);background:#f1f5f8;min-height:100dvh;font-size:14px;line-height:1.55}
+.apgic-admin{display:grid;grid-template-columns:244px minmax(0,1fr);align-items:start}
+.apgic-admin .admin-sidebar{position:sticky;top:0;min-height:100dvh;padding:28px 18px;background:#172b3b;color:#e3edf3;display:flex;flex-direction:column;gap:12px}
+.apgic-admin .admin-brand,.apgic-admin-login .admin-brand{font-weight:850;font-size:25px;letter-spacing:.04em;text-decoration:none;display:block;color:inherit}
+.admin-brand small{display:block;font-size:10px;font-weight:600;letter-spacing:.16em;opacity:.65}
+.apgic-admin .admin-role{font-size:12px;color:#b8cbd6;margin:8px 0}
+.apgic-admin .admin-sidebar nav{display:grid;gap:5px;margin-bottom:20px}
+.apgic-admin .admin-sidebar button{width:100%;text-align:left;background:transparent;color:inherit;display:flex;align-items:center;gap:12px;border:0;border-radius:8px;padding:11px 12px}
+.apgic-admin .admin-sidebar button[aria-current="page"]{background:#285365;color:white}
+.apgic-admin .admin-sidebar a{color:inherit;text-decoration:none}
+.apgic-admin .admin-workspace{min-width:0;padding:24px clamp(16px,3vw,40px)}
+.apgic-admin .admin-topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+.apgic-admin .admin-topbar p{margin:0;color:var(--admin-muted)}
+.apgic-admin h1{font-size:clamp(22px,2.4vw,32px);line-height:1.2;margin:5px 0}
+.apgic-admin h2{font-size:21px;margin:0 0 18px}
+.apgic-admin .admin-content>section{background:white;border:1px solid var(--admin-line);border-radius:14px;padding:22px;margin-bottom:20px;min-width:0}
+.apgic-admin button,.apgic-admin-login button{width:auto;min-height:36px;border-radius:7px;padding:8px 13px;font-size:13px;font-weight:650;line-height:1.4;background:var(--admin-accent);color:white;border:1px solid transparent;margin:3px;white-space:normal;cursor:pointer}
+.apgic-admin button:disabled,.apgic-admin-login button:disabled{opacity:.5;cursor:not-allowed}
+.apgic-admin button:focus-visible,.apgic-admin-login button:focus-visible{outline:3px solid #65b6db;outline-offset:2px}
+.apgic-admin input,.apgic-admin select,.apgic-admin-login input{width:auto;max-width:100%;min-height:38px;border:1px solid #c7d4df;border-radius:7px;background:white;padding:8px 10px;color:var(--admin-ink);font:inherit}
+.apgic-admin label{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin:5px}
+.apgic-admin form{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.apgic-admin dl{margin:18px 0}
+.apgic-admin dl>div{background:#f7fafc;border:1px solid var(--admin-line);border-radius:10px;padding:15px;min-width:0}
+.apgic-admin dt{color:var(--admin-muted);font-size:12px}
+.apgic-admin dd{font-size:26px;font-weight:750;margin:8px 0 0}
+.apgic-admin table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
+.apgic-admin th{background:#f0f4f8;color:#4b6176;padding:12px;white-space:nowrap}
+.apgic-admin td{padding:12px;vertical-align:top;border-bottom:1px solid var(--admin-line);overflow-wrap:anywhere;min-width:100px}
+.apgic-admin td code{font-size:11px;overflow-wrap:anywhere}
+.apgic-admin td button{background:#edf4f5;color:#194b4f;border-color:#d4e4e6}
+.apgic-admin td div[aria-label="Связанные записи"]{display:flex;flex-wrap:wrap;gap:3px;margin-top:8px}
+.apgic-admin section section,.apgic-admin article{border:1px solid var(--admin-line);border-radius:10px;padding:16px;margin:12px 0;background:#f8fafc}
+.apgic-admin-login{display:grid;place-items:center;padding:24px}
+.apgic-admin-login .admin-login-card{width:min(100%,480px);background:white;padding:clamp(20px,4vw,36px);border:1px solid var(--admin-line);border-radius:16px;box-shadow:0 16px 50px #19344a15}
+.apgic-admin-login .panel{border:0;box-shadow:none;padding:0;background:transparent}
+.apgic-admin-login form{display:grid;gap:12px}
+.apgic-admin-login label{display:grid;gap:5px}
+.apgic-admin-login input{width:100%;box-sizing:border-box}
+.apgic-admin-login form>button{width:100%;margin:0}
+@media(max-width:850px){.apgic-admin{display:block}.apgic-admin .admin-sidebar{position:static;min-height:0;padding:16px}.apgic-admin .admin-sidebar nav{display:flex;overflow-x:auto;margin:0;padding-bottom:5px}.apgic-admin .admin-sidebar button{width:auto;flex-shrink:0}.apgic-admin .admin-workspace{padding:14px}.apgic-admin .admin-content>section{padding:14px}.apgic-admin .admin-topbar{flex-wrap:wrap}.apgic-admin dl{grid-template-columns:repeat(auto-fit,minmax(125px,1fr))!important}}

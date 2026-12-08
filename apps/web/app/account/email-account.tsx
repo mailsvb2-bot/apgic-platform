@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 
 type Mode="login"|"register"|"reset"|"confirm"|"new-password";
-export function EmailAccount(){
+export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
  const [mode,setMode]=useState<Mode>("login");
  const [account,setAccount]=useState<{authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean}|null>(null);
  const [email,setEmail]=useState("");
@@ -33,7 +33,7 @@ export function EmailAccount(){
   if((mode==="confirm"||mode==="new-password")&&(password.length<12||password!==repeat)){setNotice("Пароли должны совпадать и содержать не менее 12 символов.");return;}
   locked.current=true;setBusy(true);setNotice("");
   try{
-   if(mode==="login"){await request("login",{email,password,code});window.location.assign("/");}
+   if(mode==="login"){await request("login",{email,password,code});window.location.assign(loginDestination);}
    else if(mode==="register"||mode==="reset"){await request(mode,{email});setNotice("Если запрос допустим, на указанный email будет отправлена ссылка. Для привязки старого аккаунта откройте её в том же браузере.");}
    else{await request("complete",{token,password});setToken("");change("login");setNotice("Подтверждение завершено. Войдите по email и паролю.");}
   }catch(e){setNotice(e instanceof Error?e.message:"Ошибка запроса.");}
