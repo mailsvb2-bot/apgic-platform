@@ -3,6 +3,16 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import "./email-account.css";
 
+function signedInDestination(fallback:string){
+ const query=new URLSearchParams(window.location.search);
+ const candidate=query.get("return_to")||fallback;
+ const safe=candidate.startsWith("/")&&!candidate.startsWith("//")&&!candidate.includes("\\")&&!/[\x00-\x1f]/.test(candidate)?candidate:fallback;
+ let target:URL;
+ try{target=new URL(safe,window.location.origin)}catch{target=new URL(fallback,window.location.origin)}
+ if(target.origin!==window.location.origin||target.pathname==="/account")return "/?signed_in=1";
+ target.searchParams.set("signed_in","1");return target.pathname+target.search+target.hash;
+}
+
 type Mode="login"|"register"|"reset"|"confirm"|"new-password"|"verify"|"sent"|"mfa";
 export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
  const [mode,setMode]=useState<Mode>("login");
@@ -36,7 +46,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   locked.current=true;setBusy(true);
   void request("complete",{token,verify:true}).then(result=>{
    setToken("");window.history.replaceState(null,"",window.location.pathname+window.location.search);
-   if(result.authenticated)window.location.assign(loginDestination);
+   if(result.authenticated)window.location.assign(signedInDestination(loginDestination));
    else{setMode("login");setNotice("Почта подтверждена. Войдите в аккаунт.");}
   }).catch(()=>{setNotice("Не удалось подтвердить почту. Откройте свежую ссылку в браузере, где начали регистрацию.");}).finally(()=>{locked.current=false;setBusy(false);});
  },[mode,token,loginDestination]);
@@ -49,7 +59,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
    if(mode==="login"||mode==="mfa"){
     const result=await request("login",mode==="mfa"?{email,code,login_proof:loginProof}:{email,password});
     if(result.mfa_required&&result.login_proof){setLoginProof(result.login_proof);setMode("mfa");}
-    else if(result.authenticated){setLoginProof("");window.location.assign(loginDestination);}
+    else if(result.authenticated){setLoginProof("");window.location.assign(signedInDestination(loginDestination));}
     else throw new Error("Не удалось войти.");
    }
    else if(mode==="register"){await request(mode,{email,password});setMode("sent");setNotice("Если запрос допустим, письмо отправлено. Откройте ссылку в этом же браузере.");}
@@ -72,10 +82,11 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   finally{setBusy(false);locked.current=false;}
  }
  return <section className="panel apgic-email-account" aria-label="Вход и регистрация">
- {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong>{account.privileged&&<> · <a href="/admin">Управление платформой</a></>}</p>}
+ {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong> · <a href="/personal">Личный кабинет</a></p>}
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
  <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
+ {(!account?.authenticated||loginDestination==="/admin"||mode==="verify"||mode==="confirm"||mode==="new-password"||mode==="mfa")&&<>
  {mode==="sent"&&<><p>Откройте последнее письмо в этом же браузере.</p><button type="button" disabled={busy} onClick={()=>void resend()}>Отправить письмо повторно</button></>}
  {mode!=="sent"&&mode!=="verify"&&<form onSubmit={submit}>
  {["login","register","reset"].includes(mode)&&<label>Email <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy}/></label>}
@@ -85,7 +96,8 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {mode==="mfa"&&<><p>Введите шестизначный код из приложения-аутентификатора. Код необходим только для административного аккаунта. Подтверждение пароля действует 3 минуты.</p><label>Одноразовый код <input required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,""))} disabled={busy}/></label></>}
  <button type="submit" disabled={busy||(mode==="mfa"&&!/^\d{6}$/.test(code))||((mode==="register"||mode==="reset")&&account?.registration_available===false)}>{mode==="login"?"Войти":mode==="register"?"Зарегистрироваться":mode==="reset"?"Отправить письмо":"Подтвердить"}</button>
  </form>}
- <div className="email-account-actions"><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button>{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
+ </>}
+ <div className="email-account-actions">{(!account?.authenticated||loginDestination==="/admin")&&<><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button></>}{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
  <p role="status">{notice}</p>
  </section>;
 }

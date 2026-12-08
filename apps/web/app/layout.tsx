@@ -1,6 +1,7 @@
 import "./globals.css";
 import "./live-events/live-events.css";
 import "./apgic-theme.css";
+import PersonalNavLink from "../src/personal-nav-link";
 
 export const metadata = {
   title: "APGIC — подобрать специалиста под ваш запрос",
@@ -10,7 +11,7 @@ export const metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="ru">
-      <body>{children}</body>
+      <body><PersonalNavLink />{children}</body>
     </html>
   );
 }

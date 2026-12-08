@@ -1,12 +1,13 @@
 import type {MediaObservation} from "./diagnostics-center.ts";
 import DiagnosticsPanel from "./diagnostics-panel.tsx";
 import ClientPersonalPanel from "./client-personal-panel.tsx";
-import NativeEmailAccount from "./native-email-account.tsx";
+import NativeEmailAccount, {accountRequest,type AccountStatus} from "./native-email-account.tsx";
 import {AcademySurface} from "./mobile-academy-client.tsx";
 import React, {useCallback, useEffect, useRef, useState} from "react";
 import {LiveEventsPanel} from "./r9-live-events.tsx";
 import {
   AccessibilityInfo,
+  AppState,
   Keyboard,
   Linking,
   PixelRatio,
@@ -153,11 +154,13 @@ const actionCopy = {
 
 export default function App(props: AppProps) {
   const [accountEpoch, setAccountEpoch] = useState(0);
-  return <AppRuntime key={accountEpoch} {...props} onAccountChanged={() => setAccountEpoch(value => value + 1)} />;
+  const [signedIn,setSignedIn]=useState(false);
+  return <AppRuntime key={accountEpoch} {...props} signedIn={signedIn} onAccountChanged={(value=false)=>{setSignedIn(value);setAccountEpoch(epoch=>epoch+1);}} />;
 }
 
 function AppRuntime({
   onAccountChanged,
+  signedIn,
   liveEventsEnabled = false,
   deviceCapability = "MICROPHONE",
   deviceCapabilityState = "UNKNOWN",
@@ -210,7 +213,7 @@ function AppRuntime({
   buildNumber,
   compatibilityContractVersion = apiContractVersion,
   accessibilityE2EEnabled = false,
-}: AppProps & {onAccountChanged: () => void}) {
+}: AppProps & {onAccountChanged: (signedIn?:boolean) => void; signedIn:boolean}) {
   const [mediaObservation, setMediaObservation] = useState<MediaObservation | null>(null);
   const decision = decideCapability(deviceCapabilityState);
   const [compatibility, setCompatibility] = useState<
@@ -277,6 +280,21 @@ function AppRuntime({
   const [demandTouchEvidence, setDemandTouchEvidence] = useState({down: 0, up: 0, press: 0});
   // Explicit private panel: do not displace the primary HelpIntent journey.
   const [personalPanelOpen, setPersonalPanelOpen] = useState(false);
+  const [accountStatus,setAccountStatus]=useState<AccountStatus|null>(null);
+  const [accountNotice,setAccountNotice]=useState("");
+  useEffect(()=>{
+    let alive=true,sequence=0;
+    const refresh=async()=>{
+      const id=++sequence;
+      try{const response=await accountRequest("status");const result=response.ok?await response.json() as AccountStatus:null;
+        if(alive&&id===sequence){setAccountStatus(result);if(signedIn&&result?.authenticated)setAccountNotice("Вы успешно вошли в APGIC");}
+      }catch{if(alive&&id===sequence)setAccountStatus(null)}
+    };
+    void refresh();const listener=AppState.addEventListener("change",state=>{if(state==="active")void refresh()});
+    const timer=setInterval(()=>void refresh(),60000);
+    return()=>{alive=false;listener.remove();clearInterval(timer)};
+  },[signedIn]);
+  useEffect(()=>{if(!accountNotice)return;const timer=setTimeout(()=>setAccountNotice(""),6000);return()=>clearTimeout(timer)},[accountNotice]);
   const [accountLink,setAccountLink]=useState("");
   const lastAccountLink=useRef("");
   const [demandE2E, setDemandE2E] = useState<
@@ -1314,8 +1332,9 @@ function AppRuntime({
               style={styles.demandAction}
               onPress={() => setPersonalPanelOpen((current) => !current)}
             >
-              <Text>{personalPanelOpen ? "Закрыть личный кабинет" : "Личный кабинет"}</Text>
+              <Text>{personalPanelOpen?"Закрыть личный кабинет":accountStatus?.authenticated?"● Мой профиль · "+accountStatus.email:accountStatus?.legacy_session?"Личный кабинет":accountStatus?"Вход и регистрация":"Личный кабинет"}</Text>
             </Pressable>
+            {accountNotice?<Text accessibilityLiveRegion="polite">{accountNotice}</Text>:null}
             {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel baseURL={demandAPIBaseURL} /></View> : null}
           </View>
         ) : null}
