@@ -1,4 +1,5 @@
 import { Journey } from "./journey";
+import PersonalNavLink from "../src/personal-nav-link";
 import { AvatarEntry } from "./avatar-entry";
 
 // Public HTML must not be served with Next's immutable static-page cache.
@@ -28,6 +29,7 @@ export default function Home() {
           </a>
           <nav className="top-nav" aria-label="Разделы">
             <a href="#how">Как это работает</a>
+            <PersonalNavLink inline />
             <a href="/specialists">Подобрать специалиста</a>
             <a href="/now">Поговорить сейчас</a>
             <a href="/academy">Обучение</a>

@@ -4,10 +4,10 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {usePathname} from "next/navigation";
 
 type Account={authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean};
-type State={account:Account|null;legacy:boolean;admin:boolean;ready:boolean};
-const empty:State={account:null,legacy:false,admin:false,ready:false};
+type State={account:Account|null;legacy:boolean;admin:boolean;ready:boolean;registrationAvailable:boolean};
+const empty:State={account:null,legacy:false,admin:false,ready:false,registrationAvailable:false};
 
-export default function PersonalNavLink(){
+export default function PersonalNavLink({inline=false}:{inline?:boolean}={}){
  const pathname=usePathname();
  const [state,setState]=useState<State>(empty);
  const [notice,setNotice]=useState("");
@@ -26,7 +26,7 @@ export default function PersonalNavLink(){
    const legacy=!authenticated&&(await get("/v1/client/personal")).status===200;
    const admin=authenticated&&account?.privileged===true&&await get("/v1/admin/overview").then(r=>r.status===200).catch(()=>false);
    if(id!==generation.current)return;
-   setState({account:authenticated?account:null,legacy,admin,ready:true});
+   setState({account:authenticated?account:null,legacy,admin,ready:true,registrationAvailable:account?.registration_available===true});
    const url=new URL(window.location.href);
    if(url.searchParams.get("signed_in")==="1"){
     url.searchParams.delete("signed_in");
@@ -63,17 +63,19 @@ export default function PersonalNavLink(){
    generation.current++;setState({...empty,ready:true});window.location.replace("/");
   }catch{setNotice("Не удалось выйти. Повторите попытку.");setBusy(false)}
  }
- if(pathname==="/admin")return null;
+ if(pathname==="/admin"||(!inline&&pathname==="/"))return null;
  const returnTo=pathname==="/account"?"/":pathname;
- return <div className="apgic-session-bar" aria-label="Учётная запись APGIC">
-  {!state.ready?<span className="apgic-session-placeholder" aria-hidden="true"/>:state.account?<details ref={menu} className="apgic-profile-menu" onToggle={e=>setOpen(e.currentTarget.open)}>
+ if(!state.ready||(!state.account&&!state.legacy&&!state.registrationAvailable))return null;
+ const content=<>
+  {state.account?<details ref={menu} className="apgic-profile-menu" onToggle={e=>setOpen(e.currentTarget.open)}>
    <summary><span className="apgic-profile-avatar" aria-hidden="true">{state.account.email[0].toUpperCase()}</span><span>Мой профиль</span><span className="apgic-session-dot" aria-label="Вы вошли в аккаунт"/></summary>
    <div className="apgic-profile-panel"><strong className="apgic-profile-email">{state.account.email}</strong><small>Вы вошли в аккаунт</small>
     <a href="/personal">Личный кабинет</a><a href="/personal#personal-upcoming">Мои записи</a><a href="/academy">Обучение</a><a href="/account">Настройки аккаунта</a>
     {state.admin&&<a href="/admin">Управление платформой</a>}
     <button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>
    </div>
-  </details>:<>{state.legacy&&<a href="/personal">Мой кабинет</a>}<a href={"/account?return_to="+encodeURIComponent(returnTo)}>Вход и регистрация</a></>}
+  </details>:<>{state.legacy&&<a href="/personal">Мой кабинет</a>}{state.registrationAvailable&&<a href={"/account?return_to="+encodeURIComponent(returnTo)}>Вход и регистрация</a>}</>}
   {notice&&<div className="apgic-session-notice" role="status">{notice}</div>}
- </div>;
+ </>;
+ return inline?content:<div className="apgic-session-bar" aria-label="Учётная запись APGIC">{content}</div>;
 }
