@@ -308,7 +308,7 @@ function ModerationPanel(){
  {notice&&<p role="status">{notice}</p>}
  {profiles.length===0?<p>Нет заявок на проверку.</p>:profiles.map(p=><article key={p.id}><h3>{p.display_name}</h3><p>{p.profession_code} · {p.review_state}</p>
  {["PENDING","MANUAL_REVIEW"].includes(p.review_state)&&<><button disabled={busy||!p.profile_complete} onClick={()=>select("profile",p.identity_id,true,p.display_name)}>Одобрить профиль</button><button disabled={busy} onClick={()=>select("profile",p.identity_id,false,p.display_name)}>Отклонить профиль</button></>}
- <ul>{p.evidence.map(e=><li key={e.id}>{e.kind} · {e.topic_id} · {e.state} · {e.reference}{e.state==="SUBMITTED"&&<><button disabled={busy} onClick={()=>select("evidence",e.id,true,p.display_name+" · "+e.reference)}>Одобрить документ</button><button disabled={busy} onClick={()=>select("evidence",e.id,false,p.display_name+" · "+e.reference)}>Отклонить документ</button></>}</li>)}</ul></article>)}</>}
+ <ul>{p.evidence.map(e=><li key={e.id}>{e.kind} · {e.topic_id} · {e.state} · {e.reference.startsWith("private-document:")?<a href={`/v1/admin/specialists/evidence/${encodeURIComponent(e.id)}/document`}>Скачать документ для проверки</a>:e.reference}{e.state==="SUBMITTED"&&<><button disabled={busy} onClick={()=>select("evidence",e.id,true,p.display_name+" · "+e.reference)}>Одобрить документ</button><button disabled={busy} onClick={()=>select("evidence",e.id,false,p.display_name+" · "+e.reference)}>Отклонить документ</button></>}</li>)}</ul></article>)}</>}
  </section>;
 }
 

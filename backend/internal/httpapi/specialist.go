@@ -194,6 +194,7 @@ func registerSpecialist(
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 	})
 	registerSpecialistBookableOffers(mux, store, sessions, sessionConfigErr)
+	registerSpecialistEvidenceDocuments(mux, store, sessions, sessionConfigErr)
 }
 
 func writeSpecialistFailure(w http.ResponseWriter, r *http.Request, err error) {

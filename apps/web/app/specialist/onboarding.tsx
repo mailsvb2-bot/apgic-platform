@@ -90,6 +90,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
   const [topicID, setTopicID] = useState("anxiety");
   const [evidenceKind, setEvidenceKind] = useState("DIPLOMA");
   const [evidenceReference, setEvidenceReference] = useState("");
+  const [evidenceFile, setEvidenceFile] = useState<File|null>(null);
   const [notice, setNotice] = useState("Создайте профиль, чтобы начать подключение.");
   const [busy, setBusy] = useState(false);
   const [bookableOffers, setBookableOffers] = useState<BookableOffer[]>([]);
@@ -173,6 +174,20 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
 
   async function submitEvidence(event: FormEvent) {
     event.preventDefault();
+    if(evidenceFile){
+      if(evidenceFile.size>5*1024*1024||evidenceFile.size===0){setNotice("Выберите непустой файл до 5 МБ.");return;}
+      setBusy(true);
+      try{
+        const params=new URLSearchParams({topic_id:topicID,kind:evidenceKind});
+        const response=await fetch("/v1/specialist/evidence/document?"+params,{method:"POST",credentials:"include",headers:{"Content-Type":"application/octet-stream"},body:evidenceFile});
+        const data=await response.json();
+        if(!response.ok){setNotice(data.message_safe||"Не удалось сохранить документ.");return;}
+        setProfile(data as Profile);setEvidenceFile(null);setEvidenceReference("");
+        setNotice("Файл сохранён и передан на независимую проверку.");
+      }catch{setNotice("Загрузка не подтверждена сервером. Повторите попытку.");}
+      finally{setBusy(false);}
+      return;
+    }
     const updated = await callProfile("/v1/specialist/evidence", {
       method: "POST",
       body: JSON.stringify({
@@ -413,7 +428,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
             <form className="panel specialist-form" id="specialist-documents" onSubmit={submitEvidence} hidden={activeSection!=="documents"}>
               <h3>Подтверждение компетенции</h3>
               <p className="form-help">
-                Сейчас APGIC принимает ссылку или номер подтверждающего материала. Сами файлы через этот экран не загружаются.
+                Загрузите PDF или фотографию документа до 5 МБ либо укажите ссылку или номер. Файлы доступны только вам и уполномоченному модератору.
               </p>
               <label htmlFor="evidence-kind">Тип подтверждения</label>
               <select id="evidence-kind" value={evidenceKind} onChange={(event) => setEvidenceKind(event.target.value)}>
@@ -422,13 +437,17 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
                 <option value="LICENSE">Лицензия / реестровая запись</option>
                 <option value="OTHER">Другое</option>
               </select>
+              <label htmlFor="evidence-file">Файл документа (PDF, JPEG, PNG)</label>
+              <input id="evidence-file" type="file" accept=".pdf,.jpeg,.jpg,.png" disabled={busy} onChange={e=>setEvidenceFile(e.target.files?.[0]??null)} />
+              {evidenceFile&&<p>{evidenceFile.name} <button type="button" disabled={busy} onClick={()=>setEvidenceFile(null)}>Отменить выбор файла</button></p>}
               <label htmlFor="evidence-reference">Ссылка или номер подтверждения</label>
               <input
                 id="evidence-reference"
                 value={evidenceReference}
                 onChange={(event) => setEvidenceReference(event.target.value)}
                 placeholder="https://… или номер документа"
-                required
+                required={!evidenceFile}
+                disabled={Boolean(evidenceFile)}
               />
               <button type="submit" disabled={busy}>Передать на проверку</button>
               <ul className="specialist-state-list">
@@ -436,6 +455,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
                   <li key={item.id}>
                     <strong>{item.kind}</strong>
                     <span>{item.state} · {topicNames[item.topic_id] || item.topic_id}</span>
+                    {item.reference.startsWith("private-document:")&&<a href={`/v1/specialist/evidence/${encodeURIComponent(item.id)}/document`}>Скачать документ</a>}
                   </li>
                 ))}
               </ul>
