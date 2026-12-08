@@ -24,7 +24,7 @@ export default function PersonalNavLink(){
    const authenticated=account?.authenticated===true&&typeof account.email==="string"&&account.email.length>0;
    // Legacy personal workspaces remain discoverable, but are not email logins.
    const legacy=!authenticated&&(await get("/v1/client/personal")).status===200;
-   const admin=authenticated&&account?.privileged===true&&(await get("/v1/admin/overview")).status===200;
+   const admin=authenticated&&account?.privileged===true&&await get("/v1/admin/overview").then(r=>r.status===200).catch(()=>false);
    if(id!==generation.current)return;
    setState({account:authenticated?account:null,legacy,admin,ready:true});
    const url=new URL(window.location.href);

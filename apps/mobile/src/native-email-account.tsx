@@ -4,9 +4,9 @@ import {canonicalAPGICOrigin,extractAccountEmailLink} from "./mobile-deep-link-c
 import {clearUserScopedLocalState,secureCredentialStorage} from "./secure-local-storage.ts";
 
 type Mode="login"|"register"|"reset"|"complete"|"mfa";
-type AccountStatus={authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean};
+export type AccountStatus={authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean};
 
-async function accountRequest(path:string,body?:object):Promise<Response>{
+export async function accountRequest(path:string,body?:object):Promise<Response>{
  return fetch(new URL("/v1/account/email/"+path,canonicalAPGICOrigin).toString(),{
   method:body===undefined?"GET":"POST",credentials:"include",cache:"no-store",
   headers:{Accept:"application/json","Content-Type":"application/json",Origin:canonicalAPGICOrigin},
@@ -14,7 +14,7 @@ async function accountRequest(path:string,body?:object):Promise<Response>{
  });
 }
 
-export default function NativeEmailAccount({onChanged,incomingLink="",onLinkConsumed}:{onChanged:()=>void;incomingLink?:string;onLinkConsumed?:()=>void}){
+export default function NativeEmailAccount({onChanged,incomingLink="",onLinkConsumed}:{onChanged:(signedIn?:boolean)=>void;incomingLink?:string;onLinkConsumed?:()=>void}){
  const [mode,setMode]=useState<Mode>("login");
  const [email,setEmail]=useState("");
  const [showPassword,setShowPassword]=useState(false);
@@ -49,7 +49,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
     setProof("");setPendingVerify(false);setMode("login");
     if(result.authenticated){
      try{await clearUserScopedLocalState();await secureCredentialStorage.clear();}
-     finally{onChanged();}
+     finally{onChanged(true);}
     }else setNotice("Почта подтверждена. Войдите в аккаунт.");
    }catch(e){setNotice(e instanceof Error?e.message:"Не удалось подтвердить почту.");}
    finally{lock.current=false;setBusy(false);}
@@ -73,7 +73,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
     if(!result.authenticated)throw new Error("Не удалось войти.");
     setLoginProof("");setProof("");
     try{await clearUserScopedLocalState();await secureCredentialStorage.clear();}
-    finally{onChanged();}
+    finally{onChanged(true);}
    }
    else{setPendingVerify(mode==="register");change("complete");setNotice("Откройте ссылку из письма. Если приложение не открылось, скопируйте ссылку сюда.");}
   }catch(e){setNotice(e instanceof Error?e.message:"Не удалось выполнить запрос.");}
@@ -96,14 +96,15 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
    const r=await accountRequest("logout",{});
    if(!r.ok)throw new Error("Сначала привяжите email или повторите попытку.");
    try{await clearUserScopedLocalState();await secureCredentialStorage.clear();}
-   finally{onChanged();}
+   finally{onChanged(false);}
   }catch(e){setNotice(e instanceof Error?e.message:"Выход недоступен.");}
   finally{lock.current=false;setBusy(false);}
  }
  return <View accessibilityLabel="Учётная запись APGIC" style={{padding:12,gap:8,borderWidth:1,borderColor:"#9ca3af",borderRadius:8}}>
-  <Text>{account?.authenticated?account.email:"Вход и регистрация"}</Text>
+  <Text>{account?.authenticated?"Вы вошли как "+account.email:"Вход и регистрация"}</Text>
   {account?.legacy_session?<Text>Привяжите email, чтобы сохранить текущий аккаунт.</Text>:null}
   {account?.registration_available===false?<Text>Отправка писем временно недоступна.</Text>:null}
+  {(!account?.authenticated||mode==="complete"||mode==="mfa")&&<>
   {mode!=="complete"&&mode!=="mfa"?<TextInput accessibilityLabel="Email" autoCapitalize="none" keyboardType="email-address" autoCorrect={false} value={email} onChangeText={setEmail} editable={!busy} placeholder="Email"/>:null}
   {mode==="complete"&&pendingVerify?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void resend()}><Text>Отправить письмо повторно</Text></Pressable>:null}
   {mode==="complete"?<TextInput accessibilityLabel="Ссылка из письма" autoCapitalize="none" autoCorrect={false} value={proof} onChangeText={setProof} editable={!busy} placeholder="Ссылка или код из письма"/>:null}
@@ -116,6 +117,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>change("login")}><Text>Вход</Text></Pressable>
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>change("reset")}><Text>Забыли пароль?</Text></Pressable>
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>change("complete")}><Text>У меня есть письмо</Text></Pressable>
+  </>}
   {account?.authenticated?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void logout()}><Text>Выйти</Text></Pressable>:null}
   <Text accessibilityLiveRegion="polite">{notice}</Text>
  </View>;

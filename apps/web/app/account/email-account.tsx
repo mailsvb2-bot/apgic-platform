@@ -7,7 +7,8 @@ function signedInDestination(fallback:string){
  const query=new URLSearchParams(window.location.search);
  const candidate=query.get("return_to")||fallback;
  const safe=candidate.startsWith("/")&&!candidate.startsWith("//")&&!candidate.includes("\\")&&!/[\x00-\x1f]/.test(candidate)?candidate:fallback;
- const target=new URL(safe,window.location.origin);
+ let target:URL;
+ try{target=new URL(safe,window.location.origin)}catch{target=new URL(fallback,window.location.origin)}
  if(target.origin!==window.location.origin||target.pathname==="/account")return "/?signed_in=1";
  target.searchParams.set("signed_in","1");return target.pathname+target.search+target.hash;
 }
@@ -85,6 +86,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
  <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
+ {(!account?.authenticated||loginDestination==="/admin"||mode==="verify"||mode==="confirm"||mode==="new-password"||mode==="mfa")&&<>
  {mode==="sent"&&<><p>Откройте последнее письмо в этом же браузере.</p><button type="button" disabled={busy} onClick={()=>void resend()}>Отправить письмо повторно</button></>}
  {mode!=="sent"&&mode!=="verify"&&<form onSubmit={submit}>
  {["login","register","reset"].includes(mode)&&<label>Email <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy}/></label>}
@@ -94,7 +96,8 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {mode==="mfa"&&<><p>Введите шестизначный код из приложения-аутентификатора. Код необходим только для административного аккаунта. Подтверждение пароля действует 3 минуты.</p><label>Одноразовый код <input required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,""))} disabled={busy}/></label></>}
  <button type="submit" disabled={busy||(mode==="mfa"&&!/^\d{6}$/.test(code))||((mode==="register"||mode==="reset")&&account?.registration_available===false)}>{mode==="login"?"Войти":mode==="register"?"Зарегистрироваться":mode==="reset"?"Отправить письмо":"Подтвердить"}</button>
  </form>}
- <div className="email-account-actions"><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button>{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
+ </>}
+ <div className="email-account-actions">{(!account?.authenticated||loginDestination==="/admin")&&<><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button></>}{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
  <p role="status">{notice}</p>
  </section>;
 }
