@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import "./email-account.css";
 
-type Mode="login"|"register"|"reset"|"confirm"|"new-password"|"verify"|"sent";
+type Mode="login"|"register"|"reset"|"confirm"|"new-password"|"verify"|"sent"|"mfa";
 export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/admin"}={}){
  const [mode,setMode]=useState<Mode>("login");
  const [account,setAccount]=useState<{authenticated:boolean;legacy_session:boolean;email:string;registration_available:boolean;privileged:boolean}|null>(null);
@@ -12,6 +12,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  const [password,setPassword]=useState("");
  const [repeat,setRepeat]=useState("");
  const [code,setCode]=useState("");
+ const [loginProof,setLoginProof]=useState("");
  const [token,setToken]=useState("");
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
@@ -28,7 +29,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  async function request(path:string,body:object){
   const res=await fetch("/v1/account/email/"+path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(!res.ok)throw new Error(res.status===429?"Слишком много попыток.":res.status===409?"На устройстве уже есть другой аккаунт. Сохраните доступ к нему перед переключением.":"Не удалось выполнить запрос. Проверьте данные или повторите позже.");
-  return await res.json() as {authenticated?:boolean};
+  return await res.json() as {authenticated?:boolean;mfa_required?:boolean;login_proof?:string};
  }
  useEffect(()=>{
   if(mode!=="verify"||!token||locked.current)return;
@@ -39,13 +40,18 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
    else{setMode("login");setNotice("Почта подтверждена. Войдите в аккаунт.");}
   }).catch(()=>{setNotice("Не удалось подтвердить почту. Откройте свежую ссылку в браузере, где начали регистрацию.");}).finally(()=>{locked.current=false;setBusy(false);});
  },[mode,token,loginDestination]);
- function change(next:Mode){setMode(next);setPassword("");setRepeat("");setCode("");setNotice("");}
+ function change(next:Mode){setLoginProof("");setMode(next);setPassword("");setRepeat("");setCode("");setNotice("");}
  async function submit(event:FormEvent){
   event.preventDefault();if(locked.current)return;
   if((mode==="register"||mode==="confirm"||mode==="new-password")&&(password.length<12||password!==repeat)){setNotice("Пароли должны совпадать и содержать не менее 12 символов.");return;}
   locked.current=true;setBusy(true);setNotice("");
   try{
-   if(mode==="login"){await request("login",{email,password,code});window.location.assign(loginDestination);}
+   if(mode==="login"||mode==="mfa"){
+    const result=await request("login",mode==="mfa"?{email,code,login_proof:loginProof}:{email,password});
+    if(result.mfa_required&&result.login_proof){setLoginProof(result.login_proof);setMode("mfa");}
+    else if(result.authenticated){setLoginProof("");window.location.assign(loginDestination);}
+    else throw new Error("Не удалось войти.");
+   }
    else if(mode==="register"){await request(mode,{email,password});setMode("sent");setNotice("Если запрос допустим, письмо отправлено. Откройте ссылку в этом же браузере.");}
    else if(mode==="reset"){await request(mode,{email});setNotice("Если запрос допустим, письмо отправлено.");}
    else if(mode==="confirm"||mode==="new-password"){await request("complete",{token,password});setToken("");change("login");setNotice("Подтверждение завершено. Войдите по email и паролю.");}
@@ -62,15 +68,15 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {account?.authenticated&&<p>Вы вошли как <strong>{account.email}</strong>{account.privileged&&<> · <a href="/admin">Управление платформой</a></>}</p>}
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
- <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту"})[mode]}</h2>
+ <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
  {mode==="sent"&&<p>Откройте письмо в этом же браузере. Для повторной отправки нажмите «Регистрация» и введите данные снова.</p>}
  {mode!=="sent"&&mode!=="verify"&&<form onSubmit={submit}>
  {["login","register","reset"].includes(mode)&&<label>Email <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy}/></label>}
  {["login","register","confirm","new-password"].includes(mode)&&<label>Пароль <input type={showPassword?"text":"password"} autoComplete={mode==="login"?"current-password":"new-password"} required maxLength={256} minLength={mode==="login"?1:12} value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/></label>}
  {["register","confirm","new-password"].includes(mode)&&<label>Повторите пароль <input type={showPassword?"text":"password"} autoComplete="new-password" required value={repeat} onChange={e=>setRepeat(e.target.value)} disabled={busy}/></label>}
- {mode!=="reset"&&<button type="button" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Скрыть пароль":"Показать пароль"}</button>}
- {mode==="login"&&<label>Код администратора (если назначен) <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,""))} disabled={busy}/></label>}
- <button type="submit" disabled={busy||((mode==="register"||mode==="reset")&&account?.registration_available===false)}>{mode==="login"?"Войти":mode==="register"?"Зарегистрироваться":mode==="reset"?"Отправить письмо":"Подтвердить"}</button>
+ {["login","register","confirm","new-password"].includes(mode)&&<button type="button" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Скрыть пароль":"Показать пароль"}</button>}
+ {mode==="mfa"&&<><p>Введите шестизначный код из приложения-аутентификатора. Код необходим только для административного аккаунта. Подтверждение пароля действует 3 минуты.</p><label>Одноразовый код <input required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,""))} disabled={busy}/></label></>}
+ <button type="submit" disabled={busy||(mode==="mfa"&&!/^\d{6}$/.test(code))||((mode==="register"||mode==="reset")&&account?.registration_available===false)}>{mode==="login"?"Войти":mode==="register"?"Зарегистрироваться":mode==="reset"?"Отправить письмо":"Подтвердить"}</button>
  </form>}
  <div className="email-account-actions"><button type="button" aria-pressed={mode==="login"} disabled={busy} onClick={()=>change("login")}>Вход</button><button type="button" aria-pressed={mode==="register"} disabled={busy} onClick={()=>change("register")}>Регистрация</button><button type="button" aria-pressed={mode==="reset"} disabled={busy} onClick={()=>change("reset")}>Забыли пароль?</button>{account?.authenticated&&<button type="button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div>
  <p role="status">{notice}</p>

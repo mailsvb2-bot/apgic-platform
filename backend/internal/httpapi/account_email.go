@@ -52,11 +52,12 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		writeDemandError(w, r, status, "ACCOUNT_EMAIL_REQUEST", "Не удалось выполнить операцию. Проверьте данные или повторите позже.", false, nil)
 	}
 	type request struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		Token    string `json:"token"`
-		Code     string `json:"code"`
-		Verify   bool   `json:"verify"`
+		Email      string `json:"email"`
+		Password   string `json:"password"`
+		Token      string `json:"token"`
+		Code       string `json:"code"`
+		Verify     bool   `json:"verify"`
+		LoginProof string `json:"login_proof"`
 	}
 	prepare := func(w http.ResponseWriter, r *http.Request, body *request) bool {
 		w.Header().Set("Cache-Control", "no-store")
@@ -265,7 +266,12 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		if hash == "" {
 			hash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 		}
-		valid := identity.VerifyAccountPassword(body.Password, hash)
+		valid := false
+		if body.LoginProof != "" {
+			valid = body.Password == "" && len(body.Code) == 6 && sessions.verifyEmailLoginProof(body.LoginProof, actor, hash, time.Now().UTC())
+		} else {
+			valid = identity.VerifyAccountPassword(body.Password, hash)
+		}
 		<-slots
 		if err != nil || !valid || actor == "" {
 			fail(w, r, 403)
@@ -273,6 +279,24 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 		}
 		if existing := current(r); existing != "" && existing != actor {
 			fail(w, r, 409)
+			return
+		}
+		_, privileged, err := store.AccountEmailStatus(r.Context(), actor)
+		if err != nil {
+			fail(w, r, 503)
+			return
+		}
+		if privileged && body.Code == "" && body.LoginProof == "" {
+			proof, err := sessions.issueEmailLoginProof(actor, hash, time.Now().UTC())
+			if err != nil {
+				fail(w, r, 503)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"authenticated": false, "mfa_required": true, "login_proof": proof})
+			return
+		}
+		if body.LoginProof != "" && !privileged {
+			fail(w, r, 403)
 			return
 		}
 		cookie, err := sessions.issuePaired(actor)
