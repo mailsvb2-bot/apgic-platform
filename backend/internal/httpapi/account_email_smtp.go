@@ -58,7 +58,9 @@ func NewAccountEmailSender(address, username, password, from string) AccountEmai
 		if err = writer.Close(); err != nil {
 			return err
 		}
-		return client.Quit()
+		// DATA succeeded: a lost QUIT response cannot undo SMTP acceptance.
+		_ = client.Quit()
+		return nil
 	}
 }
 

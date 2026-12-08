@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,8 +43,54 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if err := db.RecordWorkerObservation(ctx, "outbox", "OK", 0); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := db.PlatformAdminOperations(ctx, actor); err != nil || !json.Valid(raw) {
-		t.Fatalf("operations snapshot: %s %v", raw, err)
+	type emailObservation struct {
+		Accepted    int64      `json:"accepted"`
+		Failed      int64      `json:"failed"`
+		LastAttempt *time.Time `json:"last_attempt_at"`
+		WindowHours int        `json:"window_hours"`
+	}
+	readEmail := func() emailObservation {
+		t.Helper()
+		raw, err := db.PlatformAdminOperations(ctx, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot struct {
+			Email emailObservation `json:"account_email_delivery"`
+		}
+		if err := json.Unmarshal(raw, &snapshot); err != nil || snapshot.Email.WindowHours != 24 {
+			t.Fatalf("invalid email observations: %s %v", raw, err)
+		}
+		return snapshot.Email
+	}
+	before := readEmail()
+	// Exercise concurrent UPSERTs on the same purpose/hour and on other purposes.
+	var group sync.WaitGroup
+	errs := make(chan error, 24)
+	for i := 0; i < 24; i++ {
+		group.Add(1)
+		go func(i int) {
+			defer group.Done()
+			purpose := []string{"REGISTER", "RESET", "RESEND"}[i%3]
+			errs <- db.RecordAccountEmailDelivery(ctx, purpose, i%4 != 0)
+		}(i)
+	}
+	group.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := readEmail()
+	if after.Accepted-before.Accepted != 18 || after.Failed-before.Failed != 6 || after.LastAttempt == nil {
+		t.Fatalf("lost or duplicated observations: before=%+v after=%+v", before, after)
+	}
+	if err := db.RecordAccountEmailDelivery(ctx, "INVALID", true); err == nil {
+		t.Fatal("invalid observation purpose accepted")
+	}
+	if unchanged := readEmail(); unchanged.Accepted != after.Accepted || unchanged.Failed != after.Failed {
+		t.Fatal("invalid purpose affected statistics")
 	}
 	if _, err := db.PlatformAdminOperations(ctx, other); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("unauthorized operations: %v", err)
