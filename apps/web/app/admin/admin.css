@@ -40,3 +40,15 @@
 .apgic-admin-login input{width:100%;box-sizing:border-box}
 .apgic-admin-login form>button{width:100%;margin:0}
 @media(max-width:850px){.apgic-admin{display:block}.apgic-admin .admin-sidebar{position:static;min-height:0;padding:16px}.apgic-admin .admin-sidebar nav{display:flex;overflow-x:auto;margin:0;padding-bottom:5px}.apgic-admin .admin-sidebar button{width:auto;flex-shrink:0}.apgic-admin .admin-workspace{padding:14px}.apgic-admin .admin-content>section{padding:14px}.apgic-admin .admin-topbar{flex-wrap:wrap}.apgic-admin dl{grid-template-columns:repeat(auto-fit,minmax(125px,1fr))!important}}
+
+.apgic-admin .admin-finance-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.apgic-admin .admin-finance-cards dd{font-size:clamp(16px,2vw,24px);overflow-wrap:anywhere}
+.admin-finance-legend{display:flex;gap:18px;font-size:12px;margin:12px 0}
+.admin-finance-legend span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;background:#176c59;margin-right:6px}
+.admin-finance-legend span+span:before{background:#bd7550}
+.admin-finance-chart{max-height:520px;overflow:auto}
+.admin-finance-day{display:grid;grid-template-columns:100px minmax(30px,1fr) minmax(110px,auto);align-items:center;gap:10px;border-bottom:1px solid #e6edf2;padding:8px 0;font-size:12px}
+.admin-finance-track{height:8px;margin:5px 0;background:#edf2f6;border-radius:4px;overflow:hidden}
+.admin-finance-track span{height:100%;display:block;background:#176c59}
+.admin-finance-track.refund span{background:#bd7550}
+@media(max-width:600px){.admin-finance-day{grid-template-columns:74px minmax(20px,1fr) minmax(80px,auto);gap:5px;font-size:11px}}

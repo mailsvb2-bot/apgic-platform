@@ -299,6 +299,41 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		writeJSON(w, http.StatusOK, records)
 	})
+	mux.HandleFunc("GET /v1/admin/finance", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		days := 30
+		switch r.URL.Query().Get("days") {
+		case "7":
+			days = 7
+		case "", "30":
+		case "90":
+			days = 90
+		default:
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Недопустимый период.")
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminFinance(context.Context, string, int) (json.RawMessage, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Финансовая сводка недоступна.")
+			return
+		}
+		result, err := owner.PlatformAdminFinance(r.Context(), actor, days)
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Финансовая сводка недоступна.")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
 	mux.HandleFunc("GET /v1/admin/operations", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")

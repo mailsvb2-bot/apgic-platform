@@ -1,0 +1,94 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// PlatformAdminFinance is a read projection of the canonical payment, refund and
+// reconciliation owners. It never writes financial state or initiates payment.
+func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days int) (json.RawMessage, error) {
+	if days != 7 && days != 30 && days != 90 {
+		return nil, errors.New("invalid reporting period")
+	}
+	if !financeUUIDPattern.MatchString(actor) {
+		return nil, specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "finance"); err != nil {
+		return nil, err
+	}
+	var result []byte
+	err = tx.QueryRowContext(ctx, `WITH bounds AS (
+		SELECT (now() AT TIME ZONE 'UTC')::date AS today, now() AS observed_at
+	), days AS (
+		SELECT b.today-n AS day FROM bounds b CROSS JOIN generate_series(0,$1::integer-1) n
+	), events AS (
+		SELECT (e.occurred_at AT TIME ZONE 'UTC')::date AS day,p.currency,'capture' AS kind,p.amount_minor AS amount
+		FROM payment_effects e JOIN payment_attempts p ON p.id=e.attempt_id CROSS JOIN bounds b
+		WHERE e.effect_kind='CAPTURED' AND e.occurred_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND e.occurred_at<=b.observed_at
+		UNION ALL
+		SELECT (e.occurred_at AT TIME ZONE 'UTC')::date,r.currency,'refund',r.amount_minor
+		FROM refund_effects e JOIN refund_requests r ON r.id=e.refund_request_id CROSS JOIN bounds b
+		WHERE e.occurred_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND e.occurred_at<=b.observed_at
+		UNION ALL
+		SELECT (s.created_at AT TIME ZONE 'UTC')::date,s.currency,'fee_instruction',s.platform_fee_minor
+		FROM finance_settlement_instructions s CROSS JOIN bounds b
+		WHERE s.created_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND s.created_at<=b.observed_at
+	), pending AS (
+		SELECT currency,count(*) AS pending_payments, count(*) FILTER(WHERE state='AMBIGUOUS') AS ambiguous_payments,
+			sum(amount_minor) AS pending_payment_minor
+		FROM payment_attempts WHERE state IN ('CREATED','SENT','PENDING','AMBIGUOUS') GROUP BY currency
+	), pending_refunds AS (
+		SELECT currency,count(*) AS pending_refunds,count(*) FILTER(WHERE state='AMBIGUOUS') AS ambiguous_refunds,
+			sum(amount_minor) AS pending_refund_minor
+		FROM refund_requests WHERE state IN ('REQUESTED','SENT','PENDING','AMBIGUOUS') GROUP BY currency
+	), currencies AS (
+		SELECT currency FROM events UNION SELECT currency FROM pending UNION SELECT currency FROM pending_refunds
+	), daily AS (
+		SELECT d.day,c.currency,
+			COALESCE(sum(e.amount) FILTER(WHERE e.kind='capture'),0) AS captured,
+			COALESCE(sum(e.amount) FILTER(WHERE e.kind='refund'),0) AS refunded,
+			COALESCE(sum(e.amount) FILTER(WHERE e.kind='fee_instruction'),0) AS instructed_fee,
+			count(e.kind) FILTER(WHERE e.kind='capture') AS captures,
+			count(e.kind) FILTER(WHERE e.kind='refund') AS refunds
+		FROM days d CROSS JOIN currencies c LEFT JOIN events e ON e.day=d.day AND e.currency=c.currency
+		GROUP BY d.day,c.currency
+	), totals AS (
+		SELECT currency,sum(captured) AS captured,sum(refunded) AS refunded,sum(instructed_fee) AS instructed_fee,
+			sum(captures) AS captures,sum(refunds) AS refunds FROM daily GROUP BY currency
+	)
+	SELECT jsonb_build_object('observed_at',(SELECT observed_at FROM bounds),'days',$1,'timezone','UTC',
+		'currencies',COALESCE((SELECT jsonb_agg(jsonb_build_object('currency',t.currency,
+		'captured_minor',t.captured::text,'refunded_minor',t.refunded::text,'net_capture_minor',(t.captured-t.refunded)::text,
+		'instructed_fee_minor',t.instructed_fee::text,'captures',t.captures,'refunds',t.refunds,
+		'pending_payments',COALESCE(p.pending_payments,0),'ambiguous_payments',COALESCE(p.ambiguous_payments,0),
+		'pending_payment_minor',COALESCE(p.pending_payment_minor,0)::text,
+		'pending_refunds',COALESCE(r.pending_refunds,0),'ambiguous_refunds',COALESCE(r.ambiguous_refunds,0),
+		'pending_refund_minor',COALESCE(r.pending_refund_minor,0)::text,
+		'series',(SELECT jsonb_agg(jsonb_build_object('day',d.day,'captured_minor',d.captured::text,'refunded_minor',d.refunded::text,
+		'instructed_fee_minor',d.instructed_fee::text) ORDER BY d.day) FROM daily d WHERE d.currency=t.currency))
+		ORDER BY t.currency) FROM totals t LEFT JOIN pending p ON p.currency=t.currency LEFT JOIN pending_refunds r ON r.currency=t.currency),'[]'::jsonb),
+		'reconciliation',jsonb_build_object(
+		'runs',(SELECT count(*) FROM finance_reconciliation_runs r CROSS JOIN bounds b WHERE r.started_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.started_at<=b.observed_at),
+		'matched_results',(SELECT count(*) FROM finance_reconciliation_results r CROSS JOIN bounds b WHERE r.outcome='MATCHED' AND r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at),
+		'mismatch_results',(SELECT count(*) FROM finance_reconciliation_results r CROSS JOIN bounds b WHERE r.outcome='MISMATCH' AND r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at),
+		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`, days).Scan(&result)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(result), nil
+}
