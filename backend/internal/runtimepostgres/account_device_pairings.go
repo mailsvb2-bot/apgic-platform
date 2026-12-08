@@ -172,6 +172,9 @@ func (c *Checker) RevokeAccountPairedSession(actor, id string) (bool, error) {
 // RevokeOtherAccountPairedSessions keeps the authenticated current session.
 // The identity lock also serializes credential changes and new logins.
 func (c *Checker) RevokeOtherAccountPairedSessions(actor, digest string) (int64, error) {
+	if c == nil || c.db == nil {
+		return 0, errors.New("storage unavailable")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -184,7 +187,10 @@ func (c *Checker) RevokeOtherAccountPairedSessions(actor, digest string) (int64,
 	}
 	var active bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_paired_sessions
-		WHERE identity_id=$1::uuid AND cookie_digest=$2 AND revoked_at IS NULL AND expires_at>now())
+		WHERE identity_id=$1::uuid AND cookie_digest=$2 AND revoked_at IS NULL AND expires_at>now()
+		AND (email_mfa_verified OR (NOT EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL)
+		AND NOT EXISTS(SELECT 1 FROM specialist_moderator_grants WHERE identity_id=$1::uuid AND revoked_at IS NULL))))
+		AND NOT EXISTS(SELECT 1 FROM deletion_revoked_identities WHERE identity_id=$1::uuid)
 		AND EXISTS(SELECT 1 FROM account_email_credentials WHERE identity_id=$1::uuid)
 		AND NOT apgic_account_restricted($1::uuid)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor, digest).Scan(&active)

@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import {Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin,extractAccountEmailLink} from "./mobile-deep-link-client.ts";
+import NativeAccountSessions from "./native-account-sessions.tsx";
 import {clearUserScopedLocalState,secureCredentialStorage} from "./secure-local-storage.ts";
 
 type Mode="login"|"register"|"reset"|"complete"|"mfa";
@@ -120,7 +121,7 @@ export default function NativeEmailAccount({onChanged,incomingLink="",onLinkCons
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>change("reset")}><Text>Забыли пароль?</Text></Pressable>
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>change("complete")}><Text>У меня есть письмо</Text></Pressable>
   </>}
-  {account?.authenticated?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void logout()}><Text>Выйти</Text></Pressable>:null}
+  {account?.authenticated?<><NativeAccountSessions /><Pressable accessibilityRole="button" disabled={busy} onPress={()=>void logout()}><Text>Выйти</Text></Pressable></>:null}
   <Text accessibilityLiveRegion="polite">{notice}</Text>
  </View>;
 }
