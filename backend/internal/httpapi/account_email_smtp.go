@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"html"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"strings"
@@ -46,7 +50,7 @@ func NewAccountEmailSender(address, username, password, from string) AccountEmai
 		if err != nil {
 			return err
 		}
-		_, err = writer.Write([]byte("From: " + from + "\r\nTo: " + recipient + "\r\nSubject: APGIC account verification\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nAPGIC: " + link + "\r\nLink expires in 20 minutes. If you did not request it, ignore this email.\r\n"))
+		_, err = writer.Write(accountVerificationMessage(from, recipient, link))
 		if err != nil {
 			_ = writer.Close()
 			return err
@@ -56,4 +60,17 @@ func NewAccountEmailSender(address, username, password, from string) AccountEmai
 		}
 		return client.Quit()
 	}
+}
+
+func accountVerificationMessage(from, recipient, link string) []byte {
+	subject, action := "Подтвердите почту APGIC", "Подтвердить email"
+	if strings.HasPrefix(link, "https://apgic.ru/account#reset=") {
+		subject, action = "Восстановление пароля APGIC", "Восстановить пароль"
+	}
+	var message bytes.Buffer
+	message.WriteString("From: APGIC <" + from + ">\r\nTo: " + recipient + "\r\nSubject: " + mime.BEncoding.Encode("UTF-8", subject) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	q := quotedprintable.NewWriter(&message)
+	_, _ = q.Write([]byte(`<!doctype html><html lang="ru"><body style="margin:0;padding:24px;background:#f1f5f8;font-family:Arial,sans-serif;color:#17263a"><div style="max-width:520px;margin:auto;background:#fff;padding:28px;border-radius:12px"><strong style="font-size:24px">APGIC</strong><h1 style="font-size:22px">` + subject + `</h1><p>Чтобы продолжить, нажмите кнопку ниже. Ссылка действует 20 минут. При регистрации откройте письмо в том же браузере или скопируйте ссылку в приложение.</p><p><a style="display:inline-block;padding:14px 22px;background:#185ce8;color:#fff;text-decoration:none;border-radius:8px" href="` + html.EscapeString(link) + `">` + action + `</a></p><p>Если кнопка не работает, скопируйте ссылку:</p><p style="overflow-wrap:anywhere">` + html.EscapeString(link) + `</p><p>Если вы не запрашивали это письмо, просто проигнорируйте его.</p></div></body></html>`))
+	_ = q.Close()
+	return message.Bytes()
 }
