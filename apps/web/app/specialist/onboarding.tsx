@@ -91,6 +91,11 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
   const [evidenceKind, setEvidenceKind] = useState("DIPLOMA");
   const [evidenceReference, setEvidenceReference] = useState("");
   const [evidenceFile, setEvidenceFile] = useState<File|null>(null);
+  function clearEvidenceFile() {
+    setEvidenceFile(null);
+    const input = document.getElementById("evidence-file");
+    if (input instanceof HTMLInputElement) input.value = "";
+  }
   const [notice, setNotice] = useState("Создайте профиль, чтобы начать подключение.");
   const [busy, setBusy] = useState(false);
   const [bookableOffers, setBookableOffers] = useState<BookableOffer[]>([]);
@@ -182,7 +187,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
         const response=await fetch("/v1/specialist/evidence/document?"+params,{method:"POST",credentials:"include",headers:{"Content-Type":"application/octet-stream"},body:evidenceFile});
         const data=await response.json();
         if(!response.ok){setNotice(data.message_safe||"Не удалось сохранить документ.");return;}
-        setProfile(data as Profile);setEvidenceFile(null);setEvidenceReference("");
+        setProfile(data as Profile);clearEvidenceFile();setEvidenceReference("");
         setNotice("Файл сохранён и передан на независимую проверку.");
       }catch{setNotice("Загрузка не подтверждена сервером. Повторите попытку.");}
       finally{setBusy(false);}
@@ -439,7 +444,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
               </select>
               <label htmlFor="evidence-file">Файл документа (PDF, JPEG, PNG)</label>
               <input id="evidence-file" type="file" accept=".pdf,.jpeg,.jpg,.png" disabled={busy} onChange={e=>setEvidenceFile(e.target.files?.[0]??null)} />
-              {evidenceFile&&<p>{evidenceFile.name} <button type="button" disabled={busy} onClick={()=>setEvidenceFile(null)}>Отменить выбор файла</button></p>}
+              {evidenceFile&&<p>{evidenceFile.name} <button type="button" disabled={busy} onClick={clearEvidenceFile}>Отменить выбор файла</button></p>}
               <label htmlFor="evidence-reference">Ссылка или номер подтверждения</label>
               <input
                 id="evidence-reference"
