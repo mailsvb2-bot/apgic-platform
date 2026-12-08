@@ -19,6 +19,8 @@ type accountEmailStore interface {
 	AccountEmailStart(context.Context, string, string, string, string, string) (bool, error)
 	AccountEmailComplete(context.Context, string, string, string) (string, error)
 	AccountEmailRegistrationHash(context.Context, string) (string, error)
+	AccountEmailResend(context.Context, string, string, string) (string, error)
+	AccountEmailBindRegistration(context.Context, string, string) error
 	AccountEmailLookup(context.Context, string) (string, string, error)
 	AccountEmailSession(context.Context, string, string, string, string, string, time.Time, [32]byte, time.Time) error
 	AccountEmailLegacyBlocked(context.Context, string) (bool, error)
@@ -144,6 +146,7 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			token := base64.RawURLEncoding.EncodeToString(raw)
 			digest := accountPairDigest(token)
 			fragment := strings.ToLower(purpose)
+			browserDigest := ""
 			if hash != "" {
 				proof := make([]byte, 32)
 				if _, err := rand.Read(proof); err != nil {
@@ -152,6 +155,7 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 				}
 				browser := base64.RawURLEncoding.EncodeToString(proof)
 				digest = accountPairDigest(token + ":" + browser)
+				browserDigest = accountPairDigest("registration-browser:" + browser)
 				fragment = "verify"
 				http.SetCookie(w, &http.Cookie{Name: "__Host-apgic_register", Value: browser, Path: "/", MaxAge: 1200, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			}
@@ -159,6 +163,12 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 			if err != nil {
 				fail(w, r, 503)
 				return
+			}
+			if send && browserDigest != "" {
+				if err := store.AccountEmailBindRegistration(r.Context(), digest, browserDigest); err != nil {
+					fail(w, r, 503)
+					return
+				}
 			}
 			if send {
 				// Fragment keeps the secret out of HTTP request and access logs.
@@ -185,6 +195,33 @@ func registerAccountEmail(mux *http.ServeMux, store accountEmailStore, sender Ac
 	})
 	mux.HandleFunc("POST /v1/account/email/register", start("REGISTER"))
 	mux.HandleFunc("POST /v1/account/email/reset", start("RESET"))
+	mux.HandleFunc("POST /v1/account/email/resend", func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if !prepare(w, r, &body) {
+			return
+		}
+		browser, err := r.Cookie("__Host-apgic_register")
+		if sender == nil || err != nil || len(browser.Value) != 43 {
+			fail(w, r, 400)
+			return
+		}
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			fail(w, r, 503)
+			return
+		}
+		token := base64.RawURLEncoding.EncodeToString(raw[:])
+		email, err := store.AccountEmailResend(r.Context(), accountPairDigest("registration-browser:"+browser.Value), accountPairDigest(token+":"+browser.Value), current(r))
+		if err != nil {
+			fail(w, r, 429)
+			return
+		}
+		if email != "" {
+			http.SetCookie(w, &http.Cookie{Name: "__Host-apgic_register", Value: browser.Value, Path: "/", MaxAge: 1200, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+			_ = sender(r.Context(), email, "https://apgic.ru/account#verify="+token)
+		}
+		writeJSON(w, 202, map[string]bool{"accepted": true})
+	})
 	mux.HandleFunc("POST /v1/account/email/complete", func(w http.ResponseWriter, r *http.Request) {
 		var body request
 		if !prepare(w, r, &body) {

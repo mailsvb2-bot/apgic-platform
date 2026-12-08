@@ -58,6 +58,13 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
   }catch(e){setNotice(e instanceof Error?e.message:"Ошибка запроса.");}
   finally{setPassword("");setRepeat("");setCode("");setBusy(false);locked.current=false;}
  }
+ async function resend(){
+  if(locked.current)return;
+  locked.current=true;setBusy(true);
+  try{await request("resend",{});setNotice("Новое письмо запрошено. Используйте последнюю ссылку.");}
+  catch{setNotice("Повторная отправка пока недоступна. Подождите минуту или начните регистрацию заново, если срок истёк.");}
+  finally{locked.current=false;setBusy(false);}
+ }
  async function logout(){
   if(locked.current)return;locked.current=true;setBusy(true);
   try{await request("logout",{});window.location.reload();}
@@ -69,7 +76,7 @@ export function EmailAccount({loginDestination="/"}:{loginDestination?:"/"|"/adm
  {account?.legacy_session&&<p>Привяжите email к текущему аккаунту, чтобы сохранить доступ на других устройствах.</p>}
  {account?.registration_available===false&&<p role="status">Отправка писем временно недоступна. Вход в существующий аккаунт доступен.</p>}
  <h2>{({login:"Вход",register:"Регистрация или привязка email",reset:"Восстановление пароля",confirm:"Подтверждение email","new-password":"Новый пароль",verify:"Подтверждаем почту",sent:"Проверьте почту",mfa:"Двухфакторная авторизация"})[mode]}</h2>
- {mode==="sent"&&<p>Откройте письмо в этом же браузере. Для повторной отправки нажмите «Регистрация» и введите данные снова.</p>}
+ {mode==="sent"&&<><p>Откройте последнее письмо в этом же браузере.</p><button type="button" disabled={busy} onClick={()=>void resend()}>Отправить письмо повторно</button></>}
  {mode!=="sent"&&mode!=="verify"&&<form onSubmit={submit}>
  {["login","register","reset"].includes(mode)&&<label>Email <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy}/></label>}
  {["login","register","confirm","new-password"].includes(mode)&&<label>Пароль <input type={showPassword?"text":"password"} autoComplete={mode==="login"?"current-password":"new-password"} required maxLength={256} minLength={mode==="login"?1:12} value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/></label>}

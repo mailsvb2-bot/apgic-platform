@@ -252,3 +252,26 @@ func (c *Checker) AccountEmailRegistrationHash(ctx context.Context, digest strin
 	err := c.db.QueryRowContext(ctx, "SELECT password_hash FROM account_email_challenges WHERE token_digest=$1 AND purpose='REGISTER' AND expires_at>now()", digest).Scan(&hash)
 	return hash, err
 }
+
+func (c *Checker) AccountEmailBindRegistration(ctx context.Context, digest, browser string) error {
+	_, err := c.db.ExecContext(ctx, `UPDATE account_email_challenges SET browser_digest=$2 WHERE token_digest=$1 AND purpose='REGISTER' AND password_hash<>'' AND expires_at>now()`, digest, browser)
+	return err
+}
+
+// Resend rotates the same pending registration without reading the password
+// from the client. The original creation time caps the total lifetime.
+func (c *Checker) AccountEmailResend(ctx context.Context, browser, digest, actor string) (string, error) {
+	var email string
+	err := c.db.QueryRowContext(ctx, `UPDATE account_email_challenges
+		SET token_digest=$2, expires_at=least(now()+interval '20 minutes',created_at+interval '1 hour'),
+			last_sent_at=now(), resend_count=resend_count+1
+		WHERE browser_digest=$1 AND purpose='REGISTER' AND password_hash<>''
+			AND coalesce(identity_id::text,'')=$3 AND expires_at>now()
+			AND created_at>now()-interval '1 hour'
+			AND last_sent_at<=now()-interval '60 seconds' AND resend_count<4
+		RETURNING email`, browser, digest, actor).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", identity.ErrEmailCredential
+	}
+	return email, err
+}
