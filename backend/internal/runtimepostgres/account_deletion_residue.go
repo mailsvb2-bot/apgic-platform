@@ -11,6 +11,7 @@ func deletionPersonalResidueTx(ctx context.Context, tx *sql.Tx, owner string) (b
 	var residue bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
+		OR EXISTS(SELECT 1 FROM specialist_evidence_documents d JOIN specialist_evidence e ON e.id=d.evidence_id JOIN specialist_profiles p ON p.id=e.specialist_id WHERE p.identity_id=$1::uuid)
 		OR EXISTS(SELECT 1 FROM organization_memberships WHERE identity_id=$1::uuid AND status='ACTIVE')
 		OR EXISTS(SELECT 1 FROM organization_ownerships WHERE identity_id=$1::uuid AND status='ACTIVE')
 		OR EXISTS(SELECT 1 FROM client_personal_preferences WHERE identity_id=$1::uuid)
