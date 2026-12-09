@@ -35,6 +35,12 @@ type LiquiditySnapshot struct {
 // Diagnose identifies observed shortages, not predicted market demand.
 // Topic diagnostics cannot substitute for complete production evidence.
 func Diagnose(o Observation) Diagnosis {
+	return DiagnoseAt(o, time.Time{})
+}
+
+// DiagnoseAt routes live diagnostics through the production admission owner.
+// A topic aggregate is not a complete market-cell evidence package.
+func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 	d := Diagnosis{
 		Observation:    o,
 		GapCode:        "NO_OBSERVED_SHORTAGE",
@@ -61,6 +67,15 @@ func Diagnose(o Observation) Diagnosis {
 	case o.ConfirmedIntents > o.BookedIntents:
 		d.GapCode = "UNMATCHED_INTENTS_OBSERVED"
 		d.Recommendation = "INVESTIGATE_CONVERSION"
+	}
+	decision, err := EvaluateProductionReadiness(nil, ProductionEvidence{
+		Snapshot: EvidenceSnapshot{MarketCellID: "ru-online-adult/" + o.Topic, ObservedAt: observedAt},
+	}, observedAt)
+	if err != nil {
+		d.ScaleReason = ReasonInvalidScaleInput
+	} else {
+		d.ScaleEligible = decision.Eligible
+		d.ScaleReason = decision.ReasonCode
 	}
 	return d
 }

@@ -62,7 +62,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists); err != nil {
 			return out, err
 		}
-		out.Items = append(out.Items, marketcell.Diagnose(o))
+		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
 	}
 	return out, rows.Err()
 }
