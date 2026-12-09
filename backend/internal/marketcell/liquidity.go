@@ -22,6 +22,9 @@ type Observation struct {
 	AcceptanceLatency   *float64 `json:"-"`
 	CapturedMinor       *string  `json:"observed_captured_rub_minor"`
 	RefundedMinor       *string  `json:"observed_refunded_rub_minor"`
+	ConfirmedComplaints *int64   `json:"observed_confirmed_complaints"`
+	ConfirmedIncidents  *int64   `json:"observed_confirmed_safety_incidents"`
+	PendingReports      *int64   `json:"observed_pending_service_reports"`
 }
 
 type Diagnosis struct {

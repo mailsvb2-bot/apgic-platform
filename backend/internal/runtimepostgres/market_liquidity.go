@@ -53,6 +53,20 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			AND b.updated_at>=now()-interval '30 days' AND b.updated_at<=now()
 			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
 			GROUP BY o.topic_id
+		), service_reports AS (
+			SELECT o.topic_id,
+				count(*) FILTER (WHERE r.kind='COMPLAINT' AND d.outcome='CONFIRMED') AS complaints,
+				count(*) FILTER (WHERE r.kind='SAFETY_REPORT' AND d.outcome='CONFIRMED') AS incidents,
+				count(*) FILTER (WHERE d.report_id IS NULL) AS pending
+			FROM booking_service_reports r JOIN bookings b ON b.id=r.booking_id
+			JOIN booking_holds hold ON hold.id=b.hold_id
+			JOIN specialist_bookable_offers o ON o.id=hold.specialist_offer_id
+			JOIN help_intents h ON h.id=hold.help_intent_id
+			LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id AND d.decided_at<=now()
+			WHERE r.created_at<=now()
+			AND (d.report_id IS NULL OR d.decided_at>=now()-interval '30 days')
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			GROUP BY o.topic_id
 		), attributed_orders AS (
 			SELECT ord.id,offer.topic_id FROM orders ord
 			JOIN bookings b ON b.id=ord.booking_id
@@ -103,10 +117,12 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			(SELECT count(DISTINCT p.specialist_identity_id) FROM instant_presence p JOIN eligible e ON e.id=p.offer_id AND e.specialist_identity_id=p.specialist_identity_id
 			 WHERE e.topic_id=t.topic AND p.state='AVAILABLE_NOW' AND p.available_until>now()),
 			COALESCE(lat.responded,0),COALESCE(lat.accepted,0),lat.response_p95,lat.acceptance_p95,
-			COALESCE(tb.completed,0),COALESCE(tb.no_show,0),COALESCE(tb.cancelled,0),mt.captured,mt.refunded
+			COALESCE(tb.completed,0),COALESCE(tb.no_show,0),COALESCE(tb.cancelled,0),mt.captured,mt.refunded,
+			COALESCE(sr.complaints,0),COALESCE(sr.incidents,0),COALESCE(sr.pending,0)
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
-		LEFT JOIN money_totals mt ON mt.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
+		LEFT JOIN service_reports sr ON sr.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -116,7 +132,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		if err = rows.Scan(&out.ObservedAt, &o.Topic, &o.ConfirmedIntents, &o.DistinctClients, &o.BookedIntents,
 			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists,
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
-			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor); err != nil {
+			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
+			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
@@ -164,6 +181,9 @@ func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (
 			item.CancellationShare = nil
 			item.CapturedMinor = nil
 			item.RefundedMinor = nil
+			item.ConfirmedComplaints = nil
+			item.ConfirmedIncidents = nil
+			item.PendingReports = nil
 			filtered = append(filtered, item)
 		}
 	}
