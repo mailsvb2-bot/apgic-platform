@@ -103,8 +103,7 @@ func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (
 }
 
 // recordMarketLiquidityTx keeps the first actual observation of each UTC hour.
-// The authorized operations read already records audit evidence. This adds only
-// bounded aggregate diagnostics; it never creates an independent market state.
+// Only the scheduled collector writes this aggregate diagnostic history.
 func recordMarketLiquidityTx(ctx context.Context, tx *sql.Tx, snapshot marketcell.LiquiditySnapshot) error {
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
@@ -125,4 +124,42 @@ func marketLiquidityHistoryTx(ctx context.Context, tx *sql.Tx) (json.RawMessage,
 		WHERE scope='RU_ONLINE_ADULT_TOPIC' AND bucket_hour>=now()-interval '7 days'
 		ORDER BY bucket_hour DESC LIMIT 168) history`).Scan(&raw)
 	return json.RawMessage(raw), err
+}
+
+// CollectMarketLiquidity records at most one snapshot per UTC hour across
+// worker replicas. The transaction lock prevents redundant expensive scans.
+func (c *Checker) CollectMarketLiquidity(parent context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var locked bool
+	if err = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('apgic:market-liquidity',0))").Scan(&locked); err != nil {
+		return 0, err
+	}
+	if !locked {
+		return 0, nil
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM market_liquidity_observations
+		WHERE scope='RU_ONLINE_ADULT_TOPIC' AND bucket_hour=date_trunc('hour',now(),'UTC'))`).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if exists {
+		return 0, tx.Commit()
+	}
+	snapshot, err := marketLiquidityTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	if err = recordMarketLiquidityTx(ctx, tx, snapshot); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(snapshot.Items), nil
 }

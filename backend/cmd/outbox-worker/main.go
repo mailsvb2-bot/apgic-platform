@@ -59,7 +59,16 @@ func main() {
 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	var nextMarketObservation time.Time
 	for {
+		if now := time.Now(); !now.Before(nextMarketObservation) {
+			count, collectErr := storage.CollectMarketLiquidity(ctx)
+			recordObservation(ctx, storage, "market-liquidity", count, collectErr, false)
+			nextMarketObservation = now.Add(time.Minute)
+			if collectErr != nil && ctx.Err() == nil {
+				log.Printf("APGIC market liquidity collection failed: %v", collectErr)
+			}
+		}
 		if os.Getenv("APGIC_LIVE_EVENTS_ENABLED") == "1" {
 			queued, queueErr := storage.QueueDueLiveReminders(ctx, time.Now().UTC(), batchSize)
 			recordObservation(ctx, storage, "live-reminders", queued, queueErr, false)

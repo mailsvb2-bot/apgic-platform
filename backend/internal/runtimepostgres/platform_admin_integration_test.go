@@ -64,6 +64,12 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 		}
 		return snapshot.Email
 	}
+	if _, err := db.CollectMarketLiquidity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.CollectMarketLiquidity(ctx); err != nil || count != 0 {
+		t.Fatalf("duplicate hourly collection: %d %v", count, err)
+	}
 	rawLiquidity, err := db.PlatformAdminOperations(ctx, actor)
 	if err != nil {
 		t.Fatal(err)

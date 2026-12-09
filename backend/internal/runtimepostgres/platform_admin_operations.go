@@ -38,7 +38,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
 		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
-		('finance-reconciliation',90000),('live-reminders',120))
+		('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180))
 		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
 		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
 		'status',CASE WHEN w.observed_at IS NULL THEN 'UNKNOWN'
@@ -66,9 +66,6 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	}
 	liquidity, err := marketLiquidityTx(ctx, tx)
 	if err != nil {
-		return nil, err
-	}
-	if err = recordMarketLiquidityTx(ctx, tx, liquidity); err != nil {
 		return nil, err
 	}
 	var snapshot map[string]json.RawMessage
