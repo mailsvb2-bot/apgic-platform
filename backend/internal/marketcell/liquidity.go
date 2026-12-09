@@ -13,6 +13,9 @@ type Observation struct {
 	BookableSpecialists int64    `json:"bookable_specialists"`
 	FreeSlots           int64    `json:"free_slots"`
 	DutySpecialists     int64    `json:"duty_specialists"`
+	CompletedBookings   int64    `json:"completed_bookings"`
+	NoShowBookings      int64    `json:"no_show_bookings"`
+	CancelledBookings   int64    `json:"cancelled_bookings"`
 	RespondedDispatches int64    `json:"responded_dispatches"`
 	AcceptedDispatches  int64    `json:"accepted_dispatches"`
 	ResponseLatency     *float64 `json:"-"`
@@ -21,14 +24,16 @@ type Observation struct {
 
 type Diagnosis struct {
 	Observation
-	GapCode         string   `json:"gap_code"`
-	Recommendation  string   `json:"recommendation"`
-	ScaleEligible   bool     `json:"scale_eligible"`
-	ScaleReason     string   `json:"scale_reason"`
-	MissingEvidence []string `json:"missing_evidence"`
-	BookingShare    *float64 `json:"observed_booking_share_percent"`
-	ResponseP95     *float64 `json:"observed_response_p95_minutes"`
-	AcceptanceP95   *float64 `json:"observed_acceptance_p95_minutes"`
+	GapCode           string   `json:"gap_code"`
+	Recommendation    string   `json:"recommendation"`
+	ScaleEligible     bool     `json:"scale_eligible"`
+	ScaleReason       string   `json:"scale_reason"`
+	MissingEvidence   []string `json:"missing_evidence"`
+	BookingShare      *float64 `json:"observed_booking_share_percent"`
+	NoShowShare       *float64 `json:"observed_no_show_share_percent"`
+	CancellationShare *float64 `json:"observed_cancellation_share_percent"`
+	ResponseP95       *float64 `json:"observed_response_p95_minutes"`
+	AcceptanceP95     *float64 `json:"observed_acceptance_p95_minutes"`
 }
 
 type LiquiditySnapshot struct {
@@ -67,6 +72,14 @@ func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 	if o.ConfirmedIntents > 0 && o.BookedIntents >= 0 && o.BookedIntents <= o.ConfirmedIntents {
 		value := 100 * float64(o.BookedIntents) / float64(o.ConfirmedIntents)
 		d.BookingShare = &value
+	}
+	if total := o.CompletedBookings + o.NoShowBookings; total > 0 {
+		value := 100 * float64(o.NoShowBookings) / float64(total)
+		d.NoShowShare = &value
+	}
+	if total := o.CompletedBookings + o.NoShowBookings + o.CancelledBookings; total > 0 {
+		value := 100 * float64(o.CancelledBookings) / float64(total)
+		d.CancellationShare = &value
 	}
 	switch {
 	case o.ConfirmedIntents == 0:
