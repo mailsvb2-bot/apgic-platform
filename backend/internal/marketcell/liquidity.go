@@ -5,26 +5,32 @@ import "time"
 // Observation contains measured counts, not a fully evidenced scale policy.
 // A zero count is meaningful; an unmeasured scale metric is not a zero.
 type Observation struct {
-	Topic               string   `json:"topic"`
-	ConfirmedIntents    int64    `json:"confirmed_intents"`
-	DistinctClients     int64    `json:"-"`
-	BookedIntents       int64    `json:"booked_intents"`
-	EligibleSpecialists int64    `json:"eligible_specialists"`
-	BookableSpecialists int64    `json:"bookable_specialists"`
-	FreeSlots           int64    `json:"free_slots"`
-	DutySpecialists     int64    `json:"duty_specialists"`
-	CompletedBookings   int64    `json:"completed_bookings"`
-	NoShowBookings      int64    `json:"no_show_bookings"`
-	CancelledBookings   int64    `json:"cancelled_bookings"`
-	RespondedDispatches int64    `json:"responded_dispatches"`
-	AcceptedDispatches  int64    `json:"accepted_dispatches"`
-	ResponseLatency     *float64 `json:"-"`
-	AcceptanceLatency   *float64 `json:"-"`
-	CapturedMinor       *string  `json:"observed_captured_rub_minor"`
-	RefundedMinor       *string  `json:"observed_refunded_rub_minor"`
-	ConfirmedComplaints *int64   `json:"observed_confirmed_complaints"`
-	ConfirmedIncidents  *int64   `json:"observed_confirmed_safety_incidents"`
-	PendingReports      *int64   `json:"observed_pending_service_reports"`
+	Topic                 string   `json:"topic"`
+	ConfirmedIntents      int64    `json:"confirmed_intents"`
+	DistinctClients       int64    `json:"-"`
+	BookedIntents         int64    `json:"booked_intents"`
+	EligibleSpecialists   int64    `json:"eligible_specialists"`
+	BookableSpecialists   int64    `json:"bookable_specialists"`
+	FreeSlots             int64    `json:"free_slots"`
+	DutySpecialists       int64    `json:"duty_specialists"`
+	CompletedBookings     int64    `json:"completed_bookings"`
+	NoShowBookings        int64    `json:"no_show_bookings"`
+	CancelledBookings     int64    `json:"cancelled_bookings"`
+	RespondedDispatches   int64    `json:"responded_dispatches"`
+	AcceptedDispatches    int64    `json:"accepted_dispatches"`
+	ResponseLatency       *float64 `json:"-"`
+	AcceptanceLatency     *float64 `json:"-"`
+	CapturedMinor         *string  `json:"observed_captured_rub_minor"`
+	RefundedMinor         *string  `json:"observed_refunded_rub_minor"`
+	ConfirmedComplaints   *int64   `json:"observed_confirmed_complaints"`
+	ConfirmedIncidents    *int64   `json:"observed_confirmed_safety_incidents"`
+	PendingReports        *int64   `json:"observed_pending_service_reports"`
+	MatchedSettlements    *int64   `json:"observed_matched_settlements"`
+	MismatchedSettlements *int64   `json:"observed_mismatched_settlements"`
+	ProviderFeesMinor     *string  `json:"observed_reconciled_provider_fees_rub_minor"`
+	ChargebacksMinor      *string  `json:"observed_chargebacks_rub_minor"`
+	DisputeRefundsMinor   *string  `json:"observed_dispute_refunds_rub_minor"`
+	ReversalsMinor        *string  `json:"observed_dispute_reversals_rub_minor"`
 }
 
 type Diagnosis struct {
