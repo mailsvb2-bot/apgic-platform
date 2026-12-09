@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
@@ -99,4 +100,29 @@ func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (
 	}
 	out.Items = filtered
 	return out, tx.Commit()
+}
+
+// recordMarketLiquidityTx keeps the first actual observation of each UTC hour.
+// The authorized operations read already records audit evidence. This adds only
+// bounded aggregate diagnostics; it never creates an independent market state.
+func recordMarketLiquidityTx(ctx context.Context, tx *sql.Tx, snapshot marketcell.LiquiditySnapshot) error {
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO market_liquidity_observations
+		(bucket_hour,scope,observed_at,projection_version,snapshot)
+		VALUES(date_trunc('hour',$1::timestamptz,'UTC'),$2,$1,'market-liquidity-v1',$3::jsonb)
+		ON CONFLICT(scope,bucket_hour) DO NOTHING`, snapshot.ObservedAt, snapshot.Scope, string(raw))
+	return err
+}
+
+// marketLiquidityHistoryTx returns observed hours only, never interpolated data.
+func marketLiquidityHistoryTx(ctx context.Context, tx *sql.Tx) (json.RawMessage, error) {
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(snapshot ORDER BY observed_at DESC),'[]'::jsonb)
+		FROM (SELECT snapshot,observed_at FROM market_liquidity_observations
+		WHERE scope='RU_ONLINE_ADULT_TOPIC' AND bucket_hour>=now()-interval '7 days'
+		ORDER BY bucket_hour DESC LIMIT 168) history`).Scan(&raw)
+	return json.RawMessage(raw), err
 }

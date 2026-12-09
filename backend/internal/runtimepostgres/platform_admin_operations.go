@@ -68,11 +68,18 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
+	if err = recordMarketLiquidityTx(ctx, tx, liquidity); err != nil {
+		return nil, err
+	}
 	var snapshot map[string]json.RawMessage
 	if err = json.Unmarshal(raw, &snapshot); err != nil {
 		return nil, err
 	}
 	snapshot["market_liquidity"], err = json.Marshal(liquidity)
+	if err != nil {
+		return nil, err
+	}
+	snapshot["market_liquidity_history"], err = marketLiquidityHistoryTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
