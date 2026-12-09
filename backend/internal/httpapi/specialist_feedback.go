@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 // No caller can attest completion, pick a specialist or mark it approved.
 func registerSpecialistFeedback(mux *http.ServeMux, store specialist.Store,
 	sessions *clientSessionManager, sessionConfigErr error) {
+	registerBookingServiceReports(mux, store, sessions, sessionConfigErr)
 	feedback, _ := store.(specialist.FeedbackStore)
 	mux.HandleFunc("POST /v1/specialist-feedback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -51,6 +53,45 @@ func registerSpecialistFeedback(mux *http.ServeMux, store specialist.Store,
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_FEEDBACK_UNAVAILABLE", "Не удалось сохранить оценку.")
 		default:
 			writeJSON(w, http.StatusCreated, result)
+		}
+	})
+}
+
+func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionConfigErr error) {
+	reports, _ := store.(interface {
+		SubmitBookingServiceReport(context.Context, string, string, string) (string, error)
+	})
+	mux.HandleFunc("POST /v1/booking-service-reports", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if reports == nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Приём обращений недоступен.")
+			return
+		}
+		var body struct {
+			BookingID string `json:"booking_id"`
+			Kind      string `json:"kind"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		decoder.DisallowUnknownFields()
+		var extra any
+		if decoder.Decode(&body) != nil || decoder.Decode(&extra) != io.EOF {
+			writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
+			return
+		}
+		id, err := reports.SubmitBookingServiceReport(r.Context(), actor, body.BookingID, body.Kind)
+		switch {
+		case errors.Is(err, specialist.ErrFeedbackInvalid):
+			writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
+		case errors.Is(err, specialist.ErrFeedbackNotEligible):
+			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна для обращения.")
+		case err != nil:
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось сохранить обращение.")
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"id": id, "state": "RECEIVED"})
 		}
 	})
 }

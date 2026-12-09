@@ -50,6 +50,8 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
 		'counts',jsonb_build_object(
+		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
+		'booking_safety_reports',(SELECT count(*) FROM booking_service_reports WHERE kind='SAFETY_REPORT'),
 		'outbox_pending',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING'),
 		'outbox_failed',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND attempts>0),
 		'outbox_old',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND produced_at<now()-interval '5 minutes'),
