@@ -91,6 +91,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	}
 	// Historical references no longer own live profile data. Erase only after
 	// active commercial obligations are resolved under the canonical identity lock.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM specialist_evidence_documents d USING specialist_evidence e,specialist_profiles p WHERE d.evidence_id=e.id AND e.specialist_id=p.id AND p.identity_id=$1::uuid`, owner); err != nil {
+		return false, fmt.Errorf("erase qualification documents: %w", err)
+	}
 	var erased bool
 	if err = tx.QueryRowContext(ctx, `SELECT apgic_erase_unreferenced_specialist($1::uuid)`, owner).Scan(&erased); err != nil {
 		return false, fmt.Errorf("erase specialist profile: %w", err)

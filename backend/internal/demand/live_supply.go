@@ -12,6 +12,7 @@ type BookableOffer struct {
 	PriceMinor int64
 	Currency   string
 	Slots      []Slot
+	Languages  []string
 	// Durable booking lifecycle outcomes, not self-reported reputation.
 	CompletedConsultations int64
 	NoShowConsultations    int64
@@ -55,9 +56,14 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 		if availability > 5 {
 			availability = 5
 		}
+		languages := offer.Languages
+		if len(languages) == 0 {
+			// Legacy profiles use the existing public-details default.
+			languages = []string{LanguageRU}
+		}
 		result.candidates = append(result.candidates, marketplace.Candidate{
 			OfferID: offer.ID, Profile: offer.Profile, Formats: []string{FormatOnline},
-			Languages: []string{LanguageRU}, PriceMinor: offer.PriceMinor,
+			Languages: append([]string(nil), languages...), PriceMinor: offer.PriceMinor,
 			Available: true, ExpertiseTier: 1,
 			ReliabilityTier: reliability, PlatformExperienceTier: experience,
 			AvailabilityResponseTier: availability, ReputationTier: reputation,

@@ -475,6 +475,10 @@ func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T
 		VALUES($1::uuid,$2::uuid,'anxiety','DIPLOMA','private-document-reference')`, evidenceID, profile.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO specialist_evidence_documents(evidence_id,media_type,payload)
+		VALUES($1::uuid,'application/pdf',$2)`, evidenceID, []byte("%PDF-1.4 fixture")); err != nil {
+		t.Fatal(err)
+	}
 	evaluationID, err := persistentid.New()
 	if err != nil {
 		t.Fatal(err)
@@ -510,6 +514,10 @@ func TestR5ReferencedSpecialistErasurePreservesQualificationHistory(t *testing.T
 		EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$3::uuid)`,
 		profile.ID, evaluationID, other).Scan(&residue, &history, &isolated); err != nil || residue || !history || !isolated {
 		t.Fatalf("erasure verification: residue=%v history=%v isolated=%v err=%v", residue, history, isolated, err)
+	}
+	var attachments int
+	if err = db.db.QueryRowContext(ctx, `SELECT count(*) FROM specialist_evidence_documents WHERE evidence_id=$1::uuid`, evidenceID).Scan(&attachments); err != nil || attachments != 0 {
+		t.Fatalf("qualification attachment residue: %d %v", attachments, err)
 	}
 	// The shared terminal predicate must cover live specialist data, not only
 	// client preferences and session credentials.

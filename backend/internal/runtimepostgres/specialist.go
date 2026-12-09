@@ -191,6 +191,13 @@ func (c *Checker) DeclareCapability(identityID, topicID string) (specialist.Prof
 }
 
 func (c *Checker) SubmitEvidence(identityID, topicID, kind, reference string) (specialist.Profile, error) {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(reference)), "private-document:") {
+		return specialist.Profile{}, specialist.ErrEvidenceInvalid
+	}
+	return c.submitEvidence(identityID, topicID, kind, reference, "", nil)
+}
+
+func (c *Checker) submitEvidence(identityID, topicID, kind, reference, mediaType string, payload []byte) (specialist.Profile, error) {
 	topicID, err := specialist.NormalizeTopic(topicID)
 	if err != nil {
 		return specialist.Profile{}, err
@@ -245,6 +252,18 @@ func (c *Checker) SubmitEvidence(identityID, topicID, kind, reference string) (s
 	}
 	affected, _ := result.RowsAffected()
 	if affected == 1 {
+		if len(payload) > 0 {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM specialist_evidence_documents d JOIN specialist_evidence e ON e.id=d.evidence_id WHERE e.specialist_id=$1::uuid`, specialistID).Scan(&count); err != nil {
+				return specialist.Profile{}, err
+			}
+			if count >= 12 {
+				return specialist.Profile{}, specialist.ErrEvidenceInvalid
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO specialist_evidence_documents(evidence_id,media_type,payload) VALUES($1::uuid,$2,$3)`, evidenceID, mediaType, payload); err != nil {
+				return specialist.Profile{}, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE specialist_capabilities
 			    SET evidence_state = 'DOCUMENT_SUPPORTED',
