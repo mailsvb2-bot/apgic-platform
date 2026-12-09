@@ -3,8 +3,12 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"strings"
+	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
 // academyMarketLearningOptionsTx resolves only independently mapped, current
@@ -40,4 +44,67 @@ func academyMarketLearningOptionsTx(ctx context.Context, tx *sql.Tx, topic strin
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (c *Checker) AdminSetAcademyMarketCompetency(ctx context.Context, actor, version, topic, reason, code string, revoke bool, key [32]byte, now time.Time) error {
+	reason = strings.TrimSpace(reason)
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(version) || key == ([32]byte{}) ||
+		len(reason) < 3 || len(reason) > 500 || (topic != "anxiety" && topic != "sleep" && topic != "relationships" && topic != "career") {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "academy-market-competency/"+version); err != nil {
+		return err
+	}
+	var allowed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_course_versions v
+		JOIN academy_courses c ON c.id=v.course_id
+		WHERE v.id=$1::uuid AND c.author_id<>$2::uuid
+		AND ($3::boolean OR (v.state='PUBLISHED' AND c.state='PUBLISHED')))`, version, actor, revoke).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	var result sql.Result
+	action := "APPROVE"
+	if revoke {
+		action = "REVOKE"
+		result, err = tx.ExecContext(ctx, `UPDATE academy_market_competencies SET revoked_at=clock_timestamp()
+			WHERE version_id=$1::uuid AND topic_id=$2 AND revoked_at IS NULL`, version, topic)
+	} else {
+		result, err = tx.ExecContext(ctx, `INSERT INTO academy_market_competencies(version_id,topic_id,approval_ref)
+			VALUES($1::uuid,$2,$3) ON CONFLICT(version_id,topic_id) DO NOTHING`, version, topic, "audit:"+id)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return specialist.ErrSlotConflict
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.academy.market.competency','apgic/platform-admin',$3,
+		jsonb_build_object('action',$4::text,'topic',$5::text),$6,'academy-market-v1',$7)`,
+		id, actor, version, action, topic, reason, "academy-market:"+id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

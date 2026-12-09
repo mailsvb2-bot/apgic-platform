@@ -49,6 +49,12 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'window_hours',24,'last_attempt_at',max(last_attempt_at),
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
+		'academy_market_versions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT v.id AS version_id,v.title_snapshot AS title,v.version_no,
+		(SELECT coalesce(jsonb_agg(jsonb_build_object('topic',m.topic_id,'revoked',m.revoked_at IS NOT NULL)),'[]'::jsonb)
+		FROM academy_market_competencies m WHERE m.version_id=v.id) AS mappings
+		FROM academy_course_versions v JOIN academy_courses c ON c.id=v.course_id
+		WHERE v.state='PUBLISHED' AND c.state='PUBLISHED' ORDER BY v.published_at DESC,v.id LIMIT 100) q),
 		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
