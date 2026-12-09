@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/organization"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -62,6 +63,21 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 			t.Fatalf("invalid email observations: %s %v", raw, err)
 		}
 		return snapshot.Email
+	}
+	rawLiquidity, err := db.PlatformAdminOperations(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liquidity struct {
+		Market marketcell.LiquiditySnapshot `json:"market_liquidity"`
+	}
+	if err = json.Unmarshal(rawLiquidity, &liquidity); err != nil || len(liquidity.Market.Items) != 4 || liquidity.Market.ObservedAt.IsZero() {
+		t.Fatalf("invalid liquidity snapshot: %s %v", rawLiquidity, err)
+	}
+	for _, item := range liquidity.Market.Items {
+		if item.ScaleEligible || item.BookedIntents > item.ConfirmedIntents || item.BookableSpecialists > item.EligibleSpecialists {
+			t.Fatalf("invalid liquidity diagnosis: %+v", item)
+		}
 	}
 	before := readEmail()
 	// Exercise concurrent UPSERTs on the same purpose/hour and on other purposes.

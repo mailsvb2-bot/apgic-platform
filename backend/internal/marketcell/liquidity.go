@@ -7,6 +7,7 @@ import "time"
 type Observation struct {
 	Topic               string `json:"topic"`
 	ConfirmedIntents    int64  `json:"confirmed_intents"`
+	DistinctClients     int64  `json:"-"`
 	BookedIntents       int64  `json:"booked_intents"`
 	EligibleSpecialists int64  `json:"eligible_specialists"`
 	BookableSpecialists int64  `json:"bookable_specialists"`
@@ -24,11 +25,11 @@ type Diagnosis struct {
 }
 
 type LiquiditySnapshot struct {
-	ObservedAt  time.Time    `json:"observed_at"`
-	WindowDays  int          `json:"window_days"`
-	HorizonDays int          `json:"horizon_days"`
-	Scope       string       `json:"scope"`
-	Items       []Diagnosis  `json:"items"`
+	ObservedAt  time.Time   `json:"observed_at"`
+	WindowDays  int         `json:"window_days"`
+	HorizonDays int         `json:"horizon_days"`
+	Scope       string      `json:"scope"`
+	Items       []Diagnosis `json:"items"`
 }
 
 // Diagnose identifies observed shortages, not predicted market demand.

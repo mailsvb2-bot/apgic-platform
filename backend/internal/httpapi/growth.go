@@ -17,6 +17,10 @@ func registerGrowth(mux *http.ServeMux, store growth.Store, key []byte,
 	sessions *clientSessionManager, sessionConfigErr error, now func() time.Time) {
 	mux.HandleFunc("GET /v1/specialist/market-liquidity", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if sessions == nil || sessionConfigErr != nil {
+			writeGrowthError(w, r, http.StatusServiceUnavailable, "MARKET_LIQUIDITY_UNAVAILABLE")
+			return
+		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
 			return

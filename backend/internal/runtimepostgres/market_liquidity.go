@@ -10,7 +10,7 @@ import (
 )
 
 // marketLiquidityTx is a single aggregate statement over canonical owners.
-// Topic-level observations are not jurisdiction/language-specific scale evidence.
+// Topic-level observations do not establish language-specific scale readiness.
 // No individual client identifiers, intent text, or financial details leave SQL.
 func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySnapshot, error) {
 	out := marketcell.LiquiditySnapshot{
@@ -30,7 +30,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE' AND h.expires_at>now())
 			AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
 		), demand AS (
-			SELECT DISTINCT h.id,t.topic FROM help_intents h
+			SELECT DISTINCT h.id,h.identity_id,t.topic FROM help_intents h
 			JOIN topics t ON t.topic=ANY(h.topics)
 			WHERE h.state='CONFIRMED' AND h.confirmed_at>=now()-interval '30 days' AND h.confirmed_at<=now()
 			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
@@ -43,11 +43,12 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		)
 		SELECT now(),t.topic,
 			(SELECT count(*) FROM demand d WHERE d.topic=t.topic),
+			(SELECT count(DISTINCT d.identity_id) FROM demand d WHERE d.topic=t.topic),
 			(SELECT count(*) FROM booked b WHERE b.topic=t.topic),
 			(SELECT count(DISTINCT e.specialist_identity_id) FROM eligible e WHERE e.topic_id=t.topic),
 			(SELECT count(DISTINCT f.specialist_identity_id) FROM free f WHERE f.topic_id=t.topic),
 			(SELECT count(*) FROM free f WHERE f.topic_id=t.topic),
-			(SELECT count(DISTINCT p.specialist_identity_id) FROM instant_presence p JOIN eligible e ON e.id=p.offer_id
+			(SELECT count(DISTINCT p.specialist_identity_id) FROM instant_presence p JOIN eligible e ON e.id=p.offer_id AND e.specialist_identity_id=p.specialist_identity_id
 			 WHERE e.topic_id=t.topic AND p.state='AVAILABLE_NOW' AND p.available_until>now())
 		FROM topics t ORDER BY t.topic`)
 	if err != nil {
@@ -56,7 +57,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 	defer rows.Close()
 	for rows.Next() {
 		var o marketcell.Observation
-		if err = rows.Scan(&out.ObservedAt, &o.Topic, &o.ConfirmedIntents, &o.BookedIntents,
+		if err = rows.Scan(&out.ObservedAt, &o.Topic, &o.ConfirmedIntents, &o.DistinctClients, &o.BookedIntents,
 			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists); err != nil {
 			return out, err
 		}
@@ -92,7 +93,7 @@ func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (
 	}
 	filtered := out.Items[:0]
 	for _, item := range out.Items {
-		if item.ConfirmedIntents >= 10 {
+		if item.DistinctClients >= 10 {
 			filtered = append(filtered, item)
 		}
 	}
