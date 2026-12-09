@@ -36,10 +36,10 @@ type LiquiditySnapshot struct {
 // The scale evaluator is deliberately not called with fabricated metrics.
 func Diagnose(o Observation) Diagnosis {
 	d := Diagnosis{
-		Observation:     o,
-		GapCode:         "NO_OBSERVED_SHORTAGE",
-		Recommendation:  "MONITOR",
-		ScaleReason:     ReasonEvidenceRequired,
+		Observation:    o,
+		GapCode:        "NO_OBSERVED_SHORTAGE",
+		Recommendation: "MONITOR",
+		ScaleReason:    ReasonEvidenceRequired,
 		MissingEvidence: []string{
 			"approved_production_policy", "active_specialist_activity",
 			"bookable_slot_coverage", "slot_latency_distribution",
