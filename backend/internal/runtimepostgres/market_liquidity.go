@@ -41,6 +41,17 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			JOIN booking_holds h ON h.help_intent_id=d.id
 			JOIN specialist_bookable_offers o ON o.id=h.specialist_offer_id AND o.topic_id=d.topic
 			JOIN bookings b ON b.hold_id=h.id AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW')
+		), dispatch_latency AS (
+			SELECT d.topic_id, count(*) AS responded,
+				count(*) FILTER (WHERE d.state='ACCEPTED') AS accepted,
+				percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM d.responded_at-d.offered_at)/60.0) AS response_p95,
+				percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM d.responded_at-d.offered_at)/60.0)
+					FILTER (WHERE d.state='ACCEPTED') AS acceptance_p95
+			FROM instant_dispatches d JOIN help_intents h ON h.id=d.help_intent_id
+			WHERE d.state IN ('ACCEPTED','DECLINED') AND d.offered_at>=now()-interval '30 days'
+			AND d.responded_at>=d.offered_at AND d.responded_at<=now()
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			GROUP BY d.topic_id
 		)
 		SELECT now(),t.topic,
 			(SELECT count(*) FROM demand d WHERE d.topic=t.topic),
@@ -50,8 +61,9 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			(SELECT count(DISTINCT f.specialist_identity_id) FROM free f WHERE f.topic_id=t.topic),
 			(SELECT count(*) FROM free f WHERE f.topic_id=t.topic),
 			(SELECT count(DISTINCT p.specialist_identity_id) FROM instant_presence p JOIN eligible e ON e.id=p.offer_id AND e.specialist_identity_id=p.specialist_identity_id
-			 WHERE e.topic_id=t.topic AND p.state='AVAILABLE_NOW' AND p.available_until>now())
-		FROM topics t ORDER BY t.topic`)
+			 WHERE e.topic_id=t.topic AND p.state='AVAILABLE_NOW' AND p.available_until>now()),
+			COALESCE(lat.responded,0),COALESCE(lat.accepted,0),lat.response_p95,lat.acceptance_p95
+		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -59,7 +71,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 	for rows.Next() {
 		var o marketcell.Observation
 		if err = rows.Scan(&out.ObservedAt, &o.Topic, &o.ConfirmedIntents, &o.DistinctClients, &o.BookedIntents,
-			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists); err != nil {
+			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists,
+			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
@@ -95,6 +108,11 @@ func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (
 	filtered := out.Items[:0]
 	for _, item := range out.Items {
 		if item.DistinctClients >= 10 {
+			item.RespondedDispatches = 0
+			item.AcceptedDispatches = 0
+			item.ResponseP95 = nil
+			item.AcceptanceP95 = nil
+			item.BookingShare = nil
 			filtered = append(filtered, item)
 		}
 	}

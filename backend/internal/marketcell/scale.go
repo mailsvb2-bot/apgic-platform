@@ -113,10 +113,14 @@ func EvaluateProductionReadiness(policy *ProductionPolicy, evidence ProductionEv
 		return base, nil
 	}
 	base.PolicyVersion = policy.Version
-	if policy.MaxAge <= 0 || now.IsZero() || evidence.Snapshot.ObservedAt.IsZero() ||
+	if policy.MaxAge <= 0 || now.IsZero() ||
 		evidence.Snapshot.ObservedAt.After(now) || evidence.Snapshot.MarketCellID != policy.MarketCellID {
 		base.ReasonCode = ReasonInvalidScaleInput
 		return base, ErrInvalidScaleInput
+	}
+	if evidence.Snapshot.ObservedAt.IsZero() {
+		base.ReasonCode = ReasonEvidenceRequired
+		return base, nil
 	}
 	if now.Sub(evidence.Snapshot.ObservedAt) > policy.MaxAge {
 		base.ReasonCode = ReasonEvidenceStale

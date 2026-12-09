@@ -5,14 +5,18 @@ import "time"
 // Observation contains measured counts, not a fully evidenced scale policy.
 // A zero count is meaningful; an unmeasured scale metric is not a zero.
 type Observation struct {
-	Topic               string `json:"topic"`
-	ConfirmedIntents    int64  `json:"confirmed_intents"`
-	DistinctClients     int64  `json:"-"`
-	BookedIntents       int64  `json:"booked_intents"`
-	EligibleSpecialists int64  `json:"eligible_specialists"`
-	BookableSpecialists int64  `json:"bookable_specialists"`
-	FreeSlots           int64  `json:"free_slots"`
-	DutySpecialists     int64  `json:"duty_specialists"`
+	Topic               string   `json:"topic"`
+	ConfirmedIntents    int64    `json:"confirmed_intents"`
+	DistinctClients     int64    `json:"-"`
+	BookedIntents       int64    `json:"booked_intents"`
+	EligibleSpecialists int64    `json:"eligible_specialists"`
+	BookableSpecialists int64    `json:"bookable_specialists"`
+	FreeSlots           int64    `json:"free_slots"`
+	DutySpecialists     int64    `json:"duty_specialists"`
+	RespondedDispatches int64    `json:"responded_dispatches"`
+	AcceptedDispatches  int64    `json:"accepted_dispatches"`
+	ResponseLatency     *float64 `json:"-"`
+	AcceptanceLatency   *float64 `json:"-"`
 }
 
 type Diagnosis struct {
@@ -22,6 +26,9 @@ type Diagnosis struct {
 	ScaleEligible   bool     `json:"scale_eligible"`
 	ScaleReason     string   `json:"scale_reason"`
 	MissingEvidence []string `json:"missing_evidence"`
+	BookingShare    *float64 `json:"observed_booking_share_percent"`
+	ResponseP95     *float64 `json:"observed_response_p95_minutes"`
+	AcceptanceP95   *float64 `json:"observed_acceptance_p95_minutes"`
 }
 
 type LiquiditySnapshot struct {
@@ -54,6 +61,12 @@ func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 			"acceptance_latency", "unfilled_demand_rate", "complaint_rate",
 			"safety_incident_rate", "contribution_margin",
 		},
+	}
+	d.ResponseP95 = o.ResponseLatency
+	d.AcceptanceP95 = o.AcceptanceLatency
+	if o.ConfirmedIntents > 0 && o.BookedIntents >= 0 && o.BookedIntents <= o.ConfirmedIntents {
+		value := 100 * float64(o.BookedIntents) / float64(o.ConfirmedIntents)
+		d.BookingShare = &value
 	}
 	switch {
 	case o.ConfirmedIntents == 0:

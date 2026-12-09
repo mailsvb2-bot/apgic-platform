@@ -35,15 +35,10 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if err = json.Unmarshal(thresholds, &policy.Thresholds); err != nil {
 		return marketcell.ScaleDecision{}, err
 	}
-	// The hourly topic projection lacks the full cell scope and the remaining
-	// required measurements. Deliberately do not coerce it into scale evidence.
-	// Until the canonical metric producers supply a complete package, no policy
-	// approval alone can enable scaling.
-	return marketcell.ScaleDecision{
-		ReasonCode:    marketcell.ReasonEvidenceRequired,
-		PolicyVersion: policy.Version,
-		MarketCellID:  cellID,
-	}, nil
+	// Until exact cell observations exist, the canonical owner receives an
+	// absent evidence package and denies admission. Topic aggregates must not
+	// be converted into a fictitious full-cell measurement.
+	return marketcell.EvaluateProductionReadiness(&policy, evidence, now)
 }
 
 // marketScaleDiagnosticsTx exposes the same admission result in the authorized
