@@ -84,6 +84,66 @@ type ScaleDecision struct {
 	Breaches      []Breach
 }
 
+// ProductionEvidence carries explicit provenance for every metric. A missing
+// measurement is not equivalent to a measured zero. The caller must resolve
+// approvals and references from trusted storage, never from a browser payload.
+type ProductionEvidence struct {
+	Snapshot   EvidenceSnapshot
+	MetricRefs map[string]string
+}
+
+type ProductionPolicy struct {
+	Policy
+	ApprovalRef string
+	MaxAge      time.Duration
+}
+
+const ReasonPolicyRequired = "MARKET_CELL_PRODUCTION_POLICY_REQUIRED"
+const ReasonEvidenceStale = "MARKET_CELL_EVIDENCE_STALE"
+
+// EvaluateProductionReadiness is the production admission boundary. It delegates
+// all numerical threshold decisions to the existing canonical evaluator.
+func EvaluateProductionReadiness(policy *ProductionPolicy, evidence ProductionEvidence, now time.Time) (ScaleDecision, error) {
+	base := ScaleDecision{
+		ReasonCode:   ReasonPolicyRequired,
+		MarketCellID: evidence.Snapshot.MarketCellID,
+		EvidenceID:   evidence.Snapshot.ID,
+	}
+	if policy == nil || strings.TrimSpace(policy.ApprovalRef) == "" {
+		return base, nil
+	}
+	base.PolicyVersion = policy.Version
+	if policy.MaxAge <= 0 || now.IsZero() || evidence.Snapshot.ObservedAt.IsZero() ||
+		evidence.Snapshot.ObservedAt.After(now) || evidence.Snapshot.MarketCellID != policy.MarketCellID {
+		base.ReasonCode = ReasonInvalidScaleInput
+		return base, ErrInvalidScaleInput
+	}
+	if now.Sub(evidence.Snapshot.ObservedAt) > policy.MaxAge {
+		base.ReasonCode = ReasonEvidenceStale
+		return base, nil
+	}
+	refs := make(map[string]bool, len(evidence.Snapshot.EvidenceRefs))
+	for _, ref := range evidence.Snapshot.EvidenceRefs {
+		if strings.TrimSpace(ref) != "" {
+			refs[ref] = true
+		}
+	}
+	for _, metric := range []string{
+		"eligible_verified_supply", "active_specialists", "bookable_slot_coverage_percent",
+		"duty_supply", "time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
+		"fill_conversion_percent", "booking_conversion_percent", "cancellation_percent",
+		"no_show_percent", "response_time_p95_minutes", "acceptance_time_p95_minutes",
+		"unfilled_demand_percent", "complaint_rate_percent", "safety_incident_rate_percent",
+		"contribution_margin_percent",
+	} {
+		if !refs[evidence.MetricRefs[metric]] {
+			base.ReasonCode = ReasonEvidenceRequired
+			return base, nil
+		}
+	}
+	return EvaluateScaleReadiness(policy.Policy, evidence.Snapshot)
+}
+
 func EvaluateScaleReadiness(policy Policy, evidence EvidenceSnapshot) (ScaleDecision, error) {
 	base := ScaleDecision{
 		ReasonCode:    ReasonInvalidScaleInput,

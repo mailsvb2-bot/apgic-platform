@@ -33,13 +33,13 @@ type LiquiditySnapshot struct {
 }
 
 // Diagnose identifies observed shortages, not predicted market demand.
-// The scale evaluator is deliberately not called with fabricated metrics.
+// Topic diagnostics cannot substitute for complete production evidence.
 func Diagnose(o Observation) Diagnosis {
 	d := Diagnosis{
 		Observation:    o,
 		GapCode:        "NO_OBSERVED_SHORTAGE",
 		Recommendation: "MONITOR",
-		ScaleReason:    ReasonEvidenceRequired,
+		ScaleReason:    ReasonPolicyRequired,
 		MissingEvidence: []string{
 			"approved_production_policy", "active_specialist_activity",
 			"bookable_slot_coverage", "slot_latency_distribution",

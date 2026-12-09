@@ -15,7 +15,7 @@ func TestLiquidityDiagnosisNeverPromotesPartialEvidence(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := Diagnose(tc.observation)
-		if got.GapCode != tc.want || got.ScaleEligible || got.ScaleReason != ReasonEvidenceRequired || len(got.MissingEvidence) == 0 {
+		if got.GapCode != tc.want || got.ScaleEligible || got.ScaleReason != ReasonPolicyRequired || len(got.MissingEvidence) == 0 {
 			t.Fatalf("diagnosis: %+v", got)
 		}
 	}
