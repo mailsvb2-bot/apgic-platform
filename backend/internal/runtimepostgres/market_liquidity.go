@@ -97,11 +97,11 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			GROUP BY topic_id
 		), reconciled_totals AS (
 			SELECT o.topic_id,
-				count(*) FILTER (WHERE f.outcome='MATCHED') AS matched,
-				count(*) FILTER (WHERE f.outcome='MISMATCH') AS mismatched,
-				count(*) FILTER (WHERE f.reconciliation_id IS NULL) AS pending,
-				sum(f.provider_fee_minor) FILTER (WHERE f.outcome='MATCHED')::text AS provider_fees,
-				sum(f.platform_fee_minor) FILTER (WHERE f.outcome='MATCHED')::text AS matched_platform_allocation
+				count(*) FILTER (WHERE f.outcome='MATCHED' AND f.decided_at<=now()) AS matched,
+				count(*) FILTER (WHERE f.outcome='MISMATCH' AND f.decided_at<=now()) AS mismatched,
+				count(*) FILTER (WHERE (f.reconciliation_id IS NULL OR f.decided_at>now())) AS pending,
+				sum(f.provider_fee_minor) FILTER (WHERE f.outcome='MATCHED' AND f.decided_at<=now())::text AS provider_fees,
+				sum(f.platform_fee_minor) FILTER (WHERE f.outcome='MATCHED' AND f.decided_at<=now())::text AS matched_platform_allocation
 			FROM attributed_orders o JOIN finance_current_settlement_reconciliation f ON f.order_id=o.id AND f.currency='RUB'
 			WHERE f.created_at>=now()-interval '30 days' AND f.created_at<=now()
 			GROUP BY o.topic_id

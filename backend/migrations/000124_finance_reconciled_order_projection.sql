@@ -9,7 +9,6 @@ LEFT JOIN LATERAL (
   SELECT x.id,x.outcome,x.provider_fee_minor,x.decided_at
   FROM finance_reconciliation_results x
   WHERE x.settlement_instruction_id=s.id AND x.currency=s.currency
-    AND x.decided_at<=now()
   ORDER BY x.decided_at DESC,x.id DESC LIMIT 1
 ) r ON true;
 REVOKE ALL ON finance_current_settlement_reconciliation FROM PUBLIC;

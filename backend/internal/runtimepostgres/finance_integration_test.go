@@ -252,6 +252,15 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("typed mismatch not surfaced: %+v %v", status, err)
 	}
 
+	// The finance status and marketplace consume the same latest-result view.
+	var projectedOutcome string
+	var projectedCount int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),max(outcome)
+  FROM finance_current_settlement_reconciliation WHERE settlement_id=$1::uuid`, instructionID).
+		Scan(&projectedCount, &projectedOutcome); err != nil || projectedCount != 1 || projectedOutcome != "MISMATCH" {
+		t.Fatalf("latest reconciliation projection: count=%d outcome=%s err=%v", projectedCount, projectedOutcome, err)
+	}
+
 	// 7b. Discrepancy resolution is typed, operator-granted and append-only.
 	var discrepancyID string
 	if err := tx.QueryRowContext(ctx, `
