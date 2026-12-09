@@ -76,6 +76,10 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
+	snapshot["market_scale_decisions"], err = marketScaleDiagnosticsTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	snapshot["market_liquidity_history"], err = marketLiquidityHistoryTx(ctx, tx)
 	if err != nil {
 		return nil, err
