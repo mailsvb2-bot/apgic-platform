@@ -32,8 +32,9 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	}
 	policy.MarketCellID = cellID
 	policy.MaxAge = time.Duration(maxAgeSeconds) * time.Second
-	if err = json.Unmarshal(thresholds, &policy.Thresholds); err != nil {
-		return marketcell.ScaleDecision{}, err
+	policy.Thresholds, err = marketcell.DecodeProductionThresholds(thresholds)
+	if err != nil {
+		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
 	}
 	// Until exact cell observations exist, the canonical owner receives an
 	// absent evidence package and denies admission. Topic aggregates must not

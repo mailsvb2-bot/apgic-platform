@@ -113,6 +113,10 @@ func EvaluateProductionReadiness(policy *ProductionPolicy, evidence ProductionEv
 		return base, nil
 	}
 	base.PolicyVersion = policy.Version
+	if policy.Version == "CONFIG_REQUIRED" || validatePolicy(policy.Policy) != nil {
+		base.ReasonCode = ReasonInvalidScaleInput
+		return base, ErrInvalidScaleInput
+	}
 	if policy.MaxAge <= 0 || now.IsZero() ||
 		evidence.Snapshot.ObservedAt.After(now) || evidence.Snapshot.MarketCellID != policy.MarketCellID {
 		base.ReasonCode = ReasonInvalidScaleInput
