@@ -64,10 +64,22 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
+	liquidity, err := marketLiquidityTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	snapshot["market_liquidity"], err = json.Marshal(liquidity)
+	if err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return json.RawMessage(raw), nil
+	return json.Marshal(snapshot)
 }
 
 // AdminPrioritizeRetry only changes scheduling metadata. Existing executors

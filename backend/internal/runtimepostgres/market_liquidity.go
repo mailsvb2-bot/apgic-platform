@@ -1,0 +1,101 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// marketLiquidityTx is a single aggregate statement over canonical owners.
+// Topic-level observations are not jurisdiction/language-specific scale evidence.
+// No individual client identifiers, intent text, or financial details leave SQL.
+func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySnapshot, error) {
+	out := marketcell.LiquiditySnapshot{
+		WindowDays: 30, HorizonDays: 7, Scope: "RU_ONLINE_ADULT_TOPIC",
+		Items: make([]marketcell.Diagnosis, 0, 4),
+	}
+	rows, err := tx.QueryContext(ctx, `
+		WITH topics(topic) AS (VALUES ('anxiety'),('sleep'),('relationships'),('career')),
+		eligible AS MATERIALIZED (
+			SELECT o.id,o.topic_id,o.specialist_identity_id FROM specialist_bookable_offers o
+			WHERE apgic_instant_supply_eligible(o.id)
+		), free AS (
+			SELECT s.id,o.topic_id,o.specialist_identity_id FROM booking_slots s
+			JOIN eligible o ON o.id=s.specialist_offer_id AND o.specialist_identity_id=s.specialist_identity_id
+			WHERE s.tenant_scope='specialist/live' AND s.exclusive
+			AND s.starts_at>now()+interval '15 minutes' AND s.starts_at<=now()+interval '7 days'
+			AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE' AND h.expires_at>now())
+			AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
+		), demand AS (
+			SELECT DISTINCT h.id,t.topic FROM help_intents h
+			JOIN topics t ON t.topic=ANY(h.topics)
+			WHERE h.state='CONFIRMED' AND h.confirmed_at>=now()-interval '30 days' AND h.confirmed_at<=now()
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.identity_id IS NOT NULL
+		), booked AS (
+			SELECT DISTINCT d.id,d.topic FROM demand d
+			JOIN booking_holds h ON h.help_intent_id=d.id
+			JOIN specialist_bookable_offers o ON o.id=h.specialist_offer_id AND o.topic_id=d.topic
+			JOIN bookings b ON b.hold_id=h.id AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW')
+		)
+		SELECT now(),t.topic,
+			(SELECT count(*) FROM demand d WHERE d.topic=t.topic),
+			(SELECT count(*) FROM booked b WHERE b.topic=t.topic),
+			(SELECT count(DISTINCT e.specialist_identity_id) FROM eligible e WHERE e.topic_id=t.topic),
+			(SELECT count(DISTINCT f.specialist_identity_id) FROM free f WHERE f.topic_id=t.topic),
+			(SELECT count(*) FROM free f WHERE f.topic_id=t.topic),
+			(SELECT count(DISTINCT p.specialist_identity_id) FROM instant_presence p JOIN eligible e ON e.id=p.offer_id
+			 WHERE e.topic_id=t.topic AND p.state='AVAILABLE_NOW' AND p.available_until>now())
+		FROM topics t ORDER BY t.topic`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o marketcell.Observation
+		if err = rows.Scan(&out.ObservedAt, &o.Topic, &o.ConfirmedIntents, &o.BookedIntents,
+			&o.EligibleSpecialists, &o.BookableSpecialists, &o.FreeSlots, &o.DutySpecialists); err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, marketcell.Diagnose(o))
+	}
+	return out, rows.Err()
+}
+
+// SpecialistMarketLiquidity exposes only coarse aggregate signals and only
+// to an active specialist. Small cohorts are suppressed before returning data.
+func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (marketcell.LiquiditySnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return marketcell.LiquiditySnapshot{}, err
+	}
+	defer tx.Rollback()
+	if err = lockActiveSpecialistIdentityTx(ctx, tx, actor); err != nil {
+		return marketcell.LiquiditySnapshot{}, err
+	}
+	var allowed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
+		AND NOT apgic_account_restricted($1::uuid)`, actor).Scan(&allowed); err != nil {
+		return marketcell.LiquiditySnapshot{}, err
+	}
+	if !allowed {
+		return marketcell.LiquiditySnapshot{}, specialist.ErrOfferNotAuthorized
+	}
+	out, err := marketLiquidityTx(ctx, tx)
+	if err != nil {
+		return out, err
+	}
+	filtered := out.Items[:0]
+	for _, item := range out.Items {
+		if item.ConfirmedIntents >= 10 {
+			filtered = append(filtered, item)
+		}
+	}
+	out.Items = filtered
+	return out, tx.Commit()
+}
