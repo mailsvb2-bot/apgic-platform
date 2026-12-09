@@ -36,10 +36,36 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if err != nil {
 		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
 	}
-	// Until exact cell observations exist, the canonical owner receives an
-	// absent evidence package and denies admission. Topic aggregates must not
-	// be converted into a fictitious full-cell measurement.
-	return marketcell.EvaluateProductionReadiness(&policy, evidence, now)
+	// Only immutable evidence matching the exact approved threshold document
+	// can enter the canonical evaluator. Never use topic aggregates here.
+	var metrics, refs, metricRefs []byte
+	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics,
+		to_jsonb(e.evidence_refs),e.metric_refs
+		FROM market_cell_evidence e JOIN market_cell_production_policies p
+		ON p.market_cell_id=e.market_cell_id AND p.policy_version=e.policy_version
+		AND p.approval_ref=e.approval_ref AND p.thresholds=e.policy_thresholds
+		WHERE e.market_cell_id=$1 AND e.policy_version=$2 AND e.approval_ref=$3
+		AND e.policy_thresholds=$4::jsonb AND e.observed_at>=p.approved_at
+		AND p.revoked_at IS NULL AND e.recorded_at<=$5
+		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
+		cellID, policy.Version, policy.ApprovalRef, string(thresholds), now).
+		Scan(&evidence.Snapshot.ID, &evidence.Snapshot.ObservedAt, &metrics, &refs, &metricRefs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return marketcell.EvaluateProductionReadiness(&policy, evidence, now)
+	}
+	if err != nil {
+		return marketcell.ScaleDecision{}, err
+	}
+	evidence.Snapshot.Metrics, err = marketcell.DecodeProductionMetrics(metrics)
+	if err != nil || json.Unmarshal(refs, &evidence.Snapshot.EvidenceRefs) != nil ||
+		json.Unmarshal(metricRefs, &evidence.MetricRefs) != nil {
+		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, EvidenceID: evidence.Snapshot.ID, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
+	}
+	decision, err := marketcell.EvaluateProductionReadiness(&policy, evidence, now)
+	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
+		return decision, nil
+	}
+	return decision, err
 }
 
 // marketScaleDiagnosticsTx exposes the same admission result in the authorized
