@@ -95,18 +95,16 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 				sum(amount_minor) FILTER (WHERE kind='refund')::text AS refunded
 			FROM (SELECT DISTINCT topic_id,id,amount_minor,kind FROM money_events) unique_events
 			GROUP BY topic_id
-		), reconciled AS (
-			SELECT DISTINCT ON (s.id) o.topic_id,s.id,r.outcome,r.provider_fee_minor,r.decided_at
-			FROM attributed_orders o JOIN finance_settlement_instructions s ON s.order_id=o.id AND s.currency='RUB'
-			JOIN finance_reconciliation_results r ON r.settlement_instruction_id=s.id AND r.currency=s.currency
-			WHERE r.decided_at<=now()
-			ORDER BY s.id,r.decided_at DESC,r.id DESC
 		), reconciled_totals AS (
-			SELECT topic_id,
-				count(*) FILTER (WHERE outcome='MATCHED') AS matched,
-				count(*) FILTER (WHERE outcome='MISMATCH') AS mismatched,
-				sum(provider_fee_minor) FILTER (WHERE outcome='MATCHED')::text AS provider_fees
-			FROM reconciled WHERE decided_at>=now()-interval '30 days' GROUP BY topic_id
+			SELECT o.topic_id,
+				count(*) FILTER (WHERE f.outcome='MATCHED') AS matched,
+				count(*) FILTER (WHERE f.outcome='MISMATCH') AS mismatched,
+				count(*) FILTER (WHERE f.reconciliation_id IS NULL) AS pending,
+				sum(f.provider_fee_minor) FILTER (WHERE f.outcome='MATCHED')::text AS provider_fees,
+				sum(f.platform_fee_minor) FILTER (WHERE f.outcome='MATCHED')::text AS matched_platform_allocation
+			FROM attributed_orders o JOIN finance_current_settlement_reconciliation f ON f.order_id=o.id AND f.currency='RUB'
+			WHERE f.created_at>=now()-interval '30 days' AND f.created_at<=now()
+			GROUP BY o.topic_id
 		), dispute_totals AS (
 			SELECT o.topic_id,
 				sum(d.amount_minor) FILTER (WHERE d.kind='CHARGEBACK')::text AS chargebacks,
@@ -141,7 +139,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			COALESCE(lat.responded,0),COALESCE(lat.accepted,0),lat.response_p95,lat.acceptance_p95,
 			COALESCE(tb.completed,0),COALESCE(tb.no_show,0),COALESCE(tb.cancelled,0),mt.captured,mt.refunded,
 			COALESCE(sr.complaints,0),COALESCE(sr.incidents,0),COALESCE(sr.pending,0),
-			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,dt.chargebacks,dt.dispute_refunds,dt.reversals
+			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,COALESCE(rt.pending,0),rt.matched_platform_allocation,dt.chargebacks,dt.dispute_refunds,dt.reversals
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
@@ -159,7 +157,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
