@@ -31,6 +31,8 @@ type Link = {
   expires_at: string;
   path?: string;
 };
+type MarketSignals = {items: {topic:string;gap_code:string;recommendation:string}[]};
+const recommendations:Record<string,string>={DEVELOP_VERIFIED_COMPETENCE:"Изучите требования к квалификации и подтвердите компетенцию, если она соответствует вашей профессии.",OPEN_AVAILABILITY:"Если вы уже допущены к этому направлению, добавьте свободное время.",INVESTIGATE_CONVERSION:"Проверьте доступность и полноту предложения; причина отсутствия записи не установлена.",MONITOR:"Продолжайте наблюдение."};
 type Problem = { message_safe?: string; code?: string };
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, credentials: "include", cache: "no-store" });
@@ -53,6 +55,7 @@ function status(value: Link["state"]): string {
   }
 }
 export function GrowthWorkspace() {
+  const [signals, setSignals] = useState<MarketSignals|null>(null);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [links, setLinks] = useState<Link[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
@@ -65,11 +68,13 @@ export function GrowthWorkspace() {
   // Read each canonical owner independently. Missing Growth configuration must
   // not erase the already available specialist offers or silently invent links.
   const load = useCallback(async () => {
-    const [supply, history, metrics] = await Promise.allSettled([
+    const [supply, history, metrics, market] = await Promise.allSettled([
       api<{ offers: Offer[] }>("/v1/specialist/offers"),
       api<{ links: Link[] }>("/v1/specialist/growth-links"),
       api<{ items: Report[] }>("/v1/specialist/growth-report"),
+      api<MarketSignals>("/v1/specialist/market-liquidity"),
     ]);
+    setSignals(market.status === "fulfilled" ? market.value : null);
     const problems: string[] = [];
     if (supply.status === "fulfilled") {
       setOffers((supply.value.offers || []).filter(o => o.state === "ACTIVE"));
@@ -222,6 +227,9 @@ export function GrowthWorkspace() {
         </button>
       </article>)}
     </div>
+    <section aria-label="Рыночные возможности"><h2>Рыночные возможности</h2><p>Сигналы подтверждённого спроса, не гарантия клиентов или дохода. Квалификация проверяется отдельно.</p>
+      {signals ? signals.items.length ? signals.items.map(item=><article key={item.topic}><h3>{item.topic}</h3><p>{recommendations[item.recommendation]??"Недостаточно данных."}</p></article>) : <p>Пока недостаточно наблюдений для публикации рекомендаций.</p> : <p>Рыночная аналитика недоступна.</p>}
+    </section>
     <section aria-label="Мои ссылки распространения">
       <h2>Ссылки и история</h2>
       <p>Ссылки хранятся на сервере. Их можно повторно открыть после обновления страницы, пока они действуют. Исторические результаты не удаляются при отзыве.</p>
