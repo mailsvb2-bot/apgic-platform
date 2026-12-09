@@ -20,6 +20,8 @@ type Observation struct {
 	AcceptedDispatches  int64    `json:"accepted_dispatches"`
 	ResponseLatency     *float64 `json:"-"`
 	AcceptanceLatency   *float64 `json:"-"`
+	CapturedMinor       *string  `json:"observed_captured_rub_minor"`
+	RefundedMinor       *string  `json:"observed_refunded_rub_minor"`
 }
 
 type Diagnosis struct {
