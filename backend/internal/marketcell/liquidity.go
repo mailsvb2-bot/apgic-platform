@@ -116,3 +116,22 @@ func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 	}
 	return d
 }
+
+// SpecialistSignals intentionally excludes exact counts, financial and safety
+// data. Suppressed measurements must not be presented as observed zeroes.
+type SpecialistSignals struct {
+	Items []SpecialistSignal `json:"items"`
+}
+
+type SpecialistSignal struct {
+	Topic          string           `json:"topic"`
+	GapCode        string           `json:"gap_code"`
+	Recommendation string           `json:"recommendation"`
+	Courses        []LearningOption `json:"courses"`
+}
+
+type LearningOption struct {
+	CourseID  string `json:"course_id"`
+	VersionID string `json:"version_id"`
+	Title     string `json:"title"`
+}

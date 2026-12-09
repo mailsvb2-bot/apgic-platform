@@ -26,7 +26,7 @@ func registerGrowth(mux *http.ServeMux, store growth.Store, key []byte,
 			return
 		}
 		owner, supported := store.(interface {
-			SpecialistMarketLiquidity(context.Context, string) (marketcell.LiquiditySnapshot, error)
+			SpecialistMarketLiquidity(context.Context, string) (marketcell.SpecialistSignals, error)
 		})
 		if !supported {
 			writeGrowthError(w, r, http.StatusServiceUnavailable, "MARKET_LIQUIDITY_UNAVAILABLE")

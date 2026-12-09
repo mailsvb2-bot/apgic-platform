@@ -31,7 +31,7 @@ type Link = {
   expires_at: string;
   path?: string;
 };
-type MarketSignals = {items: {topic:string;gap_code:string;recommendation:string}[]};
+type MarketSignals = {items: {topic:string;gap_code:string;recommendation:string;courses?:{course_id:string;version_id:string;title:string}[]}[]};
 const recommendations:Record<string,string>={DEVELOP_VERIFIED_COMPETENCE:"Изучите требования к квалификации и подтвердите компетенцию, если она соответствует вашей профессии.",OPEN_AVAILABILITY:"Если вы уже допущены к этому направлению, добавьте свободное время.",INVESTIGATE_CONVERSION:"Проверьте доступность и полноту предложения; причина отсутствия записи не установлена.",MONITOR:"Продолжайте наблюдение."};
 type Problem = { message_safe?: string; code?: string };
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -228,7 +228,7 @@ export function GrowthWorkspace() {
       </article>)}
     </div>
     <section aria-label="Рыночные возможности"><h2>Рыночные возможности</h2><p>Сигналы подтверждённого спроса, не гарантия клиентов или дохода. Квалификация проверяется отдельно.</p>
-      {signals ? signals.items.length ? signals.items.map(item=><article key={item.topic}><h3>{item.topic}</h3><p>{recommendations[item.recommendation]??"Недостаточно данных."}</p></article>) : <p>Пока недостаточно наблюдений для публикации рекомендаций.</p> : <p>Рыночная аналитика недоступна.</p>}
+      {signals ? signals.items.length ? signals.items.map(item=><article key={item.topic}><h3>{item.topic}</h3><p>{recommendations[item.recommendation]??"Недостаточно данных."}</p>{item.recommendation==="DEVELOP_VERIFIED_COMPETENCE"&&<>{item.courses?.length?<><p>Курсы с подтверждённым соответствием направлению:</p>{item.courses.map(course=><p key={course.version_id}>{course.title}</p>)}<a href="/academy?tab=catalog">Открыть каталог Academy</a><p>Обучение не заменяет проверку профессиональной квалификации.</p></>:<p>Пока нет подтверждённых подходящих курсов.</p>}</>}</article>) : <p>Пока недостаточно наблюдений для публикации рекомендаций.</p> : <p>Рыночная аналитика недоступна.</p>}
     </section>
     <section aria-label="Мои ссылки распространения">
       <h2>Ссылки и история</h2>

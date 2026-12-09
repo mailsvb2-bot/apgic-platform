@@ -169,57 +169,43 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 
 // SpecialistMarketLiquidity exposes only coarse aggregate signals and only
 // to an active specialist. Small cohorts are suppressed before returning data.
-func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (marketcell.LiquiditySnapshot, error) {
+func (c *Checker) SpecialistMarketLiquidity(ctx context.Context, actor string) (marketcell.SpecialistSignals, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
-		return marketcell.LiquiditySnapshot{}, err
+		return marketcell.SpecialistSignals{}, err
 	}
 	defer tx.Rollback()
 	if err = lockActiveSpecialistIdentityTx(ctx, tx, actor); err != nil {
-		return marketcell.LiquiditySnapshot{}, err
+		return marketcell.SpecialistSignals{}, err
 	}
 	var allowed bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM specialist_profiles WHERE identity_id=$1::uuid)
 		AND NOT apgic_account_restricted($1::uuid)`, actor).Scan(&allowed); err != nil {
-		return marketcell.LiquiditySnapshot{}, err
+		return marketcell.SpecialistSignals{}, err
 	}
 	if !allowed {
-		return marketcell.LiquiditySnapshot{}, specialist.ErrOfferNotAuthorized
+		return marketcell.SpecialistSignals{}, specialist.ErrOfferNotAuthorized
 	}
-	out, err := marketLiquidityTx(ctx, tx)
+	observed, err := marketLiquidityTx(ctx, tx)
 	if err != nil {
-		return out, err
+		return marketcell.SpecialistSignals{}, err
 	}
-	filtered := out.Items[:0]
-	for _, item := range out.Items {
-		if item.DistinctClients >= 10 {
-			item.RespondedDispatches = 0
-			item.AcceptedDispatches = 0
-			item.ResponseP95 = nil
-			item.AcceptanceP95 = nil
-			item.BookingShare = nil
-			item.CompletedBookings = 0
-			item.NoShowBookings = 0
-			item.CancelledBookings = 0
-			item.NoShowShare = nil
-			item.CancellationShare = nil
-			item.CapturedMinor = nil
-			item.RefundedMinor = nil
-			item.ConfirmedComplaints = nil
-			item.ConfirmedIncidents = nil
-			item.PendingReports = nil
-			item.MatchedSettlements = nil
-			item.MismatchedSettlements = nil
-			item.ProviderFeesMinor = nil
-			item.ChargebacksMinor = nil
-			item.DisputeRefundsMinor = nil
-			item.ReversalsMinor = nil
-			filtered = append(filtered, item)
+	out := marketcell.SpecialistSignals{Items: make([]marketcell.SpecialistSignal, 0)}
+	for _, item := range observed.Items {
+		if item.DistinctClients < 10 {
+			continue
 		}
+		signal := marketcell.SpecialistSignal{Topic: item.Topic, GapCode: item.GapCode, Recommendation: item.Recommendation, Courses: []marketcell.LearningOption{}}
+		if item.Recommendation == "DEVELOP_VERIFIED_COMPETENCE" {
+			signal.Courses, err = academyMarketLearningOptionsTx(ctx, tx, item.Topic)
+			if err != nil {
+				return marketcell.SpecialistSignals{}, err
+			}
+		}
+		out.Items = append(out.Items, signal)
 	}
-	out.Items = filtered
 	return out, tx.Commit()
 }
 
