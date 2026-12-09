@@ -49,7 +49,12 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'window_hours',24,'last_attempt_at',max(last_attempt_at),
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
+		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
+		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
+		ORDER BY r.created_at,r.id LIMIT 50) q),
 		'counts',jsonb_build_object(
+		'booking_confirmed_safety_incidents',(SELECT count(*) FROM booking_service_report_decisions d JOIN booking_service_reports r ON r.id=d.report_id WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'),
 		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
 		'booking_safety_reports',(SELECT count(*) FROM booking_service_reports WHERE kind='SAFETY_REPORT'),
 		'outbox_pending',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING'),
