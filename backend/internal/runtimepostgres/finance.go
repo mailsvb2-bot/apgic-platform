@@ -1193,9 +1193,9 @@ SELECT decision, reason_code FROM finance_payout_decisions
 	var discrepancyID sql.NullString
 	err = tx.QueryRowContext(ctx, `
 SELECT r.outcome, d.id::text
-  FROM finance_reconciliation_results r
-  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.id
- WHERE r.settlement_instruction_id = $1::uuid ORDER BY r.decided_at DESC, r.id DESC LIMIT 1`, instructionID).Scan(&outcome, &discrepancyID)
+  FROM finance_current_settlement_reconciliation r
+  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.reconciliation_id
+ WHERE r.settlement_id = $1::uuid AND r.reconciliation_id IS NOT NULL`, instructionID).Scan(&outcome, &discrepancyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
