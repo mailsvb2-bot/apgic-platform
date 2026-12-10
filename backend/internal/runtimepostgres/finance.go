@@ -69,6 +69,7 @@ type FinanceEvidencePayload struct {
 	PayoutEligible          *bool  `json:"payout_eligible,omitempty"`
 	ComplianceEvidenceRef   string `json:"compliance_evidence_ref,omitempty"`
 	CostCategory            string `json:"cost_category,omitempty"`
+	PlatformPaidFeeMinor    *int64 `json:"platform_paid_fee_minor,omitempty"`
 }
 
 type FinanceEvidenceDecision = finance.EvidenceDecision
@@ -590,6 +591,11 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 		occurredAt.IsZero() {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
+	if payload.PlatformPaidFeeMinor != nil &&
+		(payload.EvidenceKind != "STATEMENT_LINE" || *payload.PlatformPaidFeeMinor < 0 ||
+			*payload.PlatformPaidFeeMinor > payload.ProviderFeeMinor || occurredAt.After(now)) {
+		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+	}
 	if payload.EvidenceKind == "VARIABLE_COST" {
 		if payload.GrossAmountMinor <= 0 || payload.ProviderFeeMinor != 0 ||
 			occurredAt.After(now) || payload.ComplianceEvidenceRef != "" ||
@@ -638,12 +644,12 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, stream_id, stream_sequence, payload_sha256,
   evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor,
-  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category)
-VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''))
+  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor)
+VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18)
 ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		evidenceID, providerInstanceID, externalEventID, streamID, int64(sequence), digest, payload.EvidenceKind,
 		payload.SettlementInstructionID, payload.ProviderReference, payload.GrossAmountMinor,
-		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory)
+		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
 	if err != nil {
 		return FinanceEvidenceDecision{}, fmt.Errorf("persist finance evidence: %w", err)
 	}
