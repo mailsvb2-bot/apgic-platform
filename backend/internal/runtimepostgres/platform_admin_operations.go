@@ -49,6 +49,9 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'window_hours',24,'last_attempt_at',max(last_attempt_at),
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
+		'finance_cost_permissions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT provider_instance_id AS provider_id,settlement_instruction_id AS settlement_id,category,approved_at,revoked_at
+		FROM finance_provider_cost_permissions ORDER BY approved_at DESC,provider_instance_id,settlement_instruction_id,category LIMIT 100) q),
 		'academy_market_versions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT v.id AS version_id,v.title_snapshot AS title,v.version_no,
 		(SELECT coalesce(jsonb_agg(jsonb_build_object('topic',m.topic_id,'revoked',m.revoked_at IS NOT NULL)),'[]'::jsonb)

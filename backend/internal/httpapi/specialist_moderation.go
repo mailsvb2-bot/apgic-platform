@@ -22,6 +22,43 @@ type specialistModerationStore interface {
 }
 
 func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error, now func() time.Time, key [32]byte) {
+	mux.HandleFunc("POST /v1/admin/finance-provider-cost-permissions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AdminSetProviderCostPermission(context.Context, string, string, string, string, string, string, bool, [32]byte, time.Time) error
+		})
+		if !supported || key == ([32]byte{}) {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Управление расходными полномочиями недоступно.")
+			return
+		}
+		if r.Header.Get("X-APGIC-Moderation") != "decision-v1" || r.Header.Get("Content-Type") != "application/json" {
+			writeSpecialistError(w, r, http.StatusUnsupportedMediaType, "ADMIN_REQUEST_INVALID", "Неверный формат.")
+			return
+		}
+		var body struct {
+			Provider   string `json:"provider_id"`
+			Settlement string `json:"settlement_id"`
+			Category   string `json:"category"`
+			Reason     string `json:"reason"`
+			Code       string `json:"code"`
+			Revoke     *bool  `json:"revoke"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 || body.Revoke == nil {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите поставщика, расчёт, категорию, решение, основание и код.")
+			return
+		}
+		if err := owner.AdminSetProviderCostPermission(r.Context(), actor, body.Provider, body.Settlement, body.Category, body.Reason, body.Code, *body.Revoke, key, now().UTC()); err != nil {
+			writeBookableSupplyFailure(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /v1/admin/academy-market-competencies/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")

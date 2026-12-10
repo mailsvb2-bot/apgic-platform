@@ -6,7 +6,8 @@ type Liquidity={observed_at:string;window_days:number;horizon_days:number;scope:
 type ScaleDecision={MarketCellID:string;PolicyVersion:string;EvidenceID:string;Eligible:boolean;ReasonCode:string};
 type BookingReport={id:string;booking_id:string;kind:string;created_at:string};
 type AcademyVersion={version_id:string;title:string;version_no:number;mappings:{topic:string;revoked:boolean}[]};
-type Snapshot={academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
+type CostPermission={provider_id:string;settlement_id:string;category:string;approved_at:string;revoked_at:string|null};
+type Snapshot={finance_cost_permissions?:CostPermission[];academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
 const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий","market-liquidity":"Сбор ликвидности рынка"};
 const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
 const counts:Record<string,string>={booking_confirmed_safety_incidents:"Подтверждённые инциденты безопасности",booking_complaints:"Полученные жалобы",booking_safety_reports:"Сообщения о безопасности (не подтверждённые инциденты)",outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
@@ -49,6 +50,7 @@ export function OperationsPanel(){
  <section aria-label="Производственные решения MarketCell"><h3>Производственные решения MarketCell</h3><p>Отдельно от тематической диагностики. Отсутствие решения не означает разрешение масштабирования.</p>
  {snapshot.market_scale_decisions?.length?<div style={{overflowX:"auto"}}><table><thead><tr><th>MarketCell</th><th>Политика</th><th>Доказательство</th><th>Допуск</th></tr></thead><tbody>{snapshot.market_scale_decisions.map(d=><tr key={d.MarketCellID}><td>{d.MarketCellID}</td><td>{d.PolicyVersion}</td><td>{d.EvidenceID||"Нет"}</td><td>{d.Eligible?"Разрешено":"Заблокировано"} · {d.ReasonCode}</td></tr>)}</tbody></table></div>:<p>Нет доступных утверждённых решений. Масштабирование не подтверждено.</p>}
  </section>
+ <ProviderCostPermissions items={snapshot.finance_cost_permissions??[]} onDone={()=>setRevision(n=>n+1)}/>
  <section aria-label="Соответствие курсов компетенциям"><h3>Academy: соответствие компетенциям</h3>{snapshot.academy_market_versions?.length?snapshot.academy_market_versions.map(v=><AcademyMapping key={v.version_id} version={v} onDone={()=>setRevision(n=>n+1)}/>):<p>Нет опубликованных версий для проверки.</p>}</section>
  <section aria-label="Рассмотрение обращений"><h3>Очередь обращений</h3>{snapshot.booking_report_queue?.length?snapshot.booking_report_queue.map(r=><ReportReview key={r.id} report={r} onDone={()=>setRevision(n=>n+1)}/>):<p>Нет ожидающих рассмотрения обращений.</p>}</section>
  <section aria-label="Доставка писем аккаунта"><h3>Доставка писем аккаунта</h3>
@@ -107,4 +109,30 @@ function AcademyMapping({version,onDone}:{version:AcademyVersion;onDone:()=>void
   finally{setCode("");setBusy(false);lock.current=false;}
  }
  return <div><h4>{version.title} · версия {version.version_no}</h4><p>Проверьте программу курса независимо. Решение не выдаёт профессиональный допуск.</p><label>Направление <select value={topic} onChange={e=>setTopic(e.target.value)} disabled={busy}>{["anxiety","sleep","relationships","career"].map(t=><option key={t}>{t}</option>)}</select></label><p>{mapping?.revoked?"Отозвано":mapping?"Утверждено":"Не утверждено"}</p><label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label><label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label><button disabled={busy||!!mapping?.revoked||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>{mapping?"Отозвать":"Утвердить соответствие"}</button>{error&&<p role="alert">{error}</p>}</div>;
+}
+
+function ProviderCostPermissions({items,onDone}:{items:CostPermission[];onDone:()=>void}){
+ const [provider,setProvider]=useState(""),[settlement,setSettlement]=useState(""),[category,setCategory]=useState("MEDIA"),[reason,setReason]=useState(""),[code,setCode]=useState(""),[revoke,setRevoke]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ const valid=uuid.test(provider)&&uuid.test(settlement)&&reason.trim().length>=10&&/^\d{6}$/.test(code);
+ async function submit(){
+  if(lock.current||!valid)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/finance-provider-cost-permissions",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({provider_id:provider,settlement_id:settlement,category,reason:reason.trim(),code,revoke})});
+   if(!response.ok)throw new Error("not confirmed");
+   setReason("");onDone();
+  }catch{setError("Решение не подтверждено. Проверьте полномочия, код и состояние разрешения.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Расходные полномочия поставщиков"><h3>Расходные полномочия поставщиков</h3><p>Разрешение только на приём подписанных расходных документов по конкретному расчёту. Не даёт права списывать деньги. Отзыв окончательный.</p>
+ <label>UUID поставщика <input value={provider} onChange={e=>setProvider(e.target.value.trim())} disabled={busy}/></label>
+ <label>UUID расчёта <input value={settlement} onChange={e=>setSettlement(e.target.value.trim())} disabled={busy}/></label>
+ <label>Категория <select value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}>{["MEDIA","MESSAGING","ACQUISITION","OTHER_DIRECT"].map(c=><option key={c}>{c}</option>)}</select></label>
+ <label>Решение <select value={revoke?"REVOKE":"APPROVE"} onChange={e=>setRevoke(e.target.value==="REVOKE")} disabled={busy}><option value="APPROVE">Утвердить</option><option value="REVOKE">Отозвать</option></select></label>
+ <label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label>
+ <label>Код подтверждения расходов <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label>
+ <button disabled={busy||!valid} onClick={()=>void submit()}>{revoke?"Отозвать полномочие":"Утвердить полномочие"}</button>{error&&<p role="alert">{error}</p>}
+ <p>Последние 100 разрешений</p><ul>{items.map(p=><li key={p.provider_id+"/"+p.settlement_id+"/"+p.category}>{p.provider_id} · {p.settlement_id} · {p.category} · {p.revoked_at?"Отозвано":"Утверждено"} <button disabled={busy||!!p.revoked_at} onClick={()=>{setProvider(p.provider_id);setSettlement(p.settlement_id);setCategory(p.category);setRevoke(true);}}>Выбрать для отзыва</button></li>)}</ul></section>;
 }
