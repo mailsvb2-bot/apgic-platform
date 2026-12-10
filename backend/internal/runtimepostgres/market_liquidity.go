@@ -115,6 +115,13 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			JOIN ledger_entries l ON l.id=d.ledger_entry_id AND l.currency=d.currency AND l.amount_minor=d.amount_minor
 			WHERE d.occurred_at>=now()-interval '30 days' AND d.occurred_at<=now()
 			GROUP BY o.topic_id
+		), variable_cost_totals AS (
+			SELECT o.topic_id,sum(c.amount_minor)::text AS attributed_costs,
+				count(DISTINCT c.order_id) AS orders_with_costs
+			FROM attributed_orders o JOIN finance_attributed_variable_costs c ON c.order_id=o.id
+			WHERE c.currency='RUB' AND c.occurred_at>=now()-interval '30 days'
+			AND c.occurred_at<=now() AND c.recorded_at<=now()
+			GROUP BY o.topic_id
 		), dispatch_latency AS (
 			SELECT d.topic_id, count(*) AS responded,
 				count(*) FILTER (WHERE d.state='ACCEPTED') AS accepted,
@@ -139,13 +146,15 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			COALESCE(lat.responded,0),COALESCE(lat.accepted,0),lat.response_p95,lat.acceptance_p95,
 			COALESCE(tb.completed,0),COALESCE(tb.no_show,0),COALESCE(tb.cancelled,0),mt.captured,mt.refunded,
 			COALESCE(sr.complaints,0),COALESCE(sr.incidents,0),COALESCE(sr.pending,0),
-			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,COALESCE(rt.pending,0),rt.matched_platform_allocation,dt.chargebacks,dt.dispute_refunds,dt.reversals
+			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,COALESCE(rt.pending,0),rt.matched_platform_allocation,dt.chargebacks,dt.dispute_refunds,dt.reversals,
+			vc.attributed_costs,COALESCE(vc.orders_with_costs,0)
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
 		LEFT JOIN service_reports sr ON sr.topic_id=t.topic
 		LEFT JOIN reconciled_totals rt ON rt.topic_id=t.topic
-		LEFT JOIN dispute_totals dt ON dt.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN dispute_totals dt ON dt.topic_id=t.topic
+		LEFT JOIN variable_cost_totals vc ON vc.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -157,7 +166,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))

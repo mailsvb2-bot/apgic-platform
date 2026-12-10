@@ -33,6 +33,8 @@ type Observation struct {
 	ReversalsMinor                 *string  `json:"observed_dispute_reversals_rub_minor"`
 	PendingSettlements             *int64   `json:"observed_pending_settlements"`
 	MatchedPlatformAllocationMinor *string  `json:"observed_matched_platform_allocation_rub_minor"`
+	AttributedVariableCostsMinor   *string  `json:"observed_attributed_variable_costs_rub_minor"`
+	OrdersWithAttributedCosts      *int64   `json:"observed_orders_with_attributed_costs"`
 }
 
 type Diagnosis struct {
