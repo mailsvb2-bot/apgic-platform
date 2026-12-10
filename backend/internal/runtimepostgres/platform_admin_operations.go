@@ -49,6 +49,10 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'window_hours',24,'last_attempt_at',max(last_attempt_at),
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
+		'finance_contributions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT order_id,currency,status,contribution_minor::text AS contribution_minor,
+		CASE WHEN platform_fee_minor>0 THEN round(100*contribution_minor/platform_fee_minor,2)::text END AS contribution_percent
+		FROM finance_attested_order_contribution ORDER BY created_at DESC,order_id LIMIT 100) q),
 		'finance_cost_permissions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT provider_instance_id AS provider_id,settlement_instruction_id AS settlement_id,category,approved_at,revoked_at
 		FROM finance_provider_cost_permissions ORDER BY approved_at DESC,provider_instance_id,settlement_instruction_id,category LIMIT 100) q),
