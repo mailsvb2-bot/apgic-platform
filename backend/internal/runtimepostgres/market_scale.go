@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/growth"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
 )
 
@@ -103,8 +104,8 @@ func marketScaleDiagnosticsTx(ctx context.Context, tx *sql.Tx) (json.RawMessage,
 	}
 	out := make([]marketcell.ScaleDecision, 0, len(cells))
 	for _, cell := range cells {
-		decision, err := marketScaleDecisionTx(ctx, tx, cell, now)
-		if err != nil {
+		decision, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
+		if err != nil && !errors.Is(err, growth.ErrPaidScaleDenied) {
 			return nil, err
 		}
 		out = append(out, decision)
