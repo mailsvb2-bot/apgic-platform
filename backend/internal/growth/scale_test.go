@@ -21,7 +21,9 @@ func TestPaidScaleRequiresExactEligibleEvidence(t *testing.T) {
 		func(d *marketcell.ScaleDecision) { d.EvidenceID = "" },
 		func(d *marketcell.ScaleDecision) { d.PolicyVersion = "" },
 		func(d *marketcell.ScaleDecision) { d.ReasonCode = marketcell.ReasonSourceEvidenceRequired },
-		func(d *marketcell.ScaleDecision) { d.Breaches = []marketcell.Breach{{Metric: "safety_incident_rate_percent"}} },
+		func(d *marketcell.ScaleDecision) {
+			d.Breaches = []marketcell.Breach{{Metric: "safety_incident_rate_percent"}}
+		},
 	} {
 		candidate := valid
 		change(&candidate)
