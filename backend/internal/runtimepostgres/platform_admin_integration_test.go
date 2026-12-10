@@ -82,6 +82,17 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 		t.Fatalf("invalid liquidity snapshot: %s %v", rawLiquidity, err)
 	}
 	for _, item := range liquidity.Market.Items {
+		if item.AttestedContributionCohortOrders == nil || item.AttestedContributionReviewedOrders == nil {
+			t.Fatalf("missing finance coverage counts: %+v", item)
+		}
+		if *item.AttestedContributionReviewedOrders > *item.AttestedContributionCohortOrders {
+			t.Fatalf("finance review count exceeds cohort: %+v", item)
+		}
+		if *item.AttestedContributionCohortOrders == 0 || *item.AttestedContributionReviewedOrders != *item.AttestedContributionCohortOrders {
+			if item.AttestedContributionMinor != nil || item.AttestedContributionPercent != nil {
+				t.Fatalf("incomplete financial cohort must not produce margin: %+v", item)
+			}
+		}
 		if item.ScaleEligible || item.BookedIntents > item.ConfirmedIntents || item.BookableSpecialists > item.EligibleSpecialists {
 			t.Fatalf("invalid liquidity diagnosis: %+v", item)
 		}
