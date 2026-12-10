@@ -24,12 +24,27 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			SELECT o.id,o.topic_id,o.specialist_identity_id FROM specialist_bookable_offers o
 			WHERE apgic_instant_supply_eligible(o.id)
 		), free AS (
-			SELECT s.id,o.topic_id,o.specialist_identity_id FROM booking_slots s
+			SELECT s.id,o.topic_id,o.specialist_identity_id,s.starts_at FROM booking_slots s
 			JOIN eligible o ON o.id=s.specialist_offer_id AND o.specialist_identity_id=s.specialist_identity_id
 			WHERE s.tenant_scope='specialist/live' AND s.exclusive
 			AND s.starts_at>now()+interval '15 minutes' AND s.starts_at<=now()+interval '7 days'
 			AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE' AND h.expires_at>now())
 			AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
+		), supply_activity AS (
+			SELECT e.topic_id,count(DISTINCT e.specialist_identity_id) AS active
+			FROM eligible e JOIN booking_holds h ON h.specialist_offer_id=e.id
+			JOIN bookings b ON b.hold_id=h.id
+			WHERE b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days'
+			AND b.updated_at<=now()
+			GROUP BY e.topic_id
+		), next_slots AS (
+			SELECT topic_id,specialist_identity_id,min(starts_at) AS next_at
+			FROM free GROUP BY topic_id,specialist_identity_id
+		), slot_latency AS (
+			SELECT topic_id,
+				percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM next_at-now())/60.0) AS median_minutes,
+				percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM next_at-now())/60.0) AS p95_minutes
+			FROM next_slots GROUP BY topic_id
 		), demand AS (
 			SELECT DISTINCT h.id,h.identity_id,t.topic FROM help_intents h
 			JOIN topics t ON t.topic=ANY(h.topics)
@@ -162,7 +177,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			COALESCE(sr.complaints,0),COALESCE(sr.incidents,0),COALESCE(sr.pending,0),
 			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,COALESCE(rt.pending,0),rt.matched_platform_allocation,dt.chargebacks,dt.dispute_refunds,dt.reversals,
 			vc.attributed_costs,COALESCE(vc.orders_with_costs,0),COALESCE(cc.unresolved,0),cc.unresolved_minor,
-			COALESCE(cd.cohort_orders,0),COALESCE(cd.measured_orders,0),cd.observed_residual
+			COALESCE(cd.cohort_orders,0),COALESCE(cd.measured_orders,0),cd.observed_residual,
+			COALESCE(sa.active,0),sl.median_minutes,sl.p95_minutes
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
@@ -171,7 +187,9 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		LEFT JOIN dispute_totals dt ON dt.topic_id=t.topic
 		LEFT JOIN variable_cost_totals vc ON vc.topic_id=t.topic
 		LEFT JOIN variable_cost_coverage cc ON cc.topic_id=t.topic
-		LEFT JOIN contribution_diagnostics cd ON cd.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN contribution_diagnostics cd ON cd.topic_id=t.topic
+		LEFT JOIN supply_activity sa ON sa.topic_id=t.topic
+		LEFT JOIN slot_latency sl ON sl.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -183,7 +201,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
@@ -242,7 +260,7 @@ func recordMarketLiquidityTx(ctx context.Context, tx *sql.Tx, snapshot marketcel
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO market_liquidity_observations
 		(bucket_hour,scope,observed_at,projection_version,snapshot)
-		VALUES(date_trunc('hour',$1::timestamptz,'UTC'),$2,$1,'market-liquidity-v1',$3::jsonb)
+		VALUES(date_trunc('hour',$1::timestamptz,'UTC'),$2,$1,'market-liquidity-v2',$3::jsonb)
 		ON CONFLICT(scope,bucket_hour) DO NOTHING`, snapshot.ObservedAt, snapshot.Scope, string(raw))
 	return err
 }

@@ -40,6 +40,9 @@ type Observation struct {
 	ContributionCohortOrders       *int64   `json:"observed_contribution_cohort_orders"`
 	ContributionMeasuredOrders     *int64   `json:"observed_contribution_measured_orders"`
 	ObservedResidualMinor          *string  `json:"observed_contribution_residual_rub_minor"`
+	RecentlyCompletedSpecialists   *int64   `json:"observed_recently_completed_specialists"`
+	NextSlotMedianMinutes          *float64 `json:"observed_next_slot_median_minutes"`
+	NextSlotP95Minutes             *float64 `json:"observed_next_slot_p95_minutes"`
 }
 
 type Diagnosis struct {
@@ -50,6 +53,8 @@ type Diagnosis struct {
 	ScaleReason       string   `json:"scale_reason"`
 	MissingEvidence   []string `json:"missing_evidence"`
 	BookingShare      *float64 `json:"observed_booking_share_percent"`
+	BookableShare     *float64 `json:"observed_bookable_specialist_share_percent"`
+	UnbookedShare     *float64 `json:"observed_unbooked_intent_share_percent"`
 	NoShowShare       *float64 `json:"observed_no_show_share_percent"`
 	CancellationShare *float64 `json:"observed_cancellation_share_percent"`
 	ResponseP95       *float64 `json:"observed_response_p95_minutes"`
@@ -92,6 +97,12 @@ func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 	if o.ConfirmedIntents > 0 && o.BookedIntents >= 0 && o.BookedIntents <= o.ConfirmedIntents {
 		value := 100 * float64(o.BookedIntents) / float64(o.ConfirmedIntents)
 		d.BookingShare = &value
+		unbooked := 100 - value
+		d.UnbookedShare = &unbooked
+	}
+	if o.EligibleSpecialists > 0 && o.BookableSpecialists >= 0 && o.BookableSpecialists <= o.EligibleSpecialists {
+		value := 100 * float64(o.BookableSpecialists) / float64(o.EligibleSpecialists)
+		d.BookableShare = &value
 	}
 	if total := o.CompletedBookings + o.NoShowBookings; total > 0 {
 		value := 100 * float64(o.NoShowBookings) / float64(total)
