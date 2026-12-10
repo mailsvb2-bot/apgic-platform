@@ -239,6 +239,12 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("finance status leaked to unrelated identity: %+v %v", s, err)
 	}
 
+	// The initial statement has no explicit fee payer. It cannot authorize closure.
+	var contributionReady bool
+	if err := tx.QueryRowContext(ctx, `SELECT ready FROM finance_contribution_sources WHERE order_id=$1::uuid`, financeTestOrderID).Scan(&contributionReady); err != nil || contributionReady {
+		t.Fatalf("unknown fee payer must block closure: %v %v", contributionReady, err)
+	}
+
 	// 7. Provider statement mismatch becomes a typed discrepancy, not drift.
 	time.Sleep(2 * time.Millisecond)
 	if _, err := record(financeTestProviderB, "b-statement-2", digest("8"), ev("STATEMENT_LINE", 20000, 350)); err != nil {
