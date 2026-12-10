@@ -35,14 +35,39 @@ func (c *Checker) AttributeFinanceVariableCost(ctx context.Context, actor, grant
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('finance-cost:'||$1,0))`, ledgerID); err != nil {
 		return err
 	}
-	active, ok, err := activeFinanceCapabilityGrant(ctx, tx, actor, finance.CapabilityVariableCost, at)
+	// Lock both immutable grants in a stable order against the existing
+	// revocation owner's FOR UPDATE lock. Re-read after acquiring locks so
+	// a revocation committed while waiting cannot authorize this write.
+	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM finance_operator_grants
+		WHERE identity_id=$1::uuid AND capability IN ($2,$3)
+		ORDER BY id FOR SHARE`, actor, finance.CapabilityDiscrepancyResolve, finance.CapabilityVariableCost)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var lockedID string
+		if err = rows.Scan(&lockedID); err != nil {
+			rows.Close()
+			return err
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	var checkedAt time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&checkedAt); err != nil {
+		return err
+	}
+	active, ok, err := activeFinanceCapabilityGrant(ctx, tx, actor, finance.CapabilityVariableCost, checkedAt)
 	if err != nil {
 		return err
 	}
 	if !ok || active != grant {
 		return finance.ErrOperatorNotGranted
 	}
-	if _, ok, err = activeFinanceOperatorGrant(ctx, tx, actor, at); err != nil {
+	if _, ok, err = activeFinanceOperatorGrant(ctx, tx, actor, checkedAt); err != nil {
 		return err
 	} else if !ok {
 		return finance.ErrOperatorNotGranted
@@ -54,7 +79,7 @@ func (c *Checker) AttributeFinanceVariableCost(ctx context.Context, actor, grant
 		AND a.resource_ref='tenant/apgic/finance-operations/resource/ledger/'||$3
 		AND a.new_state->>'decision'='ALLOW' AND a.new_state->>'action'='finance.variable_cost.attribute'
 		AND a.new_state->>'risk'='HIGH_RISK'
-		AND a.occurred_at<=$4 AND a.occurred_at>=$4::timestamptz-interval '1 minute')`, authorization, actor, ledgerID, at).Scan(&authorized); err != nil {
+		AND a.occurred_at<=$4 AND a.occurred_at>=$4::timestamptz-interval '1 minute')`, authorization, actor, ledgerID, checkedAt).Scan(&authorized); err != nil {
 		return err
 	}
 	if !authorized {
@@ -96,8 +121,8 @@ func (c *Checker) AttributeFinanceVariableCost(ctx context.Context, actor, grant
 		$8,'finance-variable-cost-v1',$9)`, id, actor, ledgerID, orderID, category, grant, authorization, reason, "finance-cost:"+id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO finance_variable_cost_attributions(ledger_entry_id,order_id,category,audit_id)
-		VALUES($1::uuid,$2::uuid,$3,$4::uuid)`, ledgerID, orderID, category, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO finance_variable_cost_attributions(ledger_entry_id,order_id,category,audit_id,recorded_at)
+		VALUES($1::uuid,$2::uuid,$3,$4::uuid,clock_timestamp())`, ledgerID, orderID, category, id); err != nil {
 		return err
 	}
 	return tx.Commit()
