@@ -22,6 +22,14 @@ var (
 // GrantFinanceOperator provisions an out-of-band capability using a controlled
 // database credential. The immutable grant and its audit record commit atomically.
 func (c *Checker) GrantFinanceOperator(ctx context.Context, identityID, approvedBy, approvalRef string, at time.Time) (string, error) {
+	return c.GrantFinanceCapability(ctx, identityID, finance.CapabilityDiscrepancyResolve, approvedBy, approvalRef, at)
+}
+
+// GrantFinanceCapability uses the same controlled grant and audit owner.
+func (c *Checker) GrantFinanceCapability(ctx context.Context, identityID, capability, approvedBy, approvalRef string, at time.Time) (string, error) {
+	if capability != finance.CapabilityDiscrepancyResolve && capability != finance.CapabilityVariableCost {
+		return "", finance.ErrResolutionInvalid
+	}
 	identityID, approvedBy, approvalRef = strings.TrimSpace(identityID), strings.TrimSpace(approvedBy), strings.TrimSpace(approvalRef)
 	if c == nil || c.db == nil {
 		return "", errors.New("postgres checker is not initialized")
@@ -46,7 +54,7 @@ func (c *Checker) GrantFinanceOperator(ctx context.Context, identityID, approved
 		WHERE g.identity_id=$1::uuid AND g.capability=$2
 		  AND NOT EXISTS (SELECT 1 FROM finance_operator_grant_revocations r WHERE r.grant_id=g.id)
 		ORDER BY g.granted_at DESC, g.id LIMIT 1 FOR UPDATE`,
-		identityID, finance.CapabilityDiscrepancyResolve).Scan(&activeID)
+		identityID, capability).Scan(&activeID)
 	if err == nil {
 		return "", ErrFinanceOperatorAlreadyGranted
 	}
@@ -61,11 +69,11 @@ func (c *Checker) GrantFinanceOperator(ctx context.Context, identityID, approved
 	if err != nil {
 		return "", err
 	}
-	state, _ := json.Marshal(map[string]string{"grant_id": grantID, "identity_id": identityID, "capability": finance.CapabilityDiscrepancyResolve, "approval_ref": approvalRef})
+	state, _ := json.Marshal(map[string]string{"grant_id": grantID, "identity_id": identityID, "capability": capability, "approval_ref": approvalRef})
 	if _, err := tx.ExecContext(ctx, `INSERT INTO finance_operator_grants
 		(id, identity_id, capability, granted_by, grant_ref, granted_at)
 		VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6)`,
-		grantID, identityID, finance.CapabilityDiscrepancyResolve, approvedBy, approvalRef, at.UTC()); err != nil {
+		grantID, identityID, capability, approvedBy, approvalRef, at.UTC()); err != nil {
 		return "", fmt.Errorf("persist finance operator grant: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_records
@@ -109,7 +117,7 @@ func (c *Checker) RevokeFinanceOperator(ctx context.Context, grantID, approvedBy
 	if err != nil {
 		return fmt.Errorf("read finance operator grant: %w", err)
 	}
-	if capability != finance.CapabilityDiscrepancyResolve {
+	if capability != finance.CapabilityDiscrepancyResolve && capability != finance.CapabilityVariableCost {
 		return finance.ErrResolutionInvalid
 	}
 	var revoked bool

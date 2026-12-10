@@ -2,10 +2,16 @@
 
 import {useEffect,useRef,useState} from "react";
 
-type Snapshot={observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
-const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий"};
+type Liquidity={observed_at:string;window_days:number;horizon_days:number;scope:string;items:{topic:string;confirmed_intents:number;booked_intents:number;eligible_specialists:number;bookable_specialists:number;free_slots:number;duty_specialists:number;gap_code:string;scale_eligible:boolean;scale_reason:string;missing_evidence:string[];observed_booking_share_percent?:number|null;observed_bookable_specialist_share_percent?:number|null;observed_unbooked_intent_share_percent?:number|null;observed_recently_completed_specialists?:number|null;observed_next_slot_median_minutes?:number|null;observed_next_slot_p95_minutes?:number|null;observed_response_p95_minutes?:number|null;observed_acceptance_p95_minutes?:number|null;observed_no_show_share_percent?:number|null;observed_cancellation_share_percent?:number|null;observed_captured_rub_minor?:string|null;observed_refunded_rub_minor?:string|null;observed_confirmed_complaints?:number|null;observed_confirmed_safety_incidents?:number|null;observed_pending_service_reports?:number|null;observed_matched_settlements?:number|null;observed_mismatched_settlements?:number|null;observed_reconciled_provider_fees_rub_minor?:string|null;observed_pending_settlements?:number|null;observed_attributed_variable_costs_rub_minor?:string|null;observed_orders_with_attributed_costs?:number|null;observed_unresolved_cost_entries?:number|null;observed_unresolved_cost_rub_minor?:string|null;observed_contribution_cohort_orders?:number|null;observed_contribution_measured_orders?:number|null;observed_contribution_residual_rub_minor?:string|null;observed_matched_platform_allocation_rub_minor?:string|null;observed_chargebacks_rub_minor?:string|null;observed_dispute_refunds_rub_minor?:string|null;observed_dispute_reversals_rub_minor?:string|null}[]};
+type ScaleDecision={MarketCellID:string;PolicyVersion:string;EvidenceID:string;Eligible:boolean;ReasonCode:string};
+type BookingReport={id:string;booking_id:string;kind:string;created_at:string};
+type AcademyVersion={version_id:string;title:string;version_no:number;mappings:{topic:string;revoked:boolean}[]};
+type CostPermission={provider_id:string;settlement_id:string;category:string;approved_at:string;revoked_at:string|null};
+type Contribution={order_id:string;currency:string;status:string;contribution_minor:string|null;contribution_percent:string|null};
+type Snapshot={finance_contributions?:Contribution[];finance_cost_permissions?:CostPermission[];academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
+const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий","market-liquidity":"Сбор ликвидности рынка"};
 const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
-const counts:Record<string,string>={outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
+const counts:Record<string,string>={booking_confirmed_safety_incidents:"Подтверждённые инциденты безопасности",booking_complaints:"Полученные жалобы",booking_safety_reports:"Сообщения о безопасности (не подтверждённые инциденты)",outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
 
 export function OperationsPanel(){
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
@@ -36,6 +42,19 @@ export function OperationsPanel(){
  <div style={{overflowX:"auto"}}><table><thead><tr><th>Исполнитель</th><th>Состояние</th><th>Последнее наблюдение</th><th>Обработано за цикл</th></tr></thead><tbody>
  {snapshot.workers.map(w=><tr key={w.name}><td>{names[w.name]??w.name}</td><td>{states[w.status]??w.status}</td><td>{w.last_seen?new Date(w.last_seen).toLocaleString("ru-RU"):"—"}</td><td>{w.processed??"—"}</td></tr>)}</tbody></table></div>
  <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
+ <section aria-label="Ликвидность marketplace"><h3>Ликвидность marketplace</h3>
+ {snapshot.market_liquidity?<><p>Подтверждённые запросы за {snapshot.market_liquidity.window_days} дней; свободные слоты на {snapshot.market_liquidity.horizon_days} дней. РФ, онлайн, взрослые.</p>
+ <div style={{overflowX:"auto"}}><table><thead><tr><th>Направление</th><th>Запросы</th><th>Запросы с записью</th><th>Допущено специалистов</th><th>Со свободным временем</th><th>Слоты</th><th>Дежурные</th><th>Диагностика</th><th>Масштабирование</th></tr></thead><tbody>
+ {snapshot.market_liquidity.items.map(v=><tr key={v.topic}><td>{v.topic}</td><td>{v.confirmed_intents}</td><td>{v.booked_intents}</td><td>{v.eligible_specialists}</td><td>{v.bookable_specialists}</td><td>{v.free_slots}</td><td>{v.duty_specialists}</td><td>{v.gap_code}<details><summary>Измеренные показатели</summary><p>Подтверждённые жалобы за 30 дней по дате решения: {v.observed_confirmed_complaints??"Нет данных"}</p><p>Подтверждённые инциденты за 30 дней по дате решения: {v.observed_confirmed_safety_incidents??"Нет данных"}</p><p>Нерассмотренные обращения за весь период: {v.observed_pending_service_reports??"Нет данных"}</p><p>Количество зарегистрированных случаев не подтверждает полноту наблюдения или безопасность рынка.</p><p>Подтверждённые списания (коп.): {v.observed_captured_rub_minor??"Нет проводок"}</p><p>Подтверждённые возвраты (коп.): {v.observed_refunded_rub_minor??"Нет проводок"}</p><p>Расчёты, созданные за 30 дней, по последней сверке: совпало {v.observed_matched_settlements??"Нет данных"}, расхождения {v.observed_mismatched_settlements??"Нет данных"}, без сверки {v.observed_pending_settlements??"Нет данных"}.</p><p>Распределённая платформе сумма по совпавшим сверкам (коп., не чистая прибыль): {v.observed_matched_platform_allocation_rub_minor??"Нет данных"}</p><p>Комиссии провайдера по совпавшим сверкам (коп.): {v.observed_reconciled_provider_fees_rub_minor??"Нет данных"}</p><p>Чарджбэки (коп.): {v.observed_chargebacks_rub_minor??"Нет проводок"}; возвраты по спорам: {v.observed_dispute_refunds_rub_minor??"Нет проводок"}; обратные корректировки: {v.observed_dispute_reversals_rub_minor??"Нет проводок"}.</p><p>Подтверждённые привязанные переменные расходы (коп.): {v.observed_attributed_variable_costs_rub_minor??"Нет подтверждённых записей"}; заказов с расходами: {v.observed_orders_with_attributed_costs??"Нет данных"}. Отсутствие записей не означает нулевые расходы.</p><p>Расходные проводки без подтверждённой привязки: {v.observed_unresolved_cost_entries??"Нет данных"}; сумма (коп.): {v.observed_unresolved_cost_rub_minor??"Нет проводок"}. Даже отсутствие непривязанных проводок не подтверждает полноту внешних расходов.</p><p>Диагностический остаток (коп., не маржа): {v.observed_contribution_residual_rub_minor??"Не измерен"}; пригодных для расчёта заказов: {v.observed_contribution_measured_orders??"Нет данных"} из {v.observed_contribution_cohort_orders??"Нет данных"}. Расчёт вычитает всю комиссию провайдера и зарегистрированные прямые расходы из распределённой платформе суммы, без утверждения о конечном плательщике комиссии.</p><p>Потоки отражены раздельно, не суммируются с возвратами автоматически. Полная маржинальность не установлена: полнота расходов и корректировок не подтверждена.</p><p>Неявки среди завершённых и неявок: {v.observed_no_show_share_percent==null?"Нет данных":v.observed_no_show_share_percent.toFixed(1)+"%"}</p><p>Отмены среди завершённых, неявок и отмен: {v.observed_cancellation_share_percent==null?"Нет данных":v.observed_cancellation_share_percent.toFixed(1)+"%"}</p><p>Специалистов с завершёнными консультациями за 30 дней: {v.observed_recently_completed_specialists??"Нет данных"}. Доля специалистов с доступными слотами: {v.observed_bookable_specialist_share_percent==null?"Нет данных":v.observed_bookable_specialist_share_percent.toFixed(1)+"%"}.</p><p>Ближайший свободный слот по специалистам (мин., медиана / P95): {v.observed_next_slot_median_minutes?.toFixed(1)??"Нет данных"} / {v.observed_next_slot_p95_minutes?.toFixed(1)??"Нет данных"}. Только специалисты со свободным слотом в ближайшие 7 дней.</p><p>Запросы без наблюдаемой записи: {v.observed_unbooked_intent_share_percent==null?"Нет данных":v.observed_unbooked_intent_share_percent.toFixed(1)+"%"} (не окончательно потерянный спрос).</p><p>Доля запросов с записью: {v.observed_booking_share_percent==null?"Нет данных":v.observed_booking_share_percent.toFixed(1)+"%"}</p><p>P95 ответов дежурных: {v.observed_response_p95_minutes==null?"Нет данных":v.observed_response_p95_minutes.toFixed(2)+" мин"}</p><p>P95 принятия дежурными: {v.observed_acceptance_p95_minutes==null?"Нет данных":v.observed_acceptance_p95_minutes.toFixed(2)+" мин"}</p></details></td><td>{v.scale_eligible?"Разрешено":"Не разрешено"} · {v.scale_reason}<details><summary>Недостающие доказательства</summary>{v.missing_evidence.join(", ")}</details></td></tr>)}</tbody></table></div></>:<p>Наблюдения недоступны. Готовность к масштабированию не подтверждена.</p>}
+ {snapshot.market_liquidity_history&&<details><summary>История наблюдений за 7 дней ({snapshot.market_liquidity_history.length})</summary><p>Первое фактическое наблюдение каждого часа, собранное штатным фоновым исполнителем. Пропущенные часы не заполнены искусственно.</p><div style={{overflowX:"auto"}}><table><thead><tr><th>Время</th><th>Направление</th><th>Запросы</th><th>Записи</th><th>Свободные слоты</th><th>Решение</th></tr></thead><tbody>{snapshot.market_liquidity_history.flatMap(h=>h.items.map(v=><tr key={h.observed_at+v.topic}><td>{new Date(h.observed_at).toLocaleString("ru-RU")}</td><td>{v.topic}</td><td>{v.confirmed_intents}</td><td>{v.booked_intents}</td><td>{v.free_slots}</td><td>{v.scale_reason}</td></tr>))}</tbody></table></div></details>}
+ </section>
+ <section aria-label="Производственные решения MarketCell"><h3>Производственные решения MarketCell</h3><p>Отдельно от тематической диагностики. Отсутствие решения не означает разрешение масштабирования.</p>
+ {snapshot.market_scale_decisions?.length?<div style={{overflowX:"auto"}}><table><thead><tr><th>MarketCell</th><th>Политика</th><th>Доказательство</th><th>Допуск</th></tr></thead><tbody>{snapshot.market_scale_decisions.map(d=><tr key={d.MarketCellID}><td>{d.MarketCellID}</td><td>{d.PolicyVersion}</td><td>{d.EvidenceID||"Нет"}</td><td>{d.Eligible?"Разрешено":"Заблокировано"} · {d.ReasonCode}</td></tr>)}</tbody></table></div>:<p>Нет доступных утверждённых решений. Масштабирование не подтверждено.</p>}
+ </section>
+ <FinanceContributionReview items={snapshot.finance_contributions??[]} onDone={()=>setRevision(n=>n+1)}/>
+ <ProviderCostPermissions items={snapshot.finance_cost_permissions??[]} onDone={()=>setRevision(n=>n+1)}/>
+ <section aria-label="Соответствие курсов компетенциям"><h3>Academy: соответствие компетенциям</h3>{snapshot.academy_market_versions?.length?snapshot.academy_market_versions.map(v=><AcademyMapping key={v.version_id} version={v} onDone={()=>setRevision(n=>n+1)}/>):<p>Нет опубликованных версий для проверки.</p>}</section>
+ <section aria-label="Рассмотрение обращений"><h3>Очередь обращений</h3>{snapshot.booking_report_queue?.length?snapshot.booking_report_queue.map(r=><ReportReview key={r.id} report={r} onDone={()=>setRevision(n=>n+1)}/>):<p>Нет ожидающих рассмотрения обращений.</p>}</section>
  <section aria-label="Доставка писем аккаунта"><h3>Доставка писем аккаунта</h3>
  {snapshot.account_email_delivery?<><p>Последние 24 часовых интервала · SMTP, не подтверждение получения письма.</p><dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}><div><dt>Принято SMTP</dt><dd>{snapshot.account_email_delivery.accepted}</dd></div><div><dt>Ошибки отправки</dt><dd>{snapshot.account_email_delivery.failed}</dd></div><div><dt>Последняя попытка</dt><dd>{snapshot.account_email_delivery.last_attempt_at?new Date(snapshot.account_email_delivery.last_attempt_at).toLocaleString("ru-RU"):"Нет наблюдений"}</dd></div></dl>{snapshot.account_email_delivery.failed>0&&<p role="status">Зафиксированы ошибки отправки. Проверьте SMTP и журналы сервиса. Пользователь может повторно запросить письмо.</p>}</>:<p>Нет данных о доставке.</p>}
  </section>
@@ -60,4 +79,85 @@ export function RetryOperation({kind,id,onDone,onClose}:{kind:string;id:string;o
  <label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} disabled={busy}/></label>
  {error&&<p role="alert">{error}</p>}
  <button disabled={busy||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить повтор</button><button disabled={busy} onClick={onClose}>Отмена</button></section>;
+}
+
+function ReportReview({report,onDone}:{report:BookingReport;onDone:()=>void}){
+ const [outcome,setOutcome]=useState("");const [reason,setReason]=useState("");const [code,setCode]=useState("");const [busy,setBusy]=useState(false);const [error,setError]=useState("");
+ async function submit(){
+  if(busy||!outcome||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/booking-service-reports/"+encodeURIComponent(report.id)+"/decision",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({outcome,reason:reason.trim(),code})});
+   if(!response.ok)throw new Error("Решение не сохранено.");
+   onDone();
+  }catch{setError("Решение не подтверждено. Обновите очередь.");}
+  finally{setCode("");setBusy(false);}
+ }
+ return <div><p>{report.kind==="SAFETY_REPORT"?"Сообщение о безопасности":"Жалоба"} · запись {report.booking_id} · {new Date(report.created_at).toLocaleString("ru-RU")}</p><p>Решение только после независимой проверки. Укажите основание без медицинских данных.</p><label>Результат <select value={outcome} onChange={e=>setOutcome(e.target.value)} disabled={busy}><option value="">Выберите</option><option value="CONFIRMED">Подтверждено</option><option value="NOT_CONFIRMED">Не подтверждено</option></select></label><label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label><label>Код <input value={code} onChange={e=>setCode(e.target.value)} autoComplete="one-time-code" inputMode="numeric" maxLength={6} disabled={busy}/></label><button disabled={busy||!outcome||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Сохранить решение</button>{error&&<p role="alert">{error}</p>}</div>;
+}
+
+function AcademyMapping({version,onDone}:{version:AcademyVersion;onDone:()=>void}){
+ const [topic,setTopic]=useState("anxiety"),[reason,setReason]=useState(""),[code,setCode]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const mapping=version.mappings.find(m=>m.topic===topic);
+ async function submit(){
+  if(lock.current||mapping?.revoked||reason.trim().length<3||!/^\d{6}$/.test(code))return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/academy-market-competencies/"+encodeURIComponent(version.version_id)+"/decision",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({topic,reason:reason.trim(),code,revoke:!!mapping})});
+   if(!response.ok)throw new Error("Решение не подтверждено.");
+   setReason("");onDone();
+  }catch{setError("Решение не подтверждено. Проверьте права и обновите данные.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <div><h4>{version.title} · версия {version.version_no}</h4><p>Проверьте программу курса независимо. Решение не выдаёт профессиональный допуск.</p><label>Направление <select value={topic} onChange={e=>setTopic(e.target.value)} disabled={busy}>{["anxiety","sleep","relationships","career"].map(t=><option key={t}>{t}</option>)}</select></label><p>{mapping?.revoked?"Отозвано":mapping?"Утверждено":"Не утверждено"}</p><label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label><label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label><button disabled={busy||!!mapping?.revoked||reason.trim().length<3||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>{mapping?"Отозвать":"Утвердить соответствие"}</button>{error&&<p role="alert">{error}</p>}</div>;
+}
+
+function ProviderCostPermissions({items,onDone}:{items:CostPermission[];onDone:()=>void}){
+ const [provider,setProvider]=useState(""),[settlement,setSettlement]=useState(""),[category,setCategory]=useState("MEDIA"),[reason,setReason]=useState(""),[code,setCode]=useState(""),[revoke,setRevoke]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ const valid=uuid.test(provider)&&uuid.test(settlement)&&reason.trim().length>=10&&/^\d{6}$/.test(code);
+ async function submit(){
+  if(lock.current||!valid)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/finance-provider-cost-permissions",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({provider_id:provider,settlement_id:settlement,category,reason:reason.trim(),code,revoke})});
+   if(!response.ok)throw new Error("not confirmed");
+   setReason("");onDone();
+  }catch{setError("Решение не подтверждено. Проверьте полномочия, код и состояние разрешения.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Расходные полномочия поставщиков"><h3>Расходные полномочия поставщиков</h3><p>Разрешение только на приём подписанных расходных документов по конкретному расчёту. Не даёт права списывать деньги. Отзыв окончательный.</p>
+ <label>UUID поставщика <input value={provider} onChange={e=>setProvider(e.target.value.trim())} disabled={busy}/></label>
+ <label>UUID расчёта <input value={settlement} onChange={e=>setSettlement(e.target.value.trim())} disabled={busy}/></label>
+ <label>Категория <select value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}>{["MEDIA","MESSAGING","ACQUISITION","OTHER_DIRECT"].map(c=><option key={c}>{c}</option>)}</select></label>
+ <label>Решение <select value={revoke?"REVOKE":"APPROVE"} onChange={e=>setRevoke(e.target.value==="REVOKE")} disabled={busy}><option value="APPROVE">Утвердить</option><option value="REVOKE">Отозвать</option></select></label>
+ <label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label>
+ <label>Код подтверждения расходов <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label>
+ <button disabled={busy||!valid} onClick={()=>void submit()}>{revoke?"Отозвать полномочие":"Утвердить полномочие"}</button>{error&&<p role="alert">{error}</p>}
+ <p>Последние 100 разрешений</p><ul>{items.map(p=><li key={p.provider_id+"/"+p.settlement_id+"/"+p.category}>{p.provider_id} · {p.settlement_id} · {p.category} · {p.revoked_at?"Отозвано":"Утверждено"} <button disabled={busy||!!p.revoked_at} onClick={()=>{setProvider(p.provider_id);setSettlement(p.settlement_id);setCategory(p.category);setRevoke(true);}}>Выбрать для отзыва</button></li>)}</ul></section>;
+}
+
+function FinanceContributionReview({items,onDone}:{items:Contribution[];onDone:()=>void}){
+ const [order,setOrder]=useState(""),[document,setDocument]=useState(""),[reason,setReason]=useState(""),[code,setCode]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const chosen=items.find(i=>i.order_id===order);
+ const valid=!!chosen&&chosen.status!=="SOURCE_EVIDENCE_INCOMPLETE"&&document.trim().length>=10&&reason.trim().length>=10&&/^\d{6}$/.test(code);
+ async function submit(){
+  if(lock.current||!valid)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/finance-contribution/"+encodeURIComponent(order)+"/close",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({document_ref:document.trim(),reason:reason.trim(),code})});
+   if(!response.ok)throw new Error("not confirmed");
+   setDocument("");setReason("");onDone();
+  }catch{setError("Закрытие не подтверждено. Обновите данные и проверьте документы и полномочия.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Подтверждение маржинальности"><h3>Маржинальность по проверенному комплекту документов</h3><p>Остаток после прямых расходов и комиссии платформы; процент от распределённой платформе суммы. Не чистая прибыль и не автоматическое разрешение масштабирования. Проверьте полноту внешних документов, включая отсутствие расходов, прежде чем закрывать заказ.</p>
+ <table><thead><tr><th>Заказ</th><th>Состояние</th><th>Остаток (мин. единицы валюты)</th><th>Доля</th></tr></thead><tbody>{items.map(i=><tr key={i.order_id}><td><button disabled={busy} onClick={()=>setOrder(i.order_id)}>{i.order_id}</button></td><td>{({SOURCE_EVIDENCE_INCOMPLETE:"Неполные доказательства",DOCUMENT_REVIEW_REQUIRED:"Требуется проверка документов",REVIEW_STALE:"Проверка устарела",DOCUMENT_REVIEWED:"Документы проверены"} as Record<string,string>)[i.status]??i.status}</td><td>{i.contribution_minor??"Неизвестно"} {i.currency}</td><td>{i.contribution_percent===null?"Неизвестно":i.contribution_percent+"%"}</td></tr>)}</tbody></table>
+ <p>Выбранный заказ: {order||"Не выбран"}</p><label>Ссылка на проверенный комплект документов <input value={document} onChange={e=>setDocument(e.target.value)} maxLength={500} disabled={busy}/></label>
+ <label>Основание подтверждения полноты <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label>
+ <label>Одноразовый код финансового закрытия <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label>
+ <button disabled={busy||!valid} onClick={()=>void submit()}>Подтвердить комплект расходов</button>{error&&<p role="alert">{error}</p>}</section>;
 }

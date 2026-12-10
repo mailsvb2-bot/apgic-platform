@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/growth"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
 
@@ -272,4 +273,15 @@ func (c *Checker) SpecialistGrowthReport(owner string) ([]growth.Report, error) 
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// paidGrowthAdmissionTx is the sole Growth-side admission boundary. Resolve
+// the decision from storage in the transaction of the consuming operation;
+// do not accept a client-supplied ScaleDecision or cache a prior allowance.
+func paidGrowthAdmissionTx(ctx context.Context, tx *sql.Tx, cellID string, now time.Time) (marketcell.ScaleDecision, error) {
+	decision, err := marketScaleDecisionTx(ctx, tx, cellID, now)
+	if err != nil {
+		return decision, err
+	}
+	return decision, growth.RequirePaidScale(cellID, decision)
 }

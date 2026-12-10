@@ -49,12 +49,27 @@ type financeQueryer interface {
 }
 
 func activeFinanceOperatorGrant(ctx context.Context, q financeQueryer, identityID string, at time.Time) (string, bool, error) {
+	return activeFinanceCapabilityGrant(ctx, q, identityID, finance.CapabilityDiscrepancyResolve, at)
+}
+
+// ActiveFinanceVariableCostGrant is a separate explicit permission, not an
+// implicit extension of the existing discrepancy resolution grant.
+func (c *Checker) ActiveFinanceVariableCostGrant(ctx context.Context, identityID string, at time.Time) (string, bool, error) {
+	if c == nil || c.db == nil || !financeUUIDPattern.MatchString(identityID) {
+		return "", false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, financeTimeout)
+	defer cancel()
+	return activeFinanceCapabilityGrant(ctx, c.db, identityID, finance.CapabilityVariableCost, at)
+}
+
+func activeFinanceCapabilityGrant(ctx context.Context, q financeQueryer, identityID, capability string, at time.Time) (string, bool, error) {
 	var grantID string
 	err := q.QueryRowContext(ctx, `
 SELECT g.id::text FROM finance_operator_grants g
  WHERE g.identity_id = $1::uuid AND g.capability = $2 AND g.granted_at <= $3
    AND NOT EXISTS (SELECT 1 FROM finance_operator_grant_revocations r WHERE r.grant_id = g.id AND r.revoked_at <= $3)
- ORDER BY g.granted_at DESC, g.id LIMIT 1`, identityID, finance.CapabilityDiscrepancyResolve, at).Scan(&grantID)
+ ORDER BY g.granted_at DESC, g.id LIMIT 1`, identityID, capability, at).Scan(&grantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

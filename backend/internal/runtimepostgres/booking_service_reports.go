@@ -1,0 +1,117 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// SubmitBookingServiceReport records a client allegation, never a confirmed
+// safety incident. Booking ownership is derived inside the transaction.
+func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, bookingID, kind string) (string, error) {
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) ||
+		(kind != "COMPLAINT" && kind != "SAFETY_REPORT") {
+		return "", specialist.ErrFeedbackInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7301))", actor); err != nil {
+		return "", err
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b
+		JOIN booking_slots s ON s.id=b.slot_id
+		WHERE b.id=$1::uuid AND b.client_identity_id=$2::uuid
+		AND s.tenant_scope='specialist/live'
+		AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW','CANCELLED'))
+		AND NOT apgic_account_restricted($2::uuid)
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests
+			WHERE identity_id=$2::uuid AND state<>'REQUESTED')`, bookingID, actor).Scan(&allowed)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", specialist.ErrFeedbackNotEligible
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_service_reports(id,booking_id,kind)
+		VALUES($1::uuid,$2::uuid,$3) ON CONFLICT(booking_id,kind) DO NOTHING`, id, bookingID, kind); err != nil {
+		return "", err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports
+		WHERE booking_id=$1::uuid AND kind=$2`, bookingID, kind).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", specialist.ErrFeedbackNotEligible
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
+}
+
+func (c *Checker) ReviewBookingServiceReport(ctx context.Context, actor, reportID, outcome, reason, code string, key [32]byte, now time.Time) error {
+	reason = strings.TrimSpace(reason)
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(reportID) ||
+		(outcome != "CONFIRMED" && outcome != "NOT_CONFIRMED") || len(reason) < 3 || len(reason) > 500 || key == ([32]byte{}) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "booking-service-report/"+reportID); err != nil {
+		return err
+	}
+	var independent bool
+	err = tx.QueryRowContext(ctx, `SELECT b.client_identity_id<>$2::uuid AND s.specialist_identity_id<>$2::uuid
+		FROM booking_service_reports r JOIN bookings b ON b.id=r.booking_id
+		JOIN booking_slots s ON s.id=b.slot_id WHERE r.id=$1::uuid FOR UPDATE OF r`, reportID, actor).Scan(&independent)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !independent) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if err != nil {
+		return err
+	}
+	var reviewed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM booking_service_report_decisions WHERE report_id=$1::uuid)`, reportID).Scan(&reviewed); err != nil {
+		return err
+	}
+	if reviewed {
+		return specialist.ErrSlotConflict
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	auditID, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.booking.report.review','apgic/platform-admin',$3,
+		jsonb_build_object('outcome',$4::text),$5,'booking-service-review-v1',$6)`,
+		auditID, actor, reportID, outcome, reason, "booking-report:"+auditID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_service_report_decisions(report_id,audit_id,outcome)
+		VALUES($1::uuid,$2::uuid,$3)`, reportID, auditID, outcome); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

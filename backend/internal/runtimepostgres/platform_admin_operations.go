@@ -38,7 +38,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
 		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
-		('finance-reconciliation',90000),('live-reminders',120))
+		('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180))
 		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
 		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
 		'status',CASE WHEN w.observed_at IS NULL THEN 'UNKNOWN'
@@ -49,7 +49,28 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'window_hours',24,'last_attempt_at',max(last_attempt_at),
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
+		'finance_contributions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT order_id,currency,status,contribution_minor::text AS contribution_minor,
+		CASE WHEN platform_fee_minor>0 THEN round(100*contribution_minor/platform_fee_minor,2)::text END AS contribution_percent
+		FROM finance_attested_order_contribution ORDER BY created_at DESC,order_id LIMIT 100) q),
+		'finance_cost_permissions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT provider_instance_id AS provider_id,settlement_instruction_id AS settlement_id,category,approved_at,revoked_at
+		FROM finance_provider_cost_permissions ORDER BY approved_at DESC,provider_instance_id,settlement_instruction_id,category LIMIT 100) q),
+		'academy_market_versions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT v.id AS version_id,v.title_snapshot AS title,v.version_no,
+		(SELECT coalesce(jsonb_agg(jsonb_build_object('topic',m.topic_id,'revoked',m.revoked_at IS NOT NULL)),'[]'::jsonb)
+		FROM academy_market_competencies m WHERE m.version_id=v.id) AS mappings
+		FROM academy_course_versions v JOIN academy_courses c ON c.id=v.course_id
+		WHERE v.state='PUBLISHED' AND c.state='PUBLISHED' ORDER BY v.published_at DESC,v.id LIMIT 100) q),
+		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
+		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
+		ORDER BY r.created_at,r.id LIMIT 50) q),
 		'counts',jsonb_build_object(
+		'finance_cost_unattributed',(SELECT count(*) FROM ledger_entries l WHERE l.debit_account_ref LIKE 'platform/variable-cost/%' AND NOT EXISTS(SELECT 1 FROM finance_variable_cost_attributions a WHERE a.ledger_entry_id=l.id)),
+		'booking_confirmed_safety_incidents',(SELECT count(*) FROM booking_service_report_decisions d JOIN booking_service_reports r ON r.id=d.report_id WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'),
+		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
+		'booking_safety_reports',(SELECT count(*) FROM booking_service_reports WHERE kind='SAFETY_REPORT'),
 		'outbox_pending',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING'),
 		'outbox_failed',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND attempts>0),
 		'outbox_old',(SELECT count(*) FROM outbox_events WHERE delivery_status='PENDING' AND produced_at<now()-interval '5 minutes'),
@@ -64,10 +85,30 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
+	liquidity, err := marketLiquidityTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	snapshot["market_liquidity"], err = json.Marshal(liquidity)
+	if err != nil {
+		return nil, err
+	}
+	snapshot["market_scale_decisions"], err = marketScaleDiagnosticsTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot["market_liquidity_history"], err = marketLiquidityHistoryTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return json.RawMessage(raw), nil
+	return json.Marshal(snapshot)
 }
 
 // AdminPrioritizeRetry only changes scheduling metadata. Existing executors

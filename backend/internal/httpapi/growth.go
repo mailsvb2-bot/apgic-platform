@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,10 +9,40 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/growth"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
 func registerGrowth(mux *http.ServeMux, store growth.Store, key []byte,
 	sessions *clientSessionManager, sessionConfigErr error, now func() time.Time) {
+	mux.HandleFunc("GET /v1/specialist/market-liquidity", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if sessions == nil || sessionConfigErr != nil {
+			writeGrowthError(w, r, http.StatusServiceUnavailable, "MARKET_LIQUIDITY_UNAVAILABLE")
+			return
+		}
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			SpecialistMarketLiquidity(context.Context, string) (marketcell.SpecialistSignals, error)
+		})
+		if !supported {
+			writeGrowthError(w, r, http.StatusServiceUnavailable, "MARKET_LIQUIDITY_UNAVAILABLE")
+			return
+		}
+		snapshot, err := owner.SpecialistMarketLiquidity(r.Context(), actor)
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeGrowthError(w, r, http.StatusForbidden, "MARKET_LIQUIDITY_DENIED")
+			return
+		}
+		if err != nil {
+			writeGrowthError(w, r, http.StatusServiceUnavailable, "MARKET_LIQUIDITY_UNAVAILABLE")
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	})
 	signer, signerErr := growth.NewSigner(key)
 	ready := func(w http.ResponseWriter, r *http.Request) bool {
 		if store == nil || signerErr != nil || sessionConfigErr != nil || sessions == nil {

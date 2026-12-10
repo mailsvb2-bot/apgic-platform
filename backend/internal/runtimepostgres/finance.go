@@ -68,6 +68,8 @@ type FinanceEvidencePayload struct {
 	Currency                string `json:"currency"`
 	PayoutEligible          *bool  `json:"payout_eligible,omitempty"`
 	ComplianceEvidenceRef   string `json:"compliance_evidence_ref,omitempty"`
+	CostCategory            string `json:"cost_category,omitempty"`
+	PlatformPaidFeeMinor    *int64 `json:"platform_paid_fee_minor,omitempty"`
 }
 
 type FinanceEvidenceDecision = finance.EvidenceDecision
@@ -501,6 +503,7 @@ var financeEvidenceKinds = map[string]bool{
 	"SETTLEMENT_EXECUTED": true, "PAYOUT_ELIGIBILITY": true, "PAYOUT_EXECUTED": true,
 	"PAYOUT_FAILED": true, "STATEMENT_LINE": true,
 	"DISPUTE_CHARGEBACK": true, "DISPUTE_REFUND": true, "DISPUTE_REVERSAL": true,
+	"VARIABLE_COST": true,
 }
 
 func recordFinanceEvidenceTx(ctx context.Context, tx *sql.Tx, providerInstanceID, externalEventID, digest string, payload FinanceEvidencePayload, occurredAt, now time.Time) (FinanceEvidenceDecision, error) {
@@ -588,6 +591,20 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 		occurredAt.IsZero() {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
+	if payload.PlatformPaidFeeMinor != nil &&
+		(payload.EvidenceKind != "STATEMENT_LINE" || *payload.PlatformPaidFeeMinor < 0 ||
+			*payload.PlatformPaidFeeMinor > payload.ProviderFeeMinor || occurredAt.After(now)) {
+		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+	}
+	if payload.EvidenceKind == "VARIABLE_COST" {
+		if payload.GrossAmountMinor <= 0 || payload.ProviderFeeMinor != 0 ||
+			occurredAt.After(now) || payload.ComplianceEvidenceRef != "" ||
+			!validFinanceCostCategory(payload.CostCategory) {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+	} else if payload.CostCategory != "" {
+		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+	}
 	// An unsolicited "paid out" notice must not advance the customer-facing
 	// financial status before our authorized provider payout instruction exists.
 	// The bank executes the payment; APGIC only validates the evidence chain.
@@ -627,12 +644,12 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, stream_id, stream_sequence, payload_sha256,
   evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor,
-  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at)
-VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16)
+  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor)
+VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18)
 ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		evidenceID, providerInstanceID, externalEventID, streamID, int64(sequence), digest, payload.EvidenceKind,
 		payload.SettlementInstructionID, payload.ProviderReference, payload.GrossAmountMinor,
-		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now)
+		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
 	if err != nil {
 		return FinanceEvidenceDecision{}, fmt.Errorf("persist finance evidence: %w", err)
 	}
@@ -657,6 +674,11 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 
 	decision := FinanceEvidenceDecision{EvidenceID: evidenceID, Accepted: true, ReasonCode: "FINANCE_EVIDENCE_ACCEPTED"}
 	switch payload.EvidenceKind {
+	case "VARIABLE_COST":
+		if err := recordProviderVariableCostTx(ctx, tx, evidenceID, providerInstanceID, payload, occurredAt); err != nil {
+			return FinanceEvidenceDecision{}, err
+		}
+		decision.ReasonCode = "FINANCE_VARIABLE_COST_RECORDED"
 	case "PAYOUT_ELIGIBILITY":
 		reason, err := decidePayoutTx(ctx, tx, evidenceID, payload, now)
 		if err != nil {
@@ -1193,9 +1215,9 @@ SELECT decision, reason_code FROM finance_payout_decisions
 	var discrepancyID sql.NullString
 	err = tx.QueryRowContext(ctx, `
 SELECT r.outcome, d.id::text
-  FROM finance_reconciliation_results r
-  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.id
- WHERE r.settlement_instruction_id = $1::uuid ORDER BY r.decided_at DESC, r.id DESC LIMIT 1`, instructionID).Scan(&outcome, &discrepancyID)
+  FROM finance_current_settlement_reconciliation r
+  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.reconciliation_id
+ WHERE r.settlement_id = $1::uuid AND r.reconciliation_id IS NOT NULL`, instructionID).Scan(&outcome, &discrepancyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
