@@ -122,6 +122,13 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			WHERE c.currency='RUB' AND c.occurred_at>=now()-interval '30 days'
 			AND c.occurred_at<=now() AND c.recorded_at<=now()
 			GROUP BY o.topic_id
+		), variable_cost_coverage AS (
+			SELECT o.topic_id,
+				count(*) FILTER (WHERE c.coverage_state<>'ATTRIBUTED' OR c.recorded_at>now()) AS unresolved,
+				sum(c.amount_minor) FILTER (WHERE c.coverage_state<>'ATTRIBUTED' OR c.recorded_at>now())::text AS unresolved_minor
+			FROM attributed_orders o JOIN finance_variable_cost_coverage c ON c.order_id=o.id
+			WHERE c.currency='RUB' AND c.occurred_at>=now()-interval '30 days' AND c.occurred_at<=now()
+			GROUP BY o.topic_id
 		), dispatch_latency AS (
 			SELECT d.topic_id, count(*) AS responded,
 				count(*) FILTER (WHERE d.state='ACCEPTED') AS accepted,
@@ -147,14 +154,15 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			COALESCE(tb.completed,0),COALESCE(tb.no_show,0),COALESCE(tb.cancelled,0),mt.captured,mt.refunded,
 			COALESCE(sr.complaints,0),COALESCE(sr.incidents,0),COALESCE(sr.pending,0),
 			COALESCE(rt.matched,0),COALESCE(rt.mismatched,0),rt.provider_fees,COALESCE(rt.pending,0),rt.matched_platform_allocation,dt.chargebacks,dt.dispute_refunds,dt.reversals,
-			vc.attributed_costs,COALESCE(vc.orders_with_costs,0)
+			vc.attributed_costs,COALESCE(vc.orders_with_costs,0),COALESCE(cc.unresolved,0),cc.unresolved_minor
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
 		LEFT JOIN service_reports sr ON sr.topic_id=t.topic
 		LEFT JOIN reconciled_totals rt ON rt.topic_id=t.topic
 		LEFT JOIN dispute_totals dt ON dt.topic_id=t.topic
-		LEFT JOIN variable_cost_totals vc ON vc.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN variable_cost_totals vc ON vc.topic_id=t.topic
+		LEFT JOIN variable_cost_coverage cc ON cc.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -166,7 +174,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))

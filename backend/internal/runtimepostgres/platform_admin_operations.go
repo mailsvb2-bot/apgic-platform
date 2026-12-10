@@ -60,6 +60,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
 		'counts',jsonb_build_object(
+		'finance_cost_unattributed',(SELECT count(*) FROM ledger_entries l WHERE l.debit_account_ref LIKE 'platform/variable-cost/%' AND NOT EXISTS(SELECT 1 FROM finance_variable_cost_attributions a WHERE a.ledger_entry_id=l.id)),
 		'booking_confirmed_safety_incidents',(SELECT count(*) FROM booking_service_report_decisions d JOIN booking_service_reports r ON r.id=d.report_id WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'),
 		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
 		'booking_safety_reports',(SELECT count(*) FROM booking_service_reports WHERE kind='SAFETY_REPORT'),
