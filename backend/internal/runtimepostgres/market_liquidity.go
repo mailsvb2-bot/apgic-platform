@@ -157,8 +157,15 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 				CASE WHEN count(*)=count(c.contribution_minor) THEN sum(c.contribution_minor)::text END AS contribution_minor,
 				CASE WHEN count(*)=count(c.contribution_minor) AND sum(c.platform_fee_minor)>0
 					THEN (100*sum(c.contribution_minor)/NULLIF(sum(c.platform_fee_minor),0))::double precision END AS contribution_percent
-			FROM attributed_orders o JOIN finance_attested_order_contribution c ON c.order_id=o.id
-			WHERE c.currency='RUB' AND c.created_at>=now()-interval '30 days' AND c.created_at<=now()
+			FROM attributed_orders o JOIN orders ord ON ord.id=o.id
+			LEFT JOIN finance_attested_order_contribution c ON c.order_id=o.id AND c.currency=ord.currency
+			WHERE EXISTS (
+				SELECT 1 FROM payment_attempts p JOIN payment_effects e ON e.attempt_id=p.id AND e.effect_kind='CAPTURED'
+				JOIN ledger_entries l ON l.id=e.ledger_entry_id AND l.currency=p.currency
+					AND l.amount_minor=p.amount_minor AND l.provider_evidence_ref=e.provider_evidence_ref
+				WHERE p.order_id=o.id AND p.currency=ord.currency
+				AND l.occurred_at>=now()-interval '30 days' AND l.occurred_at<=now()
+			)
 			GROUP BY o.topic_id
 		), dispatch_latency AS (
 			SELECT d.topic_id, count(*) AS responded,
