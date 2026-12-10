@@ -37,6 +37,9 @@ type Observation struct {
 	OrdersWithAttributedCosts      *int64   `json:"observed_orders_with_attributed_costs"`
 	UnresolvedCostEntries          *int64   `json:"observed_unresolved_cost_entries"`
 	UnresolvedCostMinor            *string  `json:"observed_unresolved_cost_rub_minor"`
+	ContributionCohortOrders       *int64   `json:"observed_contribution_cohort_orders"`
+	ContributionMeasuredOrders     *int64   `json:"observed_contribution_measured_orders"`
+	ObservedResidualMinor          *string  `json:"observed_contribution_residual_rub_minor"`
 }
 
 type Diagnosis struct {
