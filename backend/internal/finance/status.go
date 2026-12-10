@@ -41,6 +41,7 @@ const (
 	ResolutionOperationalException        = "OPERATIONAL_EXCEPTION_ACCEPTED"
 
 	CapabilityDiscrepancyResolve = "FINANCE_DISCREPANCY_RESOLVE"
+	CapabilityVariableCost       = "FINANCE_VARIABLE_COST_ATTRIBUTE"
 )
 
 func ValidResolutionKind(kind string) bool {

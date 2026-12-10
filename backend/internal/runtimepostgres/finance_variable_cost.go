@@ -35,18 +35,37 @@ func (c *Checker) AttributeFinanceVariableCost(ctx context.Context, actor, grant
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('finance-cost:'||$1,0))`, ledgerID); err != nil {
 		return err
 	}
-	active, ok, err := activeFinanceOperatorGrant(ctx, tx, actor, at)
+	active, ok, err := activeFinanceCapabilityGrant(ctx, tx, actor, finance.CapabilityVariableCost, at)
 	if err != nil {
 		return err
 	}
 	if !ok || active != grant {
 		return finance.ErrOperatorNotGranted
 	}
+	if _, ok, err = activeFinanceOperatorGrant(ctx, tx, actor, at); err != nil {
+		return err
+	} else if !ok {
+		return finance.ErrOperatorNotGranted
+	}
+	var authorized bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_records a
+		WHERE a.id=$1::uuid AND a.actor_id=$2 AND a.action='authorization.decision'
+		AND a.scope='apgic/finance-operations'
+		AND a.resource_ref='tenant/apgic/finance-operations/resource/ledger/'||$3
+		AND a.new_state->>'decision'='ALLOW' AND a.new_state->>'action'='finance.variable_cost.attribute'
+		AND a.new_state->>'risk'='HIGH_RISK'
+		AND a.occurred_at<=$4 AND a.occurred_at>=$4::timestamptz-interval '1 minute')`, authorization, actor, ledgerID, at).Scan(&authorized); err != nil {
+		return err
+	}
+	if !authorized {
+		return finance.ErrOperatorNotGranted
+	}
 	var allowed bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger_entries l JOIN orders o ON o.id=$2::uuid
 		WHERE l.id=$1::uuid AND l.currency=o.currency
 		AND l.debit_account_ref='platform/variable-cost/'||lower($3)
-		AND l.economic_event_ref='order/'||o.id::text AND btrim(l.provider_evidence_ref)<>''
+		AND starts_with(l.economic_event_ref,'order/'||o.id::text||'/variable-cost/')
+		AND length(l.economic_event_ref)>length('order/'||o.id::text||'/variable-cost/') AND btrim(l.provider_evidence_ref)<>''
 		AND l.occurred_at<=now())`, ledgerID, orderID, category).Scan(&allowed); err != nil {
 		return err
 	}

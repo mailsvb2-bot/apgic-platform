@@ -89,7 +89,21 @@ func authorizeFinanceOperator(
 	if granted {
 		principal.Permissions[financeOpsActionList] = struct{}{}
 		principal.Permissions[financeOpsActionResolve] = struct{}{}
-		principal.Permissions[financeOpsActionCost] = struct{}{}
+		if action == financeOpsActionCost {
+			if checker, supported := store.(interface {
+				ActiveFinanceVariableCostGrant(context.Context, string, time.Time) (string, bool, error)
+			}); supported {
+				costGrant, costAllowed, err := checker.ActiveFinanceVariableCostGrant(r.Context(), identityID, at)
+				if err != nil {
+					writeDemandError(w, r, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "Проверка доступа временно недоступна.", true, nil)
+					return op, false
+				}
+				if costAllowed {
+					grantID = costGrant
+					principal.Permissions[financeOpsActionCost] = struct{}{}
+				}
+			}
+		}
 	}
 	if evidence := stepUp.evidenceFromRequest(r, identityID, sessionRef); evidence != nil {
 		acceptable := true
