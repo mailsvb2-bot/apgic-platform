@@ -100,6 +100,7 @@ type ProductionPolicy struct {
 
 const ReasonPolicyRequired = "MARKET_CELL_PRODUCTION_POLICY_REQUIRED"
 const ReasonEvidenceStale = "MARKET_CELL_EVIDENCE_STALE"
+const ReasonSourceEvidenceRequired = "MARKET_CELL_SOURCE_EVIDENCE_REQUIRED"
 
 // EvaluateProductionReadiness is the production admission boundary. It delegates
 // all numerical threshold decisions to the existing canonical evaluator.
