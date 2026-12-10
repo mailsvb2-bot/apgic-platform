@@ -30,6 +30,7 @@ const (
 	financeOpsTenant          = "apgic/finance-operations"
 	financeOpsActionList      = "finance.discrepancy.list"
 	financeOpsActionResolve   = "finance.discrepancy.resolve"
+	financeOpsActionCost      = "finance.variable_cost.attribute"
 	financeOpsPolicyVersion   = "authz-policy-v1"
 	financeOpsMaxRequestBytes = 16 * 1024
 )
@@ -88,6 +89,7 @@ func authorizeFinanceOperator(
 	if granted {
 		principal.Permissions[financeOpsActionList] = struct{}{}
 		principal.Permissions[financeOpsActionResolve] = struct{}{}
+		principal.Permissions[financeOpsActionCost] = struct{}{}
 	}
 	if evidence := stepUp.evidenceFromRequest(r, identityID, sessionRef); evidence != nil {
 		acceptable := true
@@ -146,6 +148,50 @@ func registerFinanceOperations(
 	sessionConfigErr error,
 	now func() time.Time,
 ) {
+	mux.HandleFunc("POST /v1/finance/operations/variable-costs/{ledgerID}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-APGIC-Finance") != "cost-v1" {
+			writeDemandError(w, r, http.StatusUnsupportedMediaType, "FINANCE_COST_INVALID", "Неверный формат запроса.", false, nil)
+			return
+		}
+		ledgerID := r.PathValue("ledgerID")
+		op, ok := authorizeFinanceOperator(w, r, store, sessions, stepUp, sessionConfigErr, now,
+			financeOpsActionCost, authz.RiskHigh, "ledger/"+ledgerID)
+		if !ok {
+			return
+		}
+		owner, supported := store.(interface {
+			AttributeFinanceVariableCost(context.Context, string, string, string, string, string, string, string, time.Time) error
+		})
+		if !supported {
+			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_COST_UNAVAILABLE", "Регистрация расходов недоступна.", true, nil)
+			return
+		}
+		var body struct {
+			OrderID  string `json:"order_id"`
+			Category string `json:"category"`
+			Reason   string `json:"reason"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF {
+			writeDemandError(w, r, http.StatusBadRequest, "FINANCE_COST_INVALID", "Некорректные данные.", false, nil)
+			return
+		}
+		err := owner.AttributeFinanceVariableCost(r.Context(), op.identityID, op.grantID, op.auditID, ledgerID, body.OrderID, body.Category, body.Reason, now().UTC())
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, finance.ErrOperatorNotGranted):
+			writeDemandError(w, r, http.StatusForbidden, "AUTH_PERMISSION_DENIED", "Нет полномочий.", false, nil)
+		case errors.Is(err, finance.ErrResolutionConflict):
+			writeDemandError(w, r, http.StatusConflict, "FINANCE_COST_CONFLICT", "Проводка уже привязана иначе.", false, nil)
+		case errors.Is(err, finance.ErrResolutionInvalid):
+			writeDemandError(w, r, http.StatusUnprocessableEntity, "FINANCE_COST_INVALID", "Проводка или основание не прошли проверку.", false, nil)
+		default:
+			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_COST_UNAVAILABLE", "Регистрация расходов недоступна.", true, nil)
+		}
+	})
 	mux.HandleFunc("GET /v1/finance/operations/discrepancies", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := authorizeFinanceOperator(w, r, store, sessions, stepUp, sessionConfigErr, now,
 			financeOpsActionList, authz.RiskNormal, "discrepancies"); !ok {

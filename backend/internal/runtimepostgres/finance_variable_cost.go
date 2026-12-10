@@ -1,0 +1,85 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+)
+
+// AttributeFinanceVariableCost never creates a ledger entry or transfers money.
+// It rechecks the existing operator grant and records an audited attribution.
+func (c *Checker) AttributeFinanceVariableCost(ctx context.Context, actor, grant, authorization, ledgerID, orderID, category, reason string, at time.Time) error {
+	reason = strings.TrimSpace(reason)
+	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(grant) ||
+		!financeUUIDPattern.MatchString(authorization) || !financeUUIDPattern.MatchString(ledgerID) ||
+		!financeUUIDPattern.MatchString(orderID) || len(reason) < 10 || len(reason) > 500 || at.IsZero() {
+		return finance.ErrResolutionInvalid
+	}
+	switch category {
+	case "MEDIA", "MESSAGING", "ACQUISITION", "OTHER_DIRECT":
+	default:
+		return finance.ErrResolutionInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, financeTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('finance-cost:'||$1,0))`, ledgerID); err != nil {
+		return err
+	}
+	active, ok, err := activeFinanceOperatorGrant(ctx, tx, actor, at)
+	if err != nil {
+		return err
+	}
+	if !ok || active != grant {
+		return finance.ErrOperatorNotGranted
+	}
+	var allowed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger_entries l JOIN orders o ON o.id=$2::uuid
+		WHERE l.id=$1::uuid AND l.currency=o.currency
+		AND l.debit_account_ref='platform/variable-cost/'||lower($3)
+		AND l.economic_event_ref='order/'||o.id::text AND btrim(l.provider_evidence_ref)<>''
+		AND l.occurred_at<=now())`, ledgerID, orderID, category).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return finance.ErrResolutionInvalid
+	}
+	var existingOrder, existingCategory, existingReason string
+	err = tx.QueryRowContext(ctx, `SELECT a.order_id::text,a.category,r.reason FROM finance_variable_cost_attributions a
+		JOIN audit_records r ON r.id=a.audit_id WHERE a.ledger_entry_id=$1::uuid`, ledgerID).
+		Scan(&existingOrder, &existingCategory, &existingReason)
+	if err == nil {
+		if existingOrder == orderID && existingCategory == category && existingReason == reason {
+			return nil
+		}
+		return finance.ErrResolutionConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'finance.variable_cost.attribute','apgic/finance-operations','ledger/'||$3,
+		jsonb_build_object('order_id',$4::text,'category',$5::text,'grant_id',$6::text,'authorization_audit',$7::text),
+		$8,'finance-variable-cost-v1',$9)`, id, actor, ledgerID, orderID, category, grant, authorization, reason, "finance-cost:"+id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO finance_variable_cost_attributions(ledger_entry_id,order_id,category,audit_id)
+		VALUES($1::uuid,$2::uuid,$3,$4::uuid)`, ledgerID, orderID, category, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

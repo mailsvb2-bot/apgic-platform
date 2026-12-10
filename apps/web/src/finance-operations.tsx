@@ -211,6 +211,7 @@ export default function FinanceOperationsQueue() {
   return (
     <main className="journey-stage" aria-label="Финансовые расхождения">
       <h1>Финансовая сверка</h1>
+      {state === "READY" && <VariableCostAttribution/>}
       <p>Очередь показывает только расхождения, подтверждённые серверной сверкой с платёжным провайдером. APGIC не хранит и не переводит деньги.</p>
       <button type="button" onClick={() => void verifyQueue()} disabled={state === "LOADING"}>
         {state === "LOADING" ? "Обновляем…" : "Обновить очередь"}
@@ -300,4 +301,21 @@ export default function FinanceOperationsQueue() {
       <p>Запись решения требует отдельного полномочия и свежего step-up. Сервер проверяет их при каждой операции; веб-форма не предоставляет обхода. Step-up выдаётся только после проверки заранее зарегистрированного TOTP-фактора, привязанного к текущей серверной сессии.</p>
     </main>
   );
+}
+
+function VariableCostAttribution() {
+  const [ledger,setLedger]=useState(""),[order,setOrder]=useState(""),[category,setCategory]=useState("MEDIA"),[reason,setReason]=useState(""),[code,setCode]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+  const lock=useRef(false);
+  async function submit() {
+    if(lock.current||!ledger.trim()||!order.trim()||reason.trim().length<10||!/^\d{6}$/.test(code))return;
+    lock.current=true;setBusy(true);setMessage("");
+    try {
+      const mfa=await fetch("/v1/finance/mfa/verify",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-MFA":"totp-v1"},body:JSON.stringify({code})});
+      if(mfa.status!==204){setMessage("Второй фактор не подтверждён.");return;}
+      const response=await fetch("/v1/finance/operations/variable-costs/"+encodeURIComponent(ledger.trim()),{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Finance":"cost-v1"},body:JSON.stringify({order_id:order.trim(),category,reason:reason.trim()})});
+      setMessage(response.status===204?"Привязка подтверждена сервером. Денежная операция не создавалась.":"Привязка не подтверждена. Проверьте проводку и полномочия.");
+    }catch{setMessage("Результат неизвестен. Повторите только тот же запрос; другая привязка будет отклонена.");}
+    finally{setCode("");setBusy(false);lock.current=false;}
+  }
+  return <section aria-label="Привязка переменных расходов"><h2>Привязка переменных расходов</h2><p>Только существующая подтверждённая проводка расхода. Не создаёт платёж и не подтверждает полноту расходов.</p><label>UUID проводки <input value={ledger} onChange={e=>setLedger(e.target.value)} disabled={busy}/></label><label>UUID заказа <input value={order} onChange={e=>setOrder(e.target.value)} disabled={busy}/></label><label>Категория <select value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}>{["MEDIA","MESSAGING","ACQUISITION","OTHER_DIRECT"].map(c=><option key={c}>{c}</option>)}</select></label><label>Основание <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label><label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label><button type="button" disabled={busy||!ledger.trim()||!order.trim()||reason.trim().length<10||!/^\d{6}$/.test(code)} onClick={()=>void submit()}>Подтвердить привязку</button>{message&&<p role="status">{message}</p>}</section>;
 }
