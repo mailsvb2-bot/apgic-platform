@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // DecodeProductionThresholds rejects incomplete, null and unknown fields.
@@ -107,4 +108,32 @@ func CompleteSourceMetrics(values map[string]float64) (Metrics, error) {
 		return Metrics{}, ErrInvalidScaleInput
 	}
 	return DecodeProductionMetrics(raw)
+}
+
+// EvaluateVerifiedSourceReadiness delegates complete source evidence to the
+// existing production boundary. Partial records are diagnostic only.
+func EvaluateVerifiedSourceReadiness(policy *ProductionPolicy, evidence ProductionEvidence, values map[string]float64, verified bool, now time.Time) (ScaleDecision, error) {
+	observed := evidence.Snapshot.ObservedAt
+	decision := ScaleDecision{
+		MarketCellID: evidence.Snapshot.MarketCellID, EvidenceID: evidence.Snapshot.ID,
+		ReasonCode: ReasonSourceEvidenceRequired, SourceObservedAt: &observed,
+		SourceMeasurements: values, MissingSourceMetrics: MissingSourceMeasurements(values),
+	}
+	if policy != nil {
+		decision.PolicyVersion = policy.Version
+	}
+	if !verified || len(decision.MissingSourceMetrics) != 0 {
+		return decision, nil
+	}
+	metrics, err := CompleteSourceMetrics(values)
+	if err != nil {
+		decision.ReasonCode = ReasonInvalidScaleInput
+		return decision, err
+	}
+	evidence.Snapshot.Metrics = metrics
+	result, err := EvaluateProductionReadiness(policy, evidence, now)
+	result.SourceObservedAt = decision.SourceObservedAt
+	result.SourceMeasurements = values
+	result.MissingSourceMetrics = decision.MissingSourceMetrics
+	return result, err
 }

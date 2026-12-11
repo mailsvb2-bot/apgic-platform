@@ -46,9 +46,10 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if len(scope) == 0 {
 		return decision, nil
 	}
-	var raw []byte
+	var raw, refs, metricRefs []byte
+	var kind string
 	var observed time.Time
-	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics
+	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics,to_jsonb(e.evidence_refs),e.metric_refs,e.source_kind
 		FROM market_cell_evidence e JOIN market_cell_production_policies p
 		ON p.market_cell_id=e.market_cell_id AND p.policy_version=e.policy_version
 		AND p.approval_ref=e.approval_ref AND p.thresholds=e.policy_thresholds
@@ -63,10 +64,10 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		 WHERE other.market_cell_id<>p.market_cell_id AND other.source_scope=p.source_scope
 		 AND other.approved_at<=$8
 		 AND (other.revoked_at IS NULL OR other.revoked_at>e.observed_at))
-		AND e.source_kind='LIVE_PARTIAL_V1'
+		AND e.source_kind IN ('LIVE_PARTIAL_V1','LIVE_VERIFIED_V2')
 		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
 		cellID, policy.Version, policy.ApprovalRef, string(thresholds), string(scope),
-		approvedAt, maxAgeSeconds, now).Scan(&decision.EvidenceID, &observed, &raw)
+		approvedAt, maxAgeSeconds, now).Scan(&decision.EvidenceID, &observed, &raw, &refs, &metricRefs, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return decision, nil
 	}
@@ -83,9 +84,18 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
 		return decision, nil
 	}
-	decision.SourceMeasurements = values
-	decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(values)
-	return decision, nil
+	evidence.Snapshot.ID = decision.EvidenceID
+	evidence.Snapshot.ObservedAt = observed
+	if json.Unmarshal(refs, &evidence.Snapshot.EvidenceRefs) != nil ||
+		json.Unmarshal(metricRefs, &evidence.MetricRefs) != nil {
+		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
+		return decision, nil
+	}
+	decision, err = marketcell.EvaluateVerifiedSourceReadiness(&policy, evidence, values, kind == "LIVE_VERIFIED_V2", now)
+	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
+		return decision, nil
+	}
+	return decision, err
 }
 
 // marketScaleDiagnosticsTx exposes the same admission result in the authorized
