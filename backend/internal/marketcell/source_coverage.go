@@ -61,9 +61,21 @@ func ExactCellSourceMeasurements(d Diagnosis) map[string]float64 {
 	values := ObservedSourceMetrics(d)
 	for _, name := range []string{"fill_conversion_percent", "unfilled_demand_percent",
 		"complaint_rate_percent", "safety_incident_rate_percent",
-		"time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
 		"contribution_margin_percent"} {
 		delete(values, name)
+	}
+	// Slot latency is only representative when every eligible specialist
+	// has a bookable slot in the observed horizon.
+	if d.EligibleSpecialists <= 0 || d.BookableSpecialists != d.EligibleSpecialists {
+		delete(values, "time_to_available_slot_median_minutes")
+		delete(values, "time_to_available_slot_p95_minutes")
+	}
+	// Finance's independent document closure must cover every captured order.
+	if d.AttestedContributionCohortOrders != nil && d.AttestedContributionReviewedOrders != nil &&
+		*d.AttestedContributionCohortOrders > 0 &&
+		*d.AttestedContributionCohortOrders == *d.AttestedContributionReviewedOrders &&
+		d.AttestedContributionPercent != nil && finite(*d.AttestedContributionPercent) {
+		values["contribution_margin_percent"] = *d.AttestedContributionPercent
 	}
 	return values
 }

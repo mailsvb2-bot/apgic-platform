@@ -69,3 +69,29 @@ func TestExactCellSourceMeasurementsRejectsDiagnosticProxies(t *testing.T) {
 		t.Fatal("measured zero lost")
 	}
 }
+
+func TestExactCellAvailabilityAndFinanceRequireCompleteCoverage(t *testing.T) {
+	latency := 15.0
+	margin := 12.0
+	two := int64(2)
+	one := int64(1)
+	o := Observation{
+		EligibleSpecialists: 2, BookableSpecialists: 1,
+		NextSlotMedianMinutes: &latency, NextSlotP95Minutes: &latency,
+		AttestedContributionCohortOrders: &two, AttestedContributionReviewedOrders: &one,
+		AttestedContributionPercent: &margin,
+	}
+	for _, name := range []string{"time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes", "contribution_margin_percent"} {
+		if _, ok := ExactCellSourceMeasurements(Diagnose(o))[name]; ok {
+			t.Fatalf("incomplete coverage promoted %s", name)
+		}
+	}
+	o.BookableSpecialists = 2
+	o.AttestedContributionReviewedOrders = &two
+	values := ExactCellSourceMeasurements(Diagnose(o))
+	for _, name := range []string{"time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes", "contribution_margin_percent"} {
+		if _, ok := values[name]; !ok {
+			t.Fatalf("complete source missing %s", name)
+		}
+	}
+}
