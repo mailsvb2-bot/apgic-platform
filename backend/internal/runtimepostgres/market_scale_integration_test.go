@@ -253,6 +253,24 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	fixture = strings.Replace(fixture, "(now()-interval '20 minutes') + interval '10 minutes', (now()-interval '20 minutes')", "now() + interval '10 minutes', (now()-interval '20 minutes')", 1)
 	fixture = strings.Replace(fixture, "SELECT * FROM apgic_create_booking_from_hold(", "UPDATE booking_holds SET help_intent_id='"+intentID+"',specialist_offer_id='"+offerID+"' WHERE id='00000000-0000-0000-0000-0000000f4411';\nSELECT * FROM apgic_create_booking_from_hold(", 1)
 	exec("UPDATE help_intents SET confirmed_at=now()-interval '11 days' WHERE id=$1::uuid", intentID)
+	// Use a dedicated certified provider configuration whose effective time
+	// precedes the fixture's routing decision. Never rewrite shared CI history.
+	const configID = "00000000-0000-0000-0000-00000000a971"
+	const healthID = "00000000-0000-0000-0000-00000000a972"
+	const providerID = "00000000-0000-0000-0000-00000000a973"
+	exec(`INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref)
+		VALUES($1::uuid,'PAYMENT_PROVIDER','CI_PAYMENT_B','ACTIVE','secret://ci/marketcell-payment')`, providerID)
+	exec(`INSERT INTO payment_provider_config_versions(id,provider_instance_id,config_version,status,priority,manifest_version,
+		certification_evidence_refs,jurisdiction_codes,currencies,method_codes,rail_codes,execution_owner,credential_version_ref,effective_from)
+		SELECT $1::uuid,$2::uuid,'marketcell-ci-v1',status,priority,manifest_version,certification_evidence_refs,jurisdiction_codes,currencies,
+		method_codes,rail_codes,execution_owner,credential_version_ref,now()-interval '1 day'
+		FROM payment_provider_config_versions WHERE id='00000000-0000-0000-0000-00000000d102'`, configID, providerID)
+	exec(`INSERT INTO payment_provider_health_snapshots(id,provider_config_id,health,conversion_rate_bps,latency_p95_ms,
+		provider_reported_fee_bps,reconciliation_pending_count,reconciliation_mismatch_count,guardrail_action,evidence_refs,observed_at)
+		VALUES($1::uuid,$2::uuid,'HEALTHY',9100,190,140,0,0,'ALLOW_NEW_ATTEMPTS',ARRAY['metrics/marketcell-ci'],now()-interval '1 hour')`, healthID, configID)
+	fixture = strings.ReplaceAll(fixture, "00000000-0000-0000-0000-00000000d102", configID)
+	fixture = strings.ReplaceAll(fixture, "00000000-0000-0000-0000-00000000d112", healthID)
+	fixture = strings.ReplaceAll(fixture, financeTestProviderB, providerID)
 	exec(fixture)
 	exec(`UPDATE bookings SET state='COMPLETED',updated_at=now()-interval '10 minutes' WHERE id=$1::uuid AND state='CONFIRMED'`, bookingID)
 	var completed bool
@@ -270,7 +288,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 		VALUES($1::uuid,$2::uuid,'AVAILABLE_NOW',now()+interval '10 minutes')`, specialistID, offerID)
 	// Finance settlement and provider evidence use the canonical Go owners.
 	exec(financeTestCommissionRule)
-	exec(financeTestProviderProfile)
+	exec(strings.ReplaceAll(financeTestProviderProfile, "00000000-0000-0000-0000-00000000d102", configID))
 	settlement, err := settleOrderTx(ctx, tx, financeTestOrderID, now.Add(-5*time.Minute))
 	if err != nil || settlement.Status != "INSTRUCTED" {
 		t.Fatalf("canonical settlement: %+v %v", settlement, err)
@@ -292,12 +310,12 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 			ev.PlatformPaidFeeMinor = &fee
 		}
 		at := now.Add(time.Duration(i-4) * time.Minute)
-		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "marketcell-"+kind,
+		if _, err := recordFinanceEvidenceTx(ctx, tx, providerID, "marketcell-"+kind,
 			"sha256:"+strings.Repeat("a", 64), ev, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-2*time.Hour), now, now)
+	report, err := reconcileProviderTx(ctx, tx, providerID, now.Add(-2*time.Hour), now, now)
 	if err != nil || report.Matched != 1 {
 		t.Fatalf("canonical reconciliation: %+v %v", report, err)
 	}
