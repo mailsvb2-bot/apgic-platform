@@ -41,11 +41,12 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 			WHERE s.tenant_scope='specialist/live' AND s.exclusive
 			AND s.starts_at>now()+interval '15 minutes' AND s.starts_at<=now()+interval '7 days'
 			AND NOT EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE' AND h.expires_at>now())
-			AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
+			AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED','COMPLETED','NO_SHOW'))
 		), supply_activity AS (
 			SELECT e.topic_id,count(DISTINCT e.specialist_identity_id) AS active
 			FROM eligible e JOIN booking_holds h ON h.specialist_offer_id=e.id
 			JOIN bookings b ON b.hold_id=h.id
+			JOIN consultation_sessions cs ON cs.booking_id=b.id AND cs.state='COMPLETED'
 			JOIN help_intents hi ON hi.id=h.help_intent_id
 			WHERE ($1='' OR (hi.context->>'language'=$1 AND hi.context->>'jurisdiction'='RU'
 				AND hi.context->>'format'='ONLINE' AND hi.context->>'age_group'='ADULT'))
@@ -248,6 +249,8 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 			FROM instant_dispatches d JOIN help_intents h ON h.id=d.help_intent_id
 			WHERE d.state IN ('ACCEPTED','DECLINED') AND d.offered_at>=now()-interval '30 days'
 			AND d.responded_at>=d.offered_at AND d.responded_at<=now()
+			AND h.identity_id=d.client_identity_id AND d.topic_id=ANY(h.topics)
+			AND ($1='' OR cardinality(h.topics)=1)
 			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			GROUP BY d.topic_id
 		)
