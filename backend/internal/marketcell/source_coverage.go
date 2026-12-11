@@ -64,6 +64,17 @@ func ExactCellSourceMeasurements(d Diagnosis) map[string]float64 {
 		"contribution_margin_percent"} {
 		delete(values, name)
 	}
+	// Mature demand requires terminal source outcomes for the entire cohort.
+	// An accepted dispatch alone is not a fulfilled consultation.
+	if d.MatureIntentFulfilledPercent != nil && d.MatureIntentUnfulfilledPercent != nil &&
+		finite(*d.MatureIntentFulfilledPercent) && finite(*d.MatureIntentUnfulfilledPercent) &&
+		*d.MatureIntentFulfilledPercent >= 0 && *d.MatureIntentFulfilledPercent <= 100 &&
+		*d.MatureIntentUnfulfilledPercent >= 0 && *d.MatureIntentUnfulfilledPercent <= 100 &&
+		*d.MatureIntentFulfilledPercent+*d.MatureIntentUnfulfilledPercent >= 99.999999 &&
+		*d.MatureIntentFulfilledPercent+*d.MatureIntentUnfulfilledPercent <= 100.000001 {
+		values["fill_conversion_percent"] = *d.MatureIntentFulfilledPercent
+		values["unfilled_demand_percent"] = *d.MatureIntentUnfulfilledPercent
+	}
 	// Slot latency is only representative when every eligible specialist
 	// has a bookable slot in the observed horizon.
 	if d.EligibleSpecialists <= 0 || d.BookableSpecialists != d.EligibleSpecialists {

@@ -65,7 +65,7 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 			JOIN topics t ON t.topic=ANY(h.topics)
 			WHERE h.state='CONFIRMED' AND h.confirmed_at>=now()-interval '30 days' AND h.confirmed_at<=now()
 			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
-			AND h.identity_id IS NOT NULL
+			AND h.identity_id IS NOT NULL AND ($1='' OR cardinality(h.topics)=1)
 		), booked AS (
 			SELECT DISTINCT d.id,d.topic FROM demand d
 			JOIN booking_holds h ON h.help_intent_id=d.id
@@ -202,16 +202,27 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 					SELECT 1 FROM booking_holds hold
 					JOIN specialist_bookable_offers offer ON offer.id=hold.specialist_offer_id AND offer.topic_id=d.topic
 					JOIN bookings b ON b.hold_id=hold.id AND b.state='COMPLETED'
+					JOIN consultation_sessions cs ON cs.booking_id=b.id AND cs.state='COMPLETED'
 					WHERE hold.help_intent_id=d.id AND b.updated_at<=now()
 				)) AS fulfilled,
 				count(*) FILTER (WHERE EXISTS (
-					SELECT 1 FROM booking_holds hold JOIN bookings b ON b.hold_id=hold.id
-					WHERE hold.help_intent_id=d.id AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
+					SELECT 1 FROM booking_holds hold LEFT JOIN bookings b ON b.hold_id=hold.id
+					WHERE hold.help_intent_id=d.id AND
+					(b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED') OR
+					 (hold.state='ACTIVE' AND hold.expires_at>now()) OR
+					 (b.state='COMPLETED' AND NOT EXISTS (
+						SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=b.id AND cs.state='COMPLETED')))
 				) OR EXISTS (
 					SELECT 1 FROM instant_dispatches i WHERE i.help_intent_id=d.id
 					AND i.state IN ('OFFERED','ACCEPTED')
 					AND NOT EXISTS (SELECT 1 FROM instant_booking_links l JOIN bookings b ON b.id=l.booking_id
 						WHERE l.dispatch_id=i.id AND b.state IN ('COMPLETED','NO_SHOW','CANCELLED','EXPIRED'))
+				) OR NOT EXISTS (
+					SELECT 1 FROM booking_holds hold JOIN bookings b ON b.hold_id=hold.id
+					WHERE hold.help_intent_id=d.id AND b.state IN ('COMPLETED','NO_SHOW','CANCELLED','EXPIRED')
+					UNION ALL
+					SELECT 1 FROM instant_dispatches i WHERE i.help_intent_id=d.id
+					AND i.state IN ('UNFILLED','DECLINED','EXPIRED','INVALIDATED','CANCELLED')
 				)) AS pending
 			FROM demand d JOIN help_intents h ON h.id=d.id
 			WHERE cardinality(h.topics)=1 AND h.confirmed_at<=now()-interval '7 days'

@@ -95,3 +95,20 @@ func TestExactCellAvailabilityAndFinanceRequireCompleteCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestExactCellDemandRequiresTerminalCohort(t *testing.T) {
+	filled, unfilled := 60.0, 40.0
+	o := Observation{MatureIntentFulfilledPercent: &filled}
+	if _, ok := ExactCellSourceMeasurements(Diagnose(o))["fill_conversion_percent"]; ok {
+		t.Fatal("incomplete terminal cohort promoted")
+	}
+	o.MatureIntentUnfulfilledPercent = &unfilled
+	values := ExactCellSourceMeasurements(Diagnose(o))
+	if values["fill_conversion_percent"] != 60 || values["unfilled_demand_percent"] != 40 {
+		t.Fatalf("terminal cohort lost: %+v", values)
+	}
+	unfilled = 30
+	if _, ok := ExactCellSourceMeasurements(Diagnose(o))["fill_conversion_percent"]; ok {
+		t.Fatal("inconsistent cohort promoted")
+	}
+}
