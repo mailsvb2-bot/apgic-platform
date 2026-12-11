@@ -247,7 +247,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
              to_json(cap.evidence_refs)::text,
              COALESCE(to_json(details.languages)::text,'["ru"]'),
              slot.starts_at,slot.ends_at,slot.exclusive,
-             COALESCE(outcomes.completed,0),COALESCE(outcomes.no_show,0),
+             COALESCE(outcomes.completed,0),COALESCE(outcomes.specialist_no_show,0),
              COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0),
              COALESCE(trust.accepted_documents,0),COALESCE(trust.completed_versions,0),
              EXISTS(SELECT 1 FROM booking_service_report_decisions d
@@ -265,19 +265,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
         JOIN booking_slots slot
           ON slot.specialist_offer_id=offer.id AND slot.tenant_scope='specialist/live'
          AND slot.specialist_identity_id=sp.identity_id
-        LEFT JOIN (
-          SELECT history.specialist_identity_id,
-                 count(*) FILTER (WHERE history_booking.state='COMPLETED' AND EXISTS (
-                   SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=history_booking.id
-                     AND cs.state='COMPLETED' AND cs.updated_at<=now())) AS completed,
-                 count(*) FILTER (WHERE history_booking.state='NO_SHOW') AS no_show
-            FROM bookings history_booking
-            JOIN booking_slots history ON history.id=history_booking.slot_id
-           WHERE history.tenant_scope='specialist/live'
-             AND history_booking.state IN ('COMPLETED','NO_SHOW')
-             AND history_booking.updated_at<=now() AND history.ends_at<=now()
-           GROUP BY history.specialist_identity_id
-        ) outcomes ON outcomes.specialist_identity_id=sp.identity_id
+        LEFT JOIN specialist_service_reliability outcomes ON outcomes.specialist_identity_id=sp.identity_id
         LEFT JOIN specialist_current_verified_ratings ratings ON ratings.specialist_id=sp.id
         LEFT JOIN specialist_topic_trust trust ON trust.specialist_id=sp.id AND trust.topic_id=offer.topic_id
        WHERE apgic_live_offer_valid(offer.id)
@@ -343,7 +331,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 			result = append(result, demand.BookableOffer{
 				ID: offerID, Profile: *profile, Topic: topic, PriceMinor: price, Currency: currency,
 				Languages:              languages,
-				CompletedConsultations: completed, NoShowConsultations: noShow,
+				CompletedConsultations: completed, AttributedSpecialistNoShows: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
 				ConfirmedSafetyRisk: safetyRisk,
 				AcceptedDocuments:   documents, CompletedMappedCourses: learning,

@@ -65,6 +65,9 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'professional_trust',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT specialist_id,topic_id,accepted_documents,completed_versions
 		FROM specialist_topic_trust ORDER BY specialist_id,topic_id LIMIT 100) q),
+		'no_show_reviews',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT booking_id,ends_at,responsibility,basis,revision,source_set
+		FROM booking_no_show_responsibility ORDER BY (responsibility='UNKNOWN') DESC,ends_at DESC,booking_id LIMIT 100) q),
 		'booking_coverage_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT b.id AS booking_id,b.updated_at FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		WHERE b.state='COMPLETED' AND s.tenant_scope='specialist/live'

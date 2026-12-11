@@ -189,7 +189,7 @@ func TestLiveTrustDoesNotAttributeUnknownNoShowToSpecialist(t *testing.T) {
 		t.Fatal("eligible offer missing")
 	}
 	got := c.candidates[0]
-	if got.ReliabilityTier != 0 || got.PlatformExperienceTier != 4 || !got.ConfirmedSafetyRisk || got.ReputationTier != 4 {
+	if got.ReliabilityTier != 5 || got.PlatformExperienceTier != 4 || !got.ConfirmedSafetyRisk || got.ReputationTier != 4 {
 		t.Fatalf("invalid evidence-derived trust: %+v", got)
 	}
 }
@@ -204,5 +204,16 @@ func TestProfessionalExpertiseRequiresIndependentDocuments(t *testing.T) {
 		if got := verifiedExpertiseTier(tc.documents, tc.courses); got != tc.want {
 			t.Fatalf("expertise for %+v = %d", tc, got)
 		}
+	}
+}
+
+func TestLiveTrustOnlyPenalizesAttributedNoShows(t *testing.T) {
+	offer := liveFixtureOffer(t, "anxiety", "11111111-1111-4111-8111-111111111111", 185000, time.Now().Add(time.Hour))
+	offer.CompletedConsultations = 20
+	offer.NoShowConsultations = 99
+	offer.AttributedSpecialistNoShows = 5
+	got := liveCatalogFromOffers([]BookableOffer{offer}).candidates[0]
+	if got.ReliabilityTier != 4 || got.PlatformExperienceTier != 4 {
+		t.Fatalf("unexpected attributed reliability: %+v", got)
 	}
 }
