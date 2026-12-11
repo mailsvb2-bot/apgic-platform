@@ -83,6 +83,8 @@ type ScaleDecision struct {
 	EvidenceID           string
 	Breaches             []Breach
 	MissingSourceMetrics []string `json:",omitempty"`
+	SourceObservedAt     *time.Time `json:",omitempty"`
+	SourceMeasurements   map[string]float64 `json:",omitempty"`
 }
 
 // ProductionEvidence carries explicit provenance for every metric. A missing

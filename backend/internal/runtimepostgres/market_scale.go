@@ -69,15 +69,17 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if err != nil {
 		return decision, err
 	}
+	decision.SourceObservedAt = &observed
 	if now.Sub(observed) > policy.MaxAge {
 		decision.ReasonCode = marketcell.ReasonEvidenceStale
 		return decision, nil
 	}
-	var values map[string]float64
-	if json.Unmarshal(raw, &values) != nil || values == nil {
+	values, err := marketcell.DecodeSourceMeasurements(raw)
+	if err != nil {
 		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
 		return decision, nil
 	}
+	decision.SourceMeasurements = values
 	decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(values)
 	return decision, nil
 }
