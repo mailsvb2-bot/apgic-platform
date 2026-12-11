@@ -31,14 +31,7 @@ func TestProductionAdmissionDelegatesThresholds(t *testing.T) {
 	now := ev.ObservedAt.Add(time.Minute)
 	p := &ProductionPolicy{Policy: policy(), ApprovalRef: "test-approval", MaxAge: time.Hour}
 	production := ProductionEvidence{Snapshot: ev, MetricRefs: map[string]string{}}
-	for _, metric := range []string{
-		"eligible_verified_supply", "active_specialists", "bookable_slot_coverage_percent",
-		"duty_supply", "time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
-		"fill_conversion_percent", "booking_conversion_percent", "cancellation_percent",
-		"no_show_percent", "response_time_p95_minutes", "acceptance_time_p95_minutes",
-		"unfilled_demand_percent", "complaint_rate_percent", "safety_incident_rate_percent",
-		"contribution_margin_percent",
-	} {
+	for _, metric := range ProductionMetricNames() {
 		production.MetricRefs[metric] = ev.EvidenceRefs[0]
 	}
 	got, err := EvaluateProductionReadiness(p, production, now)

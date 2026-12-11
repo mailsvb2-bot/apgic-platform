@@ -62,6 +62,11 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		FROM academy_market_competencies m WHERE m.version_id=v.id) AS mappings
 		FROM academy_course_versions v JOIN academy_courses c ON c.id=v.course_id
 		WHERE v.state='PUBLISHED' AND c.state='PUBLISHED' ORDER BY v.published_at DESC,v.id LIMIT 100) q),
+		'booking_coverage_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT b.id AS booking_id,b.updated_at FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+		WHERE b.state='COMPLETED' AND s.tenant_scope='specialist/live'
+		AND NOT EXISTS(SELECT 1 FROM booking_service_current_coverage c WHERE c.booking_id=b.id)
+		ORDER BY b.updated_at DESC,b.id LIMIT 50) q),
 		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)

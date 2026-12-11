@@ -19,12 +19,13 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		Snapshot: marketcell.EvidenceSnapshot{MarketCellID: cellID},
 	}
 	var policy marketcell.ProductionPolicy
-	var thresholds []byte
+	var thresholds, scope []byte
+	var approvedAt time.Time
 	var maxAgeSeconds int64
-	err := tx.QueryRowContext(ctx, `SELECT policy_version,approval_ref,max_age_seconds,thresholds
+	err := tx.QueryRowContext(ctx, `SELECT policy_version,approval_ref,max_age_seconds,thresholds,source_scope,approved_at
 		FROM market_cell_production_policies WHERE market_cell_id=$1
 		AND approved_at<=$2 AND revoked_at IS NULL`, cellID, now).
-		Scan(&policy.Version, &policy.ApprovalRef, &maxAgeSeconds, &thresholds)
+		Scan(&policy.Version, &policy.ApprovalRef, &maxAgeSeconds, &thresholds, &scope, &approvedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return marketcell.EvaluateProductionReadiness(nil, evidence, now)
 	}
@@ -37,39 +38,89 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if err != nil {
 		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
 	}
-	// Only immutable evidence matching the exact approved threshold document
-	// can enter the canonical evaluator. Never use topic aggregates here.
-	var metrics, refs, metricRefs []byte
-	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics,
-		to_jsonb(e.evidence_refs),e.metric_refs
+	// Imported snapshots and partial live measurements never authorize scale.
+	// Read the latest actual collector record, not an independently recomputed
+	// diagnostic. Policy equality includes scope, approval, age and thresholds.
+	decision := marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version,
+		ReasonCode: marketcell.ReasonSourceEvidenceRequired, MissingSourceMetrics: marketcell.ProductionMetricNames()}
+	if len(scope) == 0 {
+		return decision, nil
+	}
+	var raw, refs, metricRefs []byte
+	var kind string
+	var observed time.Time
+	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics,to_jsonb(e.evidence_refs),e.metric_refs,e.source_kind
 		FROM market_cell_evidence e JOIN market_cell_production_policies p
 		ON p.market_cell_id=e.market_cell_id AND p.policy_version=e.policy_version
 		AND p.approval_ref=e.approval_ref AND p.thresholds=e.policy_thresholds
+		AND p.source_scope=e.source_scope AND p.approved_at=e.source_approved_at
+		AND p.max_age_seconds=e.source_max_age_seconds
 		WHERE e.market_cell_id=$1 AND e.policy_version=$2 AND e.approval_ref=$3
-		AND e.policy_thresholds=$4::jsonb AND e.observed_at>=p.approved_at
-		AND p.revoked_at IS NULL AND e.recorded_at<=$5
+		AND e.policy_thresholds=$4::jsonb AND e.source_scope=$5::jsonb
+		AND e.source_approved_at=$6 AND e.source_max_age_seconds=$7
+		AND e.observed_at>=p.approved_at AND e.observed_at<=$8
+		AND p.revoked_at IS NULL AND e.recorded_at<=$8
+		AND NOT EXISTS (SELECT 1 FROM market_cell_production_policies other
+		 WHERE other.market_cell_id<>p.market_cell_id AND other.source_scope=p.source_scope
+		 AND other.approved_at<=$8
+		 AND (other.revoked_at IS NULL OR other.revoked_at>e.observed_at))
+		AND e.source_kind IN ('LIVE_PARTIAL_V1','LIVE_VERIFIED_V2')
 		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
-		cellID, policy.Version, policy.ApprovalRef, string(thresholds), now).
-		Scan(&evidence.Snapshot.ID, &evidence.Snapshot.ObservedAt, &metrics, &refs, &metricRefs)
+		cellID, policy.Version, policy.ApprovalRef, string(thresholds), string(scope),
+		approvedAt, maxAgeSeconds, now).Scan(&decision.EvidenceID, &observed, &raw, &refs, &metricRefs, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return marketcell.EvaluateProductionReadiness(&policy, evidence, now)
+		return decision, nil
 	}
 	if err != nil {
-		return marketcell.ScaleDecision{}, err
+		return decision, err
 	}
-	evidence.Snapshot.Metrics, err = marketcell.DecodeProductionMetrics(metrics)
-	if err != nil || json.Unmarshal(refs, &evidence.Snapshot.EvidenceRefs) != nil ||
+	decision.SourceObservedAt = &observed
+	if now.Sub(observed) > policy.MaxAge {
+		decision.ReasonCode = marketcell.ReasonEvidenceStale
+		return decision, nil
+	}
+	values, err := marketcell.DecodeSourceMeasurements(raw)
+	if err != nil {
+		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
+		return decision, nil
+	}
+	evidence.Snapshot.ID = decision.EvidenceID
+	evidence.Snapshot.ObservedAt = observed
+	if json.Unmarshal(refs, &evidence.Snapshot.EvidenceRefs) != nil ||
 		json.Unmarshal(metricRefs, &evidence.MetricRefs) != nil {
-		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, EvidenceID: evidence.Snapshot.ID, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
+		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
+		return decision, nil
 	}
-	// Persisted metric references are not themselves a proof that a metric was
-	// measured. Until the source owners supply verified exact-cell measurements,
-	// an imported JSON snapshot must never authorize production expansion.
-	decision, err := marketcell.EvaluateProductionReadiness(&policy, evidence, now)
-	if err == nil && decision.Eligible {
-		decision.Eligible = false
-		decision.ReasonCode = marketcell.ReasonSourceEvidenceRequired
+	// An observation can become invalid before the next hourly collection.
+	// Recheck the same source owner before granting any paid admission.
+	if kind == "LIVE_VERIFIED_V2" {
+		var binding struct {
+			Topic string `json:"topic"`
+		}
+		if json.Unmarshal(scope, &binding) != nil || binding.Topic == "" {
+			return decision, nil
+		}
+		current, err := marketLiquidityScopedTx(ctx, tx, "ru")
+		if err != nil {
+			return decision, err
+		}
+		matched := false
+		for _, item := range current.Items {
+			if item.Topic != binding.Topic {
+				continue
+			}
+			matched = true
+			live := marketcell.ExactCellSourceMeasurements(item)
+			liveDecision, err := marketcell.EvaluateVerifiedSourceReadiness(&policy, evidence, live, true, now)
+			if err != nil || !liveDecision.Eligible {
+				return liveDecision, err
+			}
+		}
+		if !matched {
+			return decision, nil
+		}
 	}
+	decision, err = marketcell.EvaluateVerifiedSourceReadiness(&policy, evidence, values, kind == "LIVE_VERIFIED_V2", now)
 	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
 		return decision, nil
 	}
@@ -103,6 +154,7 @@ func marketScaleDiagnosticsTx(ctx context.Context, tx *sql.Tx) (json.RawMessage,
 		return nil, err
 	}
 	out := make([]marketcell.ScaleDecision, 0, len(cells))
+
 	for _, cell := range cells {
 		decision, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
 		if err != nil && !errors.Is(err, growth.ErrPaidScaleDenied) {
