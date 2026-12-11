@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
@@ -369,8 +370,57 @@ func (c *Checker) CollectMarketLiquidity(parent context.Context) (int, error) {
 	if err = recordMarketLiquidityTx(ctx, tx, snapshot); err != nil {
 		return 0, err
 	}
+	if err = recordMarketCellSourcesTx(ctx, tx); err != nil {
+		return 0, err
+	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
 	return len(snapshot.Items), nil
+}
+
+// recordMarketCellSourcesTx runs in the existing hourly collector transaction.
+// Only explicitly scoped, approved policies receive live partial evidence.
+func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM market_cell_production_policies
+		WHERE source_scope IS NOT NULL AND revoked_at IS NULL AND approved_at<=now())`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	snapshot, err := marketLiquidityScopedTx(ctx, tx, "ru")
+	if err != nil {
+		return err
+	}
+	for _, item := range snapshot.Items {
+		values := marketcell.ExactCellSourceMeasurements(item)
+		if len(values) == 0 {
+			continue
+		}
+		raw, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		id, err := persistentid.New()
+		if err != nil {
+			return err
+		}
+		// Generate a distinct immutable evidence ID per matching policy.
+		// The scope, policy and actual measurements are selected in one write.
+		_, err = tx.ExecContext(ctx, `INSERT INTO market_cell_evidence
+			(id,market_cell_id,policy_version,approval_ref,policy_thresholds,observed_at,
+			 metrics,metric_refs,evidence_refs,source_scope,source_kind)
+			SELECT md5($1 || p.market_cell_id)::uuid,p.market_cell_id,p.policy_version,
+			 p.approval_ref,p.thresholds,$2,$3::jsonb,
+			 (SELECT jsonb_object_agg(k,'market-cell-source/'||md5($1 || p.market_cell_id)) FROM jsonb_object_keys($3::jsonb) AS k),
+			 ARRAY['market-cell-source/'||md5($1 || p.market_cell_id)],p.source_scope,'LIVE_PARTIAL_V1'
+			FROM market_cell_production_policies p
+			WHERE p.source_scope=jsonb_build_object('jurisdiction','RU','format','ONLINE',
+			 'age_group','ADULT','language','ru','time_window','ALL','topic',$4::text)
+			 AND p.revoked_at IS NULL AND p.approved_at<=$2
+			ON CONFLICT DO NOTHING`, id, snapshot.ObservedAt, string(raw), item.Topic)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

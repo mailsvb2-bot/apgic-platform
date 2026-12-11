@@ -53,3 +53,17 @@ func MissingSourceMeasurements(values map[string]float64) []string {
 	}
 	return missing
 }
+
+// ExactCellSourceMeasurements excludes proxies for which the runtime cannot
+// yet establish complete production provenance. Never promote a diagnostic
+// percentage merely because all sixteen numeric fields are present.
+func ExactCellSourceMeasurements(d Diagnosis) map[string]float64 {
+	values := ObservedSourceMetrics(d)
+	for _, name := range []string{"fill_conversion_percent", "unfilled_demand_percent",
+		"complaint_rate_percent", "safety_incident_rate_percent",
+		"time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
+		"contribution_margin_percent"} {
+		delete(values, name)
+	}
+	return values
+}

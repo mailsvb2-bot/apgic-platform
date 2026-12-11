@@ -47,7 +47,7 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		AND p.approval_ref=e.approval_ref AND p.thresholds=e.policy_thresholds
 		WHERE e.market_cell_id=$1 AND e.policy_version=$2 AND e.approval_ref=$3
 		AND e.policy_thresholds=$4::jsonb AND e.observed_at>=p.approved_at
-		AND p.revoked_at IS NULL AND e.recorded_at<=$5
+		AND p.revoked_at IS NULL AND e.recorded_at<=$5 AND e.source_kind='IMPORTED'
 		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
 		cellID, policy.Version, policy.ApprovalRef, string(thresholds), now).
 		Scan(&evidence.Snapshot.ID, &evidence.Snapshot.ObservedAt, &metrics, &refs, &metricRefs)
@@ -99,25 +99,7 @@ func marketCellSourceCoverageTx(ctx context.Context, tx *sql.Tx, scope []byte, d
 		if item.Topic != dimensions["topic"] {
 			continue
 		}
-		decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(item.SourceMeasurements)
-		// Reports are allegations submitted voluntarily. A reviewed-report rate
-		// is not proof of complete safety monitoring. The dispatch and slot
-		// cohorts are likewise observed proxies, not approved market measures.
-		// Keep these gaps explicit even when their diagnostic values exist.
-		for _, name := range []string{"fill_conversion_percent", "unfilled_demand_percent",
-			"complaint_rate_percent", "safety_incident_rate_percent",
-			"time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
-			"contribution_margin_percent"} {
-			found := false
-			for _, missing := range decision.MissingSourceMetrics {
-				if missing == name {
-					found = true
-				}
-			}
-			if !found {
-				decision.MissingSourceMetrics = append(decision.MissingSourceMetrics, name)
-			}
-		}
+		decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(marketcell.ExactCellSourceMeasurements(item))
 		return decision, evalErr
 	}
 	return decision, evalErr

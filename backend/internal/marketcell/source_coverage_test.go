@@ -55,3 +55,17 @@ func TestMissingSourceMeasurementsDoesNotDiscardMeasuredZero(t *testing.T) {
 		}
 	}
 }
+
+func TestExactCellSourceMeasurementsRejectsDiagnosticProxies(t *testing.T) {
+	zero := 0.0
+	d := Diagnose(Observation{ObservedFillPercent: &zero, ObservedSafetyPercent: &zero, AttestedContributionPercent: &zero})
+	values := ExactCellSourceMeasurements(d)
+	for _, name := range []string{"fill_conversion_percent", "safety_incident_rate_percent", "contribution_margin_percent"} {
+		if _, ok := values[name]; ok {
+			t.Fatalf("diagnostic proxy promoted: %s", name)
+		}
+	}
+	if _, ok := values["duty_supply"]; !ok {
+		t.Fatal("measured zero lost")
+	}
+}
