@@ -244,6 +244,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	// All source events precede the observation. Use the same logical
 	// time offset for hold, payment, session and completion.
 	fixture = strings.ReplaceAll(fixture, "now()", "(now()-interval '10 days')")
+	fixture = strings.Replace(fixture, "'specialist/live', '"+offerID+"', (now()-interval '10 days') + interval '1 hour', (now()-interval '10 days') + interval '2 hours'", "'specialist/live', '"+offerID+"', now() + interval '1 hour', now() + interval '2 hours'", 1)
 	fixture = strings.Replace(fixture, "SELECT * FROM apgic_create_booking_from_hold(", "UPDATE booking_holds SET help_intent_id='"+intentID+"',specialist_offer_id='"+offerID+"' WHERE id='00000000-0000-0000-0000-0000000f4411';\nSELECT * FROM apgic_create_booking_from_hold(", 1)
 	exec("UPDATE help_intents SET confirmed_at=now()-interval '11 days' WHERE id=$1::uuid", intentID)
 	exec(fixture)
@@ -263,7 +264,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	}
 	for i, kind := range []string{"SETTLEMENT_EXECUTED", "PAYOUT_ELIGIBILITY", "PAYOUT_EXECUTED", "STATEMENT_LINE"} {
 		ev := FinanceEvidencePayload{EvidenceKind: kind, SettlementInstructionID: settlement.SettlementInstructionID,
-			ProviderReference: "marketcell/ci/"+kind, Currency: "RUB"}
+			ProviderReference: "marketcell/ci/" + kind, Currency: "RUB"}
 		switch kind {
 		case "SETTLEMENT_EXECUTED", "STATEMENT_LINE":
 			ev.GrossAmountMinor, ev.ProviderFeeMinor = 20000, 300
@@ -277,7 +278,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 			fee := int64(300)
 			ev.PlatformPaidFeeMinor = &fee
 		}
-		at := now.Add(time.Duration(i-50)*time.Minute)
+		at := now.Add(time.Duration(i-50) * time.Minute)
 		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "marketcell-"+kind,
 			"sha256:"+strings.Repeat("a", 64), ev, at, at); err != nil {
 			t.Fatal(err)
