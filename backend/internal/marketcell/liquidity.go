@@ -51,6 +51,8 @@ type Observation struct {
 	ObservedUnfilledPercent            *float64 `json:"observed_single_topic_dispatch_unfilled_percent"`
 	ObservedComplaintPercent           *float64 `json:"observed_reviewed_completed_booking_complaint_percent"`
 	ObservedSafetyPercent              *float64 `json:"observed_reviewed_completed_booking_safety_percent"`
+	MatureIntentFulfilledPercent       *float64 `json:"observed_mature_intent_fulfilled_percent"`
+	MatureIntentUnfulfilledPercent     *float64 `json:"observed_mature_intent_unfulfilled_percent"`
 }
 
 type Diagnosis struct {
