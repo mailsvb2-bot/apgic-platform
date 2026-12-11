@@ -82,6 +82,20 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			AND (d.report_id IS NULL OR d.decided_at>=now()-interval '30 days')
 			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
 			GROUP BY o.topic_id
+		), reviewed_booking_cohort AS (
+			SELECT o.topic_id,
+				count(DISTINCT b.id) AS cohort,
+				count(DISTINCT b.id) FILTER (WHERE r.kind='COMPLAINT' AND d.outcome='CONFIRMED') AS complaints,
+				count(DISTINCT b.id) FILTER (WHERE r.kind='SAFETY_REPORT' AND d.outcome='CONFIRMED') AS incidents,
+				count(DISTINCT r.id) FILTER (WHERE d.report_id IS NULL) AS pending
+			FROM bookings b JOIN booking_holds hold ON hold.id=b.hold_id
+			JOIN specialist_bookable_offers o ON o.id=hold.specialist_offer_id
+			JOIN help_intents h ON h.id=hold.help_intent_id
+			LEFT JOIN booking_service_reports r ON r.booking_id=b.id AND r.created_at<=now()
+			LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id AND d.decided_at<=now()
+			WHERE b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days' AND b.updated_at<=now()
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			GROUP BY o.topic_id
 		), attributed_orders AS (
 			SELECT ord.id,offer.topic_id FROM orders ord
 			JOIN bookings b ON b.id=ord.booking_id
@@ -206,7 +220,10 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			COALESCE(cd.cohort_orders,0),COALESCE(cd.measured_orders,0),cd.observed_residual,
 			COALESCE(ac.cohort_orders,0),COALESCE(ac.reviewed_orders,0),ac.contribution_minor,ac.contribution_percent,
 			COALESCE(sa.active,0),sl.median_minutes,sl.p95_minutes,
-			(100.0*do_.filled/NULLIF(do_.terminal,0))::double precision
+			(100.0*do_.filled/NULLIF(do_.terminal,0))::double precision,
+			(100.0*(do_.terminal-do_.filled)/NULLIF(do_.terminal,0))::double precision,
+			CASE WHEN rc.pending=0 THEN (100.0*rc.complaints/NULLIF(rc.cohort,0))::double precision END,
+			CASE WHEN rc.pending=0 THEN (100.0*rc.incidents/NULLIF(rc.cohort,0))::double precision END
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
@@ -219,7 +236,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		LEFT JOIN attested_contribution ac ON ac.topic_id=t.topic
 		LEFT JOIN supply_activity sa ON sa.topic_id=t.topic
 		LEFT JOIN slot_latency sl ON sl.topic_id=t.topic
-		LEFT JOIN dispatch_outcomes do_ ON do_.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN dispatch_outcomes do_ ON do_.topic_id=t.topic
+		LEFT JOIN reviewed_booking_cohort rc ON rc.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -231,7 +249,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes, &o.ObservedFillPercent); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes, &o.ObservedFillPercent, &o.ObservedUnfilledPercent, &o.ObservedComplaintPercent, &o.ObservedSafetyPercent); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
@@ -290,7 +308,7 @@ func recordMarketLiquidityTx(ctx context.Context, tx *sql.Tx, snapshot marketcel
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO market_liquidity_observations
 		(bucket_hour,scope,observed_at,projection_version,snapshot)
-		VALUES(date_trunc('hour',$1::timestamptz,'UTC'),$2,$1,'market-liquidity-v3',$3::jsonb)
+		VALUES(date_trunc('hour',$1::timestamptz,'UTC'),$2,$1,'market-liquidity-v4',$3::jsonb)
 		ON CONFLICT(scope,bucket_hour) DO NOTHING`, snapshot.ObservedAt, snapshot.Scope, string(raw))
 	return err
 }

@@ -36,6 +36,9 @@ func ObservedSourceMetrics(d Diagnosis) map[string]float64 {
 	add("no_show_percent", d.NoShowShare)
 	add("response_time_p95_minutes", d.ResponseP95)
 	add("acceptance_time_p95_minutes", d.AcceptanceP95)
+	add("unfilled_demand_percent", d.ObservedUnfilledPercent)
+	add("complaint_rate_percent", d.ObservedComplaintPercent)
+	add("safety_incident_rate_percent", d.ObservedSafetyPercent)
 	add("contribution_margin_percent", d.AttestedContributionPercent)
 	return out
 }

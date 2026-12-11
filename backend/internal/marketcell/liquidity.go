@@ -48,6 +48,9 @@ type Observation struct {
 	NextSlotMedianMinutes              *float64 `json:"observed_next_slot_median_minutes"`
 	NextSlotP95Minutes                 *float64 `json:"observed_next_slot_p95_minutes"`
 	ObservedFillPercent                *float64 `json:"observed_single_topic_dispatch_fill_percent"`
+	ObservedUnfilledPercent            *float64 `json:"observed_single_topic_dispatch_unfilled_percent"`
+	ObservedComplaintPercent           *float64 `json:"observed_reviewed_completed_booking_complaint_percent"`
+	ObservedSafetyPercent              *float64 `json:"observed_reviewed_completed_booking_safety_percent"`
 }
 
 type Diagnosis struct {

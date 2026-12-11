@@ -22,3 +22,24 @@ func TestObservedSourceMetricsPreservesUnknownMeasurements(t *testing.T) {
 		t.Fatal("topic observation authorized scale")
 	}
 }
+
+func TestObservedSourceMetricsIncludesAllMeasuredFields(t *testing.T) {
+	value := 0.0
+	active := int64(1)
+	d := Diagnose(Observation{
+		ConfirmedIntents: 2, BookedIntents: 1, EligibleSpecialists: 1, BookableSpecialists: 1,
+		CompletedBookings: 1, RecentlyCompletedSpecialists: &active,
+		NextSlotMedianMinutes: &value, NextSlotP95Minutes: &value,
+		ResponseLatency: &value, AcceptanceLatency: &value, ObservedFillPercent: &value,
+		ObservedUnfilledPercent: &value, ObservedComplaintPercent: &value,
+		ObservedSafetyPercent: &value, AttestedContributionPercent: &value,
+	})
+	for _, name := range ProductionMetricNames() {
+		if _, ok := d.SourceMeasurements[name]; !ok {
+			t.Fatalf("missing measured source %s", name)
+		}
+	}
+	if d.ScaleEligible {
+		t.Fatal("diagnostics cannot authorize scale")
+	}
+}
