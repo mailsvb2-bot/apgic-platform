@@ -641,7 +641,7 @@ jobs:
         working-directory: backend
         env:
           APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
-        run: go test ./internal/runtimepostgres -run 'TestSpecialistSupplyPersistsEvidenceReviewAndPublishGate|TestPublicSpecialistFullPublicationReviewAndRemoval|TestSpecialistModeratorDecisionAndRevocation|TestMarketCellSourceScopeAndRevocationPostgres' -count=1
+        run: go test ./internal/runtimepostgres -run 'TestSpecialistSupplyPersistsEvidenceReviewAndPublishGate|TestPublicSpecialistFullPublicationReviewAndRemoval|TestSpecialistModeratorDecisionAndRevocation|TestMarketCellSourceScopeAndRevocationPostgres|TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres' -count=1
       - name: Prove real priced specialist offer to exclusive durable booking hold
         working-directory: backend
         env:

@@ -91,6 +91,35 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
 		return decision, nil
 	}
+	// An observation can become invalid before the next hourly collection.
+	// Recheck the same source owner before granting any paid admission.
+	if kind == "LIVE_VERIFIED_V2" {
+		var binding struct {
+			Topic string `json:"topic"`
+		}
+		if json.Unmarshal(scope, &binding) != nil || binding.Topic == "" {
+			return decision, nil
+		}
+		current, err := marketLiquidityScopedTx(ctx, tx, "ru")
+		if err != nil {
+			return decision, err
+		}
+		matched := false
+		for _, item := range current.Items {
+			if item.Topic != binding.Topic {
+				continue
+			}
+			matched = true
+			live := marketcell.ExactCellSourceMeasurements(item)
+			liveDecision, err := marketcell.EvaluateVerifiedSourceReadiness(&policy, evidence, live, true, now)
+			if err != nil || !liveDecision.Eligible {
+				return liveDecision, err
+			}
+		}
+		if !matched {
+			return decision, nil
+		}
+	}
 	decision, err = marketcell.EvaluateVerifiedSourceReadiness(&policy, evidence, values, kind == "LIVE_VERIFIED_V2", now)
 	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
 		return decision, nil

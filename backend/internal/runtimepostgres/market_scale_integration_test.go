@@ -3,10 +3,12 @@ package runtimepostgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/growth"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketcell"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
@@ -101,5 +103,81 @@ func TestMarketCellSourceScopeAndRevocationPostgres(t *testing.T) {
 	}
 	if got := read(); got.ReasonCode != marketcell.ReasonPolicyRequired {
 		t.Fatalf("revoked policy accepted: %+v", got)
+	}
+}
+
+func TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres(t *testing.T) {
+	url := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("no isolated specialist PostgreSQL integration database")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var now time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT now()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := "test-verified/" + id
+	thresholds, err := json.Marshal(marketcell.Thresholds{
+		EligibleVerifiedSupplyMin: 1, ActiveSpecialistsMin: 1,
+		TimeToAvailableSlotMedianMaxMinutes: 60, TimeToAvailableSlotP95MaxMinutes: 60,
+		ResponseTimeP95MaxMinutes: 60, AcceptanceTimeP95MaxMinutes: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO market_cell_production_policies
+		(market_cell_id,policy_version,approval_ref,approved_at,max_age_seconds,thresholds,source_scope)
+		VALUES($1,'test-v2',$1,$2,7200,$3::jsonb,
+		'{"jurisdiction":"RU","format":"ONLINE","age_group":"ADULT","language":"ru","time_window":"ALL","topic":"career"}')`,
+		cell, now.Add(-time.Hour), string(thresholds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero, hundred := 0.0, 100.0
+	one := int64(1)
+	o := marketcell.Observation{
+		Topic: "career", ConfirmedIntents: 1, BookedIntents: 1,
+		EligibleSpecialists: 1, BookableSpecialists: 1, DutySpecialists: 1, CompletedBookings: 1,
+		RecentlyCompletedSpecialists: &one, NextSlotMedianMinutes: &zero, NextSlotP95Minutes: &zero,
+		ResponseLatency: &zero, AcceptanceLatency: &zero,
+		MatureIntentFulfilledPercent: &hundred, MatureIntentUnfulfilledPercent: &zero,
+		ObservedComplaintPercent: &zero, ObservedSafetyPercent: &zero, ServiceCoverageComplete: true,
+		AttestedContributionCohortOrders: &one, AttestedContributionReviewedOrders: &one,
+		AttestedContributionPercent: &hundred,
+	}
+	if err = persistMarketCellSourcesTx(ctx, tx, marketcell.LiquiditySnapshot{
+		ObservedAt: now, Items: []marketcell.Diagnosis{marketcell.Diagnose(o)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var kind string
+	var metrics []byte
+	if err = tx.QueryRowContext(ctx, `SELECT source_kind,metrics FROM market_cell_evidence
+		WHERE market_cell_id=$1`, cell).Scan(&kind, &metrics); err != nil || kind != "LIVE_VERIFIED_V2" {
+		t.Fatalf("complete evidence not persisted: %s %v", kind, err)
+	}
+	values, err := marketcell.DecodeSourceMeasurements(metrics)
+	if err != nil || len(values) != 16 {
+		t.Fatalf("invalid persisted metrics: %v %v", values, err)
+	}
+	// The synthetic observation exercises the real writer, but cannot
+	// authorize paid growth against absent live source data.
+	got, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
+	if !errors.Is(err, growth.ErrPaidScaleDenied) || got.Eligible {
+		t.Fatalf("unbacked fixture authorized scale: %+v %v", got, err)
 	}
 }

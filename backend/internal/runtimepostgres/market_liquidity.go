@@ -428,6 +428,11 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	return persistMarketCellSourcesTx(ctx, tx, snapshot)
+}
+
+// persistMarketCellSourcesTx is the collector's single persistence boundary.
+func persistMarketCellSourcesTx(ctx context.Context, tx *sql.Tx, snapshot marketcell.LiquiditySnapshot) error {
 	for _, item := range snapshot.Items {
 		values := marketcell.ExactCellSourceMeasurements(item)
 		if len(values) == 0 {
