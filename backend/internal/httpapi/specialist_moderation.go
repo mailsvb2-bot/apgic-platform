@@ -181,8 +181,8 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		var body struct {
 			DocumentRef string `json:"document_ref"`
-			Reason  string `json:"reason"`
-			Code    string `json:"code"`
+			Reason      string `json:"reason"`
+			Code        string `json:"code"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
