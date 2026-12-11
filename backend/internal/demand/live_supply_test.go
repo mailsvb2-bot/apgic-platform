@@ -176,3 +176,20 @@ func TestLiveSearchUsesCurrentDurablePublicationNotCachedPricedOffer(t *testing.
 		t.Fatalf("publication outage served stale cached profiles: %#v err=%v", result, err)
 	}
 }
+
+func TestLiveTrustDoesNotAttributeUnknownNoShowToSpecialist(t *testing.T) {
+	offer := liveFixtureOffer(t, "anxiety", "11111111-1111-4111-8111-111111111111", 185000, time.Now().Add(time.Hour))
+	offer.CompletedConsultations = 20
+	offer.NoShowConsultations = 99
+	offer.ConfirmedSafetyRisk = true
+	offer.VerifiedReviewCount = 10
+	offer.VerifiedRatingTotal = 50
+	c := liveCatalogFromOffers([]BookableOffer{offer})
+	if len(c.candidates) != 1 {
+		t.Fatal("eligible offer missing")
+	}
+	got := c.candidates[0]
+	if got.ReliabilityTier != 0 || got.PlatformExperienceTier != 4 || !got.ConfirmedSafetyRisk || got.ReputationTier != 4 {
+		t.Fatalf("invalid evidence-derived trust: %+v", got)
+	}
+}

@@ -248,7 +248,14 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
              COALESCE(to_json(details.languages)::text,'["ru"]'),
              slot.starts_at,slot.ends_at,slot.exclusive,
              COALESCE(outcomes.completed,0),COALESCE(outcomes.no_show,0),
-             COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0)
+             COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0),
+             EXISTS(SELECT 1 FROM booking_service_report_decisions d
+               JOIN booking_service_reports r ON r.id=d.report_id
+               JOIN bookings b ON b.id=r.booking_id
+               JOIN booking_slots hs ON hs.id=b.slot_id
+               WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'
+                 AND d.decided_at<=now() AND hs.tenant_scope='specialist/live'
+                 AND hs.specialist_identity_id=sp.identity_id)
         FROM specialist_bookable_offers offer
         JOIN specialist_profiles sp ON sp.id=offer.specialist_id
         LEFT JOIN specialist_public_details details ON details.specialist_id=sp.id
@@ -259,18 +266,22 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
          AND slot.specialist_identity_id=sp.identity_id
         LEFT JOIN (
           SELECT history.specialist_identity_id,
-                 count(*) FILTER (WHERE history_booking.state='COMPLETED') AS completed,
+                 count(*) FILTER (WHERE history_booking.state='COMPLETED' AND EXISTS (
+                   SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=history_booking.id
+                     AND cs.state='COMPLETED' AND cs.updated_at<=now())) AS completed,
                  count(*) FILTER (WHERE history_booking.state='NO_SHOW') AS no_show
             FROM bookings history_booking
             JOIN booking_slots history ON history.id=history_booking.slot_id
            WHERE history.tenant_scope='specialist/live'
              AND history_booking.state IN ('COMPLETED','NO_SHOW')
+             AND history_booking.updated_at<=now() AND history.ends_at<=now()
            GROUP BY history.specialist_identity_id
         ) outcomes ON outcomes.specialist_identity_id=sp.identity_id
         LEFT JOIN (
           SELECT specialist_id, count(*) AS review_count, sum(rating) AS rating_total
             FROM specialist_verified_feedback
-           WHERE state='APPROVED'
+           WHERE state='APPROVED' AND submitted_at>=now()-interval '365 days'
+             AND submitted_at<=now() AND reviewed_at<=now()
            GROUP BY specialist_id
         ) ratings ON ratings.specialist_id=sp.id
        WHERE apgic_live_offer_valid(offer.id)
@@ -295,11 +306,11 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 		var offerID, profileID, identityID, displayName, profession, topic, currency, evidenceJSON, languagesJSON string
 		var price int64
 		var starts, ends time.Time
-		var exclusive bool
+		var exclusive, safetyRisk bool
 		var completed, noShow, reviewCount, reviewTotal int64
 		if err := rows.Scan(&offerID, &profileID, &identityID, &displayName, &profession,
 			&topic, &price, &currency, &evidenceJSON, &languagesJSON, &starts, &ends, &exclusive,
-			&completed, &noShow, &reviewCount, &reviewTotal); err != nil {
+			&completed, &noShow, &reviewCount, &reviewTotal, &safetyRisk); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -338,6 +349,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 				Languages:              languages,
 				CompletedConsultations: completed, NoShowConsultations: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
+				ConfirmedSafetyRisk: safetyRisk,
 			})
 		}
 		result[pos].Slots = append(result[pos].Slots, demand.Slot{

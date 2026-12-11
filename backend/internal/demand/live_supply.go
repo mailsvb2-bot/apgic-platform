@@ -15,7 +15,8 @@ type BookableOffer struct {
 	Languages  []string
 	// Durable booking lifecycle outcomes, not self-reported reputation.
 	CompletedConsultations int64
-	NoShowConsultations    int64
+	NoShowConsultations    int64 // legacy ambiguous outcome; never a specialist fault
+	ConfirmedSafetyRisk    bool
 	// Moderated ratings tied to actual completed client-owned bookings.
 	VerifiedReviewCount int64
 	VerifiedRatingTotal int64
@@ -48,9 +49,9 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 		if len(validSlots) == 0 {
 			continue
 		}
-		// Trusted completed/no-show outcomes provide a conservative sample;
-		// no review score or paid sponsorship is ever inferred.
-		reliability, experience := verifiedOutcomeTiers(offer.CompletedConsultations, offer.NoShowConsultations)
+		// An unattributed no-show cannot establish specialist fault or reliability.
+		// Until attribution is available only completed experience is scored.
+		_, experience := verifiedOutcomeTiers(offer.CompletedConsultations, 0)
 		reputation := verifiedFeedbackTier(offer.VerifiedReviewCount, offer.VerifiedRatingTotal)
 		availability := len(validSlots)
 		if availability > 5 {
@@ -65,7 +66,7 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 			OfferID: offer.ID, Profile: offer.Profile, Formats: []string{FormatOnline},
 			Languages: append([]string(nil), languages...), PriceMinor: offer.PriceMinor,
 			Available: true, ExpertiseTier: 1,
-			ReliabilityTier: reliability, PlatformExperienceTier: experience,
+			ConfirmedSafetyRisk: offer.ConfirmedSafetyRisk, PlatformExperienceTier: experience,
 			AvailabilityResponseTier: availability, ReputationTier: reputation,
 			// CommercialBoostTier remains zero pending trusted promotion owner.
 		})

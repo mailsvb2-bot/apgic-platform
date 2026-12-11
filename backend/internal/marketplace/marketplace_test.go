@@ -273,3 +273,19 @@ func TestSponsoredRankingNeverIncludesUnqualifiedOrManualReview(t *testing.T) {
 		t.Fatalf("commercial boost bypassed qualification: %#v", ranked)
 	}
 }
+
+func TestConfirmedSafetyRiskCannotBuyHigherRank(t *testing.T) {
+	eligible := QualificationResult{Decision: EligibilityEligible}
+	matches := []Match{
+		{SpecialistID: "risk", OfferID: "r", Qualification: eligible, ConfirmedSafetyRisk: true, ExpertiseTier: 5, CommercialBoostTier: 999},
+		{SpecialistID: "peer", OfferID: "b", Qualification: eligible},
+		{SpecialistID: "peer", OfferID: "a", Qualification: eligible},
+	}
+	ranked := Rank(RankingPolicy{Version: "ranking-v2"}, matches)
+	if len(ranked) != 3 || ranked[0].OfferID != "a" || ranked[1].OfferID != "b" || ranked[2].OfferID != "r" || ranked[2].Sponsored {
+		t.Fatalf("protected safety ranking or offer tie-break failed: %+v", ranked)
+	}
+	if ranked[0].RankingPolicyVersion != "ranking-v2" || ranked[0].ReasonCodes[0] != "RANK_LEXICOGRAPHIC_V2" {
+		t.Fatalf("ranking policy not reported: %+v", ranked[0])
+	}
+}

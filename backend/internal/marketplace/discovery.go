@@ -146,6 +146,7 @@ type Candidate struct {
 	PriceMinor               int64
 	Available                bool
 	ExpertiseTier            int
+	ConfirmedSafetyRisk      bool
 	ReliabilityTier          int
 	ReputationTier           int
 	AvailabilityResponseTier int
@@ -169,6 +170,7 @@ type Match struct {
 	DisplayName              string
 	RelevanceTier            int
 	ExpertiseTier            int
+	ConfirmedSafetyRisk      bool
 	ReliabilityTier          int
 	ReputationTier           int
 	AvailabilityResponseTier int
@@ -217,6 +219,7 @@ func MatchEligible(policy QualificationPolicy, request MatchRequest, candidates 
 			DisplayName:              candidate.Profile.DisplayName,
 			RelevanceTier:            3,
 			ExpertiseTier:            candidate.ExpertiseTier,
+			ConfirmedSafetyRisk:      candidate.ConfirmedSafetyRisk,
 			ReliabilityTier:          candidate.ReliabilityTier,
 			ReputationTier:           candidate.ReputationTier,
 			AvailabilityResponseTier: candidate.AvailabilityResponseTier,
@@ -248,14 +251,20 @@ func Rank(policy RankingPolicy, matches []Match) []RankedMatch {
 	copyOf := append([]Match(nil), matches...)
 	sort.SliceStable(copyOf, func(i, j int) bool {
 		a, b := copyOf[i], copyOf[j]
-		keysA := []int{a.RelevanceTier, a.ExpertiseTier, a.ReliabilityTier, a.ReputationTier, a.AvailabilityResponseTier, a.PlatformExperienceTier, a.CommercialBoostTier}
-		keysB := []int{b.RelevanceTier, b.ExpertiseTier, b.ReliabilityTier, b.ReputationTier, b.AvailabilityResponseTier, b.PlatformExperienceTier, b.CommercialBoostTier}
+		if a.ConfirmedSafetyRisk != b.ConfirmedSafetyRisk {
+			return !a.ConfirmedSafetyRisk
+		}
+		keysA := []int{a.RelevanceTier, a.ExpertiseTier, a.ReliabilityTier, a.ReputationTier, a.AvailabilityResponseTier, a.PlatformExperienceTier, protectedBoost(a)}
+		keysB := []int{b.RelevanceTier, b.ExpertiseTier, b.ReliabilityTier, b.ReputationTier, b.AvailabilityResponseTier, b.PlatformExperienceTier, protectedBoost(b)}
 		for k := range keysA {
 			if keysA[k] != keysB[k] {
 				return keysA[k] > keysB[k]
 			}
 		}
-		return a.SpecialistID < b.SpecialistID
+		if a.SpecialistID != b.SpecialistID {
+			return a.SpecialistID < b.SpecialistID
+		}
+		return a.OfferID < b.OfferID
 	})
 
 	ranked := make([]RankedMatch, 0, len(copyOf))
@@ -265,7 +274,10 @@ func Rank(policy RankingPolicy, matches []Match) []RankedMatch {
 			continue
 		}
 		reasons := []string{ReasonRankedDeterministically}
-		sponsored := match.CommercialBoostTier > 0
+		if policy.Version == "ranking-v2" {
+			reasons = []string{"RANK_LEXICOGRAPHIC_V2"}
+		}
+		sponsored := match.CommercialBoostTier > 0 && !match.ConfirmedSafetyRisk
 		if sponsored {
 			reasons = append(reasons, ReasonSponsored)
 		}
@@ -277,6 +289,13 @@ func Rank(policy RankingPolicy, matches []Match) []RankedMatch {
 		})
 	}
 	return ranked
+}
+
+func protectedBoost(m Match) int {
+	if m.ConfirmedSafetyRisk {
+		return 0
+	}
+	return m.CommercialBoostTier
 }
 
 type SearchEntry struct {
