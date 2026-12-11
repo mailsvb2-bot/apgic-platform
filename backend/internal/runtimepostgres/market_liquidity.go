@@ -343,7 +343,7 @@ func marketLiquidityHistoryTx(ctx context.Context, tx *sql.Tx) (json.RawMessage,
 func (c *Checker) CollectMarketLiquidity(parent context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	tx, err := c.db.BeginTx(ctx, nil)
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return 0, err
 	}
@@ -408,11 +408,11 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 		// The scope, policy and actual measurements are selected in one write.
 		_, err = tx.ExecContext(ctx, `INSERT INTO market_cell_evidence
 			(id,market_cell_id,policy_version,approval_ref,policy_thresholds,observed_at,
-			 metrics,metric_refs,evidence_refs,source_scope,source_kind)
+			 metrics,metric_refs,evidence_refs,source_scope,source_kind,source_approved_at,source_max_age_seconds)
 			SELECT md5($1 || p.market_cell_id)::uuid,p.market_cell_id,p.policy_version,
 			 p.approval_ref,p.thresholds,$2,$3::jsonb,
 			 (SELECT jsonb_object_agg(k,'market-cell-source/'||md5($1 || p.market_cell_id)) FROM jsonb_object_keys($3::jsonb) AS k),
-			 ARRAY['market-cell-source/'||md5($1 || p.market_cell_id)],p.source_scope,'LIVE_PARTIAL_V1'
+			 ARRAY['market-cell-source/'||md5($1 || p.market_cell_id)],p.source_scope,'LIVE_PARTIAL_V1',p.approved_at,p.max_age_seconds
 			FROM market_cell_production_policies p
 			WHERE p.source_scope=jsonb_build_object('jurisdiction','RU','format','ONLINE',
 			 'age_group','ADULT','language','ru','time_window','ALL','topic',$4::text)

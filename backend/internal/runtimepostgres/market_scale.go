@@ -20,11 +20,12 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	}
 	var policy marketcell.ProductionPolicy
 	var thresholds, scope []byte
+	var approvedAt time.Time
 	var maxAgeSeconds int64
-	err := tx.QueryRowContext(ctx, `SELECT policy_version,approval_ref,max_age_seconds,thresholds,source_scope
+	err := tx.QueryRowContext(ctx, `SELECT policy_version,approval_ref,max_age_seconds,thresholds,source_scope,approved_at
 		FROM market_cell_production_policies WHERE market_cell_id=$1
 		AND approved_at<=$2 AND revoked_at IS NULL`, cellID, now).
-		Scan(&policy.Version, &policy.ApprovalRef, &maxAgeSeconds, &thresholds, &scope)
+		Scan(&policy.Version, &policy.ApprovalRef, &maxAgeSeconds, &thresholds, &scope, &approvedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return marketcell.EvaluateProductionReadiness(nil, evidence, now)
 	}
@@ -37,72 +38,48 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 	if err != nil {
 		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
 	}
-	// Only immutable evidence matching the exact approved threshold document
-	// can enter the canonical evaluator. Never use topic aggregates here.
-	var metrics, refs, metricRefs []byte
-	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics,
-		to_jsonb(e.evidence_refs),e.metric_refs
+	// Imported snapshots and partial live measurements never authorize scale.
+	// Read the latest actual collector record, not an independently recomputed
+	// diagnostic. Policy equality includes scope, approval, age and thresholds.
+	decision := marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version,
+		ReasonCode: marketcell.ReasonSourceEvidenceRequired, MissingSourceMetrics: marketcell.ProductionMetricNames()}
+	if len(scope) == 0 {
+		return decision, nil
+	}
+	var raw []byte
+	var observed time.Time
+	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.observed_at,e.metrics
 		FROM market_cell_evidence e JOIN market_cell_production_policies p
 		ON p.market_cell_id=e.market_cell_id AND p.policy_version=e.policy_version
 		AND p.approval_ref=e.approval_ref AND p.thresholds=e.policy_thresholds
+		AND p.source_scope=e.source_scope AND p.approved_at=e.source_approved_at
+		AND p.max_age_seconds=e.source_max_age_seconds
 		WHERE e.market_cell_id=$1 AND e.policy_version=$2 AND e.approval_ref=$3
-		AND e.policy_thresholds=$4::jsonb AND e.observed_at>=p.approved_at
-		AND p.revoked_at IS NULL AND e.recorded_at<=$5 AND e.source_kind='IMPORTED'
+		AND e.policy_thresholds=$4::jsonb AND e.source_scope=$5::jsonb
+		AND e.source_approved_at=$6 AND e.source_max_age_seconds=$7
+		AND e.observed_at>=p.approved_at AND e.observed_at<=$8
+		AND p.revoked_at IS NULL AND e.recorded_at<=$8
+		AND e.source_kind='LIVE_PARTIAL_V1'
 		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
-		cellID, policy.Version, policy.ApprovalRef, string(thresholds), now).
-		Scan(&evidence.Snapshot.ID, &evidence.Snapshot.ObservedAt, &metrics, &refs, &metricRefs)
+		cellID, policy.Version, policy.ApprovalRef, string(thresholds), string(scope),
+		approvedAt, maxAgeSeconds, now).Scan(&decision.EvidenceID, &observed, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		decision, evalErr := marketcell.EvaluateProductionReadiness(&policy, evidence, now)
-		return marketCellSourceCoverageTx(ctx, tx, scope, decision, evalErr)
-	}
-	if err != nil {
-		return marketcell.ScaleDecision{}, err
-	}
-	evidence.Snapshot.Metrics, err = marketcell.DecodeProductionMetrics(metrics)
-	if err != nil || json.Unmarshal(refs, &evidence.Snapshot.EvidenceRefs) != nil ||
-		json.Unmarshal(metricRefs, &evidence.MetricRefs) != nil {
-		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, EvidenceID: evidence.Snapshot.ID, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
-	}
-	// Imported references cannot establish source completeness. Expose live
-	// coverage separately from threshold evaluation, without granting admission.
-	decision, err := marketcell.EvaluateProductionReadiness(&policy, evidence, now)
-	if err == nil && decision.Eligible {
-		decision.Eligible = false
-		decision.ReasonCode = marketcell.ReasonSourceEvidenceRequired
-	}
-	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
 		return decision, nil
 	}
-	return marketCellSourceCoverageTx(ctx, tx, scope, decision, err)
-}
-
-// marketCellSourceCoverageTx enriches the existing admission decision, never
-// grants eligibility. Scope is read from the approved policy row.
-func marketCellSourceCoverageTx(ctx context.Context, tx *sql.Tx, scope []byte, decision marketcell.ScaleDecision, evalErr error) (marketcell.ScaleDecision, error) {
-	if evalErr != nil {
-		return decision, evalErr
-	}
-	// Unbound legacy policies and imported snapshots cannot authorize expansion.
-	decision.MissingSourceMetrics = marketcell.ProductionMetricNames()
-	var dimensions map[string]string
-	if json.Unmarshal(scope, &dimensions) != nil || len(dimensions) != 6 ||
-		dimensions["jurisdiction"] != "RU" || dimensions["format"] != "ONLINE" ||
-		dimensions["age_group"] != "ADULT" || dimensions["language"] != "ru" ||
-		dimensions["time_window"] != "ALL" {
-		return decision, evalErr
-	}
-	snapshot, err := marketLiquidityScopedTx(ctx, tx, dimensions["language"])
 	if err != nil {
 		return decision, err
 	}
-	for _, item := range snapshot.Items {
-		if item.Topic != dimensions["topic"] {
-			continue
-		}
-		decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(marketcell.ExactCellSourceMeasurements(item))
-		return decision, evalErr
+	if now.Sub(observed) > policy.MaxAge {
+		decision.ReasonCode = marketcell.ReasonEvidenceStale
+		return decision, nil
 	}
-	return decision, evalErr
+	var values map[string]float64
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		decision.ReasonCode = marketcell.ReasonInvalidScaleInput
+		return decision, nil
+	}
+	decision.MissingSourceMetrics = marketcell.MissingSourceMeasurements(values)
+	return decision, nil
 }
 
 // marketScaleDiagnosticsTx exposes the same admission result in the authorized
