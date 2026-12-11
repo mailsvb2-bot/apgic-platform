@@ -17,7 +17,7 @@ import (
 // can leak through these projections. Indexes are rebuildable, not authoritative.
 const publicSpecialistQuery = `
 WITH eligible AS (
- SELECT profile.id, profile.display_name, profile.profession_code, publication.topic_id
+ SELECT profile.id, profile.identity_id, profile.display_name, profile.profession_code, publication.topic_id
  FROM specialist_profiles profile
  JOIN specialist_publications publication ON publication.specialist_id=profile.id AND publication.state='ACTIVE'
  JOIN specialist_capabilities capability ON capability.specialist_id=profile.id
@@ -41,14 +41,21 @@ SELECT eligible.id::text, eligible.display_name, eligible.profession_code,
  COALESCE(to_json(details.limitations)::text,'[]'),
  to_json(array_agg(DISTINCT eligible.topic_id ORDER BY eligible.topic_id))::text,
  COALESCE(ratings.review_count,0),
- CASE WHEN ratings.review_count >= 5 THEN ratings.rating_average ELSE NULL END
+ CASE WHEN ratings.review_count >= 5 THEN ratings.rating_average ELSE NULL END,
+ jsonb_build_object('policy_version','ranking-v2','topics',jsonb_agg(DISTINCT jsonb_build_object(
+ 'topic_id',eligible.topic_id,'documented',coalesce(trust.accepted_documents,0)>0,'academy_courses',coalesce(trust.completed_versions,0))),
+ 'completed',coalesce(service.completed,0),'reliability_sample',coalesce(service.completed,0)+coalesce(service.specialist_no_show,0),
+ 'reliability_percent',CASE WHEN coalesce(service.completed,0)+coalesce(service.specialist_no_show,0)>=5
+ THEN round(100.0*service.completed/(service.completed+service.specialist_no_show),2) END)::text
 FROM eligible LEFT JOIN specialist_public_details details ON details.specialist_id=eligible.id
 LEFT JOIN specialist_current_verified_ratings ratings ON ratings.specialist_id=eligible.id
+LEFT JOIN specialist_topic_trust trust ON trust.specialist_id=eligible.id AND trust.topic_id=eligible.topic_id
+LEFT JOIN specialist_service_reliability service ON service.specialist_identity_id=eligible.identity_id
 WHERE ($1::text='' OR EXISTS (SELECT 1 FROM eligible selected WHERE selected.id=eligible.id AND selected.topic_id=$1::text))
  AND ($2::text='' OR eligible.id::text=$2::text)
 GROUP BY eligible.id, eligible.display_name, eligible.profession_code,
  details.headline,details.about,details.experience_years,details.languages,details.limitations,
- ratings.review_count, ratings.rating_average
+ ratings.review_count, ratings.rating_average,service.completed,service.specialist_no_show
 ORDER BY eligible.display_name, eligible.id
 LIMIT $3 OFFSET $4`
 
@@ -110,10 +117,10 @@ type publicRowScanner interface{ Scan(dest ...any) error }
 
 func scanPublicProfile(row publicRowScanner) (specialist.PublicProfile, error) {
 	var p specialist.PublicProfile
-	var languagesJSON, limitationsJSON, topicsJSON string
+	var languagesJSON, limitationsJSON, topicsJSON, passportJSON string
 	err := row.Scan(&p.ID, &p.DisplayName, &p.ProfessionCode, &p.Headline, &p.About,
 		&p.ExperienceYears, &languagesJSON, &limitationsJSON, &topicsJSON,
-		&p.VerifiedReviewCount, &p.VerifiedRating)
+		&p.VerifiedReviewCount, &p.VerifiedRating, &passportJSON)
 	if err != nil {
 		return p, err
 	}
@@ -125,6 +132,9 @@ func scanPublicProfile(row publicRowScanner) (specialist.PublicProfile, error) {
 	}
 	if err = json.Unmarshal([]byte(topicsJSON), &p.PublishedTopics); err != nil {
 		return p, fmt.Errorf("decode published topics: %w", err)
+	}
+	if err = json.Unmarshal([]byte(passportJSON), &p.TrustPassport); err != nil {
+		return p, fmt.Errorf("decode trust passport: %w", err)
 	}
 	return p, nil
 }

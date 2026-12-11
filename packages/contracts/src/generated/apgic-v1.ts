@@ -670,6 +670,7 @@ export interface PublicSpecialist {
   limitations: Array<string>;
   profession_code: string;
   published_topics: Array<string>;
+  trust_passport?: { completed: number; policy_version: string; reliability_percent?: number; reliability_sample: number; topics: Array<{ academy_courses: number; documented: boolean; topic_id: string }> };
   verified_rating?: number;
   verified_review_count: number;
 }
