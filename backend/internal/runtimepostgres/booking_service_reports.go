@@ -167,7 +167,7 @@ func (c *Checker) ReviewBookingServiceCoverage(ctx context.Context, actor, booki
 }
 
 // ReviewBookingNoShow appends an independently audited revision. A stale
- // operator view cannot overwrite a concurrent decision.
+// operator view cannot overwrite a concurrent decision.
 func (c *Checker) ReviewBookingNoShow(ctx context.Context, actor, bookingID, responsibility, documentRef, reason, code string, expectedRevision int64, key [32]byte, now time.Time) error {
 	documentRef, reason = strings.TrimSpace(documentRef), strings.TrimSpace(reason)
 	switch responsibility {
