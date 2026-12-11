@@ -62,13 +62,15 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		json.Unmarshal(metricRefs, &evidence.MetricRefs) != nil {
 		return marketcell.ScaleDecision{MarketCellID: cellID, PolicyVersion: policy.Version, EvidenceID: evidence.Snapshot.ID, ReasonCode: marketcell.ReasonInvalidScaleInput}, nil
 	}
-	// Persisted metric references are not themselves a proof that a metric was
-	// measured. Until the source owners supply verified exact-cell measurements,
-	// an imported JSON snapshot must never authorize production expansion.
+	// Imported references cannot establish source completeness. Expose live
+	// coverage separately from threshold evaluation, without granting admission.
 	decision, err := marketcell.EvaluateProductionReadiness(&policy, evidence, now)
 	if err == nil && decision.Eligible {
 		decision.Eligible = false
 		decision.ReasonCode = marketcell.ReasonSourceEvidenceRequired
+	}
+	if err == nil {
+		decision.MissingSourceMetrics = marketcell.UnverifiedProductionMetricNames()
 	}
 	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
 		return decision, nil
