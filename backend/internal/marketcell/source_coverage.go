@@ -42,3 +42,14 @@ func ObservedSourceMetrics(d Diagnosis) map[string]float64 {
 	add("contribution_margin_percent", d.AttestedContributionPercent)
 	return out
 }
+
+// MissingSourceMeasurements never treats an absent value as a measured zero.
+func MissingSourceMeasurements(values map[string]float64) []string {
+	missing := make([]string, 0)
+	for _, name := range ProductionMetricNames() {
+		if value, ok := values[name]; !ok || !finite(value) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}

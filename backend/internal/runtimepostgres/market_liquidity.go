@@ -14,15 +14,26 @@ import (
 // Topic-level observations do not establish language-specific scale readiness.
 // No individual client identifiers, intent text, or financial details leave SQL.
 func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySnapshot, error) {
+	return marketLiquidityScopedTx(ctx, tx, "")
+}
+
+// The same projection serves diagnostic and explicitly Russian-language cells.
+// A blank language preserves the historical diagnostic scope.
+func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (marketcell.LiquiditySnapshot, error) {
 	out := marketcell.LiquiditySnapshot{
 		WindowDays: 30, HorizonDays: 7, Scope: "RU_ONLINE_ADULT_TOPIC",
 		Items: make([]marketcell.Diagnosis, 0, 4),
+	}
+	if language != "" {
+		out.Scope = "RU_ONLINE_ADULT_RU_TOPIC"
 	}
 	rows, err := tx.QueryContext(ctx, `
 		WITH topics(topic) AS (VALUES ('anxiety'),('sleep'),('relationships'),('career')),
 		eligible AS MATERIALIZED (
 			SELECT o.id,o.topic_id,o.specialist_identity_id FROM specialist_bookable_offers o
 			WHERE apgic_instant_supply_eligible(o.id)
+			AND ($1='' OR EXISTS (SELECT 1 FROM specialist_public_details pd
+				WHERE pd.specialist_id=o.specialist_id AND $1=ANY(pd.languages)))
 		), free AS (
 			SELECT s.id,o.topic_id,o.specialist_identity_id,s.starts_at FROM booking_slots s
 			JOIN eligible o ON o.id=s.specialist_offer_id AND o.specialist_identity_id=s.specialist_identity_id
@@ -34,7 +45,10 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			SELECT e.topic_id,count(DISTINCT e.specialist_identity_id) AS active
 			FROM eligible e JOIN booking_holds h ON h.specialist_offer_id=e.id
 			JOIN bookings b ON b.hold_id=h.id
-			WHERE b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days'
+			JOIN help_intents hi ON hi.id=h.help_intent_id
+			WHERE ($1='' OR (hi.context->>'language'=$1 AND hi.context->>'jurisdiction'='RU'
+				AND hi.context->>'format'='ONLINE' AND hi.context->>'age_group'='ADULT'))
+			AND b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days'
 			AND b.updated_at<=now()
 			GROUP BY e.topic_id
 		), next_slots AS (
@@ -49,7 +63,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			SELECT DISTINCT h.id,h.identity_id,t.topic FROM help_intents h
 			JOIN topics t ON t.topic=ANY(h.topics)
 			WHERE h.state='CONFIRMED' AND h.confirmed_at>=now()-interval '30 days' AND h.confirmed_at<=now()
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			AND h.identity_id IS NOT NULL
 		), booked AS (
 			SELECT DISTINCT d.id,d.topic FROM demand d
@@ -66,7 +80,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			JOIN help_intents h ON h.id=hold.help_intent_id
 			WHERE b.state IN ('COMPLETED','NO_SHOW','CANCELLED')
 			AND b.updated_at>=now()-interval '30 days' AND b.updated_at<=now()
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			GROUP BY o.topic_id
 		), service_reports AS (
 			SELECT o.topic_id,
@@ -80,7 +94,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id AND d.decided_at<=now()
 			WHERE r.created_at<=now()
 			AND (d.report_id IS NULL OR d.decided_at>=now()-interval '30 days')
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			GROUP BY o.topic_id
 		), reviewed_booking_cohort AS (
 			SELECT o.topic_id,
@@ -94,7 +108,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			LEFT JOIN booking_service_reports r ON r.booking_id=b.id AND r.created_at<=now()
 			LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id AND d.decided_at<=now()
 			WHERE b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days' AND b.updated_at<=now()
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			GROUP BY o.topic_id
 		), attributed_orders AS (
 			SELECT ord.id,offer.topic_id FROM orders ord
@@ -103,7 +117,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			JOIN specialist_bookable_offers offer ON offer.id=hold.specialist_offer_id
 			JOIN help_intents h ON h.id=hold.help_intent_id
 			WHERE ord.currency='RUB' AND h.context->>'jurisdiction'='RU'
-			AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 		), money_events AS (
 			SELECT o.topic_id,l.id,l.amount_minor,'capture' AS kind
 			FROM attributed_orders o JOIN payment_attempts p ON p.order_id=o.id AND p.currency='RUB'
@@ -187,7 +201,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 				count(*) FILTER (WHERE d.state IN ('ACCEPTED','UNFILLED','DECLINED','EXPIRED','INVALIDATED')) AS terminal
 			FROM instant_dispatches d JOIN help_intents h ON h.id=d.help_intent_id
 			WHERE cardinality(h.topics)=1 AND h.identity_id=d.client_identity_id
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			AND h.context->>'language'='ru' AND d.created_at>=now()-interval '30 days' AND d.created_at<=now()
 			AND (d.topic_id=h.topics[1] OR (d.topic_id IS NULL AND d.state='UNFILLED'))
 			GROUP BY h.topics[1]
@@ -200,7 +214,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			FROM instant_dispatches d JOIN help_intents h ON h.id=d.help_intent_id
 			WHERE d.state IN ('ACCEPTED','DECLINED') AND d.offered_at>=now()-interval '30 days'
 			AND d.responded_at>=d.offered_at AND d.responded_at<=now()
-			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT' AND ($1='' OR h.context->>'language'=$1)
 			GROUP BY d.topic_id
 		)
 		SELECT now(),t.topic,
@@ -237,7 +251,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		LEFT JOIN supply_activity sa ON sa.topic_id=t.topic
 		LEFT JOIN slot_latency sl ON sl.topic_id=t.topic
 		LEFT JOIN dispatch_outcomes do_ ON do_.topic_id=t.topic
-		LEFT JOIN reviewed_booking_cohort rc ON rc.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN reviewed_booking_cohort rc ON rc.topic_id=t.topic ORDER BY t.topic`, language)
 	if err != nil {
 		return out, err
 	}

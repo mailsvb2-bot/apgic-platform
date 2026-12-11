@@ -43,3 +43,15 @@ func TestObservedSourceMetricsIncludesAllMeasuredFields(t *testing.T) {
 		t.Fatal("diagnostics cannot authorize scale")
 	}
 }
+
+func TestMissingSourceMeasurementsDoesNotDiscardMeasuredZero(t *testing.T) {
+	missing := MissingSourceMeasurements(map[string]float64{"duty_supply": 0})
+	if len(missing) != 15 {
+		t.Fatalf("unexpected missing measurements: %v", missing)
+	}
+	for _, name := range missing {
+		if name == "duty_supply" {
+			t.Fatal("measured zero treated as unknown")
+		}
+	}
+}
