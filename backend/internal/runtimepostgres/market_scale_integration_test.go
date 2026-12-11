@@ -245,6 +245,8 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	// time offset for hold, payment, session and completion.
 	fixture = strings.ReplaceAll(fixture, "now()", "(now()-interval '10 days')")
 	fixture = strings.Replace(fixture, "'specialist/live', '"+offerID+"', (now()-interval '10 days') + interval '1 hour', (now()-interval '10 days') + interval '2 hours'", "'specialist/live', '"+offerID+"', now() + interval '1 hour', now() + interval '2 hours'", 1)
+	fixture = strings.ReplaceAll(fixture, "(now()-interval '10 days') + interval '10 minutes', (now()-interval '10 days')", "now() + interval '10 minutes', now()")
+	fixture = strings.Replace(fixture, "'00000000-0000-0000-0000-0000000f4411', (now()-interval '10 days') + interval '1 minute'", "'00000000-0000-0000-0000-0000000f4411', now() + interval '1 minute'", 1)
 	fixture = strings.Replace(fixture, "SELECT * FROM apgic_create_booking_from_hold(", "UPDATE booking_holds SET help_intent_id='"+intentID+"',specialist_offer_id='"+offerID+"' WHERE id='00000000-0000-0000-0000-0000000f4411';\nSELECT * FROM apgic_create_booking_from_hold(", 1)
 	exec("UPDATE help_intents SET confirmed_at=now()-interval '11 days' WHERE id=$1::uuid", intentID)
 	exec(fixture)
