@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,5 +181,146 @@ func TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres(t *testing.T) {
 	got, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
 	if !errors.Is(err, growth.ErrPaidScaleDenied) || got.Eligible {
 		t.Fatalf("unbacked fixture authorized scale: %+v %v", got, err)
+	}
+}
+
+func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
+	url := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("no isolated specialist PostgreSQL integration database")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var now time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT now()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reuse the canonical qualification/product fixture, not a substitute view.
+	supply, err := os.ReadFile(filepath.Join("..", "..", "migrations", "ci_r6_instant_duty_journey.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, ok := strings.Cut(string(supply), "DO $$")
+	if !ok {
+		t.Fatal("canonical R6 fixture boundary missing")
+	}
+	prefix = strings.ReplaceAll(prefix, "\\set ON_ERROR_STOP on", "")
+	prefix = strings.ReplaceAll(prefix, "BEGIN;", "")
+	// A separate topic avoids other CI fixture cohorts.
+	prefix = strings.ReplaceAll(prefix, "'anxiety'", "'career'")
+	exec(prefix)
+	const specialistID = "00000000-0000-0000-0000-00000000a901"
+	const clientID = "00000000-0000-0000-0000-00000000a902"
+	const offerID = "00000000-0000-0000-0000-00000000a917"
+	const intentID = "00000000-0000-0000-0000-00000000a921"
+	const bookingID = "00000000-0000-0000-0000-0000000f4412"
+	exec(`INSERT INTO specialist_public_details(specialist_id,languages)
+		VALUES('00000000-0000-0000-0000-00000000a914',ARRAY['ru'])`)
+	// Reuse real booking, payment capture and provider completion fixture.
+	financeFixture, err := os.ReadFile(filepath.Join("..", "..", "migrations", "ci_r4_finance_fixture.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := strings.ReplaceAll(string(financeFixture), financeTestSpecialistID, specialistID)
+	fixture = strings.ReplaceAll(fixture, financeTestClientID, clientID)
+	fixture = strings.ReplaceAll(fixture, "tenant/r4-finance-ci", "specialist/live")
+	fixture = strings.Replace(fixture, "tenant_scope, starts_at", "tenant_scope, specialist_offer_id, starts_at", 1)
+	fixture = strings.Replace(fixture, "'specialist/live', now()", "'specialist/live', '"+offerID+"', now()", 1)
+	// All source events precede the observation. Use the same logical
+	// time offset for hold, payment, session and completion.
+	fixture = strings.ReplaceAll(fixture, "now()", "(now()-interval '10 days')")
+	fixture = strings.Replace(fixture, "SELECT * FROM apgic_create_booking_from_hold(", "UPDATE booking_holds SET help_intent_id='"+intentID+"',specialist_offer_id='"+offerID+"' WHERE id='00000000-0000-0000-0000-0000000f4411';\nSELECT * FROM apgic_create_booking_from_hold(", 1)
+	exec("UPDATE help_intents SET confirmed_at=now()-interval '11 days' WHERE id=$1::uuid", intentID)
+	exec(fixture)
+	exec(`INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,specialist_offer_id,starts_at,ends_at,exclusive)
+		VALUES('00000000-0000-0000-0000-00000000a999',$1::uuid,'specialist/live',$2::uuid,now()+interval '1 day',now()+interval '25 hours',true)`, specialistID, offerID)
+	// A terminal accepted dispatch supplies measured response and acceptance.
+	exec(`INSERT INTO instant_dispatches(id,client_identity_id,request_key,help_intent_id,specialist_identity_id,offer_id,topic_id,price_minor,currency,state,offered_at,expires_at,responded_at,created_at)
+		VALUES('00000000-0000-0000-0000-00000000a931',$1::uuid,'00000000-0000-0000-0000-00000000a941',$2::uuid,$3::uuid,$4::uuid,'career',190000,'RUB','ACCEPTED',now()-interval '10 days',now()-interval '10 days'+interval '5 minutes',now()-interval '10 days'+interval '1 minute',now()-interval '10 days')`, clientID, intentID, specialistID, offerID)
+	exec(`INSERT INTO instant_presence(specialist_identity_id,offer_id,state,available_until)
+		VALUES($1::uuid,$2::uuid,'AVAILABLE_NOW',now()+interval '10 minutes')`, specialistID, offerID)
+	// Finance settlement and provider evidence use the canonical Go owners.
+	exec(financeTestCommissionRule)
+	exec(financeTestProviderProfile)
+	settlement, err := settleOrderTx(ctx, tx, financeTestOrderID, now.Add(-time.Hour))
+	if err != nil || settlement.Status != "INSTRUCTED" {
+		t.Fatalf("canonical settlement: %+v %v", settlement, err)
+	}
+	for i, kind := range []string{"SETTLEMENT_EXECUTED", "PAYOUT_ELIGIBILITY", "PAYOUT_EXECUTED", "STATEMENT_LINE"} {
+		ev := FinanceEvidencePayload{EvidenceKind: kind, SettlementInstructionID: settlement.SettlementInstructionID,
+			ProviderReference: "marketcell/ci/"+kind, Currency: "RUB"}
+		switch kind {
+		case "SETTLEMENT_EXECUTED", "STATEMENT_LINE":
+			ev.GrossAmountMinor, ev.ProviderFeeMinor = 20000, 300
+		case "PAYOUT_ELIGIBILITY":
+			eligible := true
+			ev.PayoutEligible, ev.ComplianceEvidenceRef = &eligible, "ci://payout-kyc"
+		case "PAYOUT_EXECUTED":
+			ev.GrossAmountMinor = 18000
+		}
+		if kind == "STATEMENT_LINE" {
+			fee := int64(300)
+			ev.PlatformPaidFeeMinor = &fee
+		}
+		at := now.Add(time.Duration(i-50)*time.Minute)
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "marketcell-"+kind,
+			"sha256:"+strings.Repeat("a", 64), ev, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-2*time.Hour), now, now)
+	if err != nil || report.Matched != 1 {
+		t.Fatalf("canonical reconciliation: %+v %v", report, err)
+	}
+	// Independent documentary closures bind actual current source sets.
+	exec(`INSERT INTO audit_records(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version)
+		VALUES('00000000-0000-0000-0000-00000000a981','00000000-0000-0000-0000-00000000a905','platform.admin.booking.coverage.review','apgic/platform-admin','booking-coverage/'||$1,jsonb_build_object('document_ref','ci://booking-review'),'CI independent source review','test-v1'),
+		('00000000-0000-0000-0000-00000000a982','00000000-0000-0000-0000-00000000a905','platform.admin.finance.contribution.close','apgic/platform-admin','finance-contribution/'||$2,jsonb_build_object('document_ref','ci://finance-review'),'CI independent source review','test-v1')`, bookingID, financeTestOrderID)
+	exec(`INSERT INTO booking_service_coverage_reviews(id,booking_id,source_set,document_ref,reviewed_at)
+		SELECT '00000000-0000-0000-0000-00000000a981',booking_id,source_set,'ci://booking-review',now()
+		FROM booking_service_report_source_sets WHERE booking_id=$1::uuid`, bookingID)
+	exec(`INSERT INTO finance_contribution_closures(id,order_id,source_set,document_ref,closed_at)
+		SELECT '00000000-0000-0000-0000-00000000a982',order_id,source_set,'ci://finance-review',now()
+		FROM finance_contribution_sources WHERE order_id=$1::uuid`, financeTestOrderID)
+	thresholds, err := json.Marshal(marketcell.Thresholds{
+		EligibleVerifiedSupplyMin: 1, ActiveSpecialistsMin: 1, BookableSlotCoverageMinPercent: 100,
+		DutySupplyMin: 1, TimeToAvailableSlotMedianMaxMinutes: 1500, TimeToAvailableSlotP95MaxMinutes: 1500,
+		FillConversionMinPercent: 100, BookingConversionMinPercent: 1, ResponseTimeP95MaxMinutes: 5,
+		AcceptanceTimeP95MaxMinutes: 5, ContributionMarginMinPercent: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cell = "ci-primary-sources-career"
+	exec(`INSERT INTO market_cell_production_policies(market_cell_id,policy_version,approval_ref,approved_at,max_age_seconds,thresholds,source_scope)
+		VALUES($1,'ci-primary-v1','ci://marketcell-policy',now()-interval '1 hour',3600,$2::jsonb,
+		'{"jurisdiction":"RU","format":"ONLINE","age_group":"ADULT","language":"ru","time_window":"ALL","topic":"career"}')`, cell, string(thresholds))
+	if err = recordMarketCellSourcesTx(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
+	if err != nil || !got.Eligible || got.ReasonCode != marketcell.ReasonScaleReady || len(got.SourceMeasurements) != 16 {
+		t.Fatalf("real source admission failed: %+v %v", got, err)
+	}
+	exec(`INSERT INTO booking_service_reports(id,booking_id,kind)
+		VALUES('00000000-0000-0000-0000-00000000a983',$1::uuid,'SAFETY_REPORT')`, bookingID)
+	got, err = paidGrowthAdmissionTx(ctx, tx, cell, now)
+	if !errors.Is(err, growth.ErrPaidScaleDenied) || got.Eligible {
+		t.Fatalf("new safety report did not invalidate admission: %+v %v", got, err)
 	}
 }
