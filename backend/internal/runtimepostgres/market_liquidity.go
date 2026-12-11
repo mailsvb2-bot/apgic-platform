@@ -440,6 +440,9 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 			WHERE p.source_scope=jsonb_build_object('jurisdiction','RU','format','ONLINE',
 			 'age_group','ADULT','language','ru','time_window','ALL','topic',$4::text)
 			 AND p.revoked_at IS NULL AND p.approved_at<=$2
+			 AND NOT EXISTS (SELECT 1 FROM market_cell_production_policies other
+			  WHERE other.market_cell_id<>p.market_cell_id AND other.source_scope=p.source_scope
+			  AND other.revoked_at IS NULL AND other.approved_at<=$2)
 			ON CONFLICT DO NOTHING`, id, snapshot.ObservedAt, string(raw), item.Topic)
 		if err != nil {
 			return err
