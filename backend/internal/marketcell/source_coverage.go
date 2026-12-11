@@ -1,9 +1,7 @@
 package marketcell
 
-// UnverifiedProductionMetricNames lists the production measurements whose
-// exact-cell provenance has not yet been established by the runtime.
-// Topic diagnostics and imported JSON are not exact-cell evidence.
-func UnverifiedProductionMetricNames() []string {
+// ProductionMetricNames returns the canonical inventory of required measurements.
+func ProductionMetricNames() []string {
 	return []string{
 		"eligible_verified_supply", "active_specialists", "bookable_slot_coverage_percent",
 		"duty_supply", "time_to_available_slot_median_minutes", "time_to_available_slot_p95_minutes",
@@ -12,4 +10,32 @@ func UnverifiedProductionMetricNames() []string {
 		"unfilled_demand_percent", "complaint_rate_percent", "safety_incident_rate_percent",
 		"contribution_margin_percent",
 	}
+}
+
+// ObservedSourceMetrics exposes the available topic-level measurements without
+// pretending they establish an exact-cell production evidence package.
+func ObservedSourceMetrics(d Diagnosis) map[string]float64 {
+	out := map[string]float64{
+		"eligible_verified_supply": float64(d.EligibleSpecialists),
+		"duty_supply":              float64(d.DutySpecialists),
+	}
+	add := func(name string, value *float64) {
+		if value != nil && finite(*value) {
+			out[name] = *value
+		}
+	}
+	if d.RecentlyCompletedSpecialists != nil {
+		out["active_specialists"] = float64(*d.RecentlyCompletedSpecialists)
+	}
+	add("bookable_slot_coverage_percent", d.BookableShare)
+	add("time_to_available_slot_median_minutes", d.NextSlotMedianMinutes)
+	add("time_to_available_slot_p95_minutes", d.NextSlotP95Minutes)
+	add("fill_conversion_percent", d.ObservedFillPercent)
+	add("booking_conversion_percent", d.BookingShare)
+	add("cancellation_percent", d.CancellationShare)
+	add("no_show_percent", d.NoShowShare)
+	add("response_time_p95_minutes", d.ResponseP95)
+	add("acceptance_time_p95_minutes", d.AcceptanceP95)
+	add("contribution_margin_percent", d.AttestedContributionPercent)
+	return out
 }

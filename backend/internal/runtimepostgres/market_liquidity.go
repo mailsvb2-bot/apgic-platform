@@ -167,6 +167,16 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 				AND l.occurred_at>=now()-interval '30 days' AND l.occurred_at<=now()
 			)
 			GROUP BY o.topic_id
+		), dispatch_outcomes AS (
+			SELECT h.topics[1] AS topic_id,
+				count(*) FILTER (WHERE d.state='ACCEPTED') AS filled,
+				count(*) FILTER (WHERE d.state IN ('ACCEPTED','UNFILLED','DECLINED','EXPIRED','INVALIDATED')) AS terminal
+			FROM instant_dispatches d JOIN help_intents h ON h.id=d.help_intent_id
+			WHERE cardinality(h.topics)=1 AND h.identity_id=d.client_identity_id
+			AND h.context->>'jurisdiction'='RU' AND h.context->>'format'='ONLINE' AND h.context->>'age_group'='ADULT'
+			AND h.context->>'language'='ru' AND d.created_at>=now()-interval '30 days' AND d.created_at<=now()
+			AND (d.topic_id=h.topics[1] OR (d.topic_id IS NULL AND d.state='UNFILLED'))
+			GROUP BY h.topics[1]
 		), dispatch_latency AS (
 			SELECT d.topic_id, count(*) AS responded,
 				count(*) FILTER (WHERE d.state='ACCEPTED') AS accepted,
@@ -195,7 +205,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			vc.attributed_costs,COALESCE(vc.orders_with_costs,0),COALESCE(cc.unresolved,0),cc.unresolved_minor,
 			COALESCE(cd.cohort_orders,0),COALESCE(cd.measured_orders,0),cd.observed_residual,
 			COALESCE(ac.cohort_orders,0),COALESCE(ac.reviewed_orders,0),ac.contribution_minor,ac.contribution_percent,
-			COALESCE(sa.active,0),sl.median_minutes,sl.p95_minutes
+			COALESCE(sa.active,0),sl.median_minutes,sl.p95_minutes,
+			(100.0*do_.filled/NULLIF(do_.terminal,0))::double precision
 		FROM topics t LEFT JOIN dispatch_latency lat ON lat.topic_id=t.topic
 		LEFT JOIN terminal_bookings tb ON tb.topic_id=t.topic
 		LEFT JOIN money_totals mt ON mt.topic_id=t.topic
@@ -207,7 +218,8 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 		LEFT JOIN contribution_diagnostics cd ON cd.topic_id=t.topic
 		LEFT JOIN attested_contribution ac ON ac.topic_id=t.topic
 		LEFT JOIN supply_activity sa ON sa.topic_id=t.topic
-		LEFT JOIN slot_latency sl ON sl.topic_id=t.topic ORDER BY t.topic`)
+		LEFT JOIN slot_latency sl ON sl.topic_id=t.topic
+		LEFT JOIN dispatch_outcomes do_ ON do_.topic_id=t.topic ORDER BY t.topic`)
 	if err != nil {
 		return out, err
 	}
@@ -219,7 +231,7 @@ func marketLiquidityTx(ctx context.Context, tx *sql.Tx) (marketcell.LiquiditySna
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes, &o.ObservedFillPercent); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))

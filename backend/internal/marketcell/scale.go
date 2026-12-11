@@ -138,7 +138,7 @@ func EvaluateProductionReadiness(policy *ProductionPolicy, evidence ProductionEv
 			refs[ref] = true
 		}
 	}
-	for _, metric := range UnverifiedProductionMetricNames() {
+	for _, metric := range ProductionMetricNames() {
 		if !refs[evidence.MetricRefs[metric]] {
 			base.ReasonCode = ReasonEvidenceRequired
 			return base, nil

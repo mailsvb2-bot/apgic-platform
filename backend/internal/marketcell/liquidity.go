@@ -47,22 +47,24 @@ type Observation struct {
 	RecentlyCompletedSpecialists       *int64   `json:"observed_recently_completed_specialists"`
 	NextSlotMedianMinutes              *float64 `json:"observed_next_slot_median_minutes"`
 	NextSlotP95Minutes                 *float64 `json:"observed_next_slot_p95_minutes"`
+	ObservedFillPercent                *float64 `json:"observed_single_topic_dispatch_fill_percent"`
 }
 
 type Diagnosis struct {
 	Observation
-	GapCode           string   `json:"gap_code"`
-	Recommendation    string   `json:"recommendation"`
-	ScaleEligible     bool     `json:"scale_eligible"`
-	ScaleReason       string   `json:"scale_reason"`
-	MissingEvidence   []string `json:"missing_evidence"`
-	BookingShare      *float64 `json:"observed_booking_share_percent"`
-	BookableShare     *float64 `json:"observed_bookable_specialist_share_percent"`
-	UnbookedShare     *float64 `json:"observed_unbooked_intent_share_percent"`
-	NoShowShare       *float64 `json:"observed_no_show_share_percent"`
-	CancellationShare *float64 `json:"observed_cancellation_share_percent"`
-	ResponseP95       *float64 `json:"observed_response_p95_minutes"`
-	AcceptanceP95     *float64 `json:"observed_acceptance_p95_minutes"`
+	SourceMeasurements map[string]float64 `json:"source_measurements"`
+	GapCode            string             `json:"gap_code"`
+	Recommendation     string             `json:"recommendation"`
+	ScaleEligible      bool               `json:"scale_eligible"`
+	ScaleReason        string             `json:"scale_reason"`
+	MissingEvidence    []string           `json:"missing_evidence"`
+	BookingShare       *float64           `json:"observed_booking_share_percent"`
+	BookableShare      *float64           `json:"observed_bookable_specialist_share_percent"`
+	UnbookedShare      *float64           `json:"observed_unbooked_intent_share_percent"`
+	NoShowShare        *float64           `json:"observed_no_show_share_percent"`
+	CancellationShare  *float64           `json:"observed_cancellation_share_percent"`
+	ResponseP95        *float64           `json:"observed_response_p95_minutes"`
+	AcceptanceP95      *float64           `json:"observed_acceptance_p95_minutes"`
 }
 
 type LiquiditySnapshot struct {
@@ -138,6 +140,7 @@ func DiagnoseAt(o Observation, observedAt time.Time) Diagnosis {
 		d.ScaleEligible = decision.Eligible
 		d.ScaleReason = decision.ReasonCode
 	}
+	d.SourceMeasurements = ObservedSourceMetrics(d)
 	return d
 }
 

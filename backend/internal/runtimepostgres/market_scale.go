@@ -70,7 +70,7 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		decision.ReasonCode = marketcell.ReasonSourceEvidenceRequired
 	}
 	if err == nil {
-		decision.MissingSourceMetrics = marketcell.UnverifiedProductionMetricNames()
+		decision.MissingSourceMetrics = marketcell.ProductionMetricNames()
 	}
 	if errors.Is(err, marketcell.ErrInvalidScaleInput) {
 		return decision, nil
@@ -105,6 +105,7 @@ func marketScaleDiagnosticsTx(ctx context.Context, tx *sql.Tx) (json.RawMessage,
 		return nil, err
 	}
 	out := make([]marketcell.ScaleDecision, 0, len(cells))
+
 	for _, cell := range cells {
 		decision, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
 		if err != nil && !errors.Is(err, growth.ErrPaidScaleDenied) {
