@@ -346,7 +346,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 				CompletedConsultations: completed, NoShowConsultations: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
 				ConfirmedSafetyRisk: safetyRisk,
-				AcceptedDocuments: documents, CompletedMappedCourses: learning,
+				AcceptedDocuments:   documents, CompletedMappedCourses: learning,
 			})
 		}
 		result[pos].Slots = append(result[pos].Slots, demand.Slot{
