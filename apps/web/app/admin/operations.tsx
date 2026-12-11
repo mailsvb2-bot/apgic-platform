@@ -42,7 +42,7 @@ export function OperationsPanel(){
  <div style={{overflowX:"auto"}}><table><thead><tr><th>Исполнитель</th><th>Состояние</th><th>Последнее наблюдение</th><th>Обработано за цикл</th></tr></thead><tbody>
  {snapshot.workers.map(w=><tr key={w.name}><td>{names[w.name]??w.name}</td><td>{states[w.status]??w.status}</td><td>{w.last_seen?new Date(w.last_seen).toLocaleString("ru-RU"):"—"}</td><td>{w.processed??"—"}</td></tr>)}</tbody></table></div>
  <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
- <section aria-label="Проверка полноты наблюдений"><h3>Проверка полноты жалоб и инцидентов</h3><p>Непроверенные консультации: {snapshot.booking_coverage_queue?.length??"Нет данных"} (до 50). Отсутствие жалоб не подтверждает безопасность.</p>{snapshot.booking_coverage_queue?.map(b=><div key={b.booking_id}>{b.booking_id} · {new Date(b.updated_at).toLocaleString("ru-RU")}</div>)}</section>
+ <BookingCoverageReview items={snapshot.booking_coverage_queue??[]} onDone={()=>setRevision(n=>n+1)}/>
  <section aria-label="Ликвидность marketplace"><h3>Ликвидность marketplace</h3>
  {snapshot.market_liquidity?<><p>Подтверждённые запросы за {snapshot.market_liquidity.window_days} дней; свободные слоты на {snapshot.market_liquidity.horizon_days} дней. РФ, онлайн, взрослые.</p>
  <div style={{overflowX:"auto"}}><table><thead><tr><th>Направление</th><th>Запросы</th><th>Запросы с записью</th><th>Допущено специалистов</th><th>Со свободным временем</th><th>Слоты</th><th>Дежурные</th><th>Диагностика</th><th>Масштабирование</th></tr></thead><tbody>
@@ -161,4 +161,28 @@ function FinanceContributionReview({items,onDone}:{items:Contribution[];onDone:(
  <label>Основание подтверждения полноты <input value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} disabled={busy}/></label>
  <label>Одноразовый код финансового закрытия <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label>
  <button disabled={busy||!valid} onClick={()=>void submit()}>Подтвердить комплект расходов</button>{error&&<p role="alert">{error}</p>}</section>;
+}
+
+function BookingCoverageReview({items,onDone}:{items:{booking_id:string;updated_at:string}[];onDone:()=>void}){
+ const [booking,setBooking]=useState(""),[document,setDocument]=useState(""),[reason,setReason]=useState(""),[code,setCode]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const valid=items.some(b=>b.booking_id===booking)&&confirmed&&document.trim().length>=10&&reason.trim().length>=10&&/^\d{6}$/.test(code);
+ async function submit(){
+  if(lock.current||!valid)return;
+  lock.current=true;setBusy(true);setError("");
+  try{
+   const response=await fetch("/v1/admin/bookings/"+encodeURIComponent(booking)+"/service-coverage",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({document_ref:document.trim(),reason:reason.trim(),code})});
+   if(!response.ok)throw new Error(response.status===403?"Нет полномочий или код недействителен.":response.status===409?"Источники не готовы; обновите очередь.":"Проверка не подтверждена.");
+   setBooking("");setDocument("");setReason("");setConfirmed(false);onDone();
+  }catch(e){setError(e instanceof Error?e.message:"Проверка не подтверждена.");}
+  finally{setCode("");setBusy(false);lock.current=false;}
+ }
+ return <section aria-label="Проверка полноты наблюдений"><h3>Проверка полноты жалоб и инцидентов</h3><p>Непроверенные консультации: {items.length} (до 50). Отсутствие жалоб не подтверждает безопасность. Проверка не разрешает масштабирование сама по себе.</p>
+ <label>Консультация <select value={booking} disabled={busy} onChange={e=>{setBooking(e.target.value);setConfirmed(false);setDocument("");setReason("");setCode("");setError("");}}><option value="">Выберите консультацию</option>{items.map(b=><option key={b.booking_id} value={b.booking_id}>{b.booking_id} · {new Date(b.updated_at).toLocaleString("ru-RU")}</option>)}</select></label>
+ <label>Идентификатор проверенного документа <input value={document} onChange={e=>{setDocument(e.target.value);setConfirmed(false);}} maxLength={500} disabled={busy}/></label>
+ <label>Основание полноты наблюдений <input value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}} maxLength={500} disabled={busy}/></label>
+ <p>Не вводите медицинские данные. Все поступившие обращения должны быть рассмотрены, а отсутствие обращений — подтверждено независимым документированным наблюдением.</p>
+ <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> Подтверждаю независимую проверку полного комплекта источников</label>
+ <label>Одноразовый код <input value={code} onChange={e=>setCode(e.target.value)} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy}/></label>
+ <button disabled={busy||!valid} onClick={()=>void submit()}>Подтвердить полноту наблюдений</button>{error&&<p role="alert">{error}</p>}</section>;
 }
