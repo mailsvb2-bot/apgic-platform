@@ -112,3 +112,18 @@ func TestExactCellDemandRequiresTerminalCohort(t *testing.T) {
 		t.Fatal("inconsistent cohort promoted")
 	}
 }
+
+func TestServiceCoverageRequiresExplicitReview(t *testing.T) {
+	zero := 0.0
+	o := Observation{ObservedComplaintPercent: &zero, ObservedSafetyPercent: &zero}
+	if _, ok := ExactCellSourceMeasurements(Diagnose(o))["safety_incident_rate_percent"]; ok {
+		t.Fatal("unreviewed zero promoted")
+	}
+	o.ServiceCoverageComplete = true
+	values := ExactCellSourceMeasurements(Diagnose(o))
+	for _, name := range []string{"complaint_rate_percent", "safety_incident_rate_percent"} {
+		if v, ok := values[name]; !ok || v != 0 {
+			t.Fatalf("reviewed zero missing: %s", name)
+		}
+	}
+}

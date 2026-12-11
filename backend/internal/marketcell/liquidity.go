@@ -49,6 +49,7 @@ type Observation struct {
 	NextSlotP95Minutes                 *float64 `json:"observed_next_slot_p95_minutes"`
 	ObservedFillPercent                *float64 `json:"observed_single_topic_dispatch_fill_percent"`
 	ObservedUnfilledPercent            *float64 `json:"observed_single_topic_dispatch_unfilled_percent"`
+	ServiceCoverageComplete            bool     `json:"service_coverage_complete"`
 	ObservedComplaintPercent           *float64 `json:"observed_reviewed_completed_booking_complaint_percent"`
 	ObservedSafetyPercent              *float64 `json:"observed_reviewed_completed_booking_safety_percent"`
 	MatureIntentFulfilledPercent       *float64 `json:"observed_mature_intent_fulfilled_percent"`

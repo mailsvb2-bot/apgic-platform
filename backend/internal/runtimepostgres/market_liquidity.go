@@ -100,12 +100,14 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 		), reviewed_booking_cohort AS (
 			SELECT o.topic_id,
 				count(DISTINCT b.id) AS cohort,
+				count(DISTINCT b.id) FILTER (WHERE cv.review_id IS NOT NULL) AS covered,
 				count(DISTINCT b.id) FILTER (WHERE r.kind='COMPLAINT' AND d.outcome='CONFIRMED') AS complaints,
 				count(DISTINCT b.id) FILTER (WHERE r.kind='SAFETY_REPORT' AND d.outcome='CONFIRMED') AS incidents,
 				count(DISTINCT r.id) FILTER (WHERE d.report_id IS NULL) AS pending
 			FROM bookings b JOIN booking_holds hold ON hold.id=b.hold_id
 			JOIN specialist_bookable_offers o ON o.id=hold.specialist_offer_id
 			JOIN help_intents h ON h.id=hold.help_intent_id
+			LEFT JOIN booking_service_current_coverage cv ON cv.booking_id=b.id
 			LEFT JOIN booking_service_reports r ON r.booking_id=b.id AND r.created_at<=now()
 			LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id AND d.decided_at<=now()
 			WHERE b.state='COMPLETED' AND b.updated_at>=now()-interval '30 days' AND b.updated_at<=now()
@@ -268,6 +270,7 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 			COALESCE(sa.active,0),sl.median_minutes,sl.p95_minutes,
 			(100.0*do_.filled/NULLIF(do_.terminal,0))::double precision,
 			(100.0*(do_.terminal-do_.filled)/NULLIF(do_.terminal,0))::double precision,
+			COALESCE(rc.cohort>0 AND rc.covered=rc.cohort AND rc.pending=0,false),
 			CASE WHEN rc.pending=0 THEN (100.0*rc.complaints/NULLIF(rc.cohort,0))::double precision END,
 			CASE WHEN rc.pending=0 THEN (100.0*rc.incidents/NULLIF(rc.cohort,0))::double precision END,
 			CASE WHEN mio.pending=0 THEN (100.0*mio.fulfilled/NULLIF(mio.cohort,0))::double precision END,
@@ -298,7 +301,7 @@ func marketLiquidityScopedTx(ctx context.Context, tx *sql.Tx, language string) (
 			&o.RespondedDispatches, &o.AcceptedDispatches, &o.ResponseLatency, &o.AcceptanceLatency,
 			&o.CompletedBookings, &o.NoShowBookings, &o.CancelledBookings, &o.CapturedMinor, &o.RefundedMinor,
 			&o.ConfirmedComplaints, &o.ConfirmedIncidents, &o.PendingReports,
-			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes, &o.ObservedFillPercent, &o.ObservedUnfilledPercent, &o.ObservedComplaintPercent, &o.ObservedSafetyPercent, &o.MatureIntentFulfilledPercent, &o.MatureIntentUnfulfilledPercent); err != nil {
+			&o.MatchedSettlements, &o.MismatchedSettlements, &o.ProviderFeesMinor, &o.PendingSettlements, &o.MatchedPlatformAllocationMinor, &o.ChargebacksMinor, &o.DisputeRefundsMinor, &o.ReversalsMinor, &o.AttributedVariableCostsMinor, &o.OrdersWithAttributedCosts, &o.UnresolvedCostEntries, &o.UnresolvedCostMinor, &o.ContributionCohortOrders, &o.ContributionMeasuredOrders, &o.ObservedResidualMinor, &o.AttestedContributionCohortOrders, &o.AttestedContributionReviewedOrders, &o.AttestedContributionMinor, &o.AttestedContributionPercent, &o.RecentlyCompletedSpecialists, &o.NextSlotMedianMinutes, &o.NextSlotP95Minutes, &o.ObservedFillPercent, &o.ObservedUnfilledPercent, &o.ServiceCoverageComplete, &o.ObservedComplaintPercent, &o.ObservedSafetyPercent, &o.MatureIntentFulfilledPercent, &o.MatureIntentUnfulfilledPercent); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, marketcell.DiagnoseAt(o, out.ObservedAt))
@@ -430,6 +433,10 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 		if len(values) == 0 {
 			continue
 		}
+		kind := "LIVE_PARTIAL_V1"
+		if _, err := marketcell.CompleteSourceMetrics(values); err == nil {
+			kind = "LIVE_VERIFIED_V2"
+		}
 		raw, err := json.Marshal(values)
 		if err != nil {
 			return err
@@ -446,7 +453,7 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 			SELECT md5($1 || p.market_cell_id)::uuid,p.market_cell_id,p.policy_version,
 			 p.approval_ref,p.thresholds,$2,$3::jsonb,
 			 (SELECT jsonb_object_agg(k,'market-cell-source/'||md5($1 || p.market_cell_id)) FROM jsonb_object_keys($3::jsonb) AS k),
-			 ARRAY['market-cell-source/'||md5($1 || p.market_cell_id)],p.source_scope,'LIVE_PARTIAL_V1',p.approved_at,p.max_age_seconds
+			 ARRAY['market-cell-source/'||md5($1 || p.market_cell_id)],p.source_scope,$5,p.approved_at,p.max_age_seconds
 			FROM market_cell_production_policies p
 			WHERE p.source_scope=jsonb_build_object('jurisdiction','RU','format','ONLINE',
 			 'age_group','ADULT','language','ru','time_window','ALL','topic',$4::text)
@@ -454,7 +461,7 @@ func recordMarketCellSourcesTx(ctx context.Context, tx *sql.Tx) error {
 			 AND NOT EXISTS (SELECT 1 FROM market_cell_production_policies other
 			  WHERE other.market_cell_id<>p.market_cell_id AND other.source_scope=p.source_scope
 			  AND other.revoked_at IS NULL AND other.approved_at<=$2)
-			ON CONFLICT DO NOTHING`, id, snapshot.ObservedAt, string(raw), item.Topic)
+			ON CONFLICT DO NOTHING`, id, snapshot.ObservedAt, string(raw), item.Topic, kind)
 		if err != nil {
 			return err
 		}

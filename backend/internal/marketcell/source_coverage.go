@@ -64,6 +64,12 @@ func ExactCellSourceMeasurements(d Diagnosis) map[string]float64 {
 		"contribution_margin_percent"} {
 		delete(values, name)
 	}
+	if d.ServiceCoverageComplete && d.ObservedComplaintPercent != nil && d.ObservedSafetyPercent != nil {
+		if finite(*d.ObservedComplaintPercent) && finite(*d.ObservedSafetyPercent) {
+			values["complaint_rate_percent"] = *d.ObservedComplaintPercent
+			values["safety_incident_rate_percent"] = *d.ObservedSafetyPercent
+		}
+	}
 	// Mature demand requires terminal source outcomes for the entire cohort.
 	// An accepted dispatch alone is not a fulfilled consultation.
 	if d.MatureIntentFulfilledPercent != nil && d.MatureIntentUnfulfilledPercent != nil &&

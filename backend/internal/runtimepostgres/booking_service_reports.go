@@ -115,3 +115,53 @@ func (c *Checker) ReviewBookingServiceReport(ctx context.Context, actor, reportI
 	}
 	return tx.Commit()
 }
+
+// ReviewBookingServiceCoverage records a separate independent review of the
+// complete report source set, including documented follow-up when no report exists.
+func (c *Checker) ReviewBookingServiceCoverage(ctx context.Context, actor, bookingID, documentRef, reason, code string, key [32]byte, now time.Time) error {
+	documentRef, reason = strings.TrimSpace(documentRef), strings.TrimSpace(reason)
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) ||
+		len(documentRef) < 10 || len(documentRef) > 500 || len(reason) < 10 || len(reason) > 500 || key == ([32]byte{}) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "booking-coverage/"+bookingID); err != nil {
+		return err
+	}
+	var source []byte
+	err = tx.QueryRowContext(ctx, `SELECT s.source_set FROM booking_service_report_source_sets s
+		JOIN bookings b ON b.id=s.booking_id JOIN booking_slots sl ON sl.id=b.slot_id
+		WHERE s.booking_id=$1::uuid AND s.resolved AND b.client_identity_id<>$2::uuid
+		AND sl.specialist_identity_id<>$2::uuid FOR UPDATE OF b`, bookingID, actor).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return specialist.ErrFeedbackNotEligible
+	}
+	if err != nil {
+		return err
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.booking.coverage.review','apgic/platform-admin',$3,
+		jsonb_build_object('document_ref',$4::text),$5,'booking-service-coverage-v1',$6)`,
+		id, actor, "booking-coverage/"+bookingID, documentRef, reason, "booking-coverage:"+id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_service_coverage_reviews(id,booking_id,source_set,document_ref)
+		VALUES($1::uuid,$2::uuid,$3::jsonb,$4)`, id, bookingID, string(source), documentRef); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
