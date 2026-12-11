@@ -61,7 +61,8 @@ func marketScaleDecisionTx(ctx context.Context, tx *sql.Tx, cellID string, now t
 		AND p.revoked_at IS NULL AND e.recorded_at<=$8
 		AND NOT EXISTS (SELECT 1 FROM market_cell_production_policies other
 		 WHERE other.market_cell_id<>p.market_cell_id AND other.source_scope=p.source_scope
-		 AND other.revoked_at IS NULL AND other.approved_at<=$8)
+		 AND other.approved_at<=$8
+		 AND (other.revoked_at IS NULL OR other.revoked_at>e.observed_at))
 		AND e.source_kind='LIVE_PARTIAL_V1'
 		ORDER BY e.observed_at DESC,e.id DESC LIMIT 1`,
 		cellID, policy.Version, policy.ApprovalRef, string(thresholds), string(scope),
