@@ -18,8 +18,10 @@ type BookableOffer struct {
 	NoShowConsultations    int64 // legacy ambiguous outcome; never a specialist fault
 	ConfirmedSafetyRisk    bool
 	// Moderated ratings tied to actual completed client-owned bookings.
-	VerifiedReviewCount int64
-	VerifiedRatingTotal int64
+	VerifiedReviewCount    int64
+	VerifiedRatingTotal    int64
+	AcceptedDocuments      int64
+	CompletedMappedCourses int64
 }
 
 // LiveBookableStore is only a projection of the canonical specialist/Product/
@@ -65,7 +67,7 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 		result.candidates = append(result.candidates, marketplace.Candidate{
 			OfferID: offer.ID, Profile: offer.Profile, Formats: []string{FormatOnline},
 			Languages: append([]string(nil), languages...), PriceMinor: offer.PriceMinor,
-			Available: true, ExpertiseTier: 1,
+			Available: true, ExpertiseTier: verifiedExpertiseTier(offer.AcceptedDocuments, offer.CompletedMappedCourses),
 			ConfirmedSafetyRisk: offer.ConfirmedSafetyRisk, PlatformExperienceTier: experience,
 			AvailabilityResponseTier: availability, ReputationTier: reputation,
 			// CommercialBoostTier remains zero pending trusted promotion owner.
@@ -116,4 +118,16 @@ func verifiedFeedbackTier(count, total int64) int {
 	default:
 		return 1
 	}
+}
+
+// A mapped course corroborates an independently verified professional capability;
+// neither certificate volume nor unreviewed claims confer eligibility.
+func verifiedExpertiseTier(documents, courses int64) int {
+	if documents <= 0 {
+		return 1
+	}
+	if courses > 0 {
+		return 3
+	}
+	return 2
 }

@@ -43,10 +43,7 @@ SELECT eligible.id::text, eligible.display_name, eligible.profession_code,
  COALESCE(ratings.review_count,0),
  CASE WHEN ratings.review_count >= 5 THEN ratings.rating_average ELSE NULL END
 FROM eligible LEFT JOIN specialist_public_details details ON details.specialist_id=eligible.id
-LEFT JOIN (
- SELECT specialist_id, count(*)::integer review_count, avg(rating)::float8 rating_average
- FROM specialist_verified_feedback WHERE state='APPROVED' GROUP BY specialist_id
-) ratings ON ratings.specialist_id=eligible.id
+LEFT JOIN specialist_current_verified_ratings ratings ON ratings.specialist_id=eligible.id
 WHERE ($1::text='' OR EXISTS (SELECT 1 FROM eligible selected WHERE selected.id=eligible.id AND selected.topic_id=$1::text))
  AND ($2::text='' OR eligible.id::text=$2::text)
 GROUP BY eligible.id, eligible.display_name, eligible.profession_code,

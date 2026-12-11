@@ -193,3 +193,16 @@ func TestLiveTrustDoesNotAttributeUnknownNoShowToSpecialist(t *testing.T) {
 		t.Fatalf("invalid evidence-derived trust: %+v", got)
 	}
 }
+
+func TestProfessionalExpertiseRequiresIndependentDocuments(t *testing.T) {
+	for _, tc := range []struct {
+		documents, courses int64
+		want               int
+	}{
+		{0, 0, 1}, {0, 100, 1}, {1, 0, 2}, {1, 1, 3}, {1, 100, 3},
+	} {
+		if got := verifiedExpertiseTier(tc.documents, tc.courses); got != tc.want {
+			t.Fatalf("expertise for %+v = %d", tc, got)
+		}
+	}
+}
