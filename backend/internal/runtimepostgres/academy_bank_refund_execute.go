@@ -34,7 +34,9 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
  WHERE r.id=$1::uuid AND r.state='REQUESTED' AND r.provider_reference IS NULL
  AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
  AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
- OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED')))
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED'))
+ OR (r.booking_id=o.booking_id AND r.policy_version='booking-no-show-refund-v1'
+ AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
  AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
@@ -122,7 +124,9 @@ func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit in
  WHERE r.state='REQUESTED' AND r.provider_reference IS NULL
  AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
  AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
- OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED')))
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED'))
+ OR (r.booking_id=o.booking_id AND r.policy_version='booking-no-show-refund-v1'
+ AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
  AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'

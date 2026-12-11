@@ -80,7 +80,8 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 		'instructed_fee_minor',d.instructed_fee::text) ORDER BY d.day) FROM daily d WHERE d.currency=t.currency))
 		ORDER BY t.currency) FROM totals t LEFT JOIN pending p ON p.currency=t.currency LEFT JOIN pending_refunds r ON r.currency=t.currency),'[]'::jsonb),
 		'no_show_financial_review',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
-		SELECT r.booking_id,r.responsibility,r.basis,r.review_id,o.id AS order_id,o.amount_minor::text AS amount_minor,o.currency
+		SELECT r.booking_id,r.responsibility,r.basis,r.review_id,r.revision,o.id AS order_id,o.amount_minor::text AS amount_minor,o.currency,
+		(SELECT f.state FROM refund_requests f WHERE f.order_id=o.id ORDER BY f.created_at DESC,f.id LIMIT 1) AS refund_state
 		FROM booking_no_show_responsibility r JOIN orders o ON o.booking_id=r.booking_id
 		WHERE r.responsibility IN ('SPECIALIST','BOTH','PLATFORM','UNKNOWN')
 		AND EXISTS(SELECT 1 FROM payment_attempts p JOIN payment_effects e ON e.attempt_id=p.id
