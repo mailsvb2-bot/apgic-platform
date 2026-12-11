@@ -223,11 +223,14 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	prefix = strings.ReplaceAll(prefix, "BEGIN;", "")
 	// A separate topic avoids other CI fixture cohorts.
 	prefix = strings.ReplaceAll(prefix, "'anxiety'", "'career'")
+	prefix = strings.ReplaceAll(prefix, "190000", "20000")
 	exec(prefix)
 	const specialistID = "00000000-0000-0000-0000-00000000a901"
 	const clientID = "00000000-0000-0000-0000-00000000a902"
 	const offerID = "00000000-0000-0000-0000-00000000a917"
 	const intentID = "00000000-0000-0000-0000-00000000a921"
+	const responseIntentID = "00000000-0000-0000-0000-00000000a922"
+	const responseClientID = "00000000-0000-0000-0000-00000000a903"
 	const bookingID = "00000000-0000-0000-0000-0000000f4412"
 	exec(`INSERT INTO specialist_public_details(specialist_id,languages)
 		VALUES('00000000-0000-0000-0000-00000000a914',ARRAY['ru'])`)
@@ -241,26 +244,34 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	fixture = strings.ReplaceAll(fixture, "tenant/r4-finance-ci", "specialist/live")
 	fixture = strings.Replace(fixture, "tenant_scope, starts_at", "tenant_scope, specialist_offer_id, starts_at", 1)
 	fixture = strings.Replace(fixture, "'specialist/live', now()", "'specialist/live', '"+offerID+"', now()", 1)
-	// All source events precede the observation. Use the same logical
-	// time offset for hold, payment, session and completion.
-	fixture = strings.ReplaceAll(fixture, "now()", "(now()-interval '10 days')")
-	fixture = strings.Replace(fixture, "'specialist/live', '"+offerID+"', (now()-interval '10 days') + interval '1 hour', (now()-interval '10 days') + interval '2 hours'", "'specialist/live', '"+offerID+"', now() + interval '1 hour', now() + interval '2 hours'", 1)
-	fixture = strings.ReplaceAll(fixture, "(now()-interval '10 days') + interval '10 minutes', (now()-interval '10 days')", "now() + interval '10 minutes', now()")
-	fixture = strings.Replace(fixture, "'00000000-0000-0000-0000-0000000f4411', (now()-interval '10 days') + interval '1 minute'", "'00000000-0000-0000-0000-0000000f4411', now() + interval '1 minute'", 1)
+	// Keep the entire canonical event sequence in one logical historical
+	// interval. The slot and hold expiration must still pass wall-clock
+	// admission guards. The consultation lifecycle supports early completion
+	// on provider ENDED evidence (migration 000014); no guard is disabled.
+	fixture = strings.ReplaceAll(fixture, "now()", "(now()-interval '20 minutes')")
+	fixture = strings.Replace(fixture, "'specialist/live', '"+offerID+"', (now()-interval '20 minutes') + interval '1 hour', (now()-interval '20 minutes') + interval '2 hours'", "'specialist/live', '"+offerID+"', now() + interval '1 hour', now() + interval '2 hours'", 1)
+	fixture = strings.Replace(fixture, "(now()-interval '20 minutes') + interval '10 minutes', (now()-interval '20 minutes')", "now() + interval '10 minutes', (now()-interval '20 minutes')", 1)
 	fixture = strings.Replace(fixture, "SELECT * FROM apgic_create_booking_from_hold(", "UPDATE booking_holds SET help_intent_id='"+intentID+"',specialist_offer_id='"+offerID+"' WHERE id='00000000-0000-0000-0000-0000000f4411';\nSELECT * FROM apgic_create_booking_from_hold(", 1)
 	exec("UPDATE help_intents SET confirmed_at=now()-interval '11 days' WHERE id=$1::uuid", intentID)
 	exec(fixture)
+	exec(`UPDATE bookings SET state='COMPLETED',updated_at=now()-interval '10 minutes' WHERE id=$1::uuid AND state='CONFIRMED'`, bookingID)
+	var completed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b JOIN consultation_sessions cs ON cs.booking_id=b.id
+		WHERE b.id=$1::uuid AND b.state='COMPLETED' AND cs.state='COMPLETED' AND b.updated_at<=now())`, bookingID).Scan(&completed); err != nil || !completed {
+		t.Fatalf("canonical completion not established: %v %v", completed, err)
+	}
 	exec(`INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,specialist_offer_id,starts_at,ends_at,exclusive)
 		VALUES('00000000-0000-0000-0000-00000000a999',$1::uuid,'specialist/live',$2::uuid,now()+interval '1 day',now()+interval '25 hours',true)`, specialistID, offerID)
-	// A terminal accepted dispatch supplies measured response and acceptance.
+	// A distinct recent intent supplies response and acceptance latency; it
+	// cannot contaminate the mature fulfilled cohort.
 	exec(`INSERT INTO instant_dispatches(id,client_identity_id,request_key,help_intent_id,specialist_identity_id,offer_id,topic_id,price_minor,currency,state,offered_at,expires_at,responded_at,created_at)
-		VALUES('00000000-0000-0000-0000-00000000a931',$1::uuid,'00000000-0000-0000-0000-00000000a941',$2::uuid,$3::uuid,$4::uuid,'career',190000,'RUB','ACCEPTED',now()-interval '10 days',now()-interval '10 days'+interval '5 minutes',now()-interval '10 days'+interval '1 minute',now()-interval '10 days')`, clientID, intentID, specialistID, offerID)
+		VALUES('00000000-0000-0000-0000-00000000a931',$1::uuid,'00000000-0000-0000-0000-00000000a941',$2::uuid,$3::uuid,$4::uuid,'career',20000,'RUB','ACCEPTED',now()-interval '3 minutes',now()+interval '2 minutes',now()-interval '2 minutes',now()-interval '3 minutes')`, responseClientID, responseIntentID, specialistID, offerID)
 	exec(`INSERT INTO instant_presence(specialist_identity_id,offer_id,state,available_until)
 		VALUES($1::uuid,$2::uuid,'AVAILABLE_NOW',now()+interval '10 minutes')`, specialistID, offerID)
 	// Finance settlement and provider evidence use the canonical Go owners.
 	exec(financeTestCommissionRule)
 	exec(financeTestProviderProfile)
-	settlement, err := settleOrderTx(ctx, tx, financeTestOrderID, now.Add(-time.Hour))
+	settlement, err := settleOrderTx(ctx, tx, financeTestOrderID, now.Add(-5*time.Minute))
 	if err != nil || settlement.Status != "INSTRUCTED" {
 		t.Fatalf("canonical settlement: %+v %v", settlement, err)
 	}
@@ -280,7 +291,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 			fee := int64(300)
 			ev.PlatformPaidFeeMinor = &fee
 		}
-		at := now.Add(time.Duration(i-50) * time.Minute)
+		at := now.Add(time.Duration(i-4) * time.Minute)
 		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "marketcell-"+kind,
 			"sha256:"+strings.Repeat("a", 64), ev, at, at); err != nil {
 			t.Fatal(err)
