@@ -1,4 +1,4 @@
-// CI plugin marker routing and opt-in Maven Central HTTP 429 fallback.
+// Preserve settings classpath repositories and opt-in Maven Central fallback.
 // Applies also to included builds (React Native Gradle plugin).
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 
@@ -18,15 +18,11 @@ def redirectCentral = { repositories ->
 
 gradle.beforeSettings { settings ->
     def pluginRepositories = settings.pluginManagement.repositories
-    pluginRepositories.exclusiveContent {
-        forRepository {
-            pluginRepositories.gradlePluginPortal()
-        }
-        filter {
-            includeModule('org.gradle.toolchains.foojay-resolver-convention',
-                'org.gradle.toolchains.foojay-resolver-convention.gradle.plugin')
-        }
-    }
+    // Adding a repository explicitly disables Gradle's implicit portal.
+    // The settings classpath also needs ordinary Maven/Google artifacts.
+    pluginRepositories.gradlePluginPortal()
+    pluginRepositories.google()
+    pluginRepositories.mavenCentral()
     redirectCentral(settings.pluginManagement.repositories)
     redirectCentral(settings.dependencyResolutionManagement.repositories)
 }

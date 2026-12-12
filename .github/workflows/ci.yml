@@ -958,6 +958,15 @@ jobs:
                 delay=$((60 * (1 << (attempt - 1)) + RANDOM % 20))
                 echo "Repository rate limit; backing off for ${delay}s."
               else
+                # Plugin resolution may hide the upstream HTTP status. Try
+                # the other official Central endpoint once before giving up.
+                if grep -Eq 'could not resolve plugin artifact|Could not find org.jetbrains.kotlin:|Could not resolve org.jetbrains.kotlin:' "$log_file"; then
+                  if [ "${#central_args[@]}" -eq 0 ]; then
+                    central_args=(-Dapgic.central.alternate=true)
+                  else
+                    central_args=()
+                  fi
+                fi
                 delay=$((attempt * 15))
               fi
               sleep "$delay"
