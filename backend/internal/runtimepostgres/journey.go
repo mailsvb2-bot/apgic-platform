@@ -737,6 +737,16 @@ func (c *Checker) AcquireHold(hold *demand.Hold, slot demand.Slot, now time.Time
 	}
 	defer tx.Rollback()
 
+	if hold.WaitlistID != "" {
+		var valid bool
+		err = tx.QueryRowContext(ctx, `SELECT apgic_waitlist_hold_allowed($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, hold.WaitlistID, hold.ClientIdentityID, hold.IntentID, slotID).Scan(&valid)
+		if err != nil {
+			return "", err
+		}
+		if !valid {
+			return "BOOK_SLOT_NOT_AVAILABLE", nil
+		}
+	}
 	var acquired bool
 	var reason string
 	err = tx.QueryRowContext(ctx,
@@ -756,9 +766,9 @@ func (c *Checker) AcquireHold(hold *demand.Hold, slot demand.Slot, now time.Time
 	if slot.OfferID != "" {
 		result, err := tx.ExecContext(ctx,
 			`UPDATE booking_holds
-			 SET help_intent_id = $2::uuid, specialist_offer_id = $3::uuid
+			 SET help_intent_id = $2::uuid, specialist_offer_id = $3::uuid, waitlist_id = NULLIF($4, '')::uuid
 			 WHERE id = $1::uuid AND state = 'ACTIVE'`,
-			hold.ID, hold.IntentID, hold.OfferID)
+			hold.ID, hold.IntentID, hold.OfferID, hold.WaitlistID)
 		if err != nil {
 			return "", fmt.Errorf("stamp immutable live booking intent/offer: %w", err)
 		}

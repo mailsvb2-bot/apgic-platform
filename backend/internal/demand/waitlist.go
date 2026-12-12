@@ -187,9 +187,15 @@ func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) 
 		if r.ID != id {
 			continue
 		}
+		for _, hold := range s.holds {
+			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.State == "ACTIVE" || hold.BookingState == booking.StatePendingPayment || hold.BookingState == booking.StateConfirmed) {
+				copyHold := *hold
+				return &copyHold, nil
+			}
+		}
 		for _, candidate := range s.waitCandidatesLocked(owner, r) {
 			if candidate.Slot.ID == slotID {
-				return s.acquireHoldLocked(r.IntentID, slotID, owner)
+				return s.acquireHoldLocked(r.IntentID, slotID, owner, r.ID)
 			}
 		}
 		return nil, ErrSlotUnavailable
