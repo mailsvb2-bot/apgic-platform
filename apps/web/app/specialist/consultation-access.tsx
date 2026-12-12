@@ -76,7 +76,7 @@ export function SpecialistConsultationAccess() {
     </div>
     <form onSubmit={check}>
       <label htmlFor="specialist-booking-id">Идентификатор записи</label>
-      <input id="specialist-booking-id" value={bookingID} onChange={event => {
+      <input id="specialist-booking-id" disabled={busy} value={bookingID} onChange={event => {
         setBookingID(event.target.value); setVerified(""); setNotice("");
       }} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autoComplete="off" />
       <button type="submit" disabled={busy}>{busy ? "Проверяем…" : "Проверить доступ"}</button>

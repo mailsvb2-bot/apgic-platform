@@ -1,9 +1,10 @@
 "use client";
 
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import FinanceStatusView from "../../src/finance-status";
 
 type Offer = {id:string;topic_id:string;state:string};
-type Entry = {slot_id:string;editable?:boolean;booking_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
+type Entry = {slot_id:string;editable?:boolean;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
 function monthRange(month:string){
  const [year,part]=month.split("-").map(Number);
@@ -57,7 +58,8 @@ export function SpecialistWorkspaceCalendar(){
    const response=await fetch(`/v1/specialist/workspace?${params}`,{cache:"no-store",credentials:"include",signal});
    if(!response.ok)throw new Error(response.status===401?"Войдите в кабинет специалиста.":"Не удалось загрузить календарь и записи.");
    const data=await response.json() as {entries:Entry[]};
-   if(!signal?.aborted&&request===requestRef.current)setItems(Array.isArray(data.entries)?data.entries:[]);
+   if(!Array.isArray(data.entries))throw new Error("Сервер не подтвердил список записей.");
+   if(!signal?.aborted&&request===requestRef.current)setItems(data.entries);
   }catch(e){if(!signal?.aborted&&request===requestRef.current){setError(e instanceof Error?e.message:"Ошибка загрузки.");setItems([]);}}
   finally{if(!signal?.aborted&&request===requestRef.current)setLoading(false);}
  },[month]);
@@ -102,10 +104,11 @@ export function SpecialistWorkspaceCalendar(){
   }catch(e){setMutationError(e instanceof Error?e.message:"Ошибка изменения.");}
   finally{savingRef.current=false;setSaving(false);}
  }
- const booked=useMemo(()=>items.filter(e=>Boolean(e.booking_id)&&e.booking_state!=="CANCELLED"),[items]);
+ const booked=useMemo(()=>items.filter(e=>Boolean(e.booking_id)),[items]);
  const completed=booked.filter(e=>e.consultation_state==="COMPLETED");
- const upcoming=booked.filter(e=>e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()>=Date.now());
- const history=booked.filter(e=>e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()<Date.now());
+ const upcoming=booked.filter(e=>e.booking_state==="CONFIRMED"&&e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()>=Date.now());
+ const pending=booked.filter(e=>e.booking_state==="HELD"||e.booking_state==="PENDING_PAYMENT");
+ const history=booked.filter(e=>!completed.includes(e)&&!upcoming.includes(e)&&!pending.includes(e));
  const byDay=useMemo(()=>items.reduce<Record<string,Entry[]>>((all,e)=>{
   const day=localDay(e.starts_at);if(day)(all[day]??=[]).push(e);return all;
  },{}),[items]);
@@ -129,22 +132,24 @@ export function SpecialistWorkspaceCalendar(){
      const entries=byDay[date]??[];
      return <div key={date} style={{border:"1px solid var(--line, #ccc)",borderRadius:"8px",padding:"8px 4px",minHeight:"60px",textAlign:"center"}}>
       <strong>{i+1}</strong>
-      {entries.length>0?<p style={{fontSize:"0.8em"}}>{entries.filter(e=>e.booking_id).length} зап. / {entries.length} сл.</p>:null}
+      {entries.length>0?<p style={{fontSize:"0.8em"}}>{entries.filter(e=>e.booking_id).length} зап. / {new Set(entries.map(e=>e.slot_id)).size} сл.</p>:null}
      </div>;
     })}
    </div>
    <h3>Предстоящие записи ({upcoming.length})</h3>
-   {upcoming.length===0?<p>Подтверждённых предстоящих записей за этот месяц пока нет.</p>:<ul>{upcoming.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Открыть консультацию</a></li>)}</ul>}
+   {upcoming.length===0?<p>Подтверждённых предстоящих записей за этот месяц пока нет.</p>:<ul>{upcoming.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Открыть консультацию</a>{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>}
    <h3>Завершённые консультации ({completed.length})</h3>
-   {completed.length===0?<p>Завершённых консультаций за этот месяц пока нет.</p>:<ul>{completed.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>История встречи</a></li>)}</ul>}
-   <h3>Прошедшие записи без подтверждённого завершения ({history.length})</h3>
-   {history.length>0?<ul>{history.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a></li>)}</ul>:<p>Нет.</p>}
+   {completed.length===0?<p>Завершённых консультаций за этот месяц пока нет.</p>:<ul>{completed.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>История встречи</a>{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>}
+   <h3>Ожидают подтверждения ({pending.length})</h3>
+   {pending.length?<ul>{pending.map(e=><li key={e.booking_id}>{dateLabel(e.starts_at)} · {state(e)}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
+   <h3>Другие записи и история ({history.length})</h3>
+   {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {(e.booking_state==="CONFIRMED"||e.booking_state==="COMPLETED")&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    <h3>Свободное время ({items.filter(e=>!e.booking_id&&e.editable).length})</h3>
    <button type="button" disabled={saving||creating} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Создать</button><button disabled={saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}
    {mutationError?<p role="alert">{mutationError}</p>:null}
-   <ul>{items.filter(e=>!e.booking_id&&e.editable).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
-   {items.some(e=>!e.booking_id&&!e.editable)?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&!e.editable).map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
+   <ul>{items.filter(e=>!e.booking_id&&e.editable).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
+   {items.some(e=>!e.booking_id&&!e.editable)?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&!e.editable).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
    {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required step={1} type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required step={1} type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
   </div>:null}
  </section>;

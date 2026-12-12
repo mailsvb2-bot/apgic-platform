@@ -4,9 +4,11 @@ import {SpecialistOnboarding,type SpecialistOnboardingSection} from "./onboardin
 import {SpecialistWorkspaceCalendar} from "./workspace-calendar";
 import {SpecialistAcademyWorkspace} from "./academy-workspace";
 import {SpecialistConsultationAccess} from "./consultation-access";
+import {GrowthWorkspace} from "./growth/workspace";
+import {DutyConsole} from "./now/duty-console";
 import "./specialist-dashboard.css";
 
-type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy";
+type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy"|"growth"|"duty"|"events";
 const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
  {id:"profile",title:"Профиль",symbol:"◯",hint:"Имя и профессия"},
  {id:"about",title:"О себе",symbol:"✎",hint:"Описание и опыт"},
@@ -16,7 +18,10 @@ const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
  {id:"offers",title:"Услуги и цены",symbol:"▦",hint:"Продукты и время"},
  {id:"calendar",title:"Расписание",symbol:"▦",hint:"Записи и слоты"},
  {id:"consultations",title:"Консультации",symbol:"▷",hint:"Рабочее место"},
- {id:"academy",title:"Курсы и ученики",symbol:"◈",hint:"Академия"}
+ {id:"academy",title:"Курсы и ученики",symbol:"◈",hint:"Академия"},
+ {id:"growth",title:"Привлечение клиентов",symbol:"↗",hint:"Ссылки, спрос и аналитика"},
+ {id:"duty",title:"Принимать сейчас",symbol:"●",hint:"Дежурства и предложения"},
+ {id:"events",title:"Группы и вебинары",symbol:"▣",hint:"Мероприятия организации"}
 ];
 const onboardingSections:SpecialistOnboardingSection[]=["profile","about","topics","documents","publication","offers"];
 export function SpecialistDashboard(){
@@ -39,8 +44,7 @@ export function SpecialistDashboard(){
     <a href="/personal">Личный кабинет</a>
     <a href="/organization">Организация</a>
     <a href="/specialists">Каталог специалистов</a>
-    <a href="/specialist/now">Принимать сейчас</a>
-    <a href="/specialist/growth">Привлечение клиентов</a>
+    
    </div>
   </aside>
   <div className="specialist-dashboard-body">
@@ -53,7 +57,7 @@ export function SpecialistDashboard(){
     <h2>{current.title}</h2>
     <p>{current.hint}. Изменения и статусы подтверждаются APGIC.</p>
    </div>
-   <div className="specialist-dashboard-progress" role="group" aria-label="Быстрые шаги профиля">
+   <div hidden={!onboardingSections.includes(section as SpecialistOnboardingSection)} className="specialist-dashboard-progress" role="group" aria-label="Быстрые шаги профиля">
     {onboardingSections.map((key,index)=><button type="button" key={key}
      aria-current={section===key?"step":undefined} onClick={()=>navigate(key)}>
       <span>{index+1}</span><strong>{sections.find(item=>item.id===key)?.title}</strong>
@@ -65,8 +69,11 @@ export function SpecialistDashboard(){
       <SpecialistOnboarding activeSection={onboardingSections.includes(section as SpecialistOnboardingSection)?section as SpecialistOnboardingSection:"profile"} onNavigate={navigate}/>
      </div>
      {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
-     {section==="consultations"&&<section id="specialist-consultations"><SpecialistConsultationAccess/></section>}
+     {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/></section>}
      {section==="academy"&&<SpecialistAcademyWorkspace/>}
+     {section==="growth"&&<section className="panel"><GrowthWorkspace/></section>}
+     {section==="duty"&&<section className="panel"><DutyConsole/></section>}
+     {section==="events"&&<section className="panel"><h3>Мероприятия организации</h3><p>Создание групп и вебинаров доступно через существующий кабинет организации с проверкой прав.</p><a href="/organization/live-events">Управлять мероприятиями</a></section>}
     </div>
     <aside className="specialist-dashboard-help" aria-label="Полезные действия">
      <h2>Что важно знать</h2>
@@ -75,7 +82,7 @@ export function SpecialistDashboard(){
       section==="publication"?<p>Публикация разрешается только после проверки профиля и компетенции. Неуспешная проверка не открывает платную запись.</p>:
       section==="offers"?<p>Цена привязывается к опубликованному продукту организации, а время — к действующему предложению.</p>:
       section==="calendar"?<p>Здесь отображаются записи и свободное время из рабочего календаря APGIC.</p>:
-      section==="consultations"?<p>Доступ к конкретной консультации проверяется сервером по идентификатору записи.</p>:
+      section==="consultations"?<p>Открывайте свои записи из календаря. Для восстановления доступа по идентификатору используется серверная проверка.</p>:
       section==="academy"?<p>Курсы, ученики и проверки работают через существующую Academy. Второй аккаунт не требуется.</p>:
       <p>Данные анкеты становятся публичными только в соответствии с правилами проверки и публикации.</p>}
      <div className="specialist-dashboard-help-links">
