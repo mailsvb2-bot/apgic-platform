@@ -28,3 +28,17 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await nav.getByRole("button",{name:"Принимать сейчас"}).click();
  await expect(page.getByRole("heading",{name:"Моя доступность"})).toBeVisible();
 });
+
+ test("operational overview distinguishes unavailable data from an empty practice",async({page})=>{
+ let unavailable=true;
+ await page.route("**/v1/specialist/workspace?*",r=>unavailable?r.fulfill({status:503,json:{}}):r.fulfill({json:{entries:[]}}));
+ await page.goto("/specialist");
+ await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Обзор практики"}).click();
+ await expect(page.getByText("Не удалось загрузить календарь и записи.")).toBeVisible();
+ await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toHaveCount(0);
+ unavailable=false;
+ await page.getByRole("button",{name:"Обновить",exact:true}).click();
+ await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toBeVisible();
+ await page.getByRole("button",{name:"Управлять расписанием"}).click();
+ await expect(page.getByRole("button",{name:"Добавить свободное время"})).toBeVisible();
+});

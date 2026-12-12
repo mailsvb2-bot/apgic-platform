@@ -8,8 +8,9 @@ import {GrowthWorkspace} from "./growth/workspace";
 import {DutyConsole} from "./now/duty-console";
 import "./specialist-dashboard.css";
 
-type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy"|"growth"|"duty"|"events";
+type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy"|"growth"|"duty"|"events"|"overview";
 const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
+ {id:"overview",title:"Обзор практики",symbol:"▤",hint:"Записи, доступность и финансовые статусы"},
  {id:"profile",title:"Профиль",symbol:"◯",hint:"Имя и профессия"},
  {id:"about",title:"О себе",symbol:"✎",hint:"Описание и опыт"},
  {id:"topics",title:"Направления",symbol:"◇",hint:"С чем работаете"},
@@ -68,6 +69,7 @@ export function SpecialistDashboard(){
      <div hidden={!onboardingSections.includes(section as SpecialistOnboardingSection)}>
       <SpecialistOnboarding activeSection={onboardingSections.includes(section as SpecialistOnboardingSection)?section as SpecialistOnboardingSection:"profile"} onNavigate={navigate}/>
      </div>
+     {section==="overview"&&<SpecialistWorkspaceCalendar overview onOpenCalendar={()=>navigate("calendar")} onOpenGrowth={()=>navigate("growth")}/>}
      {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
      {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/></section>}
      {section==="academy"&&<SpecialistAcademyWorkspace/>}

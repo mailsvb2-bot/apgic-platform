@@ -33,7 +33,7 @@ function localDateTime(value:string){
 }
 function localMonth(){const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`;}
 function validMonth(value:string){return /^(20[2-9][0-9])-((0[1-9])|(1[0-2]))$/.test(value);}
-export function SpecialistWorkspaceCalendar(){
+export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpenGrowth}:{overview?:boolean;onOpenCalendar?:()=>void;onOpenGrowth?:()=>void}={}){
  const [month,setMonth]=useState(localMonth);
  const [items,setItems]=useState<Entry[]>([]);
  const [error,setError]=useState("");
@@ -107,7 +107,7 @@ export function SpecialistWorkspaceCalendar(){
  const booked=useMemo(()=>items.filter(e=>Boolean(e.booking_id)),[items]);
  const completed=booked.filter(e=>e.consultation_state==="COMPLETED");
  const upcoming=booked.filter(e=>e.booking_state==="CONFIRMED"&&e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()>=Date.now());
- const pending=booked.filter(e=>e.booking_state==="HELD"||e.booking_state==="PENDING_PAYMENT");
+ const pending=booked.filter(e=>e.consultation_state!=="COMPLETED"&&(e.booking_state==="HELD"||e.booking_state==="PENDING_PAYMENT"));
  const history=booked.filter(e=>!completed.includes(e)&&!upcoming.includes(e)&&!pending.includes(e));
  const byDay=useMemo(()=>items.reduce<Record<string,Entry[]>>((all,e)=>{
   const day=localDay(e.starts_at);if(day)(all[day]??=[]).push(e);return all;
@@ -116,7 +116,7 @@ export function SpecialistWorkspaceCalendar(){
  const offset=(first.getDay()+6)%7;
  const days=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
  return <section className="panel" id="specialist-calendar" aria-label="Календарь и записи специалиста">
-  <h2>Мои записи и календарь</h2>
+  <h2>{overview?"Оперативный обзор":"Мои записи и календарь"}</h2>
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}
   <input type="month" id="specialist-calendar-month" value={month} disabled={saving} onChange={e=>{setEditing(null);setCreating(false);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>
@@ -124,6 +124,8 @@ export function SpecialistWorkspaceCalendar(){
   {loading?<p role="status">Загрузка расписания…</p>:null}
   {error?<p role="alert">{error}</p>:null}
   {!loading&&!error?<div>
+   {overview&&<section aria-label="Показатели практики за выбранный месяц"><dl className="practice-summary"><div><dt>Предстоящие подтверждённые записи</dt><dd>{upcoming.length}</dd></div><div><dt>Завершённые консультации</dt><dd>{completed.length}</dd></div><div><dt>Записи ожидают подтверждения</dt><dd>{pending.length}</dd></div><div><dt>Неиспользованные редактируемые слоты</dt><dd>{items.filter(e=>!e.booking_id&&e.editable).length}</dd></div></dl><p>Это наблюдаемые данные календаря, а не прогноз дохода или оценка спроса.</p><h3>Следующие действия</h3><div className="practice-actions"><button type="button" onClick={onOpenCalendar}>Управлять расписанием</button><button type="button" onClick={onOpenGrowth}>Посмотреть рыночные возможности</button></div>{upcoming.length>0&&<p>Следующая запись: {dateLabel(upcoming[0].starts_at)}. <a href={`/specialist/consultations/${encodeURIComponent(upcoming[0].booking_id!)}`}>Открыть запись</a></p>}</section>}
+   {!overview&&<>
    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:"4px",marginTop:"16px"}}>
     {["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(d=><strong key={d} style={{textAlign:"center"}}>{d}</strong>)}
     {Array.from({length:offset},(_,i)=><span key={"blank"+i}/>)}
@@ -136,6 +138,7 @@ export function SpecialistWorkspaceCalendar(){
      </div>;
     })}
    </div>
+   </>}
    <h3>Предстоящие записи ({upcoming.length})</h3>
    {upcoming.length===0?<p>Подтверждённых предстоящих записей за этот месяц пока нет.</p>:<ul>{upcoming.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)} · <a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Открыть консультацию</a>{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>}
    <h3>Завершённые консультации ({completed.length})</h3>
@@ -144,6 +147,7 @@ export function SpecialistWorkspaceCalendar(){
    {pending.length?<ul>{pending.map(e=><li key={e.booking_id}>{dateLabel(e.starts_at)} · {state(e)}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    <h3>Другие записи и история ({history.length})</h3>
    {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {(e.booking_state==="CONFIRMED"||e.booking_state==="COMPLETED")&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
+   {!overview&&<>
    <h3>Свободное время ({items.filter(e=>!e.booking_id&&e.editable).length})</h3>
    <button type="button" disabled={saving||creating} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Создать</button><button disabled={saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}
@@ -151,6 +155,7 @@ export function SpecialistWorkspaceCalendar(){
    <ul>{items.filter(e=>!e.booking_id&&e.editable).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
    {items.some(e=>!e.booking_id&&!e.editable)?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&!e.editable).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
    {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required step={1} type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required step={1} type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
+   </>}
   </div>:null}
  </section>;
 }
