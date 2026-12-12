@@ -11,15 +11,16 @@ def redirectCentral = { repositories ->
             endpoint.scheme == 'https' &&
             endpoint.host == 'repo.maven.apache.org' &&
             endpoint.path.replaceAll('/+$', '') == '/maven2') {
-            repo.url = uri('https://repo1.maven.org/maven2/')
+            repo.setUrl('https://repo1.maven.org/maven2/')
         }
     }
 }
 
 gradle.beforeSettings { settings ->
-    settings.pluginManagement.repositories.exclusiveContent {
+    def pluginRepositories = settings.pluginManagement.repositories
+    pluginRepositories.exclusiveContent {
         forRepository {
-            gradlePluginPortal()
+            pluginRepositories.gradlePluginPortal()
         }
         filter {
             includeModule('org.gradle.toolchains.foojay-resolver-convention',

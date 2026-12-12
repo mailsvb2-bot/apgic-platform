@@ -935,7 +935,13 @@ jobs:
               exit 0
             fi
 
-            if ! grep -Eq               "could not resolve plugin artifact|Could not resolve|Could not GET|Could not HEAD|Read timed out|Connection reset|Connection refused|Temporary failure|plugins.gradle.org|gradlePluginPortal"               "$log_file"; then
+            # Configuration and DSL errors are deterministic; never retry them
+            # merely because a stack trace mentions a repository method.
+            if grep -Eq 'Could not find method|Could not get unknown property|MissingMethodException|MissingPropertyException|Could not compile (initialization|settings|build) script' "$log_file"; then
+              echo "Android Gradle configuration failed; refusing retry." >&2
+              exit 1
+            fi
+            if ! grep -Eq               "could not resolve plugin artifact|Could not resolve|Could not GET|Could not HEAD|Read timed out|Connection reset|Connection refused|Temporary failure"               "$log_file"; then
               echo "Android build failed for a non-network reason; refusing retry." >&2
               exit 1
             fi
