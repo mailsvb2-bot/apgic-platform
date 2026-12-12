@@ -17,3 +17,14 @@ func TestSchedulePolicyValidation(t *testing.T) {
 		t.Fatal("empty working week accepted")
 	}
 }
+
+func TestScheduleDutyWindow(t *testing.T) {
+	p := SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 540, EndMinute: 1080, MaxMeetings: 6, DutyStart: 600, DutyEnd: 720}
+	if !p.Valid() {
+		t.Fatal("valid duty window rejected")
+	}
+	p.DutyEnd = 1200
+	if p.Valid() {
+		t.Fatal("duty outside working hours accepted")
+	}
+}

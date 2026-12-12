@@ -41,6 +41,8 @@ type SchedulePolicy struct {
 	BreakStart  int    `json:"break_start"`
 	BreakEnd    int    `json:"break_end"`
 	MaxMeetings int    `json:"max_meetings"`
+	DutyStart   int    `json:"duty_start"`
+	DutyEnd     int    `json:"duty_end"`
 }
 
 func (p SchedulePolicy) Valid() bool {
@@ -49,6 +51,7 @@ func (p SchedulePolicy) Valid() bool {
 		p.WorkingDays >= 1 && p.WorkingDays <= 127 &&
 		p.StartMinute >= 0 && p.StartMinute < p.EndMinute && p.EndMinute <= 1440 &&
 		p.MaxMeetings >= 1 && p.MaxMeetings <= 100 &&
+		((p.DutyStart == 0 && p.DutyEnd == 0) || (p.StartMinute <= p.DutyStart && p.DutyStart < p.DutyEnd && p.DutyEnd <= p.EndMinute)) &&
 		((p.BreakStart == 0 && p.BreakEnd == 0) || (p.StartMinute <= p.BreakStart && p.BreakStart < p.BreakEnd && p.BreakEnd <= p.EndMinute))
 }
 
