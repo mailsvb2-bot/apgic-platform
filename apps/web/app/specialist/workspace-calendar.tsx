@@ -112,7 +112,8 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const byDay=useMemo(()=>items.reduce<Record<string,Entry[]>>((all,e)=>{
   const day=localDay(e.starts_at);if(day)(all[day]??=[]).push(e);return all;
  },{}),[items]);
- const available=Array.from(new Map(items.filter(e=>e.bookable===true).map(e=>[e.slot_id,e])).values());
+ const availabilityKnown=items.every(e=>typeof e.bookable==="boolean"&&["BOOKABLE","RESERVED","BOOKED","UNAVAILABLE","CLOSED"].includes(e.availability??"")&&e.bookable===(e.availability==="BOOKABLE"));
+ const available=Array.from(new Map(items.filter(e=>e.bookable===true&&e.availability==="BOOKABLE").map(e=>[e.slot_id,e])).values());
  const first=new Date(month+"-01T12:00:00");
  const offset=(first.getDay()+6)%7;
  const days=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
@@ -125,7 +126,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   {loading?<p role="status">Загрузка расписания…</p>:null}
   {error?<p role="alert">{error}</p>:null}
   {!loading&&!error?<div>
-   {overview&&<section aria-label="Показатели практики за выбранный месяц"><dl className="practice-summary"><div><dt>Предстоящие подтверждённые записи</dt><dd>{upcoming.length}</dd></div><div><dt>Завершённые консультации</dt><dd>{completed.length}</dd></div><div><dt>Записи ожидают подтверждения</dt><dd>{pending.length}</dd></div><div><dt>Доступно для платной записи</dt><dd>{available.length}</dd></div></dl><p>Это наблюдаемые данные календаря, а не прогноз дохода или оценка спроса.</p><h3>Следующие действия</h3>{available.length===0&&<p>Нет подтверждённых доступных слотов в выбранном месяце. Проверьте публикацию, услуги и расписание.</p>}<div className="practice-actions"><button type="button" onClick={onOpenCalendar}>Управлять расписанием</button><button type="button" onClick={onOpenGrowth}>Посмотреть рыночные возможности</button></div>{upcoming.length>0&&<p>Следующая запись: {dateLabel(upcoming[0].starts_at)}. <a href={`/specialist/consultations/${encodeURIComponent(upcoming[0].booking_id!)}`}>Открыть запись</a></p>}</section>}
+   {overview&&<section aria-label="Показатели практики за выбранный месяц"><dl className="practice-summary"><div><dt>Предстоящие подтверждённые записи</dt><dd>{upcoming.length}</dd></div><div><dt>Завершённые консультации</dt><dd>{completed.length}</dd></div><div><dt>Записи ожидают подтверждения</dt><dd>{pending.length}</dd></div><div><dt>Доступно для платной записи</dt><dd>{availabilityKnown?available.length:"Нет данных"}</dd></div></dl><p>Это наблюдаемые данные календаря, а не прогноз дохода или оценка спроса.</p><h3>Следующие действия</h3>{availabilityKnown&&available.length===0&&<p>Нет подтверждённых доступных слотов в выбранном месяце. Проверьте публикацию, услуги и расписание.</p>}<div className="practice-actions"><button type="button" onClick={onOpenCalendar}>Управлять расписанием</button><button type="button" onClick={onOpenGrowth}>Посмотреть рыночные возможности</button></div>{upcoming.length>0&&<p>Следующая запись: {dateLabel(upcoming[0].starts_at)}. <a href={`/specialist/consultations/${encodeURIComponent(upcoming[0].booking_id!)}`}>Открыть запись</a></p>}</section>}
    {!overview&&<>
    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:"4px",marginTop:"16px"}}>
     {["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(d=><strong key={d} style={{textAlign:"center"}}>{d}</strong>)}
@@ -149,7 +150,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    <h3>Другие записи и история ({history.length})</h3>
    {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {(e.booking_state==="CONFIRMED"||e.booking_state==="COMPLETED")&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    {!overview&&<>
-   <h3>Доступно для платной записи ({available.length})</h3>{available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}</li>)}</ul>}
+   <h3>Доступно для платной записи ({availabilityKnown?available.length:"нет данных"})</h3>{availabilityKnown&&available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}</li>)}</ul>}
    <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable).length})</h3>
    <button type="button" disabled={saving||creating} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Создать</button><button disabled={saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}

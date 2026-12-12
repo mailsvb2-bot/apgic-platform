@@ -180,8 +180,9 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real live slot hold failed: %v", err)
 	}
+	// A durable hold can precede creation of the booking row. Do not invent a booking ID in the workspace.
 	workspace, err = store.SpecialistWorkspace(context.Background(), specialistIdentityID, start.Add(-time.Minute), end.Add(time.Minute))
-	if err != nil || len(workspace) != 1 || workspace[0].Bookable || workspace[0].Editable || workspace[0].Availability != "RESERVED" || workspace[0].BookingID != hold.BookingID {
+	if err != nil || len(workspace) != 1 || workspace[0].Bookable || workspace[0].Editable || workspace[0].Availability != "RESERVED" || workspace[0].BookingID != "" {
 		t.Fatalf("owner workspace after hold: %#v, %v", workspace, err)
 	}
 	// Reputation must be IMPOSSIBLE to mint from a reserved but unfinished
