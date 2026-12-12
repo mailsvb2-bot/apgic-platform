@@ -2,6 +2,7 @@
 
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import FinanceStatusView from "../../src/finance-status";
+import {SchedulePolicyEditor} from "./schedule-policy";
 
 type Offer = {id:string;topic_id:string;state:string};
 type Entry = {slot_id:string;editable?:boolean;bookable?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
@@ -119,6 +120,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const days=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
  return <section className="panel" id="specialist-calendar" aria-label="Календарь и записи специалиста">
   <h2>{overview?"Оперативный обзор":"Мои записи и календарь"}</h2>
+  {!overview&&<SchedulePolicyEditor onSaved={()=>void fetchEntries()}/> }
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}
   <input type="month" id="specialist-calendar-month" value={month} disabled={saving} onChange={e=>{setEditing(null);setCreating(false);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>

@@ -88,7 +88,8 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Minute)
+	tomorrow := time.Now().UTC().AddDate(0, 0, 1)
+	start := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 10, 0, 0, 0, time.UTC)
 	end := start.Add(50 * time.Minute)
 	slot, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, end)
 	if err != nil || slot.OfferID != offer.ID {
@@ -113,6 +114,26 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	foreign, err := store.SpecialistWorkspace(context.Background(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", start.Add(-time.Minute), end.Add(time.Minute))
 	if err != nil || len(foreign) != 0 {
 		t.Fatalf("foreign workspace disclosed slot: %#v, %v", foreign, err)
+	}
+	policy := specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 540, EndMinute: 1080, BreakStart: 600, BreakEnd: 660, MaxMeetings: 6}
+	if err := store.SaveSchedulePolicy(context.Background(), specialistIdentityID, policy); err != nil {
+		t.Fatal(err)
+	}
+	readPolicy, err := store.ReadSchedulePolicy(context.Background(), specialistIdentityID)
+	if err != nil || readPolicy == nil || *readPolicy != policy {
+		t.Fatalf("schedule policy readback: %#v, %v", readPolicy, err)
+	}
+	blocked, err := store.PublicOffers(context.Background(), created.ID)
+	if err != nil || len(blocked) != 0 {
+		t.Fatalf("break slot advertised: %#v, %v", blocked, err)
+	}
+	workspace, err = store.SpecialistWorkspace(context.Background(), specialistIdentityID, start.Add(-time.Minute), end.Add(time.Minute))
+	if err != nil || len(workspace) != 1 || workspace[0].Bookable || workspace[0].Availability != "UNAVAILABLE" {
+		t.Fatalf("break slot available in workspace: %#v, %v", workspace, err)
+	}
+	policy.BreakStart, policy.BreakEnd = 0, 0
+	if err := store.SaveSchedulePolicy(context.Background(), specialistIdentityID, policy); err != nil {
+		t.Fatal(err)
 	}
 	publicBeforeHold, err := store.PublicOffers(context.Background(), created.ID)
 	if err != nil || len(publicBeforeHold) != 1 || publicBeforeHold[0].ID != offer.ID ||
