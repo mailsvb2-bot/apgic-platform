@@ -247,8 +247,16 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
              to_json(cap.evidence_refs)::text,
              COALESCE(to_json(details.languages)::text,'["ru"]'),
              slot.starts_at,slot.ends_at,slot.exclusive,
-             COALESCE(outcomes.completed,0),COALESCE(outcomes.no_show,0),
-             COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0)
+             COALESCE(outcomes.completed,0),COALESCE(outcomes.specialist_no_show,0),
+             COALESCE(ratings.review_count,0),COALESCE(ratings.rating_total,0),
+             COALESCE(trust.accepted_documents,0),COALESCE(trust.completed_versions,0),
+             EXISTS(SELECT 1 FROM booking_service_report_decisions d
+               JOIN booking_service_reports r ON r.id=d.report_id
+               JOIN bookings b ON b.id=r.booking_id
+               JOIN booking_slots hs ON hs.id=b.slot_id
+               WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'
+                 AND d.decided_at<=now() AND hs.tenant_scope='specialist/live'
+                 AND hs.specialist_identity_id=sp.identity_id)
         FROM specialist_bookable_offers offer
         JOIN specialist_profiles sp ON sp.id=offer.specialist_id
         LEFT JOIN specialist_public_details details ON details.specialist_id=sp.id
@@ -257,22 +265,9 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
         JOIN booking_slots slot
           ON slot.specialist_offer_id=offer.id AND slot.tenant_scope='specialist/live'
          AND slot.specialist_identity_id=sp.identity_id
-        LEFT JOIN (
-          SELECT history.specialist_identity_id,
-                 count(*) FILTER (WHERE history_booking.state='COMPLETED') AS completed,
-                 count(*) FILTER (WHERE history_booking.state='NO_SHOW') AS no_show
-            FROM bookings history_booking
-            JOIN booking_slots history ON history.id=history_booking.slot_id
-           WHERE history.tenant_scope='specialist/live'
-             AND history_booking.state IN ('COMPLETED','NO_SHOW')
-           GROUP BY history.specialist_identity_id
-        ) outcomes ON outcomes.specialist_identity_id=sp.identity_id
-        LEFT JOIN (
-          SELECT specialist_id, count(*) AS review_count, sum(rating) AS rating_total
-            FROM specialist_verified_feedback
-           WHERE state='APPROVED'
-           GROUP BY specialist_id
-        ) ratings ON ratings.specialist_id=sp.id
+        LEFT JOIN specialist_service_reliability outcomes ON outcomes.specialist_identity_id=sp.identity_id
+        LEFT JOIN specialist_current_verified_ratings ratings ON ratings.specialist_id=sp.id
+        LEFT JOIN specialist_topic_trust trust ON trust.specialist_id=sp.id AND trust.topic_id=offer.topic_id
        WHERE apgic_live_offer_valid(offer.id)
          AND slot.exclusive
          AND slot.starts_at > clock_timestamp() + interval '15 minutes'
@@ -295,11 +290,11 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 		var offerID, profileID, identityID, displayName, profession, topic, currency, evidenceJSON, languagesJSON string
 		var price int64
 		var starts, ends time.Time
-		var exclusive bool
-		var completed, noShow, reviewCount, reviewTotal int64
+		var exclusive, safetyRisk bool
+		var completed, noShow, reviewCount, reviewTotal, documents, learning int64
 		if err := rows.Scan(&offerID, &profileID, &identityID, &displayName, &profession,
 			&topic, &price, &currency, &evidenceJSON, &languagesJSON, &starts, &ends, &exclusive,
-			&completed, &noShow, &reviewCount, &reviewTotal); err != nil {
+			&completed, &noShow, &reviewCount, &reviewTotal, &documents, &learning, &safetyRisk); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -336,8 +331,10 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
 			result = append(result, demand.BookableOffer{
 				ID: offerID, Profile: *profile, Topic: topic, PriceMinor: price, Currency: currency,
 				Languages:              languages,
-				CompletedConsultations: completed, NoShowConsultations: noShow,
+				CompletedConsultations: completed, AttributedSpecialistNoShows: noShow,
 				VerifiedReviewCount: reviewCount, VerifiedRatingTotal: reviewTotal,
+				ConfirmedSafetyRisk: safetyRisk,
+				AcceptedDocuments:   documents, CompletedMappedCourses: learning,
 			})
 		}
 		result[pos].Slots = append(result[pos].Slots, demand.Slot{

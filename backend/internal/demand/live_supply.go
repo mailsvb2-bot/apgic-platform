@@ -14,11 +14,15 @@ type BookableOffer struct {
 	Slots      []Slot
 	Languages  []string
 	// Durable booking lifecycle outcomes, not self-reported reputation.
-	CompletedConsultations int64
-	NoShowConsultations    int64
+	CompletedConsultations      int64
+	NoShowConsultations         int64 // legacy ambiguous outcome; never a specialist fault
+	AttributedSpecialistNoShows int64
+	ConfirmedSafetyRisk         bool
 	// Moderated ratings tied to actual completed client-owned bookings.
-	VerifiedReviewCount int64
-	VerifiedRatingTotal int64
+	VerifiedReviewCount    int64
+	VerifiedRatingTotal    int64
+	AcceptedDocuments      int64
+	CompletedMappedCourses int64
 }
 
 // LiveBookableStore is only a projection of the canonical specialist/Product/
@@ -48,9 +52,9 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 		if len(validSlots) == 0 {
 			continue
 		}
-		// Trusted completed/no-show outcomes provide a conservative sample;
-		// no review score or paid sponsorship is ever inferred.
-		reliability, experience := verifiedOutcomeTiers(offer.CompletedConsultations, offer.NoShowConsultations)
+		// An unattributed no-show cannot establish specialist fault or reliability.
+		// Only independently attributed specialist failures enter reliability.
+		reliability, experience := verifiedOutcomeTiers(offer.CompletedConsultations, offer.AttributedSpecialistNoShows)
 		reputation := verifiedFeedbackTier(offer.VerifiedReviewCount, offer.VerifiedRatingTotal)
 		availability := len(validSlots)
 		if availability > 5 {
@@ -64,9 +68,9 @@ func liveCatalogFromOffers(offers []BookableOffer) catalog {
 		result.candidates = append(result.candidates, marketplace.Candidate{
 			OfferID: offer.ID, Profile: offer.Profile, Formats: []string{FormatOnline},
 			Languages: append([]string(nil), languages...), PriceMinor: offer.PriceMinor,
-			Available: true, ExpertiseTier: 1,
-			ReliabilityTier: reliability, PlatformExperienceTier: experience,
-			AvailabilityResponseTier: availability, ReputationTier: reputation,
+			Available: true, ExpertiseTier: verifiedExpertiseTier(offer.AcceptedDocuments, offer.CompletedMappedCourses),
+			ConfirmedSafetyRisk: offer.ConfirmedSafetyRisk, PlatformExperienceTier: experience,
+			AvailabilityResponseTier: availability, ReputationTier: reputation, ReliabilityTier: reliability,
 			// CommercialBoostTier remains zero pending trusted promotion owner.
 		})
 		result.names[offer.Profile.ID] = offer.Profile.DisplayName
@@ -115,4 +119,16 @@ func verifiedFeedbackTier(count, total int64) int {
 	default:
 		return 1
 	}
+}
+
+// A mapped course corroborates an independently verified professional capability;
+// neither certificate volume nor unreviewed claims confer eligibility.
+func verifiedExpertiseTier(documents, courses int64) int {
+	if documents <= 0 {
+		return 1
+	}
+	if courses > 0 {
+		return 3
+	}
+	return 2
 }

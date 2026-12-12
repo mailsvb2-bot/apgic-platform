@@ -165,3 +165,84 @@ func (c *Checker) ReviewBookingServiceCoverage(ctx context.Context, actor, booki
 	}
 	return tx.Commit()
 }
+
+// ReviewBookingNoShow appends an independently audited revision. A stale
+// operator view cannot overwrite a concurrent decision.
+func (c *Checker) ReviewBookingNoShow(ctx context.Context, actor, bookingID, responsibility, documentRef, reason, code, expectedState, expectedHash string, expectedRevision int64, key [32]byte, now time.Time) error {
+	documentRef, reason = strings.TrimSpace(documentRef), strings.TrimSpace(reason)
+	switch responsibility {
+	case "CLIENT", "SPECIALIST", "BOTH", "PLATFORM", "UNKNOWN":
+	default:
+		return specialist.ErrOfferNotAuthorized
+	}
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) ||
+		len(documentRef) < 10 || len(documentRef) > 500 || len(reason) < 10 || len(reason) > 500 || expectedRevision < 0 || key == ([32]byte{}) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = authorizePlatformAdminRead(ctx, tx, actor, "booking-no-show/"+bookingID); err != nil {
+		return err
+	}
+	var state string
+	err = tx.QueryRowContext(ctx, `SELECT b.state FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+		WHERE b.id=$1::uuid AND b.state IN ('CONFIRMED','NO_SHOW') AND b.ends_at<=now() AND b.client_identity_id<>$2::uuid
+		AND s.specialist_identity_id<>$2::uuid AND s.tenant_scope='specialist/live' FOR UPDATE OF b`, bookingID, actor).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return specialist.ErrOfferNotAuthorized
+	}
+	if err != nil {
+		return err
+	}
+	var source []byte
+	var hash string
+	var revision int64
+	var technical bool
+	err = tx.QueryRowContext(ctx, `SELECT s.source_set,encode(sha256(convert_to(s.source_set::text,'UTF8')),'hex'),s.technical_failure,coalesce((SELECT max(r.revision)
+		FROM booking_no_show_reviews r WHERE r.booking_id=s.booking_id),0)
+		FROM booking_no_show_candidates s WHERE s.booking_id=$1::uuid`, bookingID).Scan(&source, &hash, &technical, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return specialist.ErrSlotConflict
+	}
+	if err != nil {
+		return err
+	}
+	if state != expectedState || hash != expectedHash || revision != expectedRevision || (technical && responsibility != "PLATFORM" && responsibility != "UNKNOWN") {
+		return specialist.ErrSlotConflict
+	}
+	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+		return err
+	}
+	// Failed factor checks commit only the failure counter. Mutate the booking
+	// strictly after successful proof, in the same transaction as the review.
+	if state == "CONFIRMED" {
+		if responsibility == "UNKNOWN" || responsibility == "PLATFORM" {
+			return specialist.ErrSlotConflict
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE bookings SET state='NO_SHOW',updated_at=now()
+			WHERE id=$1::uuid AND state='CONFIRMED'`, bookingID); err != nil {
+			return err
+		}
+	}
+	id, err := persistentid.New()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
+		(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+		VALUES($1::uuid,$2,'platform.admin.booking.no-show.review','apgic/platform-admin',$3,
+		jsonb_build_object('responsibility',$4::text,'document_ref',$5::text,'revision',$6::bigint),
+		$7,'booking-no-show-v1',$8)`, id, actor, "booking-no-show/"+bookingID, responsibility, documentRef, revision+1, reason, "no-show:"+id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_no_show_reviews(id,booking_id,revision,responsibility,source_set,document_ref)
+		VALUES($1::uuid,$2::uuid,$3,$4,$5::jsonb,$6)`, id, bookingID, revision+1, responsibility, string(source), documentRef); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

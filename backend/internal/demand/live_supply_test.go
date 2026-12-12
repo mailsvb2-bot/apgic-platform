@@ -176,3 +176,44 @@ func TestLiveSearchUsesCurrentDurablePublicationNotCachedPricedOffer(t *testing.
 		t.Fatalf("publication outage served stale cached profiles: %#v err=%v", result, err)
 	}
 }
+
+func TestLiveTrustDoesNotAttributeUnknownNoShowToSpecialist(t *testing.T) {
+	offer := liveFixtureOffer(t, "anxiety", "11111111-1111-4111-8111-111111111111", 185000, time.Now().Add(time.Hour))
+	offer.CompletedConsultations = 20
+	offer.NoShowConsultations = 99
+	offer.ConfirmedSafetyRisk = true
+	offer.VerifiedReviewCount = 10
+	offer.VerifiedRatingTotal = 50
+	c := liveCatalogFromOffers([]BookableOffer{offer})
+	if len(c.candidates) != 1 {
+		t.Fatal("eligible offer missing")
+	}
+	got := c.candidates[0]
+	if got.ReliabilityTier != 5 || got.PlatformExperienceTier != 4 || !got.ConfirmedSafetyRisk || got.ReputationTier != 4 {
+		t.Fatalf("invalid evidence-derived trust: %+v", got)
+	}
+}
+
+func TestProfessionalExpertiseRequiresIndependentDocuments(t *testing.T) {
+	for _, tc := range []struct {
+		documents, courses int64
+		want               int
+	}{
+		{0, 0, 1}, {0, 100, 1}, {1, 0, 2}, {1, 1, 3}, {1, 100, 3},
+	} {
+		if got := verifiedExpertiseTier(tc.documents, tc.courses); got != tc.want {
+			t.Fatalf("expertise for %+v = %d", tc, got)
+		}
+	}
+}
+
+func TestLiveTrustOnlyPenalizesAttributedNoShows(t *testing.T) {
+	offer := liveFixtureOffer(t, "anxiety", "11111111-1111-4111-8111-111111111111", 185000, time.Now().Add(time.Hour))
+	offer.CompletedConsultations = 20
+	offer.NoShowConsultations = 99
+	offer.AttributedSpecialistNoShows = 5
+	got := liveCatalogFromOffers([]BookableOffer{offer}).candidates[0]
+	if got.ReliabilityTier != 4 || got.PlatformExperienceTier != 4 {
+		t.Fatalf("unexpected attributed reliability: %+v", got)
+	}
+}

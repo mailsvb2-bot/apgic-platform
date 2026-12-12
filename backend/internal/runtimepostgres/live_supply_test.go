@@ -100,6 +100,12 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if _, err := store.AddBookableSlot("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", offer.ID, start.Add(time.Hour), end.Add(time.Hour)); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("foreign identity mutated offer slot: %v", err)
 	}
+	passport, err := store.PublicProfile(context.Background(), created.ID)
+	if err != nil || passport.TrustPassport == nil || len(passport.TrustPassport.Topics) != 1 ||
+		!passport.TrustPassport.Topics[0].Documented || passport.TrustPassport.Topics[0].TopicID != "anxiety" ||
+		passport.TrustPassport.ReliabilityPercent != nil {
+		t.Fatalf("canonical trust passport: %#v, %v", passport.TrustPassport, err)
+	}
 	publicBeforeHold, err := store.PublicOffers(context.Background(), created.ID)
 	if err != nil || len(publicBeforeHold) != 1 || publicBeforeHold[0].ID != offer.ID ||
 		publicBeforeHold[0].PriceMinor != 190000 || publicBeforeHold[0].Currency != "RUB" ||

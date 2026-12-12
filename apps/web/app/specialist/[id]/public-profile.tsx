@@ -63,6 +63,12 @@ export function PublicSpecialistProfile({id}:{id:string}){
      <ul>{profile.published_topics.map(t=><li key={t}>{topics[t]??t}</li>)}</ul>
      <p>Допуск действует только в указанных направлениях. Подробные документы и личные данные проверки не публикуются.</p>
     </section>
+    {profile.trust_passport&&<section aria-label="Профессиональный паспорт доверия"><h2>Профессиональный паспорт доверия</h2>
+     <p>Подтверждённые завершённые консультации: {profile.trust_passport.completed}</p>
+     <p>{typeof profile.trust_passport.reliability_percent==="number"?"Надёжность: "+profile.trust_passport.reliability_percent.toFixed(1)+"% по "+profile.trust_passport.reliability_sample+" подтверждённым исходам":"Недостаточно данных для оценки надёжности"}</p>
+     <p>Неявки клиента, технические сбои и неустановленные причины не считаются виной специалиста.</p>
+     <ul>{profile.trust_passport.topics.map(t=><li key={t.topic_id}>{topics[t.topic_id]??t.topic_id}: {t.documented?"Документы подтверждены":"Дополнительные документы не подтверждены"}; курсы Academy: {t.academy_courses}</li>)}</ul>
+     <p>Обучение дополняет квалификацию, но не заменяет профессиональный допуск. Паспорт не гарантирует результат консультации.</p></section>}
     {profile.languages.length>0?<p>Языки: {profile.languages.join(", ")}</p>:null}
     {profile.limitations.length>0?<section><h2>С чем не работает</h2><ul>{profile.limitations.map((x,i)=><li key={i}>{x}</li>)}</ul></section>:null}
     <section aria-labelledby="specialist-capabilities">

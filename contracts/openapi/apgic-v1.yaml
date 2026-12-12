@@ -2337,6 +2337,25 @@ components:
         published_topics: { type: array, minItems: 1, items: { type: string } }
         verified_review_count: { type: integer, minimum: 0 }
         verified_rating: { type: number, minimum: 1, maximum: 5 }
+        trust_passport:
+          type: object
+          additionalProperties: false
+          required: [policy_version, topics, completed, reliability_sample]
+          properties:
+            policy_version: { type: string }
+            topics:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [topic_id, documented, academy_courses]
+                properties:
+                  topic_id: { type: string }
+                  documented: { type: boolean }
+                  academy_courses: { type: integer, minimum: 0 }
+            completed: { type: integer, minimum: 0 }
+            reliability_sample: { type: integer, minimum: 0 }
+            reliability_percent: { type: number, minimum: 0, maximum: 100 }
     PublicSpecialistDirectory:
       type: object
       additionalProperties: false

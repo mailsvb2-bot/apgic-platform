@@ -11,7 +11,7 @@ const (
 	CatalogModeConformance = "CONFORMANCE"
 	CatalogModeLive        = "LIVE"
 	PolicyVersion          = "qualification-v1"
-	RankingVersion         = "ranking-v1"
+	RankingVersion         = "ranking-v2"
 	JurisdictionRU         = "RU"
 	FormatOnline           = "ONLINE"
 	AgeGroupAdult          = "ADULT"

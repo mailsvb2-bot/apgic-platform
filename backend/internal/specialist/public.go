@@ -19,18 +19,35 @@ type PublicDetails struct {
 	Languages       []string `json:"languages"`
 	Limitations     []string `json:"limitations"`
 }
+
+// TrustPassport exposes aggregate evidence, never individual booking or evidence references.
+type TrustPassport struct {
+	PolicyVersion      string       `json:"policy_version"`
+	Topics             []TrustTopic `json:"topics"`
+	Completed          int64        `json:"completed"`
+	ReliabilityPercent *float64     `json:"reliability_percent,omitempty"`
+	ReliabilitySample  int64        `json:"reliability_sample"`
+}
+
+type TrustTopic struct {
+	TopicID        string `json:"topic_id"`
+	Documented     bool   `json:"documented"`
+	AcademyCourses int64  `json:"academy_courses"`
+}
+
 type PublicProfile struct {
-	ID                  string   `json:"id"`
-	DisplayName         string   `json:"display_name"`
-	ProfessionCode      string   `json:"profession_code"`
-	Headline            string   `json:"headline"`
-	About               string   `json:"about"`
-	ExperienceYears     int      `json:"experience_years"`
-	Languages           []string `json:"languages"`
-	Limitations         []string `json:"limitations"`
-	PublishedTopics     []string `json:"published_topics"`
-	VerifiedReviewCount int      `json:"verified_review_count"`
-	VerifiedRating      *float64 `json:"verified_rating,omitempty"`
+	ID                  string         `json:"id"`
+	DisplayName         string         `json:"display_name"`
+	ProfessionCode      string         `json:"profession_code"`
+	Headline            string         `json:"headline"`
+	About               string         `json:"about"`
+	ExperienceYears     int            `json:"experience_years"`
+	Languages           []string       `json:"languages"`
+	Limitations         []string       `json:"limitations"`
+	PublishedTopics     []string       `json:"published_topics"`
+	VerifiedReviewCount int            `json:"verified_review_count"`
+	VerifiedRating      *float64       `json:"verified_rating,omitempty"`
+	TrustPassport       *TrustPassport `json:"trust_passport,omitempty"`
 }
 
 // RegisteredProfile is a deliberately minimal public listing of a
