@@ -1,0 +1,152 @@
+package demand
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketplace"
+)
+
+const (
+	WaitSpecific = "SPECIFIC"
+	WaitEarlier  = "EARLIER"
+)
+
+var (
+	ErrWaitlistInvalid = errors.New("invalid waitlist request")
+	ErrWaitlistNotFound = errors.New("waitlist request not found")
+	ErrWaitlistUnavailable = errors.New("durable waitlist unavailable")
+)
+
+type WaitRequest struct {
+	ID string `json:"id"`
+	IntentID string `json:"help_intent_id"`
+	Mode string `json:"mode"`
+	SpecialistID string `json:"specialist_id,omitempty"`
+	BookingID string `json:"booking_id,omitempty"`
+	Before time.Time `json:"before"`
+}
+
+type WaitCandidate struct {
+	Slot Slot `json:"slot"`
+	PriceMinor int64 `json:"price_minor"`
+	Currency string `json:"currency"`
+	DisplayName string `json:"display_name"`
+}
+
+type WaitView struct {
+	Request WaitRequest `json:"request"`
+	Candidates []WaitCandidate `json:"candidates"`
+}
+
+type WaitlistStore interface {
+	SaveWaitlist(context.Context,string,WaitRequest) (WaitRequest,error)
+	ReadWaitlist(context.Context,string) ([]WaitRequest,error)
+	DeleteWaitlist(context.Context,string,string) error
+}
+
+func (s *Service) waitlistStore() (WaitlistStore,error) {
+	if s == nil || !s.liveSupplyMode {
+		return nil,ErrWaitlistUnavailable
+	}
+	store,ok:=s.journeyStore.(WaitlistStore)
+	if !ok {
+		return nil,ErrWaitlistUnavailable
+	}
+	return store,nil
+}
+
+func (s *Service) JoinWaitlist(ctx context.Context,owner string,r WaitRequest) (WaitRequest,error) {
+	store,err:=s.waitlistStore()
+	if err!=nil { return WaitRequest{},err }
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err=s.refreshJourneyLocked();err!=nil {return WaitRequest{},err}
+	i:=s.intents[r.IntentID]
+	if i==nil || i.ClientIdentityID!=owner || i.Status!=marketplace.HelpIntentConfirmed {
+		return WaitRequest{},ErrWaitlistInvalid
+	}
+	now:=s.now().UTC()
+	switch r.Mode {
+	case WaitSpecific:
+		if r.SpecialistID=="" || r.BookingID!="" || !r.Before.After(now) || r.Before.After(now.AddDate(0,0,90)) {return WaitRequest{},ErrWaitlistInvalid}
+	case WaitEarlier:
+		b:=s.bookings[r.BookingID]
+		if r.SpecialistID!="" || b==nil || b.ClientIdentityID!=owner || b.State!=booking.StateConfirmed || !b.StartsAt.After(now) {return WaitRequest{},ErrWaitlistInvalid}
+		hold:=s.holds[b.HoldID]
+		if hold==nil || hold.IntentID!=r.IntentID {return WaitRequest{},ErrWaitlistInvalid}
+		r.Before=b.StartsAt
+	default:
+		return WaitRequest{},ErrWaitlistInvalid
+	}
+	r.ID,err=newJourneyID()
+	if err!=nil {return WaitRequest{},err}
+	return store.SaveWaitlist(ctx,owner,r)
+}
+
+func (s *Service) waitCandidatesLocked(owner string,r WaitRequest) []WaitCandidate {
+	result:=make([]WaitCandidate,0)
+	i:=s.intents[r.IntentID]
+	if i==nil || i.ClientIdentityID!=owner || i.Status!=marketplace.HelpIntentConfirmed {return result}
+	before:=r.Before
+	if r.Mode==WaitEarlier {
+		b:=s.bookings[r.BookingID]
+		if b==nil || b.ClientIdentityID!=owner || b.State!=booking.StateConfirmed {return result}
+		before=b.StartsAt
+	}
+	for _,slot:=range s.catalog.slots {
+		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || !slot.EndsAt.Before(before) && !slot.EndsAt.Equal(before) || (r.Mode==WaitSpecific && slot.SpecialistID!=r.SpecialistID) {continue}
+		if s.slotBookedLocked(slot.ID) || s.slotHolds[slot.ID]!="" || s.authorizeLiveSlotForIntentLocked(i,slot)!=nil {continue}
+		price:=priceOfOffer(s.catalog.candidates,slot.OfferID,slot.SpecialistID)
+		if price<=0 {continue}
+		result=append(result,WaitCandidate{Slot:slot,PriceMinor:price,Currency:"RUB",DisplayName:s.catalog.names[slot.SpecialistID]})
+	}
+	sort.Slice(result,func(i,j int)bool{
+		if result[i].Slot.StartsAt.Equal(result[j].Slot.StartsAt){return result[i].Slot.ID<result[j].Slot.ID}
+		return result[i].Slot.StartsAt.Before(result[j].Slot.StartsAt)
+	})
+	if len(result)>20 {result=result[:20]}
+	return result
+}
+
+func (s *Service) Waitlist(ctx context.Context,owner string) ([]WaitView,error) {
+	store,err:=s.waitlistStore()
+	if err!=nil{return nil,err}
+	requests,err:=store.ReadWaitlist(ctx,owner)
+	if err!=nil{return nil,err}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err=s.expireHoldsLocked();err!=nil{return nil,err}
+	result:=make([]WaitView,0,len(requests))
+	for _,r:=range requests {result=append(result,WaitView{Request:r,Candidates:s.waitCandidatesLocked(owner,r)})}
+	return result,nil
+}
+
+func (s *Service) LeaveWaitlist(ctx context.Context,owner,id string) error {
+	store,err:=s.waitlistStore()
+	if err!=nil{return err}
+	return store.DeleteWaitlist(ctx,owner,id)
+}
+
+// AcceptWaitlist delegates reservation to the existing booking owner. The old
+// confirmed booking is deliberately untouched; this is not an implicit refund.
+func (s *Service) AcceptWaitlist(ctx context.Context,owner,id,slotID string) (*Hold,error) {
+	store,err:=s.waitlistStore()
+	if err!=nil{return nil,err}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err=s.expireHoldsLocked();err!=nil{return nil,err}
+	requests,err:=store.ReadWaitlist(ctx,owner)
+	if err!=nil{return nil,err}
+	for _,r:=range requests {
+		if r.ID!=id {continue}
+		for _,candidate:=range s.waitCandidatesLocked(owner,r) {
+			if candidate.Slot.ID==slotID {return s.acquireHoldLocked(r.IntentID,slotID,owner)}
+		}
+		return nil,ErrSlotUnavailable
+	}
+	return nil,ErrWaitlistNotFound
+}

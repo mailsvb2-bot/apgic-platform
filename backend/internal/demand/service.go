@@ -634,6 +634,10 @@ func (s *Service) AcquireHold(intentID, slotID, clientIdentityID string) (*Hold,
 	if err := s.expireHoldsLocked(); err != nil {
 		return nil, err
 	}
+	return s.acquireHoldLocked(intentID, slotID, clientIdentityID)
+}
+
+func (s *Service) acquireHoldLocked(intentID, slotID, clientIdentityID string) (*Hold, error) {
 	intent, ok := s.intents[intentID]
 	if !ok {
 		return nil, ErrIntentNotFound
