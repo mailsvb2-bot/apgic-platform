@@ -122,7 +122,7 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 		before = b.StartsAt
 	}
 	for _, slot := range s.catalog.slots {
-		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || !slot.EndsAt.Before(before) && !slot.EndsAt.Equal(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {
+		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || slot.EndsAt.After(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {
 			continue
 		}
 		if s.slotBookedLocked(slot.ID) || s.slotHolds[slot.ID] != "" || s.authorizeLiveSlotForIntentLocked(i, slot) != nil {
@@ -205,7 +205,7 @@ func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) 
 			continue
 		}
 		for _, hold := range s.holds {
-			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.State == "ACTIVE" || hold.BookingState == booking.StatePendingPayment || hold.BookingState == booking.StateConfirmed) {
+			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.BookingState == booking.StateConfirmed || ((hold.BookingState == booking.StateHeld || hold.BookingState == booking.StatePendingPayment) && hold.ExpiresAt.After(s.now().UTC()))) {
 				copyHold := *hold
 				return &copyHold, nil
 			}

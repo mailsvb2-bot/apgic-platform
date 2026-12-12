@@ -66,7 +66,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
   async function run(action:()=>Promise<void>){
     if(lock.current)return;
     lock.current=true;setBusy(true);setError("");
-    try{await action();}catch(e){setEntries(null);fail(e);}
+    try{await action();}catch(e){if(alive.current)setEntries(null);fail(e);}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   }
   useEffect(()=>{
@@ -75,12 +75,13 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
   },[]);
   const format=(iso:string)=>new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));
   function resume(h:Hold){
+    if(h.booking_state==="CONFIRMED"){window.location.assign("/bookings/"+encodeURIComponent(h.booking_id));return;}
     sessionStorage.setItem("apgic:current-hold-id",h.id);
     window.location.assign("/#previous-booking");
   }
   return <section className="personal-section" aria-label="Лист ожидания">
     <h2>Лист ожидания</h2>
-    <p>Подбор не резервирует время и не отменяет прежнюю запись. Вы сами решаете, принимать ли предложение.</p>
+    <p>Подбор не резервирует время и не отменяет прежнюю запись. Принятие другого предложения создаёт отдельное резервирование, а не перенос оплаты или автоматический возврат.</p>
     <button type="button" disabled={busy} onClick={()=>void run(reload)}>Проверить лист ожидания</button>
     {bookings.filter(b=>b.state==="CONFIRMED"&&Date.parse(b.starts_at)>Date.now()).map(b=><div key={b.booking_id}>
       <span>{b.specialist_name} · {format(b.starts_at)}</span>
@@ -93,7 +94,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
     {entries?.map(e=><article key={e.request.id}>
       <h3>{e.request.mode==="EARLIER"?"Более ранняя консультация":"Выбранный специалист"}</h3>
       <p>До {format(e.request.before)}</p>
-      {e.hold?<><p>Резервирование: {e.hold.booking_state}</p><button type="button" disabled={busy} onClick={()=>resume(e.hold!)}>Продолжить оформление</button></>:e.candidates.length===0?<p>Подходящего времени пока нет.</p>:<ul>{e.candidates.map(c=><li key={c.slot.id}>
+      {e.hold?<><p>Резервирование: {e.hold.booking_state}</p><button type="button" disabled={busy} onClick={()=>resume(e.hold!)}>{e.hold.booking_state==="CONFIRMED"?"Открыть запись":"Продолжить оформление"}</button></>:e.candidates.length===0?<p>Подходящего времени пока нет.</p>:<ul>{e.candidates.map(c=><li key={c.slot.id}>
         {c.display_name} · {format(c.slot.starts_at)} · {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(c.price_minor/100)}
         <button type="button" disabled={busy} onClick={()=>void run(async()=>{
           const h=await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id)+"/accept","POST",{slot_id:c.slot.id});
