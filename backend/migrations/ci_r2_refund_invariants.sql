@@ -1,4 +1,5 @@
 \set ON_ERROR_STOP on
+\ir ci_no_show_refund.sql
 
 UPDATE bookings
 SET state = 'CANCELLED',
