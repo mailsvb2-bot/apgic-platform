@@ -931,7 +931,7 @@ jobs:
           central_args=()
           for attempt in 1 2 3 4; do
             echo "Android Gradle build attempt $attempt/4"
-            if ./gradlew assembleDebug --no-daemon --stacktrace "${central_args[@]}" 2>&1 | tee "$log_file"; then
+            if ./gradlew assembleDebug --no-daemon --stacktrace --init-script "$GITHUB_WORKSPACE/tools/android-central-fallback.init.gradle" "${central_args[@]}" 2>&1 | tee "$log_file"; then
               exit 0
             fi
 
@@ -945,7 +945,7 @@ jobs:
                 # Both hosts are official Maven Central endpoints. Keep the
                 # same artifact coordinates and TLS; no third-party mirror.
                 if grep -Eq 'repo\.maven\.apache\.org' "$log_file"; then
-                  central_args=(--init-script "$GITHUB_WORKSPACE/tools/android-central-fallback.init.gradle")
+                  central_args=(-Dapgic.central.alternate=true)
                 elif grep -Eq 'repo1\.maven\.org' "$log_file"; then
                   central_args=()
                 fi
