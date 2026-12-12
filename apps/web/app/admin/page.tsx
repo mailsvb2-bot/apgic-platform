@@ -18,7 +18,7 @@ const overviewLabels: Record<string,string> = {
 
 const registryLabels: Record<string,string> = {
  users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
- organization_members:"Участники организаций", organization_products:"Продукты организаций", outbox:"Очередь событий", connectors:"Интеграции", notification_deliveries:"Неподтверждённые доставки", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
+ organization_members:"Участники организаций", organization_products:"Продукты организаций", outbox:"Очередь событий", connectors:"Интеграции", notification_deliveries:"Неподтверждённые доставки", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", waitlist:"Лист ожидания", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
 };
 type RegistryItem={registration_state?:string;email_hint?:string;verified_at?:string;active_sessions?:number;attempts?:number;can_retry?:boolean;retry_queued?:boolean;identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
@@ -235,7 +235,7 @@ function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
  {kind==="payments"&&<button disabled={actionOpen} onClick={()=>navigate("refunds","payment_attempt_id",item.id)}>Возвраты платежа</button>}
  {item.order_id&&<><button disabled={actionOpen} onClick={()=>navigate("payments","order_id",item.order_id!)}>Платежи заказа</button><button disabled={actionOpen} onClick={()=>navigate("refunds","order_id",item.order_id!)}>Возвраты заказа</button></>}
  {item.booking_id&&<button disabled={actionOpen} onClick={()=>navigate("bookings","id",item.booking_id!)}>Запись</button>}
- {kind==="bookings"&&<>{["consultations","calendar","notifications","payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"booking_id",item.id)}>{registryLabels[section]}</button>)}</>}
+ {kind==="bookings"&&<>{["consultations","calendar","notifications","payments","refunds","waitlist"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"booking_id",item.id)}>{registryLabels[section]}</button>)}</>}
  {kind==="organizations"&&<>{["directions","organization_members","organization_products"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"organization_id",item.id)}>{registryLabels[section]}</button>)}</>}
  {item.identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.identity_id!)}>Аккаунт участника</button>}
  {item.direction_id&&<button disabled={actionOpen} onClick={()=>navigate("directions","id",item.direction_id!)}>Направление продукта</button>}
@@ -313,7 +313,7 @@ function ModerationPanel(){
 }
 
 type Access="loading"|"owner"|"moderator"|"denied"|"signin"|"error";
-const sections=[{id:"overview",label:"Обзор",icon:"◈"},{id:"operations",label:"Мониторинг",icon:"◉"},{id:"users",label:"Пользователи",icon:"◎"},{id:"specialists",label:"Специалисты",icon:"◇"},{id:"organizations",label:"Организации",icon:"▦"},{id:"bookings",label:"Записи",icon:"▣"},{id:"payments",label:"Финансы",icon:"₽"},{id:"moderation",label:"Модерация",icon:"✓"},{id:"audit",label:"Журнал",icon:"≡"}];
+const sections=[{id:"overview",label:"Обзор",icon:"◈"},{id:"operations",label:"Мониторинг",icon:"◉"},{id:"users",label:"Пользователи",icon:"◎"},{id:"specialists",label:"Специалисты",icon:"◇"},{id:"organizations",label:"Организации",icon:"▦"},{id:"bookings",label:"Записи",icon:"▣"},{id:"waitlist",label:"Лист ожидания",icon:"◷"},{id:"payments",label:"Финансы",icon:"₽"},{id:"moderation",label:"Модерация",icon:"✓"},{id:"audit",label:"Журнал",icon:"≡"}];
 export default function AdminPage(){
  const [access,setAccess]=useState<Access>("loading");
  const [section,setSection]=useState("overview");

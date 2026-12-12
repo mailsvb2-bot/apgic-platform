@@ -28,6 +28,7 @@ type WaitRequest struct {
 	SpecialistID string    `json:"specialist_id,omitempty"`
 	BookingID    string    `json:"booking_id,omitempty"`
 	Before       time.Time `json:"before"`
+	Rescheduled  bool      `json:"rescheduled,omitempty"`
 }
 
 type WaitCandidate struct {
@@ -117,6 +118,9 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 	var originalOffer string
 	var originalDuration time.Duration
 	if r.Mode == WaitEarlier {
+		if r.Rescheduled {
+			return result
+		}
 		b := s.bookings[r.BookingID]
 		if b == nil || b.ClientIdentityID != owner || b.State != booking.StateConfirmed {
 			return result

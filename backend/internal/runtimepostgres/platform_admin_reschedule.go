@@ -186,16 +186,16 @@ func (c *Checker) rescheduleBooking(ctx context.Context, actor, bookingID, sourc
 	if err = tx.QueryRowContext(ctx, "SELECT apgic_enqueue_rescheduled_calendar($1::uuid,$2::uuid)", bookingID, id).Scan(&calendarJobs); err != nil {
 		return err
 	}
-	action, scope, correlation := "platform.admin.booking.reschedule", "apgic/platform-admin", "platform-admin:"
+	action, scope, correlation, policy := "platform.admin.booking.reschedule", "apgic/platform-admin", "platform-admin:", "platform-admin-v1"
 	if clientWaitlist {
-		action, scope, correlation = "client.booking.reschedule", "apgic/client", "client-waitlist:"
+		action, scope, correlation, policy = "client.booking.reschedule", "apgic/client", "client-waitlist:", "client-waitlist-v1"
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
 		(id, actor_id, action, scope, resource_ref, old_state, new_state, reason, policy_version, correlation_id)
 		VALUES($1::uuid,$2,$12,$13,$3,
 		jsonb_build_object('slot_id',$4::text,'starts_at',$5::timestamptz,'ends_at',$6::timestamptz),
-		jsonb_build_object('slot_id',$7::text,'starts_at',$8::timestamptz,'ends_at',$9::timestamptz),$10,'platform-admin-v1',$11)`,
-		id, actor, "booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason, correlation+id, action, scope); err != nil {
+		jsonb_build_object('slot_id',$7::text,'starts_at',$8::timestamptz,'ends_at',$9::timestamptz),$10,$14,$11)`,
+		id, actor, "booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason, correlation+id, action, scope, policy); err != nil {
 		return err
 	}
 	notice, err := persistentid.New()
