@@ -40,6 +40,7 @@ type WaitCandidate struct {
 type WaitView struct {
 	Request    WaitRequest     `json:"request"`
 	Candidates []WaitCandidate `json:"candidates"`
+	Hold       *Hold           `json:"hold,omitempty"`
 }
 
 type WaitlistStore interface {
@@ -68,6 +69,13 @@ func (s *Service) JoinWaitlist(ctx context.Context, owner string, r WaitRequest)
 	defer s.mu.Unlock()
 	if err = s.refreshJourneyLocked(); err != nil {
 		return WaitRequest{}, err
+	}
+	if r.Mode == WaitEarlier && r.IntentID == "" {
+		if b := s.bookings[r.BookingID]; b != nil && b.ClientIdentityID == owner {
+			if h := s.holds[b.HoldID]; h != nil {
+				r.IntentID = h.IntentID
+			}
+		}
 	}
 	i := s.intents[r.IntentID]
 	if i == nil || i.ClientIdentityID != owner || i.Status != marketplace.HelpIntentConfirmed {
@@ -154,7 +162,16 @@ func (s *Service) Waitlist(ctx context.Context, owner string) ([]WaitView, error
 	}
 	result := make([]WaitView, 0, len(requests))
 	for _, r := range requests {
-		result = append(result, WaitView{Request: r, Candidates: s.waitCandidatesLocked(owner, r)})
+		view := WaitView{Request: r, Candidates: s.waitCandidatesLocked(owner, r)}
+		for _, h := range s.holds {
+			if h.WaitlistID == r.ID && h.ClientIdentityID == owner && h.IntentID == r.IntentID && (h.BookingState == booking.StateConfirmed || h.BookingState == booking.StatePendingPayment || (h.State == "ACTIVE" && h.BookingState == booking.StateHeld && h.ExpiresAt.After(s.now().UTC()))) {
+				copyHold := *h
+				view.Hold = &copyHold
+				view.Candidates = []WaitCandidate{}
+				break
+			}
+		}
+		result = append(result, view)
 	}
 	return result, nil
 }

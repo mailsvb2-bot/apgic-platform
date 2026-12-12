@@ -8,6 +8,7 @@ import {
 } from "../../../packages/contracts/src/client-personal";
 import {loadClientPersonal,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
 import ClientDeletionRequest from "./client-deletion-request";
+import ClientWaitlist from "./client-waitlist";
 
 function formatDate(iso:string,zone:string) {
   try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
@@ -177,6 +178,7 @@ export default function ClientPersonalView(){
           </li>)}</ul>}
         </section>
       </div>
+      <ClientWaitlist key={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>
         <BookingList items={data.history} zone={data.preferences.time_zone} onSaved={()=>void reload()} onSessionLost={revokeSession}/>
