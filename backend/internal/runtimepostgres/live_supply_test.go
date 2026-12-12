@@ -106,6 +106,14 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		passport.TrustPassport.ReliabilityPercent != nil {
 		t.Fatalf("canonical trust passport: %#v, %v", passport.TrustPassport, err)
 	}
+	workspace, err := store.SpecialistWorkspace(context.Background(), specialistIdentityID, start.Add(-time.Minute), end.Add(time.Minute))
+	if err != nil || len(workspace) != 1 || !workspace[0].Bookable || !workspace[0].Editable || workspace[0].Availability != "BOOKABLE" {
+		t.Fatalf("owner workspace before hold: %#v, %v", workspace, err)
+	}
+	foreign, err := store.SpecialistWorkspace(context.Background(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", start.Add(-time.Minute), end.Add(time.Minute))
+	if err != nil || len(foreign) != 0 {
+		t.Fatalf("foreign workspace disclosed slot: %#v, %v", foreign, err)
+	}
 	publicBeforeHold, err := store.PublicOffers(context.Background(), created.ID)
 	if err != nil || len(publicBeforeHold) != 1 || publicBeforeHold[0].ID != offer.ID ||
 		publicBeforeHold[0].PriceMinor != 190000 || publicBeforeHold[0].Currency != "RUB" ||
@@ -171,6 +179,10 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	hold, err := service.AcquireHold(intent.ID, slot.ID, clientIdentityID)
 	if err != nil {
 		t.Fatalf("real live slot hold failed: %v", err)
+	}
+	workspace, err = store.SpecialistWorkspace(context.Background(), specialistIdentityID, start.Add(-time.Minute), end.Add(time.Minute))
+	if err != nil || len(workspace) != 1 || workspace[0].Bookable || workspace[0].Editable || workspace[0].Availability != "RESERVED" || workspace[0].BookingID != hold.BookingID {
+		t.Fatalf("owner workspace after hold: %#v, %v", workspace, err)
 	}
 	// Reputation must be IMPOSSIBLE to mint from a reserved but unfinished
 	// booking, even by its genuine signed client.

@@ -25,7 +25,15 @@ SELECT slot.id::text, COALESCE(booking.id::text,''), COALESCE(booking.state,''),
        COALESCE(session.state,''), slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,''),
        slot.starts_at > clock_timestamp()+interval '15 minutes'
        AND NOT EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id)
-       AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id)
+       AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id),
+       CASE
+         WHEN slot.starts_at <= clock_timestamp()+interval '15 minutes' THEN 'CLOSED'
+         WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state='CONFIRMED') THEN 'BOOKED'
+         WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state IN ('HELD','PENDING_PAYMENT'))
+           OR EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id AND h.state='ACTIVE' AND h.expires_at>clock_timestamp()) THEN 'RESERVED'
+         WHEN NOT slot.exclusive OR NOT COALESCE(apgic_live_offer_valid(offer.id),false) THEN 'UNAVAILABLE'
+         ELSE 'BOOKABLE'
+       END
 FROM booking_slots slot
 JOIN specialist_profiles profile ON profile.identity_id=slot.specialist_identity_id
 LEFT JOIN specialist_bookable_offers offer ON offer.id=slot.specialist_offer_id
@@ -43,9 +51,10 @@ ORDER BY slot.starts_at ASC,slot.id ASC,booking.id ASC`, identityID, from.UTC(),
 	for rows.Next() {
 		var entry specialist.WorkspaceEntry
 		if err := rows.Scan(&entry.SlotID, &entry.BookingID, &entry.BookingState, &entry.OrderID,
-			&entry.ConsultationState, &entry.StartsAt, &entry.EndsAt, &entry.TopicID, &entry.Editable); err != nil {
+			&entry.ConsultationState, &entry.StartsAt, &entry.EndsAt, &entry.TopicID, &entry.Editable, &entry.Availability); err != nil {
 			return nil, fmt.Errorf("scan specialist booking: %w", err)
 		}
+		entry.Bookable = entry.Availability == "BOOKABLE"
 		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {

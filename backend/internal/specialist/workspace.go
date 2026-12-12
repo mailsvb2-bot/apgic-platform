@@ -10,6 +10,8 @@ import (
 type WorkspaceEntry struct {
 	SlotID            string    `json:"slot_id"`
 	Editable          bool      `json:"editable"`
+	Bookable          bool      `json:"bookable"`
+	Availability      string    `json:"availability"`
 	BookingID         string    `json:"booking_id,omitempty"`
 	OrderID           string    `json:"order_id,omitempty"`
 	BookingState      string    `json:"booking_state,omitempty"`
