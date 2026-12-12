@@ -11,6 +11,25 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
+const pendingBankRefundSQL = ` FROM refund_requests r
+ JOIN orders o ON o.id=r.order_id
+ JOIN payment_attempts pa ON pa.id=r.original_payment_attempt_id AND pa.order_id=o.id
+ JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+ JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id AND cfg.id=r.original_provider_config_id
+ JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+ JOIN academy_bank_seller_bindings seller ON seller.provider_config_id=cfg.id
+ AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
+ WHERE r.state='REQUESTED' AND r.provider_reference IS NULL
+ AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
+ AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
+ OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED'))
+ OR (r.booking_id=o.booking_id AND r.policy_version='booking-no-show-refund-v1'
+ AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
+ AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
+ AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
+ AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
+ AND seller.revoked_at IS NULL`
+
 // AcademyExecuteApprovedBankRefund is a server-side execution seam, not a
 // buyer authorization endpoint. Only an existing policy-approved Commerce
 // refund request can be executed. The durable claim precedes the PSP call;
@@ -23,24 +42,7 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 		return academy.ErrUnavailable
 	}
 	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key
- FROM refund_requests r
- JOIN orders o ON o.id=r.order_id
- JOIN payment_attempts pa ON pa.id=r.original_payment_attempt_id AND pa.order_id=o.id
- JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
- JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id AND cfg.id=r.original_provider_config_id
- JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
- JOIN academy_bank_seller_bindings seller ON seller.provider_config_id=cfg.id
- AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
- WHERE r.id=$1::uuid AND r.state='REQUESTED' AND r.provider_reference IS NULL
- AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
- AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
- OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED'))
- OR (r.booking_id=o.booking_id AND r.policy_version='booking-no-show-refund-v1'
- AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
- AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
- AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
- AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
- AND seller.revoked_at IS NULL`
+` + pendingBankRefundSQL + ` AND r.id=$1::uuid`
 	var reference, terminal string
 	var amount int64
 	err := c.db.QueryRowContext(ctx, basis, refundID).Scan(&reference, &amount, &terminal)
@@ -113,24 +115,7 @@ func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit in
 	if c == nil || c.db == nil {
 		return 0, academy.ErrUnavailable
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text FROM refund_requests r
- JOIN orders o ON o.id=r.order_id
- JOIN payment_attempts pa ON pa.id=r.original_payment_attempt_id AND pa.order_id=o.id
- JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
- JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id AND cfg.id=r.original_provider_config_id
- JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
- JOIN academy_bank_seller_bindings seller ON seller.provider_config_id=cfg.id
- AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
- WHERE r.state='REQUESTED' AND r.provider_reference IS NULL
- AND r.policy_decision='ALLOW' AND r.execution_owner='EXTERNAL_PROVIDER'
- AND ((r.booking_id IS NULL AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL)
- OR (r.booking_id=o.booking_id AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=r.booking_id AND b.state='CANCELLED'))
- OR (r.booking_id=o.booking_id AND r.policy_version='booking-no-show-refund-v1'
- AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
- AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
- AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
- AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
- AND seller.revoked_at IS NULL
+	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text`+pendingBankRefundSQL+`
  ORDER BY r.updated_at,r.id LIMIT $1`, limit)
 	if err != nil {
 		return 0, err

@@ -19,6 +19,7 @@ type PublicDetails struct {
 	Languages       []string `json:"languages"`
 	Limitations     []string `json:"limitations"`
 }
+
 // TrustPassport exposes aggregate evidence, never individual booking or evidence references.
 type TrustPassport struct {
 	PolicyVersion      string       `json:"policy_version"`

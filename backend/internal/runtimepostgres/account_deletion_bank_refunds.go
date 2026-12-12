@@ -19,9 +19,8 @@ func requestDeletionSpecialistBankRefundsTx(ctx context.Context, tx *sql.Tx, own
 	return requestUndeliveredBankRefundsTx(ctx, tx, owner, "", owner, "deletion-specialist-undelivered-v1", "SPECIALIST_ACCOUNT_DELETION", "CONFIRMED_SPECIALIST_ACCOUNT_DELETION", "deletion")
 }
 
-// undeliveredBankRefundCandidatesSQL is shared by the operator projection and
-// the transactional refund owner. Only the latter locks and changes records.
-const undeliveredBankRefundCandidatesSQL = `
+// Keep capture and routing requirements identical for both booking policies.
+const capturedBankBookingsSQL = `
 		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
 		JOIN orders o ON o.booking_id=b.id
 		JOIN payment_attempts p ON p.order_id=o.id
@@ -32,9 +31,7 @@ const undeliveredBankRefundCandidatesSQL = `
 			AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
 		JOIN payment_effects e ON e.attempt_id=p.id AND e.effect_kind='CAPTURED'
 		JOIN payment_webhook_receipts receipt ON receipt.id=e.receipt_id AND receipt.signature_verified
-		WHERE b.state='CONFIRMED' AND b.starts_at>clock_timestamp()
-		AND apgic_reschedule_media_idle(b.id)
-		AND p.state='SUCCEEDED' AND p.amount_minor=o.amount_minor AND p.currency='RUB' AND o.currency='RUB'
+		WHERE p.state='SUCCEEDED' AND p.amount_minor=o.amount_minor AND p.currency='RUB' AND o.currency='RUB'
 		AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
 		AND seller.revoked_at IS NULL AND split_part(p.provider_reference,'/',1)='tbank'
 		AND split_part(p.provider_reference,'/',2)=seller.terminal_key
@@ -46,6 +43,16 @@ const undeliveredBankRefundCandidatesSQL = `
 			WHERE other.order_id=o.id AND other.id<>p.id
 			AND other.state IN ('CREATED','SENT','PENDING','AMBIGUOUS','SUCCEEDED'))
 `
+
+const undeliveredBankRefundCandidatesSQL = capturedBankBookingsSQL + `
+		AND b.state='CONFIRMED' AND b.starts_at>clock_timestamp()
+		AND apgic_reschedule_media_idle(b.id)`
+
+const noShowBankRefundCandidatesSQL = capturedBankBookingsSQL + `
+		AND b.state='NO_SHOW' AND b.ends_at<=now() AND s.tenant_scope='specialist/live'
+		AND p.amount_minor BETWEEN 1 AND 10000000000
+		AND NOT EXISTS(SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=b.id AND cs.state='COMPLETED')
+		AND NOT EXISTS(SELECT 1 FROM finance_settlement_instructions f WHERE f.order_id=o.id)`
 
 // requestUndeliveredBankRefundsTx is the single cancellation/refund transaction owner.
 // Exactly one selector is supplied: specialist account withdrawal or explicit booking.
@@ -167,11 +174,8 @@ func (c *Checker) ApproveBookingNoShowRefund(ctx context.Context, actor, booking
 	}
 	var order, attempt, config string
 	var amount int64
-	candidates := strings.Replace(undeliveredBankRefundCandidatesSQL,
-		"WHERE b.state='CONFIRMED' AND b.starts_at>clock_timestamp()\n\t\tAND apgic_reschedule_media_idle(b.id)",
-		"WHERE b.state='NO_SHOW' AND b.ends_at<=now() AND NOT EXISTS(SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=b.id AND cs.state='COMPLETED')", 1)
-	err = tx.QueryRowContext(ctx, `SELECT o.id::text,p.id::text,cfg.id::text,p.amount_minor`+candidates+`
-		AND b.id=$1::uuid AND NOT EXISTS(SELECT 1 FROM finance_settlement_instructions f WHERE f.order_id=o.id)
+	err = tx.QueryRowContext(ctx, `SELECT o.id::text,p.id::text,cfg.id::text,p.amount_minor`+noShowBankRefundCandidatesSQL+`
+		AND b.id=$1::uuid
 		FOR UPDATE OF p`, bookingID).Scan(&order, &attempt, &config, &amount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return specialist.ErrSlotConflict

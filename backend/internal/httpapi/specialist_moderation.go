@@ -169,7 +169,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		owner, supported := store.(interface {
-			ReviewBookingNoShow(context.Context, string, string, string, string, string, string, int64, [32]byte, time.Time) error
+			ReviewBookingNoShow(context.Context, string, string, string, string, string, string, string, string, int64, [32]byte, time.Time) error
 		})
 		if !supported || key == ([32]byte{}) {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Рассмотрение недоступно.")
@@ -181,6 +181,8 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		var body struct {
 			Responsibility   string `json:"responsibility"`
+			ExpectedState    string `json:"expected_state"`
+			SourceHash       string `json:"source_hash"`
 			DocumentRef      string `json:"document_ref"`
 			Reason           string `json:"reason"`
 			Code             string `json:"code"`
@@ -192,7 +194,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите решение, основание и код.")
 			return
 		}
-		if err := owner.ReviewBookingNoShow(r.Context(), actor, r.PathValue("id"), body.Responsibility, body.DocumentRef, body.Reason, body.Code, body.ExpectedRevision, key, now().UTC()); err != nil {
+		if err := owner.ReviewBookingNoShow(r.Context(), actor, r.PathValue("id"), body.Responsibility, body.DocumentRef, body.Reason, body.Code, body.ExpectedState, body.SourceHash, body.ExpectedRevision, key, now().UTC()); err != nil {
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}

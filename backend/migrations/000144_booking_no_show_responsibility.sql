@@ -11,8 +11,8 @@ CREATE TABLE booking_no_show_reviews (
  reviewed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(booking_id,revision)
 );
-CREATE VIEW booking_no_show_sources AS
- SELECT b.id AS booking_id,s.specialist_identity_id,b.client_identity_id,b.ends_at,
+CREATE VIEW booking_no_show_candidates AS
+ SELECT b.id AS booking_id,s.specialist_identity_id,b.client_identity_id,b.ends_at,b.state AS booking_state,
  jsonb_build_object(
  'readiness',coalesce((SELECT jsonb_agg(jsonb_build_object('role',r.role,'at',r.ready_at) ORDER BY r.role)
  FROM consultation_participant_readiness r WHERE r.booking_id=b.id),'[]'::jsonb),
@@ -25,8 +25,15 @@ CREATE VIEW booking_no_show_sources AS
  WHERE cs.booking_id=b.id AND cs.state='TECHNICAL_FAILURE' AND f.fact_type='TECHNICAL_FAILURE'
  AND f.occurred_at<=now() AND f.occurred_at BETWEEN b.starts_at-interval '15 minutes' AND b.ends_at) AS technical_failure
  FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
- WHERE b.state='NO_SHOW' AND s.tenant_scope='specialist/live'
+ WHERE (b.state='NO_SHOW' OR (b.state='CONFIRMED' AND NOT EXISTS(
+   SELECT 1 FROM consultation_sessions cs WHERE cs.booking_id=b.id
+   AND (cs.state<>'SCHEDULED' OR EXISTS(SELECT 1 FROM consultation_lifecycle_facts f WHERE f.session_id=cs.id))
+  ))) AND s.tenant_scope='specialist/live'
  AND b.ends_at<=now() AND b.updated_at<=now();
+
+-- Only an explicit reviewed transition can enter financial and trust projections.
+CREATE VIEW booking_no_show_sources AS
+ SELECT * FROM booking_no_show_candidates WHERE booking_state='NO_SHOW';
 
 CREATE FUNCTION apgic_no_show_review_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE expected_revision bigint;
@@ -77,4 +84,4 @@ CREATE VIEW specialist_service_reliability AS
  WHERE s.tenant_scope='specialist/live' AND b.state IN ('COMPLETED','NO_SHOW')
  AND b.ends_at<=now() AND b.updated_at<=now()
  GROUP BY s.specialist_identity_id;
-REVOKE ALL ON booking_no_show_reviews,booking_no_show_sources,booking_no_show_responsibility,specialist_service_reliability FROM PUBLIC;
+REVOKE ALL ON booking_no_show_candidates,booking_no_show_reviews,booking_no_show_sources,booking_no_show_responsibility,specialist_service_reliability FROM PUBLIC;
