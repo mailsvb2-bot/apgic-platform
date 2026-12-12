@@ -386,33 +386,46 @@ PY
 # registers the bundle after a fresh install or simulator reboot. Prove the
 # app is registered, then recover only the observed NotFound launch race.
 # Never interpret a launch error as successful native capability evidence.
-launch_installed_capability_state() {
-  local state="$1"
-  local launch_log="/tmp/apgic-ios-capability-launch-${state}.log"
+# All native probes share the same bounded registration recovery. Environment
+# assignments at the call site remain scoped to the real simctl launch.
+launch_registered_app() {
+  local launch_log
+  launch_log="$(mktemp)"
   local attempt
   for attempt in 1 2 3; do
     if ! xcrun simctl get_app_container "$UDID" com.apgic.ci app >/dev/null 2>&1; then
-      echo "iOS state $state: bundle not registered (attempt $attempt/3)" >&2
-      xcrun simctl install "$UDID" "$APP" ||
-        fail "state $state: failed to restore simulator app registration"
+      if ! xcrun simctl install "$UDID" "$APP"; then
+        rm -f "$launch_log"
+        return 1
+      fi
       sleep 2
     fi
-    if SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE="$state" \
-        xcrun simctl launch --terminate-running-process "$UDID" com.apgic.ci >"$launch_log" 2>&1; then
+    if xcrun simctl launch "$@" >"$launch_log" 2>&1; then
+      cat "$launch_log"
+      rm -f "$launch_log"
       return 0
     fi
     cat "$launch_log" >&2
     if ! grep -Eiq 'unknown to FrontBoard|NotFound.*[Aa]pplication|Application.*unknown' "$launch_log"; then
+      rm -f "$launch_log"
       return 1
     fi
     if [[ "$attempt" -lt 3 ]]; then
-      echo "iOS state $state: FrontBoard registration race; reinstall and retry" >&2
-      xcrun simctl install "$UDID" "$APP" ||
-        fail "state $state: failed to reinstall app after FrontBoard NotFound"
+      echo "iOS FrontBoard registration race; reinstall and retry ($attempt/3)" >&2
+      if ! xcrun simctl install "$UDID" "$APP"; then
+        rm -f "$launch_log"
+        return 1
+      fi
       sleep 2
     fi
   done
+  rm -f "$launch_log"
   return 1
+}
+
+launch_installed_capability_state() {
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE="$1" \
+    launch_registered_app --terminate-running-process "$UDID" com.apgic.ci
 }
 
 assert_state() {
@@ -509,7 +522,7 @@ assert_compatibility_policy() {
     SIMCTL_CHILD_APGIC_E2E_SESSION_COOKIE="$SESSION_COOKIE" \
     SIMCTL_CHILD_APGIC_E2E_INSTALLATION_ID="$supported_installation_id" \
     SIMCTL_CHILD_APGIC_E2E_INSTALLATION_PLATFORM=IOS \
-      xcrun simctl launch --terminate-running-process "$UDID" com.apgic.ci >/dev/null ||
+      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci >/dev/null ||
       fail "supported compatibility: app launch failed"
     for observation in $(seq 1 60); do
       if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$supported_output" 2>/dev/null &&
@@ -550,7 +563,7 @@ assert_compatibility_policy() {
     SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
     SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113 \
     SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.7.0-unsupported \
-      xcrun simctl launch --terminate-running-process "$UDID" com.apgic.ci >/dev/null ||
+      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci >/dev/null ||
       fail "unsupported compatibility: app launch failed"
     for observation in $(seq 1 60); do
       if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$update_output" 2>/dev/null &&
@@ -612,7 +625,7 @@ assert_remote_config_kill_switch() {
   local events="MICROPHONE_PERMISSION_GRANTED,NETWORK_TRANSPORT_CHANGED:CELLULAR,APP_FOREGROUND"
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$network_output" 2>/dev/null &&
@@ -632,7 +645,7 @@ assert_remote_config_kill_switch() {
     fail "iOS realtime ran despite remote kill switch"
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$cached_output" 2>/dev/null &&
@@ -662,7 +675,7 @@ assert_installation_lifecycle() {
   SIMCTL_CHILD_APGIC_E2E_SESSION_COOKIE="$SESSION_COOKIE" \
   SIMCTL_CHILD_APGIC_E2E_INSTALLATION_ID="$installation_id" \
   SIMCTL_CHILD_APGIC_E2E_INSTALLATION_PLATFORM=IOS \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -727,7 +740,7 @@ assert_workspace_switch() {
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
   SIMCTL_CHILD_APGIC_E2E_WORKSPACE_BASE_URL=http://127.0.0.1:43113 \
   SIMCTL_CHILD_APGIC_E2E_WORKSPACE_SESSION_COOKIE="$SESSION_COOKIE" \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -749,7 +762,7 @@ assert_deep_link_runtime() {
   local expected_target="/specialists/e2e-specialist"
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -776,7 +789,7 @@ assert_notification_runtime() {
   SIMCTL_CHILD_APGIC_E2E_NOTIFICATION_SESSION_COOKIE="$SESSION_COOKIE" \
   SIMCTL_CHILD_APGIC_E2E_NOTIFICATION_DELIVERY_ID="$delivery_id" \
   SIMCTL_CHILD_APGIC_E2E_NOTIFICATION_INTENT_ID="$intent_id" \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -806,7 +819,7 @@ assert_offline_mutation_restart() {
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_HOLD_ID="$OFFLINE_HOLD_ID" \
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_IDEMPOTENCY_KEY="$OFFLINE_IDEMPOTENCY_KEY" \
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_METHOD_CODE=BANK_CARD \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$pending_output" 2>/dev/null &&
@@ -846,7 +859,7 @@ PY
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_BASE_URL=http://127.0.0.1:43113 \
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_SESSION_COOKIE="$SESSION_COOKIE" \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$confirmed_output" 2>/dev/null &&
@@ -899,7 +912,7 @@ assert_realtime_lifecycle() {
 
   launch_realtime() {
     xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-    SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED     SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"     SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"       xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED     SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"     SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"       launch_registered_app "$UDID" com.apgic.ci >/dev/null
   }
 
   realtime_ready() {
@@ -1015,7 +1028,7 @@ assert_accessibility_runtime() {
     xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
     SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
     SIMCTL_CHILD_APGIC_E2E_ACCESSIBILITY=true \
-      xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+      launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
     for _ in $(seq 1 60); do
       if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$target" 2>/dev/null &&
@@ -1085,7 +1098,7 @@ assert_help_intent_confirmation() {
   SIMCTL_CHILD_APGIC_E2E_DEMAND_SESSION_COOKIE="$SESSION_COOKIE" \
   SIMCTL_CHILD_APGIC_E2E_DEMAND_FREE_TEXT="anxiety sleep" \
   SIMCTL_CHILD_APGIC_E2E_DEMAND_CORRECTED_TOPICS="sleep" \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -1116,7 +1129,7 @@ assert_tenant_isolation() {
   SIMCTL_CHILD_APGIC_E2E_AUTHZ_FOREIGN_ORGANIZATION_ID=00000000-0000-0000-0000-00000000b001 \
   SIMCTL_CHILD_APGIC_E2E_AUTHZ_FOREIGN_PRIVATE_MARKER="AUTH001_FOREIGN_PRIVATE_SENTINEL_7F4A9C" \
   SIMCTL_CHILD_APGIC_E2E_AUTHZ_SURFACE=IOS \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -1170,7 +1183,7 @@ PY
   SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_BASE_URL="$org_product_base_url" \
   SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SESSION_COOKIE="$org_product_session_cookie" \
   SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SURFACE=IOS \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
@@ -1217,7 +1230,7 @@ PY
   SIMCTL_CHILD_APGIC_E2E_DELETION_IDENTITY_ID="$identity_id" \
   SIMCTL_CHILD_APGIC_E2E_DELETION_REQUEST_ID="$request_id" \
   SIMCTL_CHILD_APGIC_E2E_DELETION_PLATFORM=IOS \
-    xcrun simctl launch "$UDID" com.apgic.ci >/dev/null
+    launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&

@@ -1,0 +1,44 @@
+import {expect,test} from "@playwright/test";
+
+const booking="11111111-1111-4111-8111-111111111111";
+const order="22222222-2222-4222-8222-222222222222";
+
+test("Practice OS reaches commercial and distribution owners on mobile",async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const date=new Date();date.setDate(15);date.setHours(12,0,0,0);
+ const end=new Date(date.getTime()+3600000);
+ await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{
+  slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
+ }]}}));
+ await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+  platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
+  settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
+ }}));
+ await page.goto("/specialist");
+ const nav=page.getByRole("navigation",{name:"Навигация кабинета специалиста"});
+ await nav.getByRole("button",{name:"Расписание"}).click();
+ await expect(page.getByRole("link",{name:"История встречи"})).toHaveAttribute("href","/specialist/consultations/"+booking);
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Провайдер подтвердил выплату")).toBeVisible();
+ await nav.getByRole("button",{name:"Группы и вебинары"}).click();
+ await expect(page.getByRole("link",{name:"Управлять мероприятиями"})).toHaveAttribute("href","/organization/live-events");
+ await nav.getByRole("button",{name:"Привлечение клиентов"}).click();
+ await expect(page.getByRole("heading",{name:"Привлечение клиентов",exact:true})).toBeVisible();
+ await nav.getByRole("button",{name:"Принимать сейчас"}).click();
+ await expect(page.getByRole("heading",{name:"Моя доступность"})).toBeVisible();
+});
+
+ test("operational overview distinguishes unavailable data from an empty practice",async({page})=>{
+ let unavailable=true;
+ await page.route("**/v1/specialist/workspace?*",r=>unavailable?r.fulfill({status:503,json:{}}):r.fulfill({json:{entries:[]}}));
+ await page.goto("/specialist");
+ await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Обзор практики"}).click();
+ await expect(page.getByText("Не удалось загрузить календарь и записи.")).toBeVisible();
+ await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toHaveCount(0);
+ unavailable=false;
+ await page.getByRole("button",{name:"Обновить",exact:true}).click();
+ await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toBeVisible();
+ await page.getByRole("button",{name:"Управлять расписанием"}).click();
+ await expect(page.getByRole("button",{name:"Добавить свободное время"})).toBeVisible();
+});

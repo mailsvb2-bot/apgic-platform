@@ -11,6 +11,7 @@ type WorkspaceEntry struct {
 	SlotID            string    `json:"slot_id"`
 	Editable          bool      `json:"editable"`
 	BookingID         string    `json:"booking_id,omitempty"`
+	OrderID           string    `json:"order_id,omitempty"`
 	BookingState      string    `json:"booking_state,omitempty"`
 	ConsultationState string    `json:"consultation_state,omitempty"`
 	StartsAt          time.Time `json:"starts_at"`
