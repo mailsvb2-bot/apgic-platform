@@ -1,0 +1,24 @@
+// Opt-in CI transport fallback for Maven Central HTTP 429.
+// Applies also to included builds (React Native Gradle plugin).
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def redirectCentral = { repositories ->
+    repositories.withType(MavenArtifactRepository).all { repo ->
+        def endpoint = repo.url
+        if (endpoint != null &&
+            endpoint.scheme == 'https' &&
+            endpoint.host == 'repo.maven.apache.org' &&
+            endpoint.path.replaceAll('/+$', '') == '/maven2') {
+            repo.url = uri('https://repo1.maven.org/maven2/')
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    redirectCentral(settings.pluginManagement.repositories)
+    redirectCentral(settings.dependencyResolutionManagement.repositories)
+}
+gradle.beforeProject { project ->
+    redirectCentral(project.buildscript.repositories)
+    redirectCentral(project.repositories)
+}
