@@ -104,3 +104,41 @@ VALUES ($1::uuid,$2::uuid,'specialist/live',$3,$4,true,$5::uuid)`, newID, identi
 	}
 	return nil
 }
+
+// ReadSchedulePolicy returns nil when no optional policy has been configured.
+func (c *Checker) ReadSchedulePolicy(ctx context.Context, owner string) (*specialist.SchedulePolicy, error) {
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	var p specialist.SchedulePolicy
+	err := c.db.QueryRowContext(ctx, `SELECT timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings
+FROM specialist_schedule_policies WHERE specialist_identity_id::text=$1`, owner).Scan(&p.Timezone, &p.WorkingDays, &p.StartMinute, &p.EndMinute, &p.BreakStart, &p.BreakEnd, &p.MaxMeetings)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (c *Checker) SaveSchedulePolicy(ctx context.Context, owner string, p specialist.SchedulePolicy) error {
+	if !p.Valid() {
+		return specialist.ErrSlotInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	result, err := c.db.ExecContext(ctx, `
+INSERT INTO specialist_schedule_policies(specialist_identity_id,timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings)
+SELECT identity_id,$2,$3,$4,$5,$6,$7,$8 FROM specialist_profiles WHERE identity_id::text=$1
+ON CONFLICT(specialist_identity_id) DO UPDATE SET timezone=EXCLUDED.timezone,working_days=EXCLUDED.working_days,
+start_minute=EXCLUDED.start_minute,end_minute=EXCLUDED.end_minute,break_start=EXCLUDED.break_start,break_end=EXCLUDED.break_end,max_meetings=EXCLUDED.max_meetings`,
+		owner, p.Timezone, p.WorkingDays, p.StartMinute, p.EndMinute, p.BreakStart, p.BreakEnd, p.MaxMeetings)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return specialist.ErrOfferNotAuthorized
+	}
+	return err
+}

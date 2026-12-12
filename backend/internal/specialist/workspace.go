@@ -30,3 +30,29 @@ type WorkspaceStore interface {
 type ScheduleStore interface {
 	ChangeUnusedSlot(context.Context, string, string, *time.Time, *time.Time) error
 }
+
+// SchedulePolicy is the specialist's local-time weekly availability boundary.
+// WorkingDays is an ISO weekday bitmask: Monday=1, Sunday=64.
+type SchedulePolicy struct {
+	Timezone    string `json:"timezone"`
+	WorkingDays int    `json:"working_days"`
+	StartMinute int    `json:"start_minute"`
+	EndMinute   int    `json:"end_minute"`
+	BreakStart  int    `json:"break_start"`
+	BreakEnd    int    `json:"break_end"`
+	MaxMeetings int    `json:"max_meetings"`
+}
+
+func (p SchedulePolicy) Valid() bool {
+	_, err := time.LoadLocation(p.Timezone)
+	return err == nil && p.Timezone != "" && p.Timezone != "Local" &&
+		p.WorkingDays >= 1 && p.WorkingDays <= 127 &&
+		p.StartMinute >= 0 && p.StartMinute < p.EndMinute && p.EndMinute <= 1440 &&
+		p.MaxMeetings >= 1 && p.MaxMeetings <= 100 &&
+		((p.BreakStart == 0 && p.BreakEnd == 0) || (p.StartMinute <= p.BreakStart && p.BreakStart < p.BreakEnd && p.BreakEnd <= p.EndMinute))
+}
+
+type SchedulePolicyStore interface {
+	ReadSchedulePolicy(context.Context, string) (*SchedulePolicy, error)
+	SaveSchedulePolicy(context.Context, string, SchedulePolicy) error
+}

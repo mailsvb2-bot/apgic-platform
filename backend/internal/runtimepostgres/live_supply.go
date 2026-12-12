@@ -269,6 +269,7 @@ func (c *Checker) BookableOffers() ([]demand.BookableOffer, error) {
         LEFT JOIN specialist_current_verified_ratings ratings ON ratings.specialist_id=sp.id
         LEFT JOIN specialist_topic_trust trust ON trust.specialist_id=sp.id AND trust.topic_id=offer.topic_id
        WHERE apgic_live_offer_valid(offer.id)
+         AND apgic_schedule_allows(slot.specialist_identity_id,slot.starts_at,slot.ends_at,slot.id)
          AND slot.exclusive
          AND slot.starts_at > clock_timestamp() + interval '15 minutes'
          AND NOT EXISTS (

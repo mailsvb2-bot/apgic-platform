@@ -31,7 +31,8 @@ SELECT slot.id::text, COALESCE(booking.id::text,''), COALESCE(booking.state,''),
          WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state='CONFIRMED') THEN 'BOOKED'
          WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state IN ('HELD','PENDING_PAYMENT'))
            OR EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id AND h.state='ACTIVE' AND h.expires_at>clock_timestamp()) THEN 'RESERVED'
-         WHEN NOT slot.exclusive OR NOT COALESCE(apgic_live_offer_valid(offer.id),false) THEN 'UNAVAILABLE'
+         WHEN NOT slot.exclusive OR NOT COALESCE(apgic_live_offer_valid(offer.id),false)
+           OR NOT apgic_schedule_allows(slot.specialist_identity_id,slot.starts_at,slot.ends_at,slot.id) THEN 'UNAVAILABLE'
          ELSE 'BOOKABLE'
        END
 FROM booking_slots slot
