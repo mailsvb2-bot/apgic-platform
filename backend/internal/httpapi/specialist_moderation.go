@@ -186,15 +186,16 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			DocumentRef      string `json:"document_ref"`
 			Reason           string `json:"reason"`
 			Code             string `json:"code"`
-			ExpectedRevision int64  `json:"expected_revision"`
+			ExpectedRevision *int64 `json:"expected_revision"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 || body.ExpectedRevision == nil || *body.ExpectedRevision < 0 ||
+			(body.ExpectedState != "CONFIRMED" && body.ExpectedState != "NO_SHOW") || len(body.SourceHash) != 64 {
 			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите решение, основание и код.")
 			return
 		}
-		if err := owner.ReviewBookingNoShow(r.Context(), actor, r.PathValue("id"), body.Responsibility, body.DocumentRef, body.Reason, body.Code, body.ExpectedState, body.SourceHash, body.ExpectedRevision, key, now().UTC()); err != nil {
+		if err := owner.ReviewBookingNoShow(r.Context(), actor, r.PathValue("id"), body.Responsibility, body.DocumentRef, body.Reason, body.Code, body.ExpectedState, body.SourceHash, *body.ExpectedRevision, key, now().UTC()); err != nil {
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}
@@ -220,15 +221,15 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		var body struct {
 			Reason           string `json:"reason"`
 			Code             string `json:"code"`
-			ExpectedRevision int64  `json:"expected_revision"`
+			ExpectedRevision *int64 `json:"expected_revision"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body.Code) != 6 || body.ExpectedRevision == nil || *body.ExpectedRevision < 0 {
 			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Укажите решение, основание и код.")
 			return
 		}
-		if err := owner.ApproveBookingNoShowRefund(r.Context(), actor, r.PathValue("id"), body.Reason, body.Code, body.ExpectedRevision, key, now().UTC()); err != nil {
+		if err := owner.ApproveBookingNoShowRefund(r.Context(), actor, r.PathValue("id"), body.Reason, body.Code, *body.ExpectedRevision, key, now().UTC()); err != nil {
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}

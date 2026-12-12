@@ -191,9 +191,16 @@ function BookingCoverageReview({items,onDone}:{items:{booking_id:string;updated_
 }
 
 function NoShowReviewPanel({items,onDone}:{items:NoShowReview[];onDone:()=>void}){
- const [booking,setBooking]=useState(""),[outcome,setOutcome]=useState("UNKNOWN"),[document,setDocument]=useState(""),[reason,setReason]=useState(""),[code,setCode]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [selected,setSelected]=useState<NoShowReview|null>(null),[outcome,setOutcome]=useState("UNKNOWN"),[document,setDocument]=useState(""),[reason,setReason]=useState(""),[code,setCode]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const lock=useRef(false);
- const item=items.find(i=>i.booking_id===booking);
+ const current=items.find(i=>i.booking_id===selected?.booking_id);
+ const item=current&&selected&&current.source_hash===selected.source_hash&&current.booking_state===selected.booking_state&&current.revision===selected.revision?selected:null;
+ useEffect(()=>{
+  if(selected&&!item&&!busy){
+   setSelected(null);setOutcome("UNKNOWN");setDocument("");setReason("");setCode("");setConfirmed(false);
+   setError("Сведения о записи изменились. Выберите запись заново и проверьте доказательства.");
+  }
+ },[selected,item,busy]);
  const valid=!!item&&(item.booking_state!=="CONFIRMED"||["CLIENT","SPECIALIST","BOTH"].includes(outcome))&&confirmed&&document.trim().length>=10&&reason.trim().length>=10&&/^\d{6}$/.test(code);
  async function submit(){
   if(!item||!valid||lock.current)return;
@@ -201,13 +208,13 @@ function NoShowReviewPanel({items,onDone}:{items:NoShowReview[];onDone:()=>void}
   try{
    const r=await fetch("/v1/admin/bookings/"+encodeURIComponent(item.booking_id)+"/no-show-review",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json","X-APGIC-Moderation":"decision-v1"},body:JSON.stringify({responsibility:outcome,document_ref:document.trim(),reason:reason.trim(),code,expected_state:item.booking_state,source_hash:item.source_hash,expected_revision:item.revision})});
    if(!r.ok)throw new Error(r.status===409?"Решение или доказательства изменились. Обновите данные.": "Рассмотрение не подтверждено.");
-   setBooking("");setDocument("");setReason("");setConfirmed(false);onDone();
+   setSelected(null);setDocument("");setReason("");setConfirmed(false);onDone();
   }catch(e){setError(e instanceof Error?e.message:"Рассмотрение не подтверждено.");}
   finally{setCode("");setBusy(false);lock.current=false;}
  }
  const labels:Record<string,string>={UNKNOWN:"Не установлена",CLIENT:"Клиент",SPECIALIST:"Специалист",BOTH:"Оба участника",PLATFORM:"Технический сбой"};
  return <section aria-label="Ответственность за неявку"><h3>Ответственность за неявку</h3><p>До 100 записей после окончания сеанса. Сначала показаны случаи без решения. Неявка сама по себе не доказывает вину.</p>
- <label>Бронирование <select value={booking} disabled={busy} onChange={e=>{setBooking(e.target.value);setOutcome("UNKNOWN");setDocument("");setReason("");setCode("");setConfirmed(false);setError("");}}><option value="">Выберите</option>{items.map(i=><option key={i.booking_id} value={i.booking_id}>{i.booking_id} · {i.booking_state==="CONFIRMED"?"Проверить явку":labels[i.responsibility]??i.responsibility}</option>)}</select></label>
+ <label>Бронирование <select value={item?.booking_id??""} disabled={busy} onChange={e=>{setSelected(items.find(i=>i.booking_id===e.target.value)??null);setOutcome("UNKNOWN");setDocument("");setReason("");setCode("");setConfirmed(false);setError("");}}><option value="">Выберите</option>{items.map(i=><option key={i.booking_id} value={i.booking_id}>{i.booking_id} · {i.booking_state==="CONFIRMED"?"Проверить явку":labels[i.responsibility]??i.responsibility}</option>)}</select></label>
  {item&&<><p>{item.booking_state==="CONFIRMED"?"Подтверждение переведёт запись в статус «Неявка». Если явка неизвестна или был технический сбой, оставьте запись без изменений.":item.basis} · ревизия {item.revision}</p><details><summary>События и доказательства</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(item.source_set,null,2)}</pre></details>
  <label>Решение <select value={outcome} disabled={busy} onChange={e=>{setOutcome(e.target.value);setConfirmed(false);}}>{Object.entries(labels).filter(([k])=>item.booking_state==="CONFIRMED"?k!=="PLATFORM":item.basis!=="TECHNICAL_FAILURE_EVIDENCE"||k==="PLATFORM"||k==="UNKNOWN").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
  <label>Ссылка на проверенное доказательство <input value={document} maxLength={500} disabled={busy} onChange={e=>{setDocument(e.target.value);setConfirmed(false);}}/></label>
