@@ -1,0 +1,70 @@
+package runtimepostgres
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
+)
+
+// QueueWaitlistAvailability uses the existing demand matching owner. The
+// persisted marker is an in-app notification, not external delivery evidence.
+func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int, error) {
+	if limit < 1 || limit > 1000 {
+		return 0, fmt.Errorf("invalid waitlist batch size")
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT w.identity_id::text
+		FROM client_waitlist w
+		WHERE w.availability_notified_at IS NULL AND w.before_at>clock_timestamp()
+		AND NOT apgic_account_restricted(w.identity_id)
+		AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
+		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
+		ORDER BY w.identity_id::text LIMIT $1`, limit)
+	if err != nil {
+		return 0, err
+	}
+	var owners []string
+	for rows.Next() {
+		var owner string
+		if err = rows.Scan(&owner); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		owners = append(owners, owner)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(owners) == 0 {
+		return 0, err
+	}
+	service, err := demand.NewLiveServiceWithStoresAndSpecialists(nil, c, c, c)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, owner := range owners {
+		views, err := service.Waitlist(ctx, owner)
+		if err != nil {
+			return count, err
+		}
+		for _, view := range views {
+			if view.Hold != nil || len(view.Candidates) == 0 {
+				continue
+			}
+			result, err := c.db.ExecContext(ctx, `UPDATE client_waitlist w SET availability_notified_at=clock_timestamp()
+				WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.availability_notified_at IS NULL
+				AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+				AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
+				AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')`, view.Request.ID, owner)
+			if err != nil {
+				return count, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return count, err
+			}
+			count += int(n)
+		}
+	}
+	return count, nil
+}

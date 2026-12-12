@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from "react";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal";
 
 type Hold={id:string;booking_id:string;booking_state:string;expires_at:string};
-type Entry={request:{id:string;mode:"SPECIFIC"|"EARLIER";before:string;booking_id?:string;rescheduled?:boolean};candidates:{slot:{id:string;starts_at:string};price_minor:number;currency:string;display_name:string}[];hold?:Hold};
+type Entry={request:{id:string;mode:"SPECIFIC"|"EARLIER";before:string;booking_id?:string;rescheduled?:boolean;availability_notified_at?:string};candidates:{slot:{id:string;starts_at:string};price_minor:number;currency:string;display_name:string}[];hold?:Hold};
 class WaitlistError extends Error {
   constructor(public status:number,message:string){super(message);}
 }
@@ -71,7 +71,9 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
   }
   useEffect(()=>{
     alive.current=true;
-    return ()=>{alive.current=false;};
+    void run(reload);
+    const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void run(reload);},60000);
+    return ()=>{alive.current=false;window.clearInterval(timer);};
   },[]);
   const format=(iso:string)=>new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));
   function resume(h:Hold){
@@ -94,6 +96,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
     {entries?.map(e=><article key={e.request.id}>
       <h3>{e.request.mode==="EARLIER"?"Более ранняя консультация":"Выбранный специалист"}</h3>
       <p>До {format(e.request.before)}</p>
+      {e.request.availability_notified_at&&e.candidates.length>0?<p role="status">Появилось подходящее время. Проверьте актуальные предложения.</p>:null}
       {e.request.rescheduled?<p>Перенос выполнен. <a href={"/bookings/"+encodeURIComponent(e.request.booking_id??"")}>Открыть запись</a></p>:e.hold?<><p>Резервирование: {e.hold.booking_state}</p><button type="button" disabled={busy} onClick={()=>resume(e.hold!)}>{e.hold.booking_state==="CONFIRMED"?"Открыть запись":"Продолжить оформление"}</button></>:e.candidates.length===0?<p>Подходящего времени пока нет.</p>:<ul>{e.candidates.map(c=><li key={c.slot.id}>
         {c.display_name} · {format(c.slot.starts_at)} · {e.request.mode==="EARLIER"?"Без повторной оплаты":new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(c.price_minor/100)}
         <button type="button" disabled={busy} onClick={()=>void run(async()=>{

@@ -54,7 +54,7 @@ func (c *Checker) SaveWaitlist(ctx context.Context, owner string, r demand.WaitR
 func (c *Checker) ReadWaitlist(ctx context.Context, owner string) ([]demand.WaitRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, journeyWriteTimeout)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT id::text,intent_id::text,mode,COALESCE(specialist_id::text,''),COALESCE(booking_id::text,''),before_at,EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id) FROM client_waitlist WHERE identity_id::text=$1 AND NOT apgic_account_restricted(identity_id) ORDER BY created_at,id`, owner)
+	rows, err := c.db.QueryContext(ctx, `SELECT id::text,intent_id::text,mode,COALESCE(specialist_id::text,''),COALESCE(booking_id::text,''),before_at,EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id),availability_notified_at FROM client_waitlist WHERE identity_id::text=$1 AND NOT apgic_account_restricted(identity_id) ORDER BY created_at,id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (c *Checker) ReadWaitlist(ctx context.Context, owner string) ([]demand.Wait
 	result := make([]demand.WaitRequest, 0)
 	for rows.Next() {
 		var r demand.WaitRequest
-		if err = rows.Scan(&r.ID, &r.IntentID, &r.Mode, &r.SpecialistID, &r.BookingID, &r.Before, &r.Rescheduled); err != nil {
+		if err = rows.Scan(&r.ID, &r.IntentID, &r.Mode, &r.SpecialistID, &r.BookingID, &r.Before, &r.Rescheduled, &r.AvailabilityNotifiedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, r)

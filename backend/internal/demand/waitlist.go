@@ -22,13 +22,14 @@ var (
 )
 
 type WaitRequest struct {
-	ID           string    `json:"id"`
-	IntentID     string    `json:"help_intent_id"`
-	Mode         string    `json:"mode"`
-	SpecialistID string    `json:"specialist_id,omitempty"`
-	BookingID    string    `json:"booking_id,omitempty"`
-	Before       time.Time `json:"before"`
-	Rescheduled  bool      `json:"rescheduled,omitempty"`
+	ID                     string     `json:"id"`
+	IntentID               string     `json:"help_intent_id"`
+	Mode                   string     `json:"mode"`
+	SpecialistID           string     `json:"specialist_id,omitempty"`
+	BookingID              string     `json:"booking_id,omitempty"`
+	Before                 time.Time  `json:"before"`
+	Rescheduled            bool       `json:"rescheduled,omitempty"`
+	AvailabilityNotifiedAt *time.Time `json:"availability_notified_at,omitempty"`
 }
 
 type WaitCandidate struct {
