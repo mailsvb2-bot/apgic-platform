@@ -81,7 +81,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
   }
   return <section className="personal-section" aria-label="Лист ожидания">
     <h2>Лист ожидания</h2>
-    <p>Подбор не резервирует время и не отменяет прежнюю запись. Принятие другого предложения создаёт отдельное резервирование, а не перенос оплаты или автоматический возврат.</p>
+    <p>Подбор не резервирует время. Более ранняя запись переносится только в рамках той же услуги с сохранением заказа и оплаты. Другой специалист требует отдельного согласованного финансового сценария.</p>
     <button type="button" disabled={busy} onClick={()=>void run(reload)}>Проверить лист ожидания</button>
     {bookings.filter(b=>b.state==="CONFIRMED"&&Date.parse(b.starts_at)>Date.now()).map(b=><div key={b.booking_id}>
       <span>{b.specialist_name} · {format(b.starts_at)}</span>
@@ -95,12 +95,18 @@ export default function ClientWaitlist({bookings,zone,onSessionLost}:{bookings:C
       <h3>{e.request.mode==="EARLIER"?"Более ранняя консультация":"Выбранный специалист"}</h3>
       <p>До {format(e.request.before)}</p>
       {e.hold?<><p>Резервирование: {e.hold.booking_state}</p><button type="button" disabled={busy} onClick={()=>resume(e.hold!)}>{e.hold.booking_state==="CONFIRMED"?"Открыть запись":"Продолжить оформление"}</button></>:e.candidates.length===0?<p>Подходящего времени пока нет.</p>:<ul>{e.candidates.map(c=><li key={c.slot.id}>
-        {c.display_name} · {format(c.slot.starts_at)} · {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(c.price_minor/100)}
+        {c.display_name} · {format(c.slot.starts_at)} · {e.request.mode==="EARLIER"?"Без повторной оплаты":new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(c.price_minor/100)}
         <button type="button" disabled={busy} onClick={()=>void run(async()=>{
+          if(e.request.mode==="EARLIER"){
+            const result=await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id)+"/reschedule","POST",{slot_id:c.slot.id});
+            if(result?.booking_id!==e.request.booking_id||result.state!=="CONFIRMED"||Date.parse(result.starts_at)!==Date.parse(c.slot.starts_at))throw new Error("Перенос не подтверждён.");
+            if(alive.current)window.location.assign("/bookings/"+encodeURIComponent(result.booking_id));
+            return;
+          }
           const h=await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id)+"/accept","POST",{slot_id:c.slot.id});
           if(!validHold(h))throw new Error("Резервирование не подтверждено.");
           if(alive.current)resume(h);
-        })}>Принять время</button>
+        })}>{e.request.mode==="EARLIER"?"Перенести запись":"Принять время"}</button>
       </li>)}</ul>}
       <button type="button" disabled={busy} onClick={()=>void run(async()=>{await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id),"DELETE");await reload();})}>Прекратить ожидание</button>
     </article>)}

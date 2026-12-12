@@ -114,15 +114,26 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 		return result
 	}
 	before := r.Before
+	var originalOffer string
+	var originalDuration time.Duration
 	if r.Mode == WaitEarlier {
 		b := s.bookings[r.BookingID]
 		if b == nil || b.ClientIdentityID != owner || b.State != booking.StateConfirmed {
 			return result
 		}
+		origin := s.holds[b.HoldID]
+		if origin == nil || origin.OfferID == "" {
+			return result
+		}
+		originalOffer = origin.OfferID
+		originalDuration = b.EndsAt.Sub(b.StartsAt)
 		before = b.StartsAt
 	}
 	for _, slot := range s.catalog.slots {
 		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || slot.EndsAt.After(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {
+			continue
+		}
+		if r.Mode == WaitEarlier && (slot.OfferID != originalOffer || slot.EndsAt.Sub(slot.StartsAt) != originalDuration) {
 			continue
 		}
 		if s.slotBookedLocked(slot.ID) || s.slotHolds[slot.ID] != "" || s.authorizeLiveSlotForIntentLocked(i, slot) != nil {
@@ -184,6 +195,25 @@ func (s *Service) LeaveWaitlist(ctx context.Context, owner, id string) error {
 	return store.DeleteWaitlist(ctx, owner, id)
 }
 
+type waitlistRescheduler interface {
+	ClientWaitlistReschedule(context.Context, string, string, string) (string, error)
+}
+
+func (s *Service) RescheduleWaitlist(ctx context.Context, owner, id, slotID string) (*BookingStatus, error) {
+	if _, err := s.waitlistStore(); err != nil {
+		return nil, err
+	}
+	store, ok := s.journeyStore.(waitlistRescheduler)
+	if !ok {
+		return nil, ErrWaitlistUnavailable
+	}
+	bookingID, err := store.ClientWaitlistReschedule(ctx, owner, id, slotID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ReadBookingStatus(bookingID, owner)
+}
+
 // AcceptWaitlist delegates reservation to the existing booking owner. The old
 // confirmed booking is deliberately untouched; this is not an implicit refund.
 func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) (*Hold, error) {
@@ -203,6 +233,9 @@ func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) 
 	for _, r := range requests {
 		if r.ID != id {
 			continue
+		}
+		if r.Mode == WaitEarlier {
+			return nil, ErrWaitlistInvalid
 		}
 		for _, hold := range s.holds {
 			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.BookingState == booking.StateConfirmed || ((hold.BookingState == booking.StateHeld || hold.BookingState == booking.StatePendingPayment) && hold.ExpiresAt.After(s.now().UTC()))) {
