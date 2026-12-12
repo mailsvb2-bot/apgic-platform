@@ -13,8 +13,9 @@ class IOSCapabilityRegistrationRecoveryTest(unittest.TestCase):
 
     def run_recovery(self, mode: str) -> subprocess.CompletedProcess[str]:
         source = HARNESS.read_text(encoding="utf-8")
-        begin = source.index("launch_installed_capability_state() {")
-        end = source.index("\n}\n", begin) + 2
+        begin = source.index("launch_registered_app() {")
+        wrapper = source.index("launch_installed_capability_state() {", begin)
+        end = source.index("\n}\n", wrapper) + 2
         helper = source[begin:end]
         script = r"""
 set -euo pipefail
