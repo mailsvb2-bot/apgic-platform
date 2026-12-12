@@ -110,8 +110,8 @@ func (c *Checker) ReadSchedulePolicy(ctx context.Context, owner string) (*specia
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	var p specialist.SchedulePolicy
-	err := c.db.QueryRowContext(ctx, `SELECT timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end
-FROM specialist_schedule_policies WHERE specialist_identity_id::text=$1`, owner).Scan(&p.Timezone, &p.WorkingDays, &p.StartMinute, &p.EndMinute, &p.BreakStart, &p.BreakEnd, &p.MaxMeetings, &p.DutyStart, &p.DutyEnd)
+	err := c.db.QueryRowContext(ctx, `SELECT timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end,priority_start,priority_end
+FROM specialist_schedule_policies WHERE specialist_identity_id::text=$1`, owner).Scan(&p.Timezone, &p.WorkingDays, &p.StartMinute, &p.EndMinute, &p.BreakStart, &p.BreakEnd, &p.MaxMeetings, &p.DutyStart, &p.DutyEnd, &p.PriorityStart, &p.PriorityEnd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -128,11 +128,11 @@ func (c *Checker) SaveSchedulePolicy(ctx context.Context, owner string, p specia
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	result, err := c.db.ExecContext(ctx, `
-INSERT INTO specialist_schedule_policies(specialist_identity_id,timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end)
-SELECT identity_id,$2,$3,$4,$5,$6,$7,$8,$9,$10 FROM specialist_profiles WHERE identity_id::text=$1
+INSERT INTO specialist_schedule_policies(specialist_identity_id,timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end,priority_start,priority_end)
+SELECT identity_id,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 FROM specialist_profiles WHERE identity_id::text=$1
 ON CONFLICT(specialist_identity_id) DO UPDATE SET timezone=EXCLUDED.timezone,working_days=EXCLUDED.working_days,
-start_minute=EXCLUDED.start_minute,end_minute=EXCLUDED.end_minute,break_start=EXCLUDED.break_start,break_end=EXCLUDED.break_end,max_meetings=EXCLUDED.max_meetings,duty_start=EXCLUDED.duty_start,duty_end=EXCLUDED.duty_end`,
-		owner, p.Timezone, p.WorkingDays, p.StartMinute, p.EndMinute, p.BreakStart, p.BreakEnd, p.MaxMeetings, p.DutyStart, p.DutyEnd)
+start_minute=EXCLUDED.start_minute,end_minute=EXCLUDED.end_minute,break_start=EXCLUDED.break_start,break_end=EXCLUDED.break_end,max_meetings=EXCLUDED.max_meetings,duty_start=EXCLUDED.duty_start,duty_end=EXCLUDED.duty_end,priority_start=EXCLUDED.priority_start,priority_end=EXCLUDED.priority_end`,
+		owner, p.Timezone, p.WorkingDays, p.StartMinute, p.EndMinute, p.BreakStart, p.BreakEnd, p.MaxMeetings, p.DutyStart, p.DutyEnd, p.PriorityStart, p.PriorityEnd)
 	if err != nil {
 		return err
 	}

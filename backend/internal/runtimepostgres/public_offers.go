@@ -42,7 +42,7 @@ WHERE profile.id::text=$1
      WHERE booking.slot_id=slot.id
        AND booking.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
   )
-ORDER BY offer.topic_id, offer.id, slot.starts_at
+ORDER BY offer.topic_id, offer.id, apgic_schedule_priority(slot.specialist_identity_id,slot.starts_at,slot.ends_at) DESC, slot.starts_at
 LIMIT 100`, specialistID)
 	if err != nil {
 		return nil, fmt.Errorf("read public bookable offers: %w", err)

@@ -5,7 +5,7 @@ import FinanceStatusView from "../../src/finance-status";
 import {SchedulePolicyEditor} from "./schedule-policy";
 
 type Offer = {id:string;topic_id:string;state:string};
-type Entry = {slot_id:string;editable?:boolean;bookable?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
+type Entry = {slot_id:string;editable?:boolean;bookable?:boolean;priority?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
 function monthRange(month:string){
  const [year,part]=month.split("-").map(Number);
@@ -152,7 +152,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    <h3>Другие записи и история ({history.length})</h3>
    {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {(e.booking_state==="CONFIRMED"||e.booking_state==="COMPLETED")&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    {!overview&&<>
-   <h3>Доступно для платной записи ({availabilityKnown?available.length:"нет данных"})</h3>{availabilityKnown&&available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}</li>)}</ul>}
+   <h3>Доступно для платной записи ({availabilityKnown?available.length:"нет данных"})</h3>{availabilityKnown&&available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}{e.priority&&" · Предпочтительное время"}</li>)}</ul>}
    <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable).length})</h3>
    <button type="button" disabled={saving||creating} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Создать</button><button disabled={saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}

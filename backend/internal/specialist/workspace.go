@@ -11,6 +11,7 @@ type WorkspaceEntry struct {
 	SlotID            string    `json:"slot_id"`
 	Editable          bool      `json:"editable"`
 	Bookable          bool      `json:"bookable"`
+	Priority          bool      `json:"priority"`
 	Availability      string    `json:"availability"`
 	BookingID         string    `json:"booking_id,omitempty"`
 	OrderID           string    `json:"order_id,omitempty"`
@@ -34,15 +35,17 @@ type ScheduleStore interface {
 // SchedulePolicy is the specialist's local-time weekly availability boundary.
 // WorkingDays is an ISO weekday bitmask: Monday=1, Sunday=64.
 type SchedulePolicy struct {
-	Timezone    string `json:"timezone"`
-	WorkingDays int    `json:"working_days"`
-	StartMinute int    `json:"start_minute"`
-	EndMinute   int    `json:"end_minute"`
-	BreakStart  int    `json:"break_start"`
-	BreakEnd    int    `json:"break_end"`
-	MaxMeetings int    `json:"max_meetings"`
-	DutyStart   int    `json:"duty_start"`
-	DutyEnd     int    `json:"duty_end"`
+	Timezone      string `json:"timezone"`
+	WorkingDays   int    `json:"working_days"`
+	StartMinute   int    `json:"start_minute"`
+	EndMinute     int    `json:"end_minute"`
+	BreakStart    int    `json:"break_start"`
+	BreakEnd      int    `json:"break_end"`
+	MaxMeetings   int    `json:"max_meetings"`
+	DutyStart     int    `json:"duty_start"`
+	DutyEnd       int    `json:"duty_end"`
+	PriorityStart int    `json:"priority_start"`
+	PriorityEnd   int    `json:"priority_end"`
 }
 
 func (p SchedulePolicy) Valid() bool {
@@ -51,6 +54,7 @@ func (p SchedulePolicy) Valid() bool {
 		p.WorkingDays >= 1 && p.WorkingDays <= 127 &&
 		p.StartMinute >= 0 && p.StartMinute < p.EndMinute && p.EndMinute <= 1440 &&
 		p.MaxMeetings >= 1 && p.MaxMeetings <= 100 &&
+		((p.PriorityStart == 0 && p.PriorityEnd == 0) || (p.StartMinute <= p.PriorityStart && p.PriorityStart < p.PriorityEnd && p.PriorityEnd <= p.EndMinute)) &&
 		((p.DutyStart == 0 && p.DutyEnd == 0) || (p.StartMinute <= p.DutyStart && p.DutyStart < p.DutyEnd && p.DutyEnd <= p.EndMinute)) &&
 		((p.BreakStart == 0 && p.BreakEnd == 0) || (p.StartMinute <= p.BreakStart && p.BreakStart < p.BreakEnd && p.BreakEnd <= p.EndMinute))
 }

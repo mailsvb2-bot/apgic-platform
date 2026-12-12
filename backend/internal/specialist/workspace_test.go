@@ -28,3 +28,14 @@ func TestScheduleDutyWindow(t *testing.T) {
 		t.Fatal("duty outside working hours accepted")
 	}
 }
+
+func TestSchedulePriorityWindow(t *testing.T) {
+	p := SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 540, EndMinute: 1080, MaxMeetings: 6, PriorityStart: 600, PriorityEnd: 720}
+	if !p.Valid() {
+		t.Fatal("valid priority window rejected")
+	}
+	p.PriorityEnd = 1200
+	if p.Valid() {
+		t.Fatal("priority outside working hours accepted")
+	}
+}

@@ -2,9 +2,9 @@
 
 import {useEffect,useRef,useState} from "react";
 
-type Policy={timezone:string;working_days:number;start_minute:number;end_minute:number;break_start:number;break_end:number;max_meetings:number;duty_start:number;duty_end:number};
+type Policy={timezone:string;working_days:number;start_minute:number;end_minute:number;break_start:number;break_end:number;max_meetings:number;duty_start:number;duty_end:number;priority_start:number;priority_end:number};
 const days=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
-const initial=():Policy=>({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC",working_days:31,start_minute:540,end_minute:1080,break_start:0,break_end:0,max_meetings:6,duty_start:0,duty_end:0});
+const initial=():Policy=>({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC",working_days:31,start_minute:540,end_minute:1080,break_start:0,break_end:0,max_meetings:6,duty_start:0,duty_end:0,priority_start:0,priority_end:0});
 function timeLabel(n:number){return String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");}
 function minutes(s:string){const [h,m]=s.split(":").map(Number);return h*60+m;}
 async function readPolicy(signal?:AbortSignal):Promise<Policy|null>{
@@ -52,6 +52,8 @@ export function SchedulePolicyEditor({onSaved}:{onSaved:()=>void}){
    {p.break_end>p.break_start&&<><label>Начало перерыва <input required type="time" value={timeLabel(p.break_start)} onChange={e=>setP({...p,break_start:minutes(e.target.value)})}/></label><label>Конец перерыва <input required type="time" value={timeLabel(Math.min(p.break_end,1439))} onChange={e=>setP({...p,break_end:minutes(e.target.value)})}/></label></>}
    <label><input type="checkbox" checked={p.duty_end>p.duty_start} onChange={e=>setP({...p,duty_start:e.target.checked?p.start_minute:0,duty_end:e.target.checked?p.end_minute:0})}/> Отдельные часы дежурства</label>
    {p.duty_end>p.duty_start&&<><label>Начало дежурства <input required type="time" value={timeLabel(p.duty_start)} onChange={e=>setP({...p,duty_start:minutes(e.target.value)})}/></label><label>Конец дежурства <input required type="time" value={timeLabel(Math.min(p.duty_end,1439))} onChange={e=>setP({...p,duty_end:minutes(e.target.value)})}/></label></>}
+   <label><input type="checkbox" checked={p.priority_end>p.priority_start} onChange={e=>setP({...p,priority_start:e.target.checked?p.start_minute:0,priority_end:e.target.checked?p.end_minute:0})}/> Предпочтительные часы записи</label>
+   {p.priority_end>p.priority_start&&<><label>Начало предпочтительного интервала <input required type="time" value={timeLabel(p.priority_start)} onChange={e=>setP({...p,priority_start:minutes(e.target.value)})}/></label><label>Конец предпочтительного интервала <input required type="time" value={timeLabel(Math.min(p.priority_end,1439))} onChange={e=>setP({...p,priority_end:minutes(e.target.value)})}/></label></>}
    <label>Максимум встреч в день <input type="number" min={1} max={100} required value={p.max_meetings} onChange={e=>setP({...p,max_meetings:Number(e.target.value)})}/></label>
    <button type="submit">Сохранить политику</button>
    </fieldset>
