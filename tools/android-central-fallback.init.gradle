@@ -1,0 +1,32 @@
+// Preserve settings classpath repositories and opt-in Maven Central fallback.
+// Applies also to included builds (React Native Gradle plugin).
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def alternateCentral = System.getProperty('apgic.central.alternate', 'false') == 'true'
+def redirectCentral = { repositories ->
+    if (!alternateCentral) return
+    repositories.withType(MavenArtifactRepository).all { repo ->
+        def endpoint = repo.url
+        if (endpoint != null &&
+            endpoint.scheme == 'https' &&
+            endpoint.host == 'repo.maven.apache.org' &&
+            endpoint.path.replaceAll('/+$', '') == '/maven2') {
+            repo.setUrl('https://repo1.maven.org/maven2/')
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def pluginRepositories = settings.pluginManagement.repositories
+    // Adding a repository explicitly disables Gradle's implicit portal.
+    // The settings classpath also needs ordinary Maven/Google artifacts.
+    pluginRepositories.gradlePluginPortal()
+    pluginRepositories.google()
+    pluginRepositories.mavenCentral()
+    redirectCentral(settings.pluginManagement.repositories)
+    redirectCentral(settings.dependencyResolutionManagement.repositories)
+}
+gradle.beforeProject { project ->
+    redirectCentral(project.buildscript.repositories)
+    redirectCentral(project.repositories)
+}

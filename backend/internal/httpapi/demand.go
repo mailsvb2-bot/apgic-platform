@@ -69,6 +69,7 @@ func registerDemand(
 	now func() time.Time,
 	blockSyntheticAccountDeletion bool,
 ) {
+	registerWaitlist(mux, service, sessions, sessionConfigErr)
 	mux.HandleFunc("POST /v1/help-intents", func(w http.ResponseWriter, r *http.Request) {
 		if service == nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "DEMAND_CATALOG_UNAVAILABLE", "Каталог спроса не подключён.", false, nil)

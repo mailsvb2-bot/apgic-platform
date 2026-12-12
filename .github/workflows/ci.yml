@@ -928,22 +928,45 @@ jobs:
           log_file="$(mktemp)"
           trap 'rm -f "$log_file"' EXIT
 
+          central_args=()
           for attempt in 1 2 3 4; do
             echo "Android Gradle build attempt $attempt/4"
-            if ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$log_file"; then
+            if ./gradlew assembleDebug --no-daemon --stacktrace --init-script "$GITHUB_WORKSPACE/tools/android-central-fallback.init.gradle" "${central_args[@]}" 2>&1 | tee "$log_file"; then
               exit 0
             fi
 
-            if ! grep -Eq               "could not resolve plugin artifact|Could not resolve|Could not GET|Could not HEAD|Read timed out|Connection reset|Connection refused|Temporary failure|plugins.gradle.org|gradlePluginPortal"               "$log_file"; then
+            # Configuration and DSL errors are deterministic; never retry them
+            # merely because a stack trace mentions a repository method.
+            if grep -Eq 'Could not find method|Could not get unknown property|MissingMethodException|MissingPropertyException|Could not compile (initialization|settings|build) script' "$log_file"; then
+              echo "Android Gradle configuration failed; refusing retry." >&2
+              exit 1
+            fi
+            if ! grep -Eq               "could not resolve plugin artifact|Could not resolve|Could not GET|Could not HEAD|Read timed out|Connection reset|Connection refused|Temporary failure"               "$log_file"; then
               echo "Android build failed for a non-network reason; refusing retry." >&2
               exit 1
             fi
 
             if [ "$attempt" -lt 4 ]; then
               if grep -Eq 'status code 429|Too Many Requests|HTTP 429' "$log_file"; then
+                # Both hosts are official Maven Central endpoints. Keep the
+                # same artifact coordinates and TLS; no third-party mirror.
+                if grep -Eq 'repo\.maven\.apache\.org' "$log_file"; then
+                  central_args=(-Dapgic.central.alternate=true)
+                elif grep -Eq 'repo1\.maven\.org' "$log_file"; then
+                  central_args=()
+                fi
                 delay=$((60 * (1 << (attempt - 1)) + RANDOM % 20))
                 echo "Repository rate limit; backing off for ${delay}s."
               else
+                # Plugin resolution may hide the upstream HTTP status. Try
+                # the other official Central endpoint once before giving up.
+                if grep -Eq 'could not resolve plugin artifact|Could not find org.jetbrains.kotlin:|Could not resolve org.jetbrains.kotlin:' "$log_file"; then
+                  if [ "${#central_args[@]}" -eq 0 ]; then
+                    central_args=(-Dapgic.central.alternate=true)
+                  else
+                    central_args=()
+                  fi
+                fi
                 delay=$((attempt * 15))
               fi
               sleep "$delay"

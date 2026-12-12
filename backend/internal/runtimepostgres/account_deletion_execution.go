@@ -132,6 +132,9 @@ func (c *Checker) AdvanceApprovedDeletion(ctx context.Context, signedPolicy []by
 	// PostgreSQL owns the FK-aware erasure: physical removal when safe,
 	// privacy-field scrub and unlink only when immutable bookings reference it.
 	var nIntents int64
+	if _, err = tx.ExecContext(ctx, `DELETE FROM client_waitlist WHERE identity_id=$1::uuid`, owner); err != nil {
+		return false, fmt.Errorf("erase waitlist: %w", err)
+	}
 	err = tx.QueryRowContext(ctx, `SELECT apgic_erase_owned_help_intents($1::uuid)`, owner).Scan(&nIntents)
 	if err != nil {
 		return false, fmt.Errorf("erase owned help intents: %w", err)

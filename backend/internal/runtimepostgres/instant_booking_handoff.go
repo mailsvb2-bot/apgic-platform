@@ -44,6 +44,7 @@ WHERE d.id=$1::uuid AND d.client_identity_id=$2::uuid
   AND s.starts_at>clock_timestamp()+interval '5 minutes'
   AND s.starts_at<=clock_timestamp()+interval '30 minutes'
   AND apgic_live_offer_valid(d.offer_id)
+  AND apgic_schedule_allows(s.specialist_identity_id,s.starts_at,s.ends_at,s.id)
   AND NOT EXISTS (SELECT 1 FROM instant_booking_links link WHERE link.dispatch_id=d.id)
   AND NOT EXISTS (
     SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id

@@ -467,10 +467,10 @@ test("specialist calendar handles locally grouped entries and refresh races", as
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
       entries: call === 2 ? [] : [{
         slot_id: "slot-new", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
-        topic_id: "anxiety", editable: true
+        topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE"
       }, {
         slot_id: "slot-locked", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
-        topic_id: "anxiety", editable: false
+        topic_id: "anxiety", editable: false, bookable: false, availability: "RESERVED"
       }]
     }) });
   });
@@ -478,12 +478,14 @@ test("specialist calendar handles locally grouped entries and refresh races", as
   await page.getByRole("navigation", { name: "Навигация кабинета специалиста" })
     .getByRole("button", { name: "Расписание" }).click();
   const section = page.getByRole("region", { name: "Календарь и записи специалиста" });
-  await expect(section.getByText("Свободное время (0)")).toBeVisible();
+  await expect(section.getByText("Редактируемое время (0)")).toBeVisible();
   await section.getByRole("button", { name: "Обновить" }).click();
   // The loading UI disables the button; the next request occurs after completion.
-  await expect(section.getByText("Свободное время (0)")).toBeVisible();
+  await expect(section.getByText("Редактируемое время (0)")).toBeVisible();
   await section.getByRole("button", { name: "Обновить" }).click();
-  await expect(section.getByText("Свободное время (1)")).toBeVisible();
+  await expect(section.getByText("Редактируемое время (1)")).toBeVisible();
+  await expect(section.getByRole("heading", { name: "Доступно для платной записи (1)" })).toBeVisible();
+  await expect(section.getByText("Зарезервировано", {exact:false})).toBeVisible();
   await expect(section.getByRole("heading", { name: "Время без записи, недоступное для изменения" })).toBeVisible();
   await expect(section.getByRole("button", { name: "Изменить", exact: true })).toHaveCount(1);
   await expect(section.getByRole("button", { name: "Удалить", exact: true })).toHaveCount(1);
@@ -510,7 +512,7 @@ test("specialist calendar creates a slot through the canonical offer and reads i
       await route.fulfill({ status: 409, json: { code: "SPECIALIST_SLOT_CONFLICT" } });
       return;
     }
-    entries = [{ slot_id: "saved-slot", ...body, topic_id: "anxiety", editable: true }];
+    entries = [{ slot_id: "saved-slot", ...body, topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE" }];
     await route.fulfill({ status: 201, json: { id: "saved-slot" } });
   });
   await page.goto("/specialist");
@@ -526,7 +528,7 @@ test("specialist calendar creates a slot through the canonical offer and reads i
   await expect(section.getByRole("alert")).toContainText("Время пересекается");
   await expect(section.getByLabel("Начало")).toHaveValue(local(starts));
   await section.getByRole("button", { name: "Создать", exact: true }).click();
-  await expect(section.getByText("Свободное время (1)")).toBeVisible();
+  await expect(section.getByText("Редактируемое время (1)")).toBeVisible();
   expect(writes).toBe(2);
 });
 
