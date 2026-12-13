@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {Platform,Pressable,Text,TextInput,View} from "react-native";
+import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import {
   parseClientPersonalView,personalBookingLabel,personalProgressLabel,
@@ -118,6 +119,7 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
         <Text>{x.specialist_name}</Text><Text>{new Date(x.starts_at).toLocaleString("ru-RU")}</Text>
         <Text>{personalBookingLabel[x.state]}</Text>
       </View>)}
+      <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setView(null);setEditing(null);setStatus("auth");}} onChanged={()=>void load()}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>

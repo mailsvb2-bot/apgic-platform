@@ -107,7 +107,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 	case "waitlist":
 		query = `SELECT w.id,jsonb_build_object('id',w.id,'action',w.mode,'client_identity_id',w.identity_id,
 			'booking_id',w.booking_id,'specialist_identity_id',p.identity_id,'created_at',w.created_at,
-			'ends_at',w.before_at,'status',CASE WHEN EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id) THEN 'RESCHEDULED'
+			'ends_at',w.before_at,'availability_checked_at',w.availability_checked_at,'availability_notified_at',w.availability_notified_at,'status',CASE WHEN EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id) THEN 'RESCHEDULED'
 			WHEN EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id WHERE h.waitlist_id=w.id
 			 AND (b.state='CONFIRMED' OR (h.expires_at>clock_timestamp() AND (h.state='ACTIVE' OR b.state='PENDING_PAYMENT')))) THEN 'RESERVED'
 			WHEN w.before_at<=clock_timestamp() THEN 'EXPIRED' ELSE 'WAITING' END) AS item
