@@ -49,7 +49,7 @@ func registerWaitlist(mux *http.ServeMux, service *demand.Service, sessions *cli
 			return
 		}
 		var req demand.WaitRequest
-		if !decode(w, r, &req) || req.ID != "" {
+		if !decode(w, r, &req) || req.ID != "" || req.Rescheduled || req.AvailabilityNotifiedAt != nil {
 			fail(w, r, demand.ErrWaitlistInvalid)
 			return
 		}
