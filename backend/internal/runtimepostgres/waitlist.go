@@ -33,10 +33,10 @@ func (c *Checker) SaveWaitlist(ctx context.Context, owner string, r demand.WaitR
 	}
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM client_waitlist WHERE identity_id::text=$1 AND intent_id::text=$2 AND mode=$3 AND COALESCE(specialist_id::text,'')=$4 AND COALESCE(booking_id::text,'')=$5`, owner, r.IntentID, r.Mode, r.SpecialistID, r.BookingID).Scan(&r.ID)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE client_waitlist SET before_at=$2 WHERE id=$1::uuid AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id)`, r.ID, r.Before)
+		_, err = tx.ExecContext(ctx, `UPDATE client_waitlist SET before_at=$2, availability_notified_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_notified_at END, availability_checked_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_checked_at END WHERE id=$1::uuid AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id)`, r.ID, r.Before)
 	} else if errors.Is(err, sql.ErrNoRows) {
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM client_waitlist WHERE identity_id::text=$1`, owner).Scan(&count); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM client_waitlist w WHERE identity_id::text=$1 AND before_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)`, owner).Scan(&count); err != nil {
 			return r, err
 		}
 		if count >= 20 {

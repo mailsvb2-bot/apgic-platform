@@ -1,6 +1,7 @@
 package runtimepostgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 )
@@ -152,7 +154,12 @@ func (c *Checker) ApplyNextDeferredConnectorWebhook(
 
 func canonicalConnectorPayload(payload json.RawMessage) (json.RawMessage, error) {
 	var value any
-	if err := json.Unmarshal(payload, &value); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, connector.ErrInvalidWebhook
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
 		return nil, connector.ErrInvalidWebhook
 	}
 	canonical, err := json.Marshal(value)

@@ -53,6 +53,7 @@ var requiredTables = []string{
 	"finance_provider_execution_profiles",
 	"finance_commission_snapshots",
 	"finance_settlement_holds",
+	"finance_settlement_retry_schedule",
 	"finance_settlement_instructions",
 	"finance_provider_evidence",
 	"finance_payout_decisions",

@@ -81,6 +81,8 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
 		'counts',jsonb_build_object(
+		'finance_settlement_held',(SELECT count(DISTINCT h.order_id) FROM finance_settlement_holds h WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=h.order_id)),
+		'finance_settlement_retry_pending',(SELECT count(*) FROM finance_settlement_retry_schedule r WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=r.order_id) AND NOT EXISTS(SELECT 1 FROM finance_settlement_holds h WHERE h.order_id=r.order_id AND h.reason_code='REFUNDED_BEFORE_SETTLEMENT')),
 		'finance_cost_unattributed',(SELECT count(*) FROM ledger_entries l WHERE l.debit_account_ref LIKE 'platform/variable-cost/%' AND NOT EXISTS(SELECT 1 FROM finance_variable_cost_attributions a WHERE a.ledger_entry_id=l.id)),
 		'booking_confirmed_safety_incidents',(SELECT count(*) FROM booking_service_report_decisions d JOIN booking_service_reports r ON r.id=d.report_id WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'),
 		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
