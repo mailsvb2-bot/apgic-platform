@@ -11,6 +11,21 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
+// Explicit per-product switches override the historical shared switch.
+// An explicit false never inherits true from the legacy configuration.
+func BankRefundExecutionPolicy() (academyEnabled, consultationEnabled bool) {
+	legacy := os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") == "true"
+	return bankRefundSwitch(os.Getenv("APGIC_TBANK_ACADEMY_REFUND_ENABLED"), legacy),
+		bankRefundSwitch(os.Getenv("APGIC_TBANK_CONSULTATION_REFUND_ENABLED"), legacy)
+}
+
+func bankRefundSwitch(value string, legacy bool) bool {
+	if value == "" {
+		return legacy
+	}
+	return value == "true"
+}
+
 const pendingBankRefundSQL = ` FROM refund_requests r
  JOIN orders o ON o.id=r.order_id
  JOIN payment_attempts pa ON pa.id=r.original_payment_attempt_id AND pa.order_id=o.id
@@ -38,14 +53,16 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	if ctx == nil || !academyMediaUUID(refundID) {
 		return academy.ErrInvalid
 	}
-	if c == nil || c.db == nil || os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") != "true" {
+	academyEnabled, consultationEnabled := BankRefundExecutionPolicy()
+	if c == nil || c.db == nil || (!academyEnabled && !consultationEnabled) {
 		return academy.ErrUnavailable
 	}
 	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key
-` + pendingBankRefundSQL + ` AND r.id=$1::uuid`
+` + pendingBankRefundSQL + ` AND r.id=$1::uuid
+ AND ((r.booking_id IS NULL AND $2::boolean) OR (r.booking_id IS NOT NULL AND $3::boolean))`
 	var reference, terminal string
 	var amount int64
-	err := c.db.QueryRowContext(ctx, basis, refundID).Scan(&reference, &amount, &terminal)
+	err := c.db.QueryRowContext(ctx, basis, refundID, academyEnabled, consultationEnabled).Scan(&reference, &amount, &terminal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
@@ -68,7 +85,7 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	defer tx.Rollback()
 	var currentRef, currentTerminal string
 	var currentAmount int64
-	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID).Scan(&currentRef, &currentAmount, &currentTerminal)
+	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID, academyEnabled, consultationEnabled).Scan(&currentRef, &currentAmount, &currentTerminal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
@@ -106,7 +123,8 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 // bank refunds through the existing atomic claim. A concurrent worker may select
 // the same ID, but only one can transition REQUESTED to SENT and call Cancel.
 func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit int) (int, error) {
-	if os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") != "true" {
+	academyEnabled, consultationEnabled := BankRefundExecutionPolicy()
+	if !academyEnabled && !consultationEnabled {
 		return 0, nil
 	}
 	if ctx == nil || limit < 1 || limit > 1000 {
@@ -116,7 +134,8 @@ func (c *Checker) AcademyExecutePendingBankRefunds(ctx context.Context, limit in
 		return 0, academy.ErrUnavailable
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text`+pendingBankRefundSQL+`
- ORDER BY r.updated_at,r.id LIMIT $1`, limit)
+ AND ((r.booking_id IS NULL AND $2::boolean) OR (r.booking_id IS NOT NULL AND $3::boolean))
+ ORDER BY r.updated_at,r.id LIMIT $1`, limit, academyEnabled, consultationEnabled)
 	if err != nil {
 		return 0, err
 	}

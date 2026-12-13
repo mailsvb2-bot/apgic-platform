@@ -80,6 +80,10 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
+		'refund_recovery_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT id AS refund_id,order_id,state,updated_at,policy_version FROM refund_requests
+		WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING','REQUESTED') AND updated_at<now()-interval '15 minutes')
+		ORDER BY updated_at,id LIMIT 100) q),
 		'counts',jsonb_build_object(
 		'finance_settlement_held',(SELECT count(DISTINCT h.order_id) FROM finance_settlement_holds h WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=h.order_id)),
 		'finance_settlement_retry_pending',(SELECT count(*) FROM finance_settlement_retry_schedule r WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=r.order_id) AND NOT EXISTS(SELECT 1 FROM finance_settlement_holds h WHERE h.order_id=r.order_id AND h.reason_code='REFUNDED_BEFORE_SETTLEMENT')),
@@ -93,6 +97,8 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'calendar_failed',(SELECT count(*) FROM calendar_sync_jobs WHERE state IN ('FAILED_RETRYABLE','CONFLICT')),
 		'notification_unconfirmed',(SELECT count(*) FROM notification_deliveries WHERE state IN ('PENDING','SENT','FAILED_RETRYABLE') AND updated_at<now()-interval '5 minutes'),
 		'payment_uncertain',(SELECT count(*) FROM payment_attempts WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
+		'finance_open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id)),
+		'refund_requested_old',(SELECT count(*) FROM refund_requests WHERE state='REQUESTED' AND created_at<now()-interval '15 minutes'),
 		'refund_uncertain',(SELECT count(*) FROM refund_requests WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
 		'connector_degraded',(SELECT count(*) FROM connector_instances WHERE status='DEGRADED'),
 		'consultation_recovering',(SELECT count(*) FROM consultation_sessions WHERE state='RECOVERING'),

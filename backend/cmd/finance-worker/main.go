@@ -63,11 +63,12 @@ func main() {
 		// canonical durable refund claim. Settlement is confirmed separately
 		// by the signed webhook and independent provider readback.
 		refundCount, refundErr := storage.AcademyExecutePendingBankRefunds(ctx, cfg.batchSize)
-		recordObservation(ctx, storage, "finance-refunds", refundCount, refundErr, os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") != "true")
+		academyRefunds, consultationRefunds := runtimepostgres.BankRefundExecutionPolicy()
+		recordObservation(ctx, storage, "finance-refunds", refundCount, refundErr, !academyRefunds && !consultationRefunds)
 		if refundErr != nil && ctx.Err() == nil {
-			log.Printf("APGIC Academy bank refund cycle incomplete: submitted=%d error=%v", refundCount, refundErr)
+			log.Printf("APGIC bank refund cycle incomplete: submitted=%d error=%v", refundCount, refundErr)
 		} else if refundCount > 0 {
-			log.Printf("APGIC Academy bank refunds submitted=%d", refundCount)
+			log.Printf("APGIC bank refunds submitted=%d", refundCount)
 		}
 		// Failed provider reconciliation is not a completed accounting run.
 		// Retry it on a bounded cadence rather than leaving unverified money
