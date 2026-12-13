@@ -37,6 +37,7 @@ func TestRequiredCanonicalTablesAndIndexesAreStable(t *testing.T) {
 		"specialist_publications": true, "organization_ownerships": true,
 		"finance_commission_rules": true, "finance_provider_execution_profiles": true,
 		"finance_commission_snapshots": true, "finance_settlement_holds": true,
+		"finance_settlement_retry_schedule": true,
 		"finance_settlement_instructions": true, "finance_provider_evidence": true,
 		"finance_payout_decisions": true, "finance_reconciliation_runs": true,
 		"finance_reconciliation_results": true, "finance_reconciliation_discrepancies": true,
