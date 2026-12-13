@@ -22,12 +22,14 @@ var (
 )
 
 type WaitRequest struct {
-	ID           string    `json:"id"`
-	IntentID     string    `json:"help_intent_id"`
-	Mode         string    `json:"mode"`
-	SpecialistID string    `json:"specialist_id,omitempty"`
-	BookingID    string    `json:"booking_id,omitempty"`
-	Before       time.Time `json:"before"`
+	ID                     string     `json:"id"`
+	IntentID               string     `json:"help_intent_id"`
+	Mode                   string     `json:"mode"`
+	SpecialistID           string     `json:"specialist_id,omitempty"`
+	BookingID              string     `json:"booking_id,omitempty"`
+	Before                 time.Time  `json:"before"`
+	Rescheduled            bool       `json:"rescheduled,omitempty"`
+	AvailabilityNotifiedAt *time.Time `json:"availability_notified_at,omitempty"`
 }
 
 type WaitCandidate struct {
@@ -40,6 +42,7 @@ type WaitCandidate struct {
 type WaitView struct {
 	Request    WaitRequest     `json:"request"`
 	Candidates []WaitCandidate `json:"candidates"`
+	Hold       *Hold           `json:"hold,omitempty"`
 }
 
 type WaitlistStore interface {
@@ -68,6 +71,13 @@ func (s *Service) JoinWaitlist(ctx context.Context, owner string, r WaitRequest)
 	defer s.mu.Unlock()
 	if err = s.refreshJourneyLocked(); err != nil {
 		return WaitRequest{}, err
+	}
+	if r.Mode == WaitEarlier && r.IntentID == "" {
+		if b := s.bookings[r.BookingID]; b != nil && b.ClientIdentityID == owner {
+			if h := s.holds[b.HoldID]; h != nil {
+				r.IntentID = h.IntentID
+			}
+		}
 	}
 	i := s.intents[r.IntentID]
 	if i == nil || i.ClientIdentityID != owner || i.Status != marketplace.HelpIntentConfirmed {
@@ -106,15 +116,29 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 		return result
 	}
 	before := r.Before
+	var originalOffer string
+	var originalDuration time.Duration
 	if r.Mode == WaitEarlier {
+		if r.Rescheduled {
+			return result
+		}
 		b := s.bookings[r.BookingID]
 		if b == nil || b.ClientIdentityID != owner || b.State != booking.StateConfirmed {
 			return result
 		}
+		origin := s.holds[b.HoldID]
+		if origin == nil || origin.OfferID == "" {
+			return result
+		}
+		originalOffer = origin.OfferID
+		originalDuration = b.EndsAt.Sub(b.StartsAt)
 		before = b.StartsAt
 	}
 	for _, slot := range s.catalog.slots {
-		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || !slot.EndsAt.Before(before) && !slot.EndsAt.Equal(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {
+		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || slot.EndsAt.After(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {
+			continue
+		}
+		if r.Mode == WaitEarlier && (slot.OfferID != originalOffer || slot.EndsAt.Sub(slot.StartsAt) != originalDuration) {
 			continue
 		}
 		if s.slotBookedLocked(slot.ID) || s.slotHolds[slot.ID] != "" || s.authorizeLiveSlotForIntentLocked(i, slot) != nil {
@@ -154,7 +178,16 @@ func (s *Service) Waitlist(ctx context.Context, owner string) ([]WaitView, error
 	}
 	result := make([]WaitView, 0, len(requests))
 	for _, r := range requests {
-		result = append(result, WaitView{Request: r, Candidates: s.waitCandidatesLocked(owner, r)})
+		view := WaitView{Request: r, Candidates: s.waitCandidatesLocked(owner, r)}
+		for _, h := range s.holds {
+			if h.WaitlistID == r.ID && h.ClientIdentityID == owner && h.IntentID == r.IntentID && (h.BookingState == booking.StateConfirmed || h.BookingState == booking.StatePendingPayment || (h.State == "ACTIVE" && h.BookingState == booking.StateHeld && h.ExpiresAt.After(s.now().UTC()))) {
+				copyHold := *h
+				view.Hold = &copyHold
+				view.Candidates = []WaitCandidate{}
+				break
+			}
+		}
+		result = append(result, view)
 	}
 	return result, nil
 }
@@ -165,6 +198,25 @@ func (s *Service) LeaveWaitlist(ctx context.Context, owner, id string) error {
 		return err
 	}
 	return store.DeleteWaitlist(ctx, owner, id)
+}
+
+type waitlistRescheduler interface {
+	ClientWaitlistReschedule(context.Context, string, string, string) (string, error)
+}
+
+func (s *Service) RescheduleWaitlist(ctx context.Context, owner, id, slotID string) (*BookingStatus, error) {
+	if _, err := s.waitlistStore(); err != nil {
+		return nil, err
+	}
+	store, ok := s.journeyStore.(waitlistRescheduler)
+	if !ok {
+		return nil, ErrWaitlistUnavailable
+	}
+	bookingID, err := store.ClientWaitlistReschedule(ctx, owner, id, slotID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ReadBookingStatus(bookingID, owner)
 }
 
 // AcceptWaitlist delegates reservation to the existing booking owner. The old
@@ -187,8 +239,11 @@ func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) 
 		if r.ID != id {
 			continue
 		}
+		if r.Mode == WaitEarlier {
+			return nil, ErrWaitlistInvalid
+		}
 		for _, hold := range s.holds {
-			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.State == "ACTIVE" || hold.BookingState == booking.StatePendingPayment || hold.BookingState == booking.StateConfirmed) {
+			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.BookingState == booking.StateConfirmed || ((hold.BookingState == booking.StateHeld || hold.BookingState == booking.StatePendingPayment) && hold.ExpiresAt.After(s.now().UTC()))) {
 				copyHold := *hold
 				return &copyHold, nil
 			}

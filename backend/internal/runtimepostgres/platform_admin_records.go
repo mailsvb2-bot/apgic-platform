@@ -94,6 +94,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 				FROM booking_slots target WHERE target.id<>source.id AND target.tenant_scope=source.tenant_scope
 				AND target.specialist_identity_id=source.specialist_identity_id AND target.specialist_offer_id=source.specialist_offer_id
 				AND target.exclusive AND target.starts_at>now()+interval '15 minutes'
+				AND apgic_schedule_allows(target.specialist_identity_id,target.starts_at,target.ends_at,target.id)
 				AND target.ends_at-target.starts_at=b.ends_at-b.starts_at
 				AND apgic_reschedule_entitlements_valid(b.id,clock_timestamp())
 				AND NOT EXISTS(SELECT 1 FROM bookings occupied WHERE occupied.slot_id=target.id AND occupied.state IN ('HELD','PENDING_PAYMENT','CONFIRMED'))
@@ -103,6 +104,15 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 				ORDER BY target.starts_at,target.id LIMIT 10
 			) candidate),'[]'::jsonb) ELSE '[]'::jsonb END) AS item
 			FROM bookings b JOIN booking_slots source ON source.id=b.slot_id`
+	case "waitlist":
+		query = `SELECT w.id,jsonb_build_object('id',w.id,'action',w.mode,'client_identity_id',w.identity_id,
+			'booking_id',w.booking_id,'specialist_identity_id',p.identity_id,'created_at',w.created_at,
+			'ends_at',w.before_at,'status',CASE WHEN EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id) THEN 'RESCHEDULED'
+			WHEN EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id WHERE h.waitlist_id=w.id
+			 AND (b.state='CONFIRMED' OR (h.expires_at>clock_timestamp() AND (h.state='ACTIVE' OR b.state='PENDING_PAYMENT')))) THEN 'RESERVED'
+			WHEN w.before_at<=clock_timestamp() THEN 'EXPIRED' ELSE 'WAITING' END) AS item
+			FROM client_waitlist w LEFT JOIN specialist_profiles p ON p.id=w.specialist_id
+			WHERE NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')`
 	case "consultations":
 		query = `SELECT c.id, jsonb_build_object('id',c.id,'status',c.state,'created_at',c.created_at,'updated_at',c.updated_at,
 			'booking_id',c.booking_id,'client_identity_id',b.client_identity_id,'specialist_identity_id',s.specialist_identity_id) AS item
@@ -150,7 +160,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
-			FROM audit_records WHERE action LIKE 'platform.admin.%' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
+			FROM audit_records WHERE action LIKE 'platform.admin.%' OR action='client.booking.reschedule' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
 	case "deletions":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM delete_account_requests WHERE state NOT IN ('COMPLETED','PARTIALLY_RETAINED_WITH_REASON')`
 	default:

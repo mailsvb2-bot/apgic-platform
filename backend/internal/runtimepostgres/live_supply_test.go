@@ -197,7 +197,26 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err != nil || len(slots) != 1 || slots[0].ID != slot.ID {
 		t.Fatalf("live slot list = %#v, err=%v", slots, err)
 	}
-	hold, err := service.AcquireHold(intent.ID, slot.ID, clientIdentityID)
+	wait, err := service.JoinWaitlist(context.Background(), clientIdentityID, demand.WaitRequest{
+		IntentID: intent.ID, Mode: demand.WaitSpecific, SpecialistID: created.ID, Before: end.Add(time.Hour),
+	})
+	if err != nil || wait.ID == "" {
+		t.Fatalf("durable waitlist registration: %#v, %v", wait, err)
+	}
+	sameWait, err := service.JoinWaitlist(context.Background(), clientIdentityID, demand.WaitRequest{
+		IntentID: intent.ID, Mode: demand.WaitSpecific, SpecialistID: created.ID, Before: end.Add(time.Hour),
+	})
+	if err != nil || sameWait.ID != wait.ID {
+		t.Fatalf("waitlist registration replay: %#v, %v", sameWait, err)
+	}
+	views, err := service.Waitlist(context.Background(), clientIdentityID)
+	if err != nil || len(views) != 1 || len(views[0].Candidates) != 1 || views[0].Candidates[0].Slot.ID != slot.ID || views[0].Candidates[0].PriceMinor != offer.PriceMinor {
+		t.Fatalf("waitlist canonical candidates: %#v, %v", views, err)
+	}
+	if _, err := service.AcceptWaitlist(context.Background(), specialistIdentityID, wait.ID, slot.ID); !errors.Is(err, demand.ErrWaitlistNotFound) {
+		t.Fatalf("foreign waitlist accepted: %v", err)
+	}
+	hold, err := service.AcceptWaitlist(context.Background(), clientIdentityID, wait.ID, slot.ID)
 	if err != nil {
 		t.Fatalf("real live slot hold failed: %v", err)
 	}
@@ -243,6 +262,14 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	restarted, err := demand.NewLiveServiceWithStoresAndSpecialists(nil, store, store, store)
 	if err != nil {
 		t.Fatal(err)
+	}
+	waitReplay, err := restarted.AcceptWaitlist(context.Background(), clientIdentityID, wait.ID, slot.ID)
+	if err != nil || waitReplay.ID != hold.ID || waitReplay.WaitlistID != wait.ID {
+		t.Fatalf("waitlist replay after restart: %#v, %v", waitReplay, err)
+	}
+	views, err = restarted.Waitlist(context.Background(), clientIdentityID)
+	if err != nil || len(views) != 1 || views[0].Hold == nil || views[0].Hold.ID != hold.ID || len(views[0].Candidates) != 0 {
+		t.Fatalf("waitlist hold readback: %#v, %v", views, err)
 	}
 	status, err := restarted.ReadBookingStatus(hold.BookingID, clientIdentityID)
 	if err != nil || status == nil || status.State != "HELD" ||

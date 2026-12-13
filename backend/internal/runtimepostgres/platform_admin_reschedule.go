@@ -15,8 +15,37 @@ import (
 // AdminRescheduleBooking preserves the order and booking IDs. The new hold is
 // acquired by the canonical hold owner; the original hold remains historical.
 func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, sourceID, targetID, code, reason, operationID string, key [32]byte, now time.Time) error {
+	return c.rescheduleBooking(ctx, actor, bookingID, sourceID, targetID, code, reason, operationID, key, now, false)
+}
+
+// ClientWaitlistReschedule delegates to the same transaction as the admin path.
+// The waitlist UUID is the immutable revision ID and exact replay key.
+func (c *Checker) ClientWaitlistReschedule(ctx context.Context, actor, waitID, slotRef string) (string, error) {
+	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(waitID) {
+		return "", specialist.ErrSlotConflict
+	}
+	targetID, err := catalogSlotUUID(slotRef)
+	if err != nil {
+		return "", err
+	}
+	var bookingID, sourceID string
+	err = c.db.QueryRowContext(ctx, `SELECT w.booking_id::text, COALESCE(r.old_slot_id,b.slot_id)::text
+		FROM client_waitlist w JOIN bookings b ON b.id=w.booking_id
+		LEFT JOIN booking_reschedules r ON r.id=w.id
+		WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.mode='EARLIER' AND b.client_identity_id=$2::uuid`, waitID, actor).Scan(&bookingID, &sourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", specialist.ErrSlotConflict
+	}
+	if err != nil {
+		return "", err
+	}
+	err = c.rescheduleBooking(ctx, actor, bookingID, sourceID, targetID, "", "client waitlist earlier consultation", waitID, [32]byte{}, time.Now().UTC(), true)
+	return bookingID, err
+}
+
+func (c *Checker) rescheduleBooking(ctx context.Context, actor, bookingID, sourceID, targetID, code, reason, operationID string, key [32]byte, now time.Time, clientWaitlist bool) error {
 	reason = strings.TrimSpace(reason)
-	if key == ([32]byte{}) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) ||
+	if (!clientWaitlist && key == ([32]byte{})) || !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) ||
 		!financeUUIDPattern.MatchString(sourceID) || !financeUUIDPattern.MatchString(targetID) || sourceID == targetID || !financeUUIDPattern.MatchString(operationID) || len(reason) < 3 || len(reason) > 500 {
 		return specialist.ErrOfferNotAuthorized
 	}
@@ -51,9 +80,23 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 		}
 	}
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid
+	if clientWaitlist {
+		var waitOwner string
+		err = tx.QueryRowContext(ctx, `SELECT identity_id::text FROM client_waitlist
+			WHERE id=$1::uuid AND booking_id=$2::uuid AND mode='EARLIER' FOR UPDATE`, operationID, bookingID).Scan(&waitOwner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (waitOwner != actor || actor != client)) {
+			return specialist.ErrOfferNotAuthorized
+		}
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid)
+			AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin_grants WHERE identity_id=$1::uuid
 		AND revoked_at IS NULL AND granted_at<=now()) AND NOT apgic_account_restricted($1::uuid)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed)
+	}
 	if err != nil {
 		return err
 	}
@@ -76,8 +119,10 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
-		return err
+	if !clientWaitlist {
+		if err = consumeModeratorProofTx(ctx, tx, actor, code, key, now); err != nil {
+			return err
+		}
 	}
 	var oldHold string
 	var oldStart, oldEnd, changedAt time.Time
@@ -100,6 +145,9 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	}
 	if err != nil {
 		return err
+	}
+	if clientWaitlist && newEnd.After(oldStart) {
+		return specialist.ErrSlotConflict
 	}
 	holdID, err := persistentid.New()
 	if err != nil {
@@ -138,12 +186,16 @@ func (c *Checker) AdminRescheduleBooking(ctx context.Context, actor, bookingID, 
 	if err = tx.QueryRowContext(ctx, "SELECT apgic_enqueue_rescheduled_calendar($1::uuid,$2::uuid)", bookingID, id).Scan(&calendarJobs); err != nil {
 		return err
 	}
+	action, scope, correlation, policy := "platform.admin.booking.reschedule", "apgic/platform-admin", "platform-admin:", "platform-admin-v1"
+	if clientWaitlist {
+		action, scope, correlation, policy = "client.booking.reschedule", "apgic/client", "client-waitlist:", "client-waitlist-v1"
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_records
 		(id, actor_id, action, scope, resource_ref, old_state, new_state, reason, policy_version, correlation_id)
-		VALUES($1::uuid,$2,'platform.admin.booking.reschedule','apgic/platform-admin',$3,
+		VALUES($1::uuid,$2,$12,$13,$3,
 		jsonb_build_object('slot_id',$4::text,'starts_at',$5::timestamptz,'ends_at',$6::timestamptz),
-		jsonb_build_object('slot_id',$7::text,'starts_at',$8::timestamptz,'ends_at',$9::timestamptz),$10,'platform-admin-v1',$11)`,
-		id, actor, "booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason, "platform-admin:"+id); err != nil {
+		jsonb_build_object('slot_id',$7::text,'starts_at',$8::timestamptz,'ends_at',$9::timestamptz),$10,$14,$11)`,
+		id, actor, "booking:"+bookingID, sourceID, oldStart, oldEnd, targetID, newStart, newEnd, reason, correlation+id, action, scope, policy); err != nil {
 		return err
 	}
 	notice, err := persistentid.New()

@@ -71,6 +71,25 @@ func registerWaitlist(mux *http.ServeMux, service *demand.Service, sessions *cli
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("POST /v1/client/waitlist/{id}/reschedule", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			SlotID string `json:"slot_id"`
+		}
+		if !decode(w, r, &req) || req.SlotID == "" {
+			fail(w, r, demand.ErrWaitlistInvalid)
+			return
+		}
+		status, err := service.RescheduleWaitlist(r.Context(), owner, r.PathValue("id"), req.SlotID)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 200, status)
+	})
 	mux.HandleFunc("POST /v1/client/waitlist/{id}/accept", func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := auth(w, r)
 		if !ok {

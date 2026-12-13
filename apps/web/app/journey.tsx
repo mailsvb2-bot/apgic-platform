@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ResumeBooking from "../src/resume-booking";
+import { JoinSpecificWaitlist } from "../src/client-waitlist";
 import ConsultationResultView from "../src/consultation-result";
 import {growthTopics} from "../src/growth-client";
 import type { OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
@@ -1017,6 +1018,7 @@ export function Journey() {
                   {intent?.catalog_mode === "LIVE" ? (
                     <a href={`/specialist/${encodeURIComponent(card.specialist_id)}`}>Посмотреть публичную анкету</a>
                   ) : null}
+                  {intent?.catalog_mode === "LIVE" ? <JoinSpecificWaitlist key={intent.id+card.specialist_id} intentID={intent.id} specialistID={card.specialist_id}/> : null}
                   <button type="button" onClick={() => choose(card)} disabled={pending}>
                     Выбрать время у {card.display_name}
                   </button>
@@ -1038,6 +1040,7 @@ export function Journey() {
                         <h3>{entry.display_name}</h3>
                         <p>Запись пока недоступна</p>
                         <a href={`/specialist/${encodeURIComponent(entry.specialist_id)}`}>Посмотреть опубликованную анкету</a>
+                        {intent?.catalog_mode === "LIVE" ? <JoinSpecificWaitlist key={intent.id+entry.specialist_id} intentID={intent.id} specialistID={entry.specialist_id}/> : null}
                       </div>
                     </div>
                   </li>

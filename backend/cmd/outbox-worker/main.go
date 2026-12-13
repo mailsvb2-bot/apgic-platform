@@ -60,6 +60,7 @@ func main() {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var nextMarketObservation time.Time
+	var nextWaitlistObservation time.Time
 	for {
 		if now := time.Now(); !now.Before(nextMarketObservation) {
 			count, collectErr := storage.CollectMarketLiquidity(ctx)
@@ -67,6 +68,14 @@ func main() {
 			nextMarketObservation = now.Add(time.Minute)
 			if collectErr != nil && ctx.Err() == nil {
 				log.Printf("APGIC market liquidity collection failed: %v", collectErr)
+			}
+		}
+		if now := time.Now(); !now.Before(nextWaitlistObservation) {
+			count, waitErr := storage.QueueWaitlistAvailability(ctx, batchSize)
+			recordObservation(ctx, storage, "waitlist-availability", count, waitErr, false)
+			nextWaitlistObservation = now.Add(time.Minute)
+			if waitErr != nil && ctx.Err() == nil {
+				log.Printf("APGIC waitlist availability cycle failed: %v", waitErr)
 			}
 		}
 		if os.Getenv("APGIC_LIVE_EVENTS_ENABLED") == "1" {

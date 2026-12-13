@@ -1,5 +1,12 @@
 import {expect,test} from "@playwright/test";
 
+// Personal snapshots and the automatically loaded waitlist share a signed session.
+test.beforeEach(async({page})=>{
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({
+    status:200,contentType:"application/json",body:JSON.stringify({entries:[]}),
+  }));
+});
+
 const booking="123e4567-e89b-42d3-a456-426614174001";
 const identity="123e4567-e89b-42d3-a456-426614174000";
 const makeView=(more=false)=>({
@@ -257,4 +264,16 @@ test("R5 web retains optional possession-factor deletion confirmation from legac
     hasText:"Личность подтверждена. Ожидается проверка правил хранения.",
   })).toBeVisible();
   await expect(page.getByRole("button",{name:"Подтвердить через приложение кодов"})).toHaveCount(0);
+});
+test("expired session during automatic waitlist read clears private personal records",async({page})=>{
+  await page.route("**/v1/client/personal",route=>route.fulfill({
+    status:200,contentType:"application/json",body:JSON.stringify(makeView()),
+  }));
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({
+    status:401,contentType:"application/json",body:'{"code":"CLIENT_SESSION_EXPIRED"}',
+  }));
+  await page.goto("/personal");
+  await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+  await expect(page.getByText("Ирина Тестовая")).toHaveCount(0);
+  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
 });
