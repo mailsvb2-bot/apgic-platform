@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
 
+// Personal snapshots and the automatically loaded waitlist share a signed session.
+test.beforeEach(async({page})=>{
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({
+    status:200,contentType:"application/json",body:JSON.stringify({entries:[]}),
+  }));
+});
+
 // Browser proof is a simulated API contract. Real provider media and PostgreSQL
 // ownership are separately verified by R3 domain and integration tests.
 test("confirmed booking enables readiness, fail-closed room entry and verified personal outcome", async ({ page }) => {

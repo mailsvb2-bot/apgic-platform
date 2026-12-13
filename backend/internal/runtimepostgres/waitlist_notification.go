@@ -13,13 +13,14 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 	if limit < 1 || limit > 1000 {
 		return 0, fmt.Errorf("invalid waitlist batch size")
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT w.identity_id::text
+	rows, err := c.db.QueryContext(ctx, `SELECT w.identity_id::text
 		FROM client_waitlist w
 		WHERE w.availability_notified_at IS NULL AND w.before_at>clock_timestamp()
 		AND NOT apgic_account_restricted(w.identity_id)
 		AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
-		ORDER BY w.identity_id::text LIMIT $1`, limit)
+		GROUP BY w.identity_id
+		ORDER BY min(w.availability_checked_at) NULLS FIRST, w.identity_id LIMIT $1`, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -43,6 +44,11 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 	}
 	count := 0
 	for _, owner := range owners {
+		// Advance even unmatched owners so a fixed batch cannot starve later owners.
+		if _, err := c.db.ExecContext(ctx, `UPDATE client_waitlist SET availability_checked_at=clock_timestamp()
+			WHERE identity_id::text=$1 AND availability_notified_at IS NULL`, owner); err != nil {
+			return count, err
+		}
 		views, err := service.Waitlist(ctx, owner)
 		if err != nil {
 			return count, err
