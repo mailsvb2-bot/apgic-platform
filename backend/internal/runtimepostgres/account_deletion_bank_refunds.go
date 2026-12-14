@@ -27,7 +27,7 @@ const capturedBankBookingsSQL = `
 		JOIN payment_routing_decisions route ON route.id=p.routing_decision_id
 		JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
 		JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
-		JOIN academy_bank_seller_bindings seller ON seller.provider_config_id=cfg.id
+		JOIN commerce_bank_seller_bindings seller ON seller.provider_config_id=cfg.id
 			AND seller.product_owner_ref=o.product_owner_ref AND seller.credential_version_ref=cfg.credential_version_ref
 		JOIN payment_effects e ON e.attempt_id=p.id AND e.effect_kind='CAPTURED'
 		JOIN payment_webhook_receipts receipt ON receipt.id=e.receipt_id AND receipt.signature_verified

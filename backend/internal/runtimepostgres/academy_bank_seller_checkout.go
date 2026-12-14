@@ -19,7 +19,7 @@ import (
 )
 
 // The seller policy is provisioned by an operator only. It must be approved
-// in academy_bank_seller_bindings and its full byte digest must match the
+// in commerce_bank_seller_bindings and its full byte digest must match the
 // immutable approval before a client can trigger an acquiring request.
 // Secrets NEVER enter SQL, browser responses or logs.
 type academyBankSellerSecret struct {
@@ -48,7 +48,11 @@ func academyLoadApprovedBankSellerSecret(configID, terminal, expectedDigest stri
 	if !academyMediaUUID(configID) || terminal == "" || len(expectedDigest) != 64 {
 		return academyBankSellerSecret{}, academy.ErrUnavailable
 	}
-	directory := filepath.Clean(os.Getenv("APGIC_ACADEMY_TBANK_SECRETS_DIR"))
+	directory := os.Getenv("APGIC_TBANK_SECRETS_DIR")
+	if directory == "" {
+		directory = os.Getenv("APGIC_ACADEMY_TBANK_SECRETS_DIR")
+	}
+	directory = filepath.Clean(directory)
 	if !filepath.IsAbs(directory) || !strings.HasPrefix(directory, "/run/secrets/apgic/") {
 		return academyBankSellerSecret{}, academy.ErrUnavailable
 	}
@@ -115,7 +119,7 @@ func (c *Checker) AcademyStartBankCheckout(
   seller.approved_config_sha256
  FROM academy_courses course
  JOIN products product ON product.id=course.product_id
- JOIN academy_bank_seller_bindings seller ON
+ JOIN commerce_bank_seller_bindings seller ON
   seller.product_owner_ref=lower(product.owner_type)||'/'||product.owner_id::text
  JOIN payment_provider_config_versions cfg ON cfg.id=seller.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id

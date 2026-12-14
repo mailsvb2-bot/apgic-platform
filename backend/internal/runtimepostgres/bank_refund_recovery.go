@@ -56,7 +56,7 @@ func (c *Checker) RecoverBankRefundNotifications(ctx context.Context, limit int)
 			continue
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		bank, err := c.AcademyBankForTerminal(attemptCtx, terminal)
+		bank, err := c.BankForTerminal(attemptCtx, terminal)
 		if err == nil {
 			err = c.AcademyCommitBankRefund(attemptCtx, v.order, v.raw, bank)
 		}

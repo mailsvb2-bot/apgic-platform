@@ -149,7 +149,7 @@ func (c *Checker) AcademyPrepareBankAttempt(buyer, courseID, idempotency string,
   AND 'BANK_CARD'=ANY(cfg.method_codes)
   AND 'APGIC_PAYMENT_PROVIDER'=ANY(cfg.rail_codes)
   AND EXISTS (
-    SELECT 1 FROM academy_bank_seller_bindings binding
+    SELECT 1 FROM commerce_bank_seller_bindings binding
     WHERE binding.product_owner_ref=$2
       AND binding.provider_config_id=cfg.id
       AND binding.credential_version_ref=cfg.credential_version_ref

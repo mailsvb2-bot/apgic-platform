@@ -17,13 +17,19 @@ import (
 // and the persisted original Commerce order, terminal, amount and GetState.
 // A webhook cannot introduce or authorize a different seller or terminal.
 func (c *Checker) AcademyBankForTerminal(ctx context.Context, terminal string) (*payments.TBankAcquiring, error) {
+	return c.BankForTerminal(ctx, terminal)
+}
+
+// BankForTerminal resolves the shared Commerce seller binding, independent of
+// the product fulfillment kind. The caller still verifies signed evidence.
+func (c *Checker) BankForTerminal(ctx context.Context, terminal string) (*payments.TBankAcquiring, error) {
 	if ctx == nil || c == nil || c.db == nil || terminal == "" || len(terminal) > 128 {
 		return nil, academy.ErrUnavailable
 	}
 	var configID, approvedDigest string
 	err := c.db.QueryRowContext(ctx, `
  SELECT seller.provider_config_id::text,seller.approved_config_sha256
- FROM academy_bank_seller_bindings seller
+ FROM commerce_bank_seller_bindings seller
  JOIN payment_provider_config_versions cfg ON cfg.id=seller.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  WHERE seller.terminal_key=$1 AND seller.revoked_at IS NULL
