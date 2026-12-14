@@ -410,8 +410,20 @@ func (c *Checker) CommitBookingLedger(booked *booking.Booking, entry ledger.Entr
 		return canonical, true, nil
 	}
 
+	if err := c.finalizeBookingLedgerTx(writeCtx, tx, booked, canonical); err != nil {
+		return ledger.Entry{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ledger.Entry{}, false, fmt.Errorf("commit atomic booking ledger effect: %w", err)
+	}
+	return canonical, false, nil
+}
+
+// finalizeBookingLedgerTx is shared by the existing ledger commit and the
+// signed bank capture transaction. Its caller owns the transaction.
+func (c *Checker) finalizeBookingLedgerTx(ctx context.Context, tx *sql.Tx, booked *booking.Booking, entry ledger.Entry) error {
 	result, err := tx.ExecContext(
-		writeCtx,
+		ctx,
 		`UPDATE bookings
 		 SET state = $2,
 		     updated_at = $3
@@ -421,29 +433,26 @@ func (c *Checker) CommitBookingLedger(booked *booking.Booking, entry ledger.Entr
 		booked.UpdatedAt,
 	)
 	if err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("update booking in atomic ledger commit: %w", err)
+		return fmt.Errorf("update booking in atomic ledger commit: %w", err)
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("read booking update rows: %w", err)
+		return fmt.Errorf("read booking update rows: %w", err)
 	}
 	if affected != 1 {
-		return ledger.Entry{}, false, fmt.Errorf("atomic booking update affected %d rows", affected)
+		return fmt.Errorf("atomic booking update affected %d rows", affected)
 	}
-	if err := c.issueCapturedBookingMediaEntitlementsTx(writeCtx, tx, booked, canonical); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("persist signed-capture booking media entitlements: %w", err)
+	if err := c.issueCapturedBookingMediaEntitlementsTx(ctx, tx, booked, entry); err != nil {
+		return fmt.Errorf("persist signed-capture booking media entitlements: %w", err)
 	}
-	outboxEvent, err := bookingLedgerOutboxEvent(booked, canonical)
+	outboxEvent, err := bookingLedgerOutboxEvent(booked, entry)
 	if err != nil {
-		return ledger.Entry{}, false, err
+		return err
 	}
-	if err := ensureOutboxEventTx(writeCtx, tx, outboxEvent); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("persist atomic booking outbox event: %w", err)
+	if err := ensureOutboxEventTx(ctx, tx, outboxEvent); err != nil {
+		return fmt.Errorf("persist atomic booking outbox event: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("commit atomic booking ledger effect: %w", err)
-	}
-	return canonical, false, nil
+	return nil
 }
 
 // issueCapturedBookingMediaEntitlementsTx is part of the SAME transaction as
