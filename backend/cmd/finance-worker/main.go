@@ -59,7 +59,7 @@ func main() {
 		for _, outcome := range outcomes {
 			log.Printf("APGIC finance settlement order=%s status=%s reason=%s", outcome.OrderID, outcome.Status, outcome.ReasonCode)
 		}
-		// Execute only approved Academy bank refunds through the existing
+		// Execute only approved bank refunds through the existing
 		// canonical durable refund claim. Settlement is confirmed separately
 		// by the signed webhook and independent provider readback.
 		refundCount, refundErr := storage.AcademyExecutePendingBankRefunds(ctx, cfg.batchSize)
@@ -69,6 +69,11 @@ func main() {
 			log.Printf("APGIC bank refund cycle incomplete: submitted=%d error=%v", refundCount, refundErr)
 		} else if refundCount > 0 {
 			log.Printf("APGIC bank refunds submitted=%d", refundCount)
+		}
+		recovered, recoveryErr := storage.RecoverBankRefundNotifications(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-refund-recovery", recovered, recoveryErr, false)
+		if recoveryErr != nil && ctx.Err() == nil {
+			log.Printf("APGIC refund proof recovery incomplete: processed=%d", recovered)
 		}
 		// Failed provider reconciliation is not a completed accounting run.
 		// Retry it on a bounded cadence rather than leaving unverified money

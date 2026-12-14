@@ -68,6 +68,18 @@ func (c *Checker) AcademyCommitBankRefund(ctx context.Context, orderID string,
 		return academy.ErrDenied
 	}
 	expected := payments.TBankCaptureExpectation{TerminalKey: terminal, OrderID: orderID, PaymentID: paymentID, AmountMinor: b.Amount}
+	// Preserve only a verified notification while the independent readback is
+	// unavailable. This is not a payment webhook receipt or a refund effect.
+	if _, err = bank.VerifyRefundNotification(raw, expected); err != nil {
+		return academy.ErrDenied
+	}
+	if b.State != "SUCCEEDED" {
+		if _, err = c.db.ExecContext(ctx, `INSERT INTO bank_refund_notification_recovery(refund_id, signed_payload)
+			SELECT id,$2 FROM refund_requests WHERE id=$1::uuid AND state IN ('SENT','PENDING','AMBIGUOUS')
+			ON CONFLICT(refund_id) DO NOTHING`, b.ID, raw); err != nil {
+			return err
+		}
+	}
 	proofCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if _, err = bank.ConfirmRefundNotificationWithGetState(proofCtx, raw, expected); err != nil {
@@ -94,6 +106,9 @@ func (c *Checker) AcademyCommitBankRefund(ctx context.Context, orderID string,
 		}
 		if !exists {
 			return academy.ErrConflict
+		}
+		if _, err = tx.ExecContext(dbctx, "DELETE FROM bank_refund_notification_recovery WHERE refund_id=$1::uuid", b.ID); err != nil {
+			return err
 		}
 		return tx.Commit()
 	}
@@ -136,6 +151,9 @@ func (c *Checker) AcademyCommitBankRefund(ctx context.Context, orderID string,
 	}
 	if !applied || reason != "REFUND_APPLIED" {
 		return academy.ErrConflict
+	}
+	if _, err = tx.ExecContext(dbctx, "DELETE FROM bank_refund_notification_recovery WHERE refund_id=$1::uuid", b.ID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

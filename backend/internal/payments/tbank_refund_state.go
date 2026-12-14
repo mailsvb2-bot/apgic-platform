@@ -12,10 +12,7 @@ import (
 func (a *TBankAcquiring) ConfirmRefundNotificationWithGetState(
 	ctx context.Context, signedNotification []byte, expected TBankCaptureExpectation,
 ) (TBankCapturedEvent, error) {
-	if a == nil || expected.TerminalKey != a.terminalKey {
-		return TBankCapturedEvent{}, ErrTBankCapture
-	}
-	webhook, err := VerifyTBankRefundedEvent(signedNotification, a.password, expected)
+	webhook, err := a.VerifyRefundNotification(signedNotification, expected)
 	if err != nil {
 		return TBankCapturedEvent{}, ErrTBankCapture
 	}
@@ -24,4 +21,13 @@ func (a *TBankAcquiring) ConfirmRefundNotificationWithGetState(
 		return TBankCapturedEvent{}, ErrTBankCapture
 	}
 	return webhook, nil
+}
+
+// VerifyRefundNotification authenticates bank-origin evidence without
+// network access. It does not authorize or commit a financial effect.
+func (a *TBankAcquiring) VerifyRefundNotification(raw []byte, expected TBankCaptureExpectation) (TBankCapturedEvent, error) {
+	if a == nil || expected.TerminalKey != a.terminalKey {
+		return TBankCapturedEvent{}, ErrTBankCapture
+	}
+	return VerifyTBankRefundedEvent(raw, a.password, expected)
 }
