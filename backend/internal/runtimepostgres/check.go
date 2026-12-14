@@ -56,6 +56,7 @@ var requiredTables = []string{
 	"finance_settlement_retry_schedule",
 	"bank_refund_notification_recovery",
 	"bank_capture_notification_recovery",
+	"bank_reference_recovery",
 	"finance_settlement_instructions",
 	"finance_provider_evidence",
 	"finance_payout_decisions",

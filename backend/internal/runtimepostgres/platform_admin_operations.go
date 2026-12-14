@@ -38,7 +38,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
 		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
-		('finance-refund-recovery',600),('finance-capture-recovery',600),('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180),('waitlist-availability',180))
+		('finance-refund-recovery',600),('finance-capture-recovery',600),('finance-bank-reference-recovery',600),('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180),('waitlist-availability',180))
 		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
 		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
 		'status',CASE WHEN w.observed_at IS NULL THEN 'UNKNOWN'
@@ -100,6 +100,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'finance_open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id)),
 		'refund_proof_recovery_pending',(SELECT count(*) FROM bank_refund_notification_recovery),
 		'capture_proof_recovery_pending',(SELECT count(*) FROM bank_capture_notification_recovery),
+		'bank_reference_recovery_pending',(SELECT count(*) FROM bank_reference_recovery),
 		'refund_requested_old',(SELECT count(*) FROM refund_requests WHERE state='REQUESTED' AND created_at<now()-interval '15 minutes'),
 		'refund_uncertain',(SELECT count(*) FROM refund_requests WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
 		'connector_degraded',(SELECT count(*) FROM connector_instances WHERE status='DEGRADED'),
