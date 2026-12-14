@@ -42,8 +42,9 @@ const pendingBankRefundSQL = ` FROM refund_requests r
  AND apgic_no_show_refund_current(r.id,r.booking_id,r.original_payment_attempt_id)))
  AND pa.state='SUCCEEDED' AND r.amount_minor=pa.amount_minor AND r.currency='RUB' AND pa.currency='RUB'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
- AND ci.provider_kind='TBANK' AND ci.status='ACTIVE' AND cfg.status='ACTIVE'
- AND seller.revoked_at IS NULL`
+ AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
+ AND seller.approved_at<=pa.created_at AND (seller.revoked_at IS NULL OR seller.revoked_at>=pa.created_at)
+ AND split_part(pa.provider_reference,'/',2)=seller.terminal_key`
 
 // AcademyExecuteApprovedBankRefund is a server-side execution seam, not a
 // buyer authorization endpoint. Only an existing policy-approved Commerce
@@ -57,12 +58,12 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	if c == nil || c.db == nil || (!academyEnabled && !consultationEnabled) {
 		return academy.ErrUnavailable
 	}
-	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key
+	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key,o.id::text
 ` + pendingBankRefundSQL + ` AND r.id=$1::uuid
  AND ((r.booking_id IS NULL AND $2::boolean) OR (r.booking_id IS NOT NULL AND $3::boolean))`
-	var reference, terminal string
+	var reference, terminal, orderID string
 	var amount int64
-	err := c.db.QueryRowContext(ctx, basis, refundID, academyEnabled, consultationEnabled).Scan(&reference, &amount, &terminal)
+	err := c.db.QueryRowContext(ctx, basis, refundID, academyEnabled, consultationEnabled).Scan(&reference, &amount, &terminal, &orderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
@@ -73,7 +74,7 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	if !ok || terminal != refTerminal || len(paymentID) > 20 || amount <= 0 || amount > 10000000000 {
 		return academy.ErrDenied
 	}
-	bank, err := c.BankForTerminal(ctx, terminal)
+	bank, err := c.BankForOrderTerminal(ctx, orderID, terminal)
 	if err != nil {
 		return err
 	}
@@ -83,16 +84,16 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 		return err
 	}
 	defer tx.Rollback()
-	var currentRef, currentTerminal string
+	var currentRef, currentTerminal, currentOrderID string
 	var currentAmount int64
-	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID, academyEnabled, consultationEnabled).Scan(&currentRef, &currentAmount, &currentTerminal)
+	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID, academyEnabled, consultationEnabled).Scan(&currentRef, &currentAmount, &currentTerminal, &currentOrderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
 	if err != nil {
 		return err
 	}
-	if currentRef != reference || currentAmount != amount || currentTerminal != terminal {
+	if currentRef != reference || currentAmount != amount || currentTerminal != terminal || currentOrderID != orderID {
 		return academy.ErrConflict
 	}
 	result, err := tx.ExecContext(dbctx, `UPDATE refund_requests SET state='SENT',

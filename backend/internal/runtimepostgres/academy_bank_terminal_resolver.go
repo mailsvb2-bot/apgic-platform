@@ -43,6 +43,41 @@ func (c *Checker) BankForTerminal(ctx context.Context, terminal string) (*paymen
 	if err != nil {
 		return nil, err
 	}
+	return bankFromApprovedBinding(configID, terminal, approvedDigest)
+}
+
+// BankForOrderTerminal resolves only the immutable original routing version.
+// Revocation blocks new Init but must not erase already incurred obligations.
+// No fallback to a newer terminal credential is permitted.
+func (c *Checker) BankForOrderTerminal(ctx context.Context, orderID, terminal string) (*payments.TBankAcquiring, error) {
+	if ctx == nil || c == nil || c.db == nil || !academyMediaUUID(orderID) || terminal == "" || len(terminal) > 128 {
+		return nil, academy.ErrDenied
+	}
+	var configID, digest string
+	err := c.db.QueryRowContext(ctx, `SELECT cfg.id::text,seller.approved_config_sha256
+ FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
+ JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+ JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
+ JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+ JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
+ AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
+ AND seller.approved_at<=pa.created_at AND (seller.revoked_at IS NULL OR seller.revoked_at>=pa.created_at)
+ WHERE o.id=$1::uuid AND seller.terminal_key=$2 AND ci.provider_kind='TBANK'
+ AND ci.capability_class='PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
+ AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
+ AND pa.state IN ('SENT','PENDING','AMBIGUOUS','SUCCEEDED')
+ AND (pa.provider_reference IS NULL OR split_part(pa.provider_reference,'/',2)=$2)
+ ORDER BY pa.created_at DESC,pa.id DESC,seller.approved_at DESC,seller.id DESC LIMIT 1`, orderID, terminal).Scan(&configID, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, academy.ErrDenied
+	}
+	if err != nil {
+		return nil, err
+	}
+	return bankFromApprovedBinding(configID, terminal, digest)
+}
+
+func bankFromApprovedBinding(configID, terminal, approvedDigest string) (*payments.TBankAcquiring, error) {
 	seller, err := academyLoadApprovedBankSellerSecret(configID, terminal, approvedDigest)
 	if err != nil {
 		return nil, err

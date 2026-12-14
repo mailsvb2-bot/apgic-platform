@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,7 +61,19 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 		return AcademyBankCaptureResult{}, err
 	}
 	terminal, paymentID, ok := academyParseTBankReference(basis.Reference)
-	if !ok {
+	missingReference := basis.Reference == "" && basis.State == "SENT"
+	if missingReference {
+		var selector struct {
+			Terminal string      `json:"TerminalKey"`
+			Payment  json.Number `json:"PaymentId"`
+		}
+		if json.Unmarshal(signedNotification, &selector) != nil {
+			return AcademyBankCaptureResult{}, academy.ErrDenied
+		}
+		terminal, paymentID = selector.Terminal, string(selector.Payment)
+		_, _, ok = academyParseTBankReference("tbank/" + terminal + "/" + paymentID)
+	}
+	if !ok || terminal != bank.TerminalKey() {
 		return AcademyBankCaptureResult{}, academy.ErrDenied
 	}
 	expected := payments.TBankCaptureExpectation{
@@ -73,6 +86,19 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	}
 	// Save authenticated evidence before independent readback. The queue is
 	// not a receipt and cannot authorize any economic effect.
+	if missingReference {
+		// The signed notification supplies a candidate reference; the
+		// independent GetState below must agree before it can be bound.
+		confirmed, proofErr := bank.GetState(proofCtx, expected)
+		if proofErr != nil || confirmed.OrderID != orderID || confirmed.PaymentID != paymentID ||
+			confirmed.AmountMinor != basis.AmountMinor || confirmed.ProviderStatus != "CONFIRMED" {
+			return AcademyBankCaptureResult{}, academy.ErrUnavailable
+		}
+		if err = c.bindBankInit(basis.BuyerID, orderID, basis.AttemptID, terminal, paymentID, basis.BookingID != ""); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		basis.Reference = "tbank/" + terminal + "/" + paymentID
+	}
 	if basis.State != "SUCCEEDED" {
 		if _, err = c.db.ExecContext(ctx, `INSERT INTO bank_capture_notification_recovery(attempt_id,signed_payload)
 			SELECT id,$2 FROM payment_attempts WHERE id=$1::uuid AND state IN ('SENT','PENDING','AMBIGUOUS')
@@ -376,7 +402,7 @@ func academyBankCaptureBasisTx(ctx context.Context, tx *sql.Tx, orderID string, 
 }
 
 func academyBankCaptureSQL(lock bool) string {
-	sqlText := `SELECT pa.id::text,pa.provider_reference,
+	sqlText := `SELECT pa.id::text,COALESCE(pa.provider_reference,''),
  COALESCE(o.direct_buyer_identity_id,b.client_identity_id)::text,o.product_id::text,
  cfg.provider_instance_id::text,o.payout_beneficiary_ref,
  pa.amount_minor,pa.state,COALESCE(o.booking_id::text,''),cfg.id::text
@@ -392,7 +418,7 @@ func academyBankCaptureSQL(lock bool) string {
  AND o.product_id IS NOT NULL AND ci.provider_kind='TBANK'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
  AND route.selected_method_code='BANK_CARD'
- AND pa.provider_reference LIKE 'tbank/%'
+ AND (pa.provider_reference LIKE 'tbank/%' OR (pa.state='SENT' AND pa.provider_reference IS NULL))
  ORDER BY pa.created_at DESC LIMIT 1`
 	if lock {
 		sqlText += ` FOR UPDATE OF pa`

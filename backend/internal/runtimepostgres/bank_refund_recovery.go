@@ -75,7 +75,7 @@ func (c *Checker) recoverBankNotifications(ctx context.Context, limit int, refun
 			cycleErr = errors.Join(cycleErr, errors.New("invalid recovery provider reference"))
 			continue
 		}
-		bank, err := c.BankForTerminal(attemptCtx, terminal)
+		bank, err := c.BankForOrderTerminal(attemptCtx, order, terminal)
 		if err == nil {
 			if refund {
 				err = c.AcademyCommitBankRefund(attemptCtx, order, raw, bank)

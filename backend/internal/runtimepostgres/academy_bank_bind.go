@@ -48,7 +48,7 @@ func (c *Checker) bindBankInit(buyer, orderID, attemptID, terminalKey, paymentID
  JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
   AND seller.provider_config_id=cfg.id
   AND seller.credential_version_ref=cfg.credential_version_ref
-  AND (seller.revoked_at IS NULL OR $5::boolean)
+  AND seller.approved_at<=pa.created_at AND (seller.revoked_at IS NULL OR seller.revoked_at>=pa.created_at)
   AND seller.terminal_key=$4
  WHERE o.id=$1::uuid AND pa.id=$2::uuid
   AND ((NOT $5::boolean AND o.direct_buyer_identity_id=$3::uuid AND o.booking_id IS NULL)
