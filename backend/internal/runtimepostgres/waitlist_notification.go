@@ -9,7 +9,7 @@ import (
 )
 
 // QueueWaitlistAvailability uses the existing demand matching owner. The
-// persisted marker is an in-app notification, not external delivery evidence.
+// marker and canonical intent commit together; neither proves delivery.
 func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 1000 {
 		return 0, fmt.Errorf("invalid waitlist batch size")
@@ -61,11 +61,19 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 			if view.Hold != nil || len(view.Candidates) == 0 {
 				continue
 			}
-			result, err := c.db.ExecContext(ctx, `UPDATE client_waitlist w SET availability_notified_at=clock_timestamp()
+			result, err := c.db.ExecContext(ctx, `WITH marked AS (UPDATE client_waitlist w SET availability_notified_at=clock_timestamp()
 				WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.availability_notified_at IS NULL
 				AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
 				AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
-				AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')`, view.Request.ID, owner)
+				AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
+			RETURNING w.id,w.identity_id,w.availability_notified_at,w.before_at)
+			INSERT INTO notification_intents(id,waitlist_id,waitlist_notice_at,purpose,idempotency_key,transactional,data_class,
+			channel_policy_version,created_at,recipient_identity_id,template_version,channel_preferences,not_before,expires_at,consent_basis,sensitive_preview_policy)
+			SELECT gen_random_uuid(),id,availability_notified_at,'WAITLIST_AVAILABLE',
+			'waitlist:'||id::text||':'||extract(epoch from availability_notified_at)::text,true,'PERSONAL',
+			'waitlist-email-v1',availability_notified_at,identity_id,'waitlist-available-v1',
+			'{"PUSH":false,"EMAIL":true,"SMS":false}'::jsonb,availability_notified_at,before_at,'REQUESTED_WAITLIST','GENERIC_ONLY'
+			FROM marked`, view.Request.ID, owner)
 			if err != nil {
 				return count, err
 			}
