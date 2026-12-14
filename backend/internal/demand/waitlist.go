@@ -132,7 +132,9 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 		}
 		originalOffer = origin.OfferID
 		originalDuration = b.EndsAt.Sub(b.StartsAt)
-		before = b.StartsAt
+		if b.StartsAt.Before(before) {
+			before = b.StartsAt
+		}
 	}
 	for _, slot := range s.catalog.slots {
 		if !slot.Exclusive || !slot.StartsAt.After(s.now().UTC().Add(holdTTL)) || slot.EndsAt.After(before) || (r.Mode == WaitSpecific && slot.SpecialistID != r.SpecialistID) {

@@ -2,6 +2,7 @@ package runtimepostgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
@@ -43,15 +44,18 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 		return 0, err
 	}
 	count := 0
+	var cycleErr error
 	for _, owner := range owners {
 		// Advance even unmatched owners so a fixed batch cannot starve later owners.
 		if _, err := c.db.ExecContext(ctx, `UPDATE client_waitlist SET availability_checked_at=clock_timestamp()
 			WHERE identity_id::text=$1 AND availability_notified_at IS NULL`, owner); err != nil {
-			return count, err
+			cycleErr = errors.Join(cycleErr, err)
+			continue
 		}
 		views, err := service.Waitlist(ctx, owner)
 		if err != nil {
-			return count, err
+			cycleErr = errors.Join(cycleErr, err)
+			continue
 		}
 		for _, view := range views {
 			if view.Hold != nil || len(view.Candidates) == 0 {
@@ -72,5 +76,5 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 			count += int(n)
 		}
 	}
-	return count, nil
+	return count, cycleErr
 }

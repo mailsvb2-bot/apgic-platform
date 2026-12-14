@@ -31,9 +31,29 @@ func (c *Checker) SaveWaitlist(ctx context.Context, owner string, r demand.WaitR
 	if !valid {
 		return r, demand.ErrWaitlistInvalid
 	}
+	// Completed earlier requests are replaceable preferences. Their immutable
+	// booking revision and audit remain the replay authority.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM client_waitlist w WHERE w.identity_id::text=$1 AND w.booking_id::text=$2 AND w.mode='EARLIER' AND EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)`, owner, r.BookingID); err != nil {
+		return r, err
+	}
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM client_waitlist WHERE identity_id::text=$1 AND intent_id::text=$2 AND mode=$3 AND COALESCE(specialist_id::text,'')=$4 AND COALESCE(booking_id::text,'')=$5`, owner, r.IntentID, r.Mode, r.SpecialistID, r.BookingID).Scan(&r.ID)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE client_waitlist SET before_at=$2, availability_notified_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_notified_at END, availability_checked_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_checked_at END WHERE id=$1::uuid AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id)`, r.ID, r.Before)
+		var activeCount int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM client_waitlist w WHERE identity_id::text=$1 AND id<>$2::uuid AND before_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)`, owner, r.ID).Scan(&activeCount); err != nil {
+			return r, err
+		}
+		if activeCount >= 20 {
+			return r, demand.ErrWaitlistInvalid
+		}
+		var updated sql.Result
+		updated, err = tx.ExecContext(ctx, `UPDATE client_waitlist SET before_at=$2, availability_notified_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_notified_at END, availability_checked_at=CASE WHEN before_at IS DISTINCT FROM $2 THEN NULL ELSE availability_checked_at END WHERE id=$1::uuid AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id)`, r.ID, r.Before)
+		if err == nil {
+			var n int64
+			n, err = updated.RowsAffected()
+			if err == nil && n != 1 {
+				return r, demand.ErrWaitlistInvalid
+			}
+		}
 	} else if errors.Is(err, sql.ErrNoRows) {
 		var count int
 		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM client_waitlist w WHERE identity_id::text=$1 AND before_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)`, owner).Scan(&count); err != nil {
