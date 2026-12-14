@@ -90,6 +90,16 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 	if method != "BANK_CARD" {
 		return nil, demand.ErrMethodNotEligible
 	}
+	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
+		os.Getenv("APGIC_TBANK_CONSULTATION_CHECKOUT_ENABLED") != "true" || os.Getenv("APGIC_ACADEMY_TBANK_WEBHOOK_ENABLED") != "true" {
+		return nil, demand.ErrLivePaymentUnavailable
+	}
+	if amount <= 0 || currency != "RUB" {
+		return nil, demand.ErrEvidenceMismatch
+	}
+	if resumed, found, err := c.resumeCreatedConsultationCheckout(ctx, hold, buyer, amount, currency); found || err != nil {
+		return resumed, err
+	}
 	b, seller, err := c.liveCheckoutSource(ctx, hold, buyer)
 	if err != nil {
 		return nil, err
@@ -182,6 +192,79 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 	}
 	instruction.PaymentURL = result.PaymentURL
 	return instruction, nil
+}
+
+// resumeCreatedConsultationCheckout continues only the original authorization.
+func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, buyer string, amount int64, currency string) (*demand.CheckoutInstruction, bool, error) {
+	var attempt AcademyBankAttempt
+	var instruction demand.CheckoutInstruction
+	var terminal, digest string
+	err := c.db.QueryRowContext(ctx, `SELECT o.id::text,pa.id::text,cfg.id::text,o.product_id::text,
+ o.amount_minor,o.currency,pa.state,pa.provider_reference,b.id::text,o.payment_recipient_ref,o.platform_role,
+ seller.terminal_key,seller.approved_config_sha256
+ FROM orders o JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+ JOIN payment_attempts pa ON pa.order_id=o.id
+ JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+ JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
+ JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+ JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
+ AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
+ AND seller.approved_at<=pa.created_at AND seller.revoked_at IS NULL
+ WHERE b.hold_id=$1::uuid AND b.client_identity_id=$2::uuid AND s.tenant_scope='specialist/live'
+ AND b.state='PENDING_PAYMENT' AND b.hold_expires_at>clock_timestamp() AND b.starts_at>clock_timestamp()
+ AND ci.provider_kind='TBANK' AND route.selected_method_code='BANK_CARD'
+ AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
+ ORDER BY pa.created_at DESC,pa.id DESC LIMIT 1`, hold, buyer).
+		Scan(&attempt.OrderID, &attempt.AttemptID, &attempt.ProviderConfigID, &attempt.ProductID,
+			&attempt.AmountMinor, &attempt.Currency, &attempt.State, &attempt.ProviderReference,
+			&instruction.BookingID, &instruction.PaymentRecipientID, &instruction.PlatformRole, &terminal, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
+		return nil, true, demand.ErrCheckoutLocked
+	}
+	if attempt.AmountMinor != amount || attempt.Currency != currency {
+		return nil, true, demand.ErrEvidenceMismatch
+	}
+	attempt.BuyerID = buyer
+	seller, err := academyLoadApprovedBankSellerSecret(attempt.ProviderConfigID, terminal, digest)
+	if err != nil {
+		return nil, true, demand.ErrLivePaymentUnavailable
+	}
+	bank, err := bankFromApprovedBinding(attempt.ProviderConfigID, terminal, digest)
+	if err != nil {
+		return nil, true, demand.ErrLivePaymentUnavailable
+	}
+	receipt, err := bankSellerReceipt(seller, amount)
+	if err != nil {
+		return nil, true, err
+	}
+	result, err := c.executePreparedBankInit(ctx, buyer, attempt, receipt, seller.Description,
+		"https://apgic.ru/v1/payments/tbank/notification", bank, true)
+	if err != nil {
+		return nil, true, demand.ErrLivePaymentUnavailable
+	}
+	instruction.ID, err = persistentid.FromRef("checkout-instruction", attempt.OrderID)
+	if err != nil {
+		return nil, true, err
+	}
+	instruction.HoldID = hold
+	instruction.OrderID = attempt.OrderID
+	instruction.BookingState = booking.StatePendingPayment
+	instruction.ProviderID = "TBANK"
+	instruction.MethodCode = "BANK_CARD"
+	instruction.RailCode = "APGIC_PAYMENT_PROVIDER"
+	instruction.AmountMinor = amount
+	instruction.Currency = currency
+	instruction.ExecutionOwner = payments.ExternalExecutionOwner
+	instruction.Notice = "Оплата выполняется внешним банком. Запись подтверждается после проверки платежа."
+	instruction.ReasonCode = payments.ReasonRouteSelected
+	instruction.PaymentURL = result.PaymentURL
+	return &instruction, true, nil
 }
 
 // Live routing shares the existing order writer but cannot bootstrap a

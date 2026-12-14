@@ -56,6 +56,9 @@ func (c *Checker) claimBankInit(buyer, orderID, attemptID, terminal string, cons
 			WHERE o.id=$1::uuid AND pa.id=$2::uuid AND seller.terminal_key=$3
 			AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
 			AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
+			AND EXISTS (SELECT 1 FROM payment_provider_health_snapshots h
+			WHERE h.id=(SELECT x.id FROM payment_provider_health_snapshots x WHERE x.provider_config_id=cfg.id ORDER BY x.observed_at DESC,x.created_at DESC,x.id DESC LIMIT 1)
+			AND h.health='HEALTHY' AND h.guardrail_action='ALLOW_NEW_ATTEMPTS' AND h.observed_at BETWEEN now()-interval '10 minutes' AND now())
 			FOR SHARE OF seller,ci`, orderID, attemptID, terminal).Scan(&binding)
 		if errors.Is(err, sql.ErrNoRows) {
 			return academy.ErrDenied

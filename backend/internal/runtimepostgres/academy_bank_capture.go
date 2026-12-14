@@ -86,6 +86,13 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	}
 	// Save authenticated evidence before independent readback. The queue is
 	// not a receipt and cannot authorize any economic effect.
+	if basis.State != "SUCCEEDED" {
+		if _, err = c.db.ExecContext(ctx, `INSERT INTO bank_capture_notification_recovery(attempt_id,signed_payload)
+			SELECT id,$2 FROM payment_attempts WHERE id=$1::uuid AND state IN ('SENT','PENDING','AMBIGUOUS')
+			ON CONFLICT(attempt_id) DO NOTHING`, basis.AttemptID, signedNotification); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+	}
 	if missingReference {
 		// The signed notification supplies a candidate reference; the
 		// independent GetState below must agree before it can be bound.
@@ -98,13 +105,6 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 			return AcademyBankCaptureResult{}, err
 		}
 		basis.Reference = "tbank/" + terminal + "/" + paymentID
-	}
-	if basis.State != "SUCCEEDED" {
-		if _, err = c.db.ExecContext(ctx, `INSERT INTO bank_capture_notification_recovery(attempt_id,signed_payload)
-			SELECT id,$2 FROM payment_attempts WHERE id=$1::uuid AND state IN ('SENT','PENDING','AMBIGUOUS')
-			ON CONFLICT(attempt_id) DO NOTHING`, basis.AttemptID, signedNotification); err != nil {
-			return AcademyBankCaptureResult{}, err
-		}
 	}
 	confirmed, err := bank.GetState(proofCtx, expected)
 	if err != nil {

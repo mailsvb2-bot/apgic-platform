@@ -42,9 +42,8 @@ func (c *Checker) AcademyRunBankCheckout(
 	if err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
-	// Never regenerate a payment URL by calling Init on a persisted attempt.
-	// This covers concurrent HTTP workers, timeouts and process restarts.
-	if prepared.Replayed {
+	// Only unclaimed CREATED may continue; the atomic claim prevents duplicate Init.
+	if prepared.Replayed && (prepared.State != "CREATED" || prepared.ProviderReference.Valid) {
 		return AcademyBankCheckoutResult{OrderID: prepared.OrderID,
 			AttemptID: prepared.AttemptID, State: prepared.State}, academy.ErrConflict
 	}
@@ -67,7 +66,7 @@ func (c *Checker) executePreparedBankInit(ctx context.Context, buyer string, pre
 	receipt json.RawMessage, description, notificationURL string, bank *payments.TBankAcquiring,
 	consultation bool,
 ) (AcademyBankCheckoutResult, error) {
-	if ctx == nil || bank == nil || prepared.Replayed || prepared.BuyerID != buyer ||
+	if ctx == nil || bank == nil || prepared.BuyerID != buyer ||
 		prepared.State != "CREATED" || prepared.AmountMinor <= 0 || prepared.Currency != "RUB" ||
 		len(receipt) == 0 || description == "" || notificationURL == "" {
 		return AcademyBankCheckoutResult{}, academy.ErrInvalid

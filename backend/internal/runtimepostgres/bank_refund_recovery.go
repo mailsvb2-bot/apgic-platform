@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -26,7 +27,7 @@ const captureRecoveryClaimSQL = `WITH due AS (
 	UPDATE bank_capture_notification_recovery q SET retry_after=clock_timestamp()+interval '5 minutes'
 	FROM due WHERE q.attempt_id=due.attempt_id RETURNING q.attempt_id,q.signed_payload
 )
-SELECT p.order_id::text,p.provider_reference,q.signed_payload FROM claimed q
+SELECT p.order_id::text,COALESCE(p.provider_reference,''),q.signed_payload FROM claimed q
 JOIN payment_attempts p ON p.id=q.attempt_id`
 
 // RecoverBankRefundNotifications replays signed evidence, never Cancel.
@@ -70,6 +71,14 @@ func (c *Checker) recoverBankNotifications(ctx context.Context, limit int, refun
 			return count, errors.Join(cycleErr, err)
 		}
 		terminal, _, ok := academyParseTBankReference(reference)
+		if !refund && reference == "" {
+			var selector struct {
+				Terminal string `json:"TerminalKey"`
+			}
+			if json.Unmarshal(raw, &selector) == nil && selector.Terminal != "" {
+				terminal, ok = selector.Terminal, true
+			}
+		}
 		if !ok {
 			cancel()
 			cycleErr = errors.Join(cycleErr, errors.New("invalid recovery provider reference"))
