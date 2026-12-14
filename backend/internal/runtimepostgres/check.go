@@ -196,15 +196,22 @@ func (c *Checker) Append(record audit.Record) error {
 	if c == nil || c.db == nil {
 		return errors.New("postgres checker is not initialized")
 	}
+	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return appendAuditRecord(writeCtx, c.db, record)
+}
+
+type auditRecordExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func appendAuditRecord(ctx context.Context, db auditRecordExecutor, record audit.Record) error {
 	canonical, err := audit.New(record)
 	if err != nil {
 		return err
 	}
-
-	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := c.db.ExecContext(
-		writeCtx,
+	if _, err := db.ExecContext(
+		ctx,
 		`INSERT INTO audit_records (
 			id, actor_id, action, scope, resource_ref, old_state, new_state,
 			reason, policy_version, correlation_id, occurred_at

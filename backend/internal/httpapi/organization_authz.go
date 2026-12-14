@@ -1,21 +1,17 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/mailsvb2-bot/apgic-platform/backend/internal/audit"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/authz"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
 
-const organizationAuthzPolicyVersion = "authz-policy-v1"
-
 type organizationAuthorizationStore interface {
-	audit.Appender
-	ActiveOrganizationMembership(identityID, organizationID string) (bool, error)
-	OrganizationPrivateName(organizationID string) (string, bool, error)
+	AuthorizeOrganizationProfile(context.Context, authz.Input) (authz.Result, string, bool, error)
 }
 
 type privateOrganizationProfile struct {
@@ -31,6 +27,7 @@ func registerOrganizationAuthorization(
 	now func() time.Time,
 ) {
 	mux.HandleFunc("GET /v1/organizations/{organizationID}/private-profile", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if store == nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "Авторизация организации временно недоступна.", true, nil)
 			return
@@ -44,12 +41,6 @@ func registerOrganizationAuthorization(
 			writeDemandError(w, r, http.StatusForbidden, "AUTH_TENANT_CONTEXT_REQUIRED", "Организационный контекст не подтверждён.", false, nil)
 			return
 		}
-		member, err := store.ActiveOrganizationMembership(identityID, contextID)
-		if err != nil {
-			writeDemandError(w, r, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "Авторизация организации временно недоступна.", true, nil)
-			return
-		}
-
 		auditID, err := persistentid.New()
 		if err != nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "AUTH_AUDIT_UNAVAILABLE", "Проверка доступа временно недоступна.", true, nil)
@@ -59,10 +50,7 @@ func registerOrganizationAuthorization(
 		if correlation == "" {
 			correlation = "authz:" + auditID
 		}
-		result, err := (authz.Evaluator{
-			PolicyVersion: organizationAuthzPolicyVersion,
-			Appender:      store,
-		}).Authorize(authz.Input{
+		result, name, found, err := store.AuthorizeOrganizationProfile(r.Context(), authz.Input{
 			Principal: authz.Principal{
 				ID:       identityID,
 				TenantID: contextID,
@@ -77,7 +65,6 @@ func registerOrganizationAuthorization(
 			Action:              "organization.read_private",
 			Risk:                authz.RiskNormal,
 			Now:                 now().UTC(),
-			TenantContextDenied: !member,
 			CorrelationID:       correlation,
 			AuditRecordID:       auditID,
 		})
@@ -91,10 +78,7 @@ func registerOrganizationAuthorization(
 		}
 
 		organizationID := strings.TrimSpace(r.PathValue("organizationID"))
-		name, found, err := store.OrganizationPrivateName(organizationID)
 		switch {
-		case err != nil:
-			writeDemandError(w, r, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "Организация временно недоступна.", true, nil)
 		case !found:
 			writeDemandError(w, r, http.StatusNotFound, "ORGANIZATION_NOT_FOUND", "Организация не найдена.", false, nil)
 		default:
