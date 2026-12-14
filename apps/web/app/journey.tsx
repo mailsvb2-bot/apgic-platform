@@ -1137,6 +1137,24 @@ export function Journey() {
           <p>Бронь {restoredHold.booking_id} · статус {restoredHold.booking_state}.</p>
           <p>Удержание до {when(restoredHold.expires_at)}.</p>
           <button type="button" onClick={refreshPreviousHold}>Проверить актуальный статус</button>
+          {restoration === "READY" && restoredHold.booking_state === "HELD" && Date.parse(restoredHold.expires_at) > Date.now() ? (
+            <button type="button" disabled={pending} onClick={async () => {
+              const previous = restoredHold;
+              const version = ++selectedAvailabilityRequest.current;
+              setPending(true); setError(""); setOptions([]);
+              try {
+                const response = await fetch(`/v1/slot-holds/${encodeURIComponent(previous.id)}/checkout-options`, {cache:"no-store", credentials:"include"});
+                const payload = await response.json();
+                if (version !== selectedAvailabilityRequest.current) return;
+                if (!response.ok || payload.hold_id !== previous.id || !Array.isArray(payload.options)) throw new Error("Способы оплаты недоступны.");
+                setHold(previous); setOptions(payload.options); setActiveHoldUnverified(false);
+              } catch (cause) {
+                if (version === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Оплата недоступна.");
+              } finally {
+                if (version === selectedAvailabilityRequest.current) setPending(false);
+              }
+            }}>Продолжить оформление и оплату</button>
+          ) : null}
           {restoredHold.booking_state === "HELD" || restoredHold.booking_state === "PENDING_PAYMENT"
             ? <p role="status">Это не подтверждённая запись. {Date.now() >= Date.parse(restoredHold.expires_at) ? "Показанный срок удержания прошёл; обновите страницу для повторной проверки." : "Оплата выполняется только внешним провайдером."}</p>
             : <p role="status">Состояние брони: {restoredHold.booking_state}. Для дальнейших действий требуется действующий доступ к записи.</p>}

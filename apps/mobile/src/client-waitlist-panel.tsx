@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
 import {validEntries,validHold,type Entry,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
+import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal.ts";
 
 export default function ClientWaitlistPanel({baseURL,bookings,onSessionLost,onChanged}:{baseURL:string;bookings:ClientPersonalBooking[];onSessionLost:()=>void;onChanged:()=>void}){
@@ -49,7 +50,7 @@ export default function ClientWaitlistPanel({baseURL,bookings,onSessionLost,onCh
     {entries?.map(e=><View key={e.request.id} style={{gap:6}}>
       <Text>{e.request.mode==="EARLIER"?"Более ранняя консультация":"Выбранный специалист"}</Text>
       {e.request.availability_notified_at&&e.candidates.length>0?<Text accessibilityRole="alert">Появилось подходящее время.</Text>:null}
-      {e.request.rescheduled?<Text>Перенос выполнен.</Text>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text><Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(()=>resume(e.hold!))}><Text>{e.hold.booking_state==="HELD"?"Продолжить оформление":"Проверить запись и оплату"}</Text></Pressable></View>:e.candidates.length===0?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
+      {e.request.rescheduled?<Text>Перенос выполнен.</Text>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text>{e.hold.booking_state==="HELD"||e.hold.booking_state==="PENDING_PAYMENT"?<NativeConsultationCheckout key={e.hold.id} baseURL={baseURL} hold={e.hold}/>:null}<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(()=>resume(e.hold!))}><Text>{e.hold.booking_state==="HELD"?"Продолжить оформление":"Проверить запись и оплату"}</Text></Pressable></View>:e.candidates.length===0?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
         <Text>{c.display_name} · {new Date(c.slot.starts_at).toLocaleString("ru-RU")}</Text>
         {e.request.mode==="EARLIER"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{
           const result=await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id)+"/reschedule","POST",{slot_id:c.slot.id});
