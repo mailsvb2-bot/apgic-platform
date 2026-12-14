@@ -16,12 +16,54 @@ func (c *Checker) AcademyClaimBankInit(buyer, orderID, attemptID string) error {
 	if !academyMediaUUID(buyer) || !academyMediaUUID(orderID) || !academyMediaUUID(attemptID) {
 		return academy.ErrInvalid
 	}
+	return c.claimBankInit(buyer, orderID, attemptID, "", false)
+}
+
+// claimBankInit is the shared irreversible Init boundary. Live consultation
+// claims additionally lock the booking and the approved seller binding.
+func (c *Checker) claimBankInit(buyer, orderID, attemptID, terminal string, consultation bool) error {
 	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if consultation {
+		var locked string
+		err = tx.QueryRowContext(ctx, `SELECT b.id::text FROM orders o
+			JOIN bookings b ON b.id=o.booking_id
+			JOIN booking_slots s ON s.id=b.slot_id
+			WHERE o.id=$1::uuid AND b.client_identity_id=$2::uuid
+			AND s.tenant_scope='specialist/live' AND b.state='PENDING_PAYMENT'
+			AND b.hold_expires_at>clock_timestamp() AND b.starts_at>clock_timestamp()
+			AND NOT apgic_account_restricted(b.client_identity_id)
+			AND NOT apgic_account_restricted(s.specialist_identity_id)
+			FOR UPDATE OF b`, orderID, buyer).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return academy.ErrDenied
+		}
+		if err != nil {
+			return err
+		}
+		var binding string
+		err = tx.QueryRowContext(ctx, `SELECT seller.id::text
+			FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
+			JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+			JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
+			JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+			JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
+			AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
+			WHERE o.id=$1::uuid AND pa.id=$2::uuid AND seller.terminal_key=$3
+			AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
+			AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
+			FOR SHARE OF seller,ci`, orderID, attemptID, terminal).Scan(&binding)
+		if errors.Is(err, sql.ErrNoRows) {
+			return academy.ErrDenied
+		}
+		if err != nil {
+			return err
+		}
+	}
 	var state string
 	var prior sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT pa.state,pa.provider_reference
@@ -30,11 +72,13 @@ func (c *Checker) AcademyClaimBankInit(buyer, orderID, attemptID string) error {
  JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  WHERE pa.id=$1::uuid AND o.id=$2::uuid
-  AND o.direct_buyer_identity_id=$3::uuid AND o.booking_id IS NULL
+  AND ((NOT $4::boolean AND o.direct_buyer_identity_id=$3::uuid AND o.booking_id IS NULL)
+    OR ($4::boolean AND EXISTS(SELECT 1 FROM bookings b
+       WHERE b.id=o.booking_id AND b.client_identity_id=$3::uuid)))
   AND ci.provider_kind='TBANK'
   AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
   AND route.selected_method_code='BANK_CARD'
- FOR UPDATE OF pa`, attemptID, orderID, buyer).Scan(&state, &prior)
+ FOR UPDATE OF pa`, attemptID, orderID, buyer, consultation).Scan(&state, &prior)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrDenied
 	}
