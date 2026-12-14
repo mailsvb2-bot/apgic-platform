@@ -163,15 +163,7 @@ func (c *Checker) AcademyStartBankCheckout(
 		RoutingPolicyVersion:    seller.RoutingPolicyVersion,
 		CommissionMinor:         seller.CommissionMinor, ProviderConfigID: configID,
 	}
-	receipt, err := json.Marshal(map[string]any{
-		"Taxation": seller.FiscalTaxation, "Email": seller.ReceiptEmail,
-		"Items": []map[string]any{{
-			"Name": seller.Description, "Price": offer.PriceMinor,
-			"Quantity": 1, "Amount": offer.PriceMinor,
-			"Tax": seller.ReceiptTax, "PaymentObject": seller.ReceiptPaymentObject,
-		}},
-		"Payments": map[string]any{"Electronic": offer.PriceMinor},
-	})
+	receipt, err := bankSellerReceipt(seller, offer.PriceMinor)
 	if err != nil {
 		return academy.BankCheckoutRedirect{}, academy.ErrUnavailable
 	}
@@ -184,4 +176,16 @@ func (c *Checker) AcademyStartBankCheckout(
 	return academy.BankCheckoutRedirect{
 		OrderID: outcome.OrderID, PaymentURL: outcome.PaymentURL, State: outcome.State,
 	}, nil
+}
+
+func bankSellerReceipt(seller academyBankSellerSecret, price int64) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{
+		"Taxation": seller.FiscalTaxation, "Email": seller.ReceiptEmail,
+		"Items": []map[string]any{{
+			"Name": seller.Description, "Price": price,
+			"Quantity": 1, "Amount": price,
+			"Tax": seller.ReceiptTax, "PaymentObject": seller.ReceiptPaymentObject,
+		}},
+		"Payments": map[string]any{"Electronic": price},
+	})
 }

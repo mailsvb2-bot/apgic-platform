@@ -57,6 +57,7 @@ type CheckoutOption = {
 };
 
 type CheckoutInstruction = {
+  payment_url?: string;
   order_id: string;
   booking_state: string;
   provider_id: string;
@@ -619,11 +620,7 @@ export function Journey() {
       setActiveHoldUnverified(false);
       setInstruction(null);
       setOrderStatus(null);
-      if (!conformanceProviderEvents) {
-        setOptions([]);
-        return;
-      }
-      const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`);
+      const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`, {cache: "no-store", credentials: "include"});
       const payload = await listed.json();
       if (requestVersion !== selectedAvailabilityRequest.current) return;
       if (!listed.ok) throw new Error(payload.message_safe || "Способы оплаты недоступны.");
@@ -671,7 +668,7 @@ export function Journey() {
   async function chooseMethod(methodCode: string) {
     // The browser must not offer a second checkout once the authoritative
     // booking state is no longer a fresh, verified, unexpired HELD.
-    if (!intent || !hold || hold.booking_state !== "HELD" || activeHoldUnverified || checkingActiveHold || holdTimeExpired) return;
+    if (!hold || hold.booking_state !== "HELD" || activeHoldUnverified || checkingActiveHold || holdTimeExpired) return;
     setError("");
     setPending(true);
     try {
@@ -684,6 +681,15 @@ export function Journey() {
       }
       setInstruction(created);
       setOrderStatus(null);
+      if (created.payment_url) {
+        const bank = new URL(created.payment_url);
+        if (bank.protocol !== "https:" || bank.username || bank.password || bank.port || bank.hash ||
+            !["tbank.ru", "tinkoff.ru"].some(domain => bank.hostname === domain || bank.hostname.endsWith("." + domain))) {
+          throw new Error("Недопустимый адрес банковской формы.");
+        }
+        window.location.assign(bank.href);
+        return;
+      }
       await refreshOrderStatus(created);
       setEvidence(null);
     } catch (cause) {
@@ -1159,7 +1165,7 @@ export function Journey() {
                   ? "Запись подтверждена сервером. Результат консультации можно проверить ниже."
                   : conformanceProviderEvents
                     ? "Время временно закреплено за вами. Дальнейшие шаги доступны только в тестовом окружении."
-                    : "Время временно удерживается, но запись ещё не подтверждена. Оплата через внешнего провайдера сейчас недоступна; удержание может истечь без подтверждения."}</p>
+                    : "Время временно удерживается. Запись подтверждается только после проверки оплаты внешним провайдером."}</p>
             </div>
           </div>
           {hold.booking_state === "HELD" ? <p role="status" className="journey-payment-unavailable">Время временно удерживается. Это ещё не подтверждённая запись: для завершения требуется действующий внешний платёжный провайдер.</p> : null}
@@ -1195,8 +1201,8 @@ export function Journey() {
             <p role="status">Запись подтверждена. Повторное оформление оплаты для неё недоступно.</p>
           ) : hold.booking_state !== "HELD" || holdTimeExpired ? (
             <p role="status">Срок удержания истёк или состояние записи изменилось. Повторное оформление оплаты недоступно.</p>
-          ) : conformanceProviderEvents ? (
-          <div className="payment-options" aria-label="Тестовые способы оплаты">
+          ) : options.length > 0 ? (
+          <div className="payment-options" aria-label={conformanceProviderEvents ? "Тестовые способы оплаты" : "Способы оплаты"}>
             {options.map((option) => (
               <article key={option.method_code}>
                 <div>

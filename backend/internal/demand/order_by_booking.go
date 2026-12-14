@@ -1,6 +1,9 @@
 package demand
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // ReadOrderForBooking is used when a browser or native deep-link knows only
 // the booking ID. Ownership is revalidated by ReadOrderStatus; an order ID is
@@ -8,6 +11,11 @@ import "strings"
 func (s *Service) ReadOrderForBooking(bookingID, identityID string) (*OrderStatus, error) {
 	if s == nil || strings.TrimSpace(bookingID) == "" || strings.TrimSpace(identityID) == "" {
 		return nil, ErrOrderNotFound
+	}
+	if s.liveSupplyMode {
+		if store, ok := s.journeyStore.(LiveCheckoutStore); ok {
+			return store.ReadLiveOrder(context.Background(), bookingID, identityID, true)
+		}
 	}
 	s.mu.Lock()
 	if err := s.expireHoldsLocked(); err != nil {
