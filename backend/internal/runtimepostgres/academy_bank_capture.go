@@ -71,6 +71,15 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	if _, err := bank.VerifyCapturedNotification(signedNotification, expected); err != nil {
 		return AcademyBankCaptureResult{}, academy.ErrDenied
 	}
+	// Save authenticated evidence before independent readback. The queue is
+	// not a receipt and cannot authorize any economic effect.
+	if basis.State != "SUCCEEDED" {
+		if _, err = c.db.ExecContext(ctx, `INSERT INTO bank_capture_notification_recovery(attempt_id,signed_payload)
+			SELECT id,$2 FROM payment_attempts WHERE id=$1::uuid AND state IN ('SENT','PENDING','AMBIGUOUS')
+			ON CONFLICT(attempt_id) DO NOTHING`, basis.AttemptID, signedNotification); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+	}
 	confirmed, err := bank.GetState(proofCtx, expected)
 	if err != nil {
 		// Valid signed payment notifications must be retried when the bank
@@ -89,6 +98,13 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	defer tx.Rollback()
 	// Lock after the remote call. A concurrently revoked or reassigned
 	// transaction can never be admitted using a stale pre-network read.
+	// Booking-first order matches claim, cancellation and no-show approval.
+	if basis.BookingID != "" {
+		var locked string
+		if err = tx.QueryRowContext(dbctx, "SELECT id::text FROM bookings WHERE id=$1::uuid FOR UPDATE", basis.BookingID).Scan(&locked); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+	}
 	current, err := academyBankCaptureBasisTx(dbctx, tx, orderID, true)
 	if err != nil {
 		return AcademyBankCaptureResult{}, err
@@ -98,6 +114,11 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 		current.ProviderID != basis.ProviderID || current.AmountMinor != basis.AmountMinor ||
 		current.BookingID != basis.BookingID || current.ConfigID != basis.ConfigID || current.Beneficiary != basis.Beneficiary {
 		return AcademyBankCaptureResult{}, academy.ErrConflict
+	}
+	// Delete evidence only within the transaction that proves/commits the
+	// economic effect. Any later failure rolls this deletion back.
+	if _, err = tx.ExecContext(dbctx, "DELETE FROM bank_capture_notification_recovery WHERE attempt_id=$1::uuid", current.AttemptID); err != nil {
+		return AcademyBankCaptureResult{}, err
 	}
 	outcome := AcademyBankCaptureResult{OrderID: orderID, PaymentAttemptID: current.AttemptID}
 	if current.State == "SUCCEEDED" {
@@ -261,14 +282,16 @@ func (c *Checker) fulfillCapturedConsultationTx(ctx context.Context, tx *sql.Tx,
 	var booked booking.Booking
 	var state string
 	var now time.Time
-	err := tx.QueryRowContext(ctx, `SELECT id::text,state,hold_expires_at,clock_timestamp()
-		FROM bookings WHERE id=$1::uuid FOR UPDATE`, basis.BookingID).
-		Scan(&booked.ID, &state, &booked.HoldExpiresAt, &now)
+	var restricted bool
+	err := tx.QueryRowContext(ctx, `SELECT b.id::text,b.state,b.hold_expires_at,clock_timestamp(),
+		apgic_account_restricted(b.client_identity_id) OR apgic_account_restricted(s.specialist_identity_id)
+		FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$1::uuid FOR UPDATE OF b`, basis.BookingID).
+		Scan(&booked.ID, &state, &booked.HoldExpiresAt, &now, &restricted)
 	if err != nil {
 		return err
 	}
 	booked.State = booking.State(state)
-	if booked.State == booking.StatePendingPayment && now.Before(booked.HoldExpiresAt) {
+	if booked.State == booking.StatePendingPayment && now.Before(booked.HoldExpiresAt) && !restricted {
 		booked.State = booking.StateConfirmed
 		booked.UpdatedAt = now
 		return c.finalizeBookingLedgerTx(ctx, tx, &booked, entry)
@@ -279,6 +302,13 @@ func (c *Checker) fulfillCapturedConsultationTx(ctx context.Context, tx *sql.Tx,
 			return err
 		}
 		booked.State = booking.StateExpired
+	}
+	if booked.State == booking.StatePendingPayment && restricted {
+		if _, err = tx.ExecContext(ctx, `UPDATE bookings SET state='CANCELLED',updated_at=$2
+			WHERE id=$1::uuid`, booked.ID, now); err != nil {
+			return err
+		}
+		booked.State = booking.StateCancelled
 	}
 	if booked.State != booking.StateExpired && booked.State != booking.StateCancelled {
 		return academy.ErrConflict

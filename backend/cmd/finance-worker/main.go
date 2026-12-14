@@ -79,6 +79,13 @@ func main() {
 			log.Printf("APGIC refund proof recovery incomplete: processed=%d", recovered)
 		}
 	})
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
+		recovered, recoveryErr := storage.RecoverBankCaptureNotifications(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-capture-recovery", recovered, recoveryErr, false)
+		if recoveryErr != nil && ctx.Err() == nil {
+			log.Printf("APGIC capture proof recovery incomplete: processed=%d", recovered)
+		}
+	})
 	var nextReconcileAt time.Time
 	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		// Failed provider reconciliation is not a completed accounting run.
