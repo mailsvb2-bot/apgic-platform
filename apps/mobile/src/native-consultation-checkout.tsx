@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
 import {validHold,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
 
-type Option={method_code:string;amount_minor:number;currency:string;execution_owner:string;apgic_accepts_funds:boolean};
+type Option={resume_created?:boolean;method_code:string;amount_minor:number;currency:string;execution_owner:string;apgic_accepts_funds:boolean};
 export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,onChanged}:{baseURL:string;hold:Hold;sessionCookie?:string;onChanged?:()=>void}){
  const [option,setOption]=useState<Option|null>(null);
  const [message,setMessage]=useState("");
@@ -22,11 +22,13 @@ export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,o
   try{
    const fresh=await request("/v1/slot-holds/"+encodeURIComponent(hold.id));
    if(!validHold(fresh)||fresh.id!==hold.id||fresh.booking_id!==hold.booking_id)throw new Error("Резерв не подтверждён.");
-   if(fresh.booking_state==="HELD"&&Date.parse(fresh.expires_at)>Date.now()){
+   if((fresh.booking_state==="HELD"||fresh.booking_state==="PENDING_PAYMENT")&&Date.parse(fresh.expires_at)>Date.now()){
     const data=await request("/v1/slot-holds/"+encodeURIComponent(hold.id)+"/checkout-options");
-    const selected=data?.hold_id===hold.id&&Array.isArray(data.options)?data.options.find((o:Option)=>o.method_code==="BANK_CARD"&&o.currency==="RUB"&&Number.isSafeInteger(o.amount_minor)&&o.amount_minor>0&&o.execution_owner==="EXTERNAL_PROVIDER"&&o.apgic_accepts_funds===false):null;
+    const selected=data?.hold_id===hold.id&&Array.isArray(data.options)?data.options.find((o:Option)=>(fresh.booking_state==="HELD"||o.resume_created===true)&&o.method_code==="BANK_CARD"&&o.currency==="RUB"&&Number.isSafeInteger(o.amount_minor)&&o.amount_minor>0&&o.execution_owner==="EXTERNAL_PROVIDER"&&o.apgic_accepts_funds===false):null;
     if(scope.current===key){setOption(selected??null);setMessage(selected?"":"Нет доступного банковского способа оплаты.");}
-   }else{
+    if(selected||fresh.booking_state==="HELD")return;
+   }
+   {
     const status=await request("/v1/bookings/"+encodeURIComponent(hold.booking_id)+"/order");
     if(status.booking_id!==hold.booking_id)throw new Error("Заказ не подтверждён.");
     if(scope.current===key)setMessage(status.refund_state?"Возврат: "+status.refund_state:status.payment_state==="CAPTURED"&&status.booking_state==="CONFIRMED"?"Оплата и запись подтверждены.":"Состояние записи: "+status.booking_state+". Оплата проверяется.");
@@ -49,7 +51,7 @@ export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,o
   finally{lock.current=false;if(scope.current===key)setBusy(false);}
  }
  return <View style={{gap:8}}>
-  {option?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void pay()}><Text>Оплатить картой · {(option.amount_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>:null}
+  {option?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void pay()}><Text>{option.resume_created?"Продолжить оплату":"Оплатить картой"} · {(option.amount_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>:null}
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refresh()}><Text>{busy?"Проверяем…":"Проверить оплату и запись"}</Text></Pressable>
   {message?<Text accessibilityRole="alert">{message}</Text>:null}
  </View>;

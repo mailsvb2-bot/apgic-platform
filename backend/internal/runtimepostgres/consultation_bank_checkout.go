@@ -77,6 +77,26 @@ func (c *Checker) liveCheckoutSource(ctx context.Context, hold, buyer string) (l
 }
 
 func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) ([]demand.CheckoutOption, error) {
+	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
+		os.Getenv("APGIC_TBANK_CONSULTATION_CHECKOUT_ENABLED") != "true" || os.Getenv("APGIC_ACADEMY_TBANK_WEBHOOK_ENABLED") != "true" {
+		return nil, demand.ErrLivePaymentUnavailable
+	}
+	attempt, instruction, terminal, digest, found, err := c.readExistingConsultationCheckout(ctx, hold, buyer)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
+			return []demand.CheckoutOption{}, nil
+		}
+		if _, err := academyLoadApprovedBankSellerSecret(attempt.ProviderConfigID, terminal, digest); err != nil {
+			return nil, demand.ErrLivePaymentUnavailable
+		}
+		return []demand.CheckoutOption{{MethodCode: "BANK_CARD", RailCode: "APGIC_PAYMENT_PROVIDER",
+			ProviderID: "TBANK", ExecutionOwner: payments.ExternalExecutionOwner, AmountMinor: attempt.AmountMinor,
+			Currency: attempt.Currency, PaymentRecipientID: instruction.PaymentRecipientID, PlatformRole: instruction.PlatformRole,
+			ResumeCreated: true}}, nil
+	}
 	b, seller, err := c.liveCheckoutSource(ctx, hold, buyer)
 	if err != nil {
 		return nil, err
@@ -195,7 +215,7 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 }
 
 // resumeCreatedConsultationCheckout continues only the original authorization.
-func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, buyer string, amount int64, currency string) (*demand.CheckoutInstruction, bool, error) {
+func (c *Checker) readExistingConsultationCheckout(ctx context.Context, hold, buyer string) (AcademyBankAttempt, demand.CheckoutInstruction, string, string, bool, error) {
 	var attempt AcademyBankAttempt
 	var instruction demand.CheckoutInstruction
 	var terminal, digest string
@@ -219,10 +239,19 @@ func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, b
 			&attempt.AmountMinor, &attempt.Currency, &attempt.State, &attempt.ProviderReference,
 			&instruction.BookingID, &instruction.PaymentRecipientID, &instruction.PlatformRole, &terminal, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		return attempt, instruction, terminal, digest, false, nil
 	}
 	if err != nil {
-		return nil, true, err
+		return attempt, instruction, terminal, digest, true, err
+	}
+	attempt.BuyerID = buyer
+	return attempt, instruction, terminal, digest, true, nil
+}
+
+func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, buyer string, amount int64, currency string) (*demand.CheckoutInstruction, bool, error) {
+	attempt, instruction, terminal, digest, found, err := c.readExistingConsultationCheckout(ctx, hold, buyer)
+	if err != nil || !found {
+		return nil, found, err
 	}
 	if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
 		return nil, true, demand.ErrCheckoutLocked

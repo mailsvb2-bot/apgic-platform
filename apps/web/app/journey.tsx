@@ -48,6 +48,7 @@ type Hold = {
 };
 
 type CheckoutOption = {
+  resume_created?: boolean;
   method_code: string;
   amount_minor: number;
   currency: string;
@@ -311,6 +312,14 @@ export function Journey() {
           !fresh.booking_state || !fresh.expires_at) throw new Error("Сервер вернул несогласованное состояние брони.");
       setHold(fresh);
       setActiveHoldUnverified(false);
+      if (fresh.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents) {
+        setOptions([]);
+        const listed = await fetch(`/v1/slot-holds/${encodeURIComponent(fresh.id)}/checkout-options`, {cache:"no-store", credentials:"include"});
+        if (listed.ok) {
+          const payload = await listed.json();
+          if (requestVersion === selectedAvailabilityRequest.current && payload.hold_id === fresh.id && Array.isArray(payload.options)) setOptions(payload.options.filter((option: CheckoutOption) => option.resume_created === true));
+        }
+      }
       if (fresh.booking_state !== "HELD" && fresh.booking_state !== "PENDING_PAYMENT") {
         setInstruction(null);
         setOrderStatus(null);
@@ -666,11 +675,9 @@ export function Journey() {
   }
 
   async function chooseMethod(methodCode: string) {
-    // The browser must not offer a second checkout once the authoritative
-    // booking state is no longer a fresh, verified, unexpired HELD.
-    if (!hold || hold.booking_state !== "HELD" || activeHoldUnverified || checkingActiveHold || holdTimeExpired) return;
     const chosen = options.find(option => option.method_code === methodCode);
-    if (!chosen) return;
+    if (!hold || !chosen || activeHoldUnverified || checkingActiveHold || holdTimeExpired ||
+        !(hold.booking_state === "HELD" || (hold.booking_state === "PENDING_PAYMENT" && chosen.resume_created === true && !conformanceProviderEvents))) return;
     setError("");
     setPending(true);
     try {
@@ -1141,7 +1148,7 @@ export function Journey() {
           <p>Бронь {restoredHold.booking_id} · статус {restoredHold.booking_state}.</p>
           <p>Удержание до {when(restoredHold.expires_at)}.</p>
           <button type="button" onClick={refreshPreviousHold}>Проверить актуальный статус</button>
-          {restoration === "READY" && restoredHold.booking_state === "HELD" && Date.parse(restoredHold.expires_at) > Date.now() ? (
+          {restoration === "READY" && (restoredHold.booking_state === "HELD" || (!conformanceProviderEvents && restoredHold.booking_state === "PENDING_PAYMENT")) && Date.parse(restoredHold.expires_at) > Date.now() ? (
             <button type="button" disabled={pending} onClick={async () => {
               const previous = restoredHold;
               const version = ++selectedAvailabilityRequest.current;
@@ -1151,7 +1158,7 @@ export function Journey() {
                 const payload = await response.json();
                 if (version !== selectedAvailabilityRequest.current) return;
                 if (!response.ok || payload.hold_id !== previous.id || !Array.isArray(payload.options)) throw new Error("Способы оплаты недоступны.");
-                setHold(previous); setOptions(payload.options); setActiveHoldUnverified(false);
+                setHold(previous); setOptions(previous.booking_state === "PENDING_PAYMENT" ? payload.options.filter((option: CheckoutOption) => option.resume_created === true) : payload.options); setActiveHoldUnverified(false);
               } catch (cause) {
                 if (version === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Оплата недоступна.");
               } finally {
@@ -1221,7 +1228,7 @@ export function Journey() {
             <p role="status">Статус записи не подтверждён. Новые способы оплаты недоступны до повторной проверки.</p>
           ) : hold.booking_state === "CONFIRMED" ? (
             <p role="status">Запись подтверждена. Повторное оформление оплаты для неё недоступно.</p>
-          ) : hold.booking_state !== "HELD" || holdTimeExpired ? (
+          ) : (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && options.some(option => option.resume_created === true))) || holdTimeExpired ? (
             <p role="status">Срок удержания истёк или состояние записи изменилось. Повторное оформление оплаты недоступно.</p>
           ) : options.length > 0 ? (
           <div className="payment-options" aria-label={conformanceProviderEvents ? "Тестовые способы оплаты" : "Способы оплаты"}>
@@ -1233,10 +1240,10 @@ export function Journey() {
                 </div>
                 <button
                   type="button"
-                  disabled={pending || activeHoldUnverified || checkingActiveHold || holdTimeExpired || hold.booking_state !== "HELD" || option.apgic_accepts_funds || option.execution_owner !== "EXTERNAL_PROVIDER"}
+                  disabled={pending || activeHoldUnverified || checkingActiveHold || holdTimeExpired || (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && option.resume_created === true)) || option.apgic_accepts_funds || option.execution_owner !== "EXTERNAL_PROVIDER"}
                   onClick={() => chooseMethod(option.method_code)}
                 >
-                  Выбрать {METHOD_LABELS[option.method_code] ?? option.method_code}
+                  {option.resume_created ? "Продолжить ранее начатую оплату" : `Выбрать ${METHOD_LABELS[option.method_code] ?? option.method_code}`}
                 </button>
               </article>
             ))}

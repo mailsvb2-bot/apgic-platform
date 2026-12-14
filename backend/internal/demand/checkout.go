@@ -28,6 +28,7 @@ type CheckoutOption struct {
 	PaymentRecipientID string `json:"payment_recipient_id"`
 	PlatformRole       string `json:"platform_role"`
 	APGICAcceptsFunds  bool   `json:"apgic_accepts_funds"`
+	ResumeCreated     bool   `json:"resume_created,omitempty"`
 }
 
 type CheckoutInstruction struct {
