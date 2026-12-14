@@ -63,7 +63,9 @@ func main() {
 	var nextWaitlistObservation time.Time
 	for {
 		if now := time.Now(); !now.Before(nextMarketObservation) {
-			count, collectErr := storage.CollectMarketLiquidity(ctx)
+			cycleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			count, collectErr := storage.CollectMarketLiquidity(cycleCtx)
+			cancel()
 			recordObservation(ctx, storage, "market-liquidity", count, collectErr, false)
 			nextMarketObservation = now.Add(time.Minute)
 			if collectErr != nil && ctx.Err() == nil {
@@ -71,7 +73,9 @@ func main() {
 			}
 		}
 		if now := time.Now(); !now.Before(nextWaitlistObservation) {
-			count, waitErr := storage.QueueWaitlistAvailability(ctx, batchSize)
+			cycleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			count, waitErr := storage.QueueWaitlistAvailability(cycleCtx, batchSize)
+			cancel()
 			recordObservation(ctx, storage, "waitlist-availability", count, waitErr, false)
 			nextWaitlistObservation = now.Add(time.Minute)
 			if waitErr != nil && ctx.Err() == nil {

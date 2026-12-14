@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from "react";
+import React, {useEffect, useRef, useState} from "react";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {Linking, Pressable, StyleSheet, Text, View} from "react-native";
 import {
@@ -14,7 +14,7 @@ const topicNames: Record<string,string> = {
  anxiety:"Тревога и стресс", sleep:"Сон", relationships:"Отношения", career:"Карьера и работа",
 };
 
-export function NativeSpecialistDirectory({baseURL,topic}:{baseURL:string;topic:string}) {
+export function NativeSpecialistDirectory({baseURL,topic,intentID,sessionCookie}:{baseURL:string;topic:string;intentID?:string;sessionCookie?:string}) {
  const [profiles,setProfiles]=useState<PublicSpecialist[]>([]);
  const [selected,setSelected]=useState<PublicSpecialist|null>(null);
  const [offers,setOffers]=useState<PublicBookableOfferList|null>(null);
@@ -22,6 +22,28 @@ export function NativeSpecialistDirectory({baseURL,topic}:{baseURL:string;topic:
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
+ const [waiting,setWaiting]=useState(false);
+ const waitLock=useRef(false);
+ const scope=useRef("");
+ scope.current=JSON.stringify([baseURL,topic,intentID,selected?.id,sessionCookie]);
+ async function joinWaitlist(){
+  if(!intentID||!selected||waitLock.current)return;
+  waitLock.current=true;setWaiting(true);setNotice("");
+  const requestScope=scope.current;
+  const specialistID=selected.id;
+  try{
+   const response=await fetch(new URL("/v1/client/waitlist",baseURL).toString(),{
+    method:"POST",credentials:"include",cache:"no-store",
+    headers:{"Content-Type":"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},
+    body:JSON.stringify({mode:"SPECIFIC",help_intent_id:intentID,specialist_id:specialistID,before:new Date(Date.now()+14*86400000).toISOString()}),
+   });
+   if(!response.ok)throw new Error(response.status===401||response.status===403?"Войдите в аккаунт APGIC.":"Не удалось сохранить ожидание.");
+   const saved=await response.json();
+   if(!saved?.id||saved.mode!=="SPECIFIC"||saved.specialist_id!==specialistID||saved.help_intent_id!==intentID)throw new Error("Сохранение не подтверждено.");
+   if(scope.current===requestScope)setNotice("Запрос на 14 дней сохранён. Проверяйте подходящее время в личном кабинете.");
+  }catch(e){if(scope.current===requestScope)setNotice(e instanceof Error?e.message:"Лист ожидания недоступен.");}
+  finally{waitLock.current=false;setWaiting(false);}
+ }
  useEffect(()=>{
   let active=true;
   const controller=new AbortController();
@@ -83,6 +105,7 @@ export function NativeSpecialistDirectory({baseURL,topic}:{baseURL:string;topic:
      <Text style={styles.actionText}>Выбрать эту услугу и перейти к записи</Text>
     </Pressable>
    </View>)}
+   {intentID?<Pressable accessibilityRole="button" disabled={waiting} style={styles.action} onPress={()=>void joinWaitlist()}><Text style={styles.actionText}>{waiting?"Сохраняем…":"В лист ожидания на 14 дней"}</Text></Pressable>:null}
    <Text style={styles.note}>Цены и свободное время берутся из действующих предложений. Просмотр анкеты не резервирует слот и не создаёт оплату.</Text>
    {!offers || offers.offers.length===0?<Pressable accessibilityRole="button" accessibilityLabel="Описать запрос к выбранному специалисту"
      style={styles.action} onPress={()=>void Linking.openURL(specialistBookingHandoffURL(canonicalAPGICOrigin,selected.id))}>

@@ -213,6 +213,15 @@ export function Journey() {
   useEffect(() => {
     let active = true;
     const requestVersion = selectedAvailabilityRequest.current;
+    const url = new URL(window.location.href);
+    const handoff = url.searchParams.get("resume_hold");
+    if (handoff !== null) {
+      url.searchParams.delete("resume_hold");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(handoff)) {
+        sessionStorage.setItem("apgic:current-hold-id", handoff);
+      }
+    }
     const id = sessionStorage.getItem("apgic:current-hold-id");
     setResumeRequested(Boolean(id));
     if (!id) {
