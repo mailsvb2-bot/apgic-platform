@@ -1153,6 +1153,7 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 
 func (c *Checker) checkoutRoutingTx(ctx context.Context, tx *sql.Tx, persistence demand.CheckoutPersistence) (string, string, []byte, []byte, error) {
 	instruction := persistence.Instruction
+	var err error
 	if persistence.ProviderConfigID != "" {
 		return c.liveCheckoutRoutingTx(ctx, tx, persistence)
 	}

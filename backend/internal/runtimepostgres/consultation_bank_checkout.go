@@ -19,9 +19,9 @@ import (
 
 type liveCheckoutBasis struct {
 	slot, offer, product, owner, direction, commercial, beneficiary, authors string
-	config, terminal, digest, provider, currency string
-	price int64
-	expires, starts, ends time.Time
+	config, terminal, digest, provider, currency                             string
+	price                                                                    int64
+	expires, starts, ends                                                    time.Time
 }
 
 const liveCheckoutSourceSQL = `SELECT s.id::text,offer.id::text,p.id::text,
