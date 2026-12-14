@@ -86,13 +86,16 @@ func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) (
 		Currency: b.currency, PaymentRecipientID: seller.PaymentRecipientRef, PlatformRole: seller.PlatformRole}}, nil
 }
 
-func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method string) (*demand.CheckoutInstruction, error) {
+func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method string, amount int64, currency string) (*demand.CheckoutInstruction, error) {
 	if method != "BANK_CARD" {
 		return nil, demand.ErrMethodNotEligible
 	}
 	b, seller, err := c.liveCheckoutSource(ctx, hold, buyer)
 	if err != nil {
 		return nil, err
+	}
+	if amount <= 0 || currency != "RUB" || b.price != amount || b.currency != currency {
+		return nil, demand.ErrEvidenceMismatch
 	}
 	root := os.Getenv("APGIC_TBANK_CA_BUNDLE_PATH")
 	if !filepath.IsAbs(root) {

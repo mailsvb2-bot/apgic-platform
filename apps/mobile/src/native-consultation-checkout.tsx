@@ -40,7 +40,7 @@ export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,o
   lock.current=true;setBusy(true);setOption(null);
   const key=scope.current;
   try{
-   const result=await request("/v1/checkout-instructions",{hold_id:hold.id,method_code:option.method_code});
+   const result=await request("/v1/checkout-instructions",{hold_id:hold.id,method_code:option.method_code,amount_minor:option.amount_minor,currency:option.currency});
    if(result.hold_id!==hold.id||result.booking_id!==hold.booking_id||result.amount_minor!==option.amount_minor||result.currency!==option.currency||result.apgic_accepts_funds!==false||result.execution_owner!=="EXTERNAL_PROVIDER"||typeof result.payment_url!=="string")throw new Error("Банковская форма не подтверждена.");
    const bank=new URL(result.payment_url);
    if(bank.protocol!=="https:"||bank.username||bank.password||bank.port||bank.hash||!["tbank.ru","tinkoff.ru"].some(domain=>bank.hostname===domain||bank.hostname.endsWith("."+domain)))throw new Error("Недопустимый адрес банка.");

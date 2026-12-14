@@ -72,7 +72,7 @@ func externalProviders() []payments.ProviderInstance {
 // payments. It never uses the conformance manifest or in-memory catalog price.
 type LiveCheckoutStore interface {
 	LiveCheckoutOptions(context.Context, string, string) ([]CheckoutOption, error)
-	StartLiveCheckout(context.Context, string, string, string) (*CheckoutInstruction, error)
+	StartLiveCheckout(context.Context, string, string, string, int64, string) (*CheckoutInstruction, error)
 	ReadLiveOrder(context.Context, string, string, bool) (*OrderStatus, error)
 }
 
@@ -83,9 +83,9 @@ func (s *Service) LiveCheckoutOptions(ctx context.Context, holdID, buyer string)
 	return nil, ErrLivePaymentUnavailable
 }
 
-func (s *Service) StartLiveCheckout(ctx context.Context, holdID, buyer, method string) (*CheckoutInstruction, error) {
+func (s *Service) StartLiveCheckout(ctx context.Context, holdID, buyer, method string, amount int64, currency string) (*CheckoutInstruction, error) {
 	if store, ok := s.journeyStore.(LiveCheckoutStore); s.liveSupplyMode && ok {
-		return store.StartLiveCheckout(ctx, holdID, buyer, method)
+		return store.StartLiveCheckout(ctx, holdID, buyer, method, amount, currency)
 	}
 	return nil, ErrLivePaymentUnavailable
 }

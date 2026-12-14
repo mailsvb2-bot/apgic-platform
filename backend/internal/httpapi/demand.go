@@ -41,6 +41,8 @@ type checkoutRequest struct {
 	HoldID           string `json:"hold_id"`
 	ClientIdentityID string `json:"client_identity_id"`
 	MethodCode       string `json:"method_code"`
+	AmountMinor      int64  `json:"amount_minor"`
+	Currency         string `json:"currency"`
 }
 
 type providerEventRequest struct {
@@ -337,7 +339,7 @@ func registerDemand(
 			return
 		}
 		if service.CatalogMode() == demand.CatalogModeLive {
-			instruction, err := service.StartLiveCheckout(r.Context(), body.HoldID, clientIdentityID, body.MethodCode)
+			instruction, err := service.StartLiveCheckout(r.Context(), body.HoldID, clientIdentityID, body.MethodCode, body.AmountMinor, body.Currency)
 			if err != nil {
 				writeDemandFailure(w, r, err)
 				return

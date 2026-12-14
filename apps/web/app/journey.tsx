@@ -669,12 +669,16 @@ export function Journey() {
     // The browser must not offer a second checkout once the authoritative
     // booking state is no longer a fresh, verified, unexpired HELD.
     if (!hold || hold.booking_state !== "HELD" || activeHoldUnverified || checkingActiveHold || holdTimeExpired) return;
+    const chosen = options.find(option => option.method_code === methodCode);
+    if (!chosen) return;
     setError("");
     setPending(true);
     try {
       const created = await postJSON<CheckoutInstruction>("/v1/checkout-instructions", {
         hold_id: hold.id,
         method_code: methodCode,
+        amount_minor: chosen.amount_minor,
+        currency: chosen.currency,
       });
       if (created.apgic_accepts_funds || created.execution_owner !== "EXTERNAL_PROVIDER") {
         throw new Error("APGIC не принимает деньги.");
