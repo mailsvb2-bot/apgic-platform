@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/runtimepostgres"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/workercycle"
 )
 
 const (
@@ -47,10 +48,8 @@ func main() {
 	defer stop()
 	log.Printf("APGIC finance worker started batch=%d poll=%s reconcile=%s", cfg.batchSize, cfg.pollInterval, cfg.reconcileInterval)
 
-	ticker := time.NewTicker(cfg.pollInterval)
-	defer ticker.Stop()
-	var nextReconcileAt time.Time // Zero means reconcile immediately on startup.
-	for {
+	var loops workercycle.Group
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		outcomes, err := storage.SettleCompletedConsultations(ctx, cfg.batchSize)
 		recordObservation(ctx, storage, "finance-settlement", len(outcomes), err, false)
 		if err != nil && ctx.Err() == nil {
@@ -59,6 +58,8 @@ func main() {
 		for _, outcome := range outcomes {
 			log.Printf("APGIC finance settlement order=%s status=%s reason=%s", outcome.OrderID, outcome.Status, outcome.ReasonCode)
 		}
+	})
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		// Execute only approved bank refunds through the existing
 		// canonical durable refund claim. Settlement is confirmed separately
 		// by the signed webhook and independent provider readback.
@@ -70,11 +71,16 @@ func main() {
 		} else if refundCount > 0 {
 			log.Printf("APGIC bank refunds submitted=%d", refundCount)
 		}
+	})
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		recovered, recoveryErr := storage.RecoverBankRefundNotifications(ctx, cfg.batchSize)
 		recordObservation(ctx, storage, "finance-refund-recovery", recovered, recoveryErr, false)
 		if recoveryErr != nil && ctx.Err() == nil {
 			log.Printf("APGIC refund proof recovery incomplete: processed=%d", recovered)
 		}
+	})
+	var nextReconcileAt time.Time
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		// Failed provider reconciliation is not a completed accounting run.
 		// Retry it on a bounded cadence rather than leaving unverified money
 		// movements unexamined for an entire reconciliation interval.
@@ -89,13 +95,9 @@ func main() {
 			}
 			nextReconcileAt = nextFinanceReconcileAttempt(now, cfg.reconcileInterval, reconciled)
 		}
-		select {
-		case <-ctx.Done():
-			log.Printf("APGIC finance worker stopped")
-			return
-		case <-ticker.C:
-		}
-	}
+	})
+	loops.Wait()
+	log.Printf("APGIC finance worker stopped")
 }
 
 func reconcileAll(ctx context.Context, storage *runtimepostgres.Checker, now time.Time, bucket time.Duration) bool {
