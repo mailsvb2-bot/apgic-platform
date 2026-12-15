@@ -41,7 +41,7 @@ func (c *Checker) DeliverWaitlistEmail(ctx context.Context, provider string, lim
 	}
 	type candidate struct {
 		intent notification.Intent
-		owner string
+		owner  string
 	}
 	var candidates []candidate
 	for rows.Next() {
@@ -84,7 +84,7 @@ func (c *Checker) DeliverWaitlistEmail(ctx context.Context, provider string, lim
 		}
 		plan, _, err := service.Claim(cycle, item.intent, notification.DeliveryRequest{
 			DeliveryID: delivery, AuditID: audit, ActorID: "system:notification",
-			Channel: notification.ChannelEmail, EndpointRef: "verified-account/"+item.owner,
+			Channel: notification.ChannelEmail, EndpointRef: "verified-account/" + item.owner,
 			ProviderInstanceID: provider, OccurredAt: time.Now().UTC(),
 		}, policy)
 		if err != nil {
