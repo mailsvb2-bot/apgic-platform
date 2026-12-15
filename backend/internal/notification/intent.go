@@ -19,6 +19,7 @@ var ErrInvalidIntent = errors.New("invalid notification intent")
 type Intent struct {
 	ID             string
 	BookingID      string
+	WaitlistID     string
 	Purpose        string
 	IdempotencyKey string
 	Transactional  bool
@@ -28,7 +29,7 @@ type Intent struct {
 
 func NewTransactional(intent Intent) (Intent, error) {
 	if strings.TrimSpace(intent.ID) == "" ||
-		strings.TrimSpace(intent.BookingID) == "" ||
+		!intent.validScope() ||
 		strings.TrimSpace(intent.Purpose) == "" ||
 		strings.TrimSpace(intent.IdempotencyKey) == "" ||
 		strings.TrimSpace(intent.DataClass) == "" ||
@@ -50,4 +51,11 @@ func DeliveryIdempotencyKey(intent Intent, channel Channel, endpointRef string) 
 		return "", ErrInvalidIntent
 	}
 	return strings.Join([]string{intent.ID, string(channel), endpointRef}, ":"), nil
+}
+
+func (i Intent) validScope() bool {
+	booking := strings.TrimSpace(i.BookingID) != ""
+	waitlist := strings.TrimSpace(i.WaitlistID) != ""
+	return (booking && !waitlist && i.Purpose != "WAITLIST_AVAILABLE") ||
+		(!booking && waitlist && i.Purpose == "WAITLIST_AVAILABLE")
 }

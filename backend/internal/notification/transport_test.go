@@ -175,3 +175,27 @@ func TestPushDispatchRejectsNonPendingDeliveryStates(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitlistIntentUsesCanonicalEmailDelivery(t *testing.T) {
+	intent, err := NewTransactional(Intent{ID: "notice", WaitlistID: "wait", Purpose: "WAITLIST_AVAILABLE", IdempotencyKey: "notice", DataClass: "PERSONAL", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := NewDeliveryPolicy("waitlist-email-v1", []Channel{ChannelEmail, ChannelPush}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := DeliveryRequest{DeliveryID: "delivery", AuditID: "audit", ActorID: "system:notification", Channel: ChannelEmail, EndpointRef: "email", ProviderInstanceID: "provider", OccurredAt: time.Now()}
+	plan, _, err := PlanDelivery(intent, request, policy)
+	if err != nil || plan.WaitlistID != "wait" || plan.BookingID != "" || plan.PreviewMode != PreviewGeneric {
+		t.Fatalf("invalid waitlist plan: %#v %v", plan, err)
+	}
+	request.Channel = ChannelPush
+	if _, _, err = PlanDelivery(intent, request, policy); err == nil {
+		t.Fatal("waitlist must not enter the booking push path")
+	}
+	intent.BookingID = "booking"
+	if _, err = NewTransactional(intent); err == nil {
+		t.Fatal("dual resource scope accepted")
+	}
+}
