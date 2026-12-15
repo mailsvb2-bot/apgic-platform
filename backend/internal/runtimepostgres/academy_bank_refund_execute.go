@@ -11,12 +11,12 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
-// Explicit per-product switches override the historical shared switch.
-// An explicit false never inherits true from the legacy configuration.
+// The historical Academy switch retains its original product scope.
+// Consultation refunds require a separate explicit opt-in.
 func BankRefundExecutionPolicy() (academyEnabled, consultationEnabled bool) {
 	legacy := os.Getenv("APGIC_ACADEMY_TBANK_REFUND_ENABLED") == "true"
 	return bankRefundSwitch(os.Getenv("APGIC_TBANK_ACADEMY_REFUND_ENABLED"), legacy),
-		bankRefundSwitch(os.Getenv("APGIC_TBANK_CONSULTATION_REFUND_ENABLED"), legacy)
+		bankRefundSwitch(os.Getenv("APGIC_TBANK_CONSULTATION_REFUND_ENABLED"), false)
 }
 
 func bankRefundSwitch(value string, legacy bool) bool {

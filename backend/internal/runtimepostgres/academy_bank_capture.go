@@ -93,19 +93,6 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 			return AcademyBankCaptureResult{}, err
 		}
 	}
-	if missingReference {
-		// The signed notification supplies a candidate reference; the
-		// independent GetState below must agree before it can be bound.
-		confirmed, proofErr := bank.GetState(proofCtx, expected)
-		if proofErr != nil || confirmed.OrderID != orderID || confirmed.PaymentID != paymentID ||
-			confirmed.AmountMinor != basis.AmountMinor || confirmed.ProviderStatus != "CONFIRMED" {
-			return AcademyBankCaptureResult{}, academy.ErrUnavailable
-		}
-		if err = c.bindBankInit(basis.BuyerID, orderID, basis.AttemptID, terminal, paymentID, basis.BookingID != ""); err != nil {
-			return AcademyBankCaptureResult{}, err
-		}
-		basis.Reference = "tbank/" + terminal + "/" + paymentID
-	}
 	confirmed, err := bank.GetState(proofCtx, expected)
 	if err != nil {
 		// Valid signed payment notifications must be retried when the bank
@@ -115,6 +102,13 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	if confirmed.OrderID != orderID || confirmed.PaymentID != paymentID ||
 		confirmed.AmountMinor != basis.AmountMinor || confirmed.ProviderStatus != "CONFIRMED" {
 		return AcademyBankCaptureResult{}, academy.ErrDenied
+	}
+	if missingReference {
+		// Bind only after the same independent proof used by the capture writer.
+		if err = c.bindBankInit(basis.BuyerID, orderID, basis.AttemptID, terminal, paymentID, basis.BookingID != ""); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		basis.Reference = "tbank/" + terminal + "/" + paymentID
 	}
 	dbctx, dbCancel, tx, err := academyBegin(c)
 	defer dbCancel()
