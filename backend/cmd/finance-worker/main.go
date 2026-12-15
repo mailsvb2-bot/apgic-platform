@@ -93,6 +93,13 @@ func main() {
 			log.Printf("APGIC bank reference recovery incomplete: processed=%d", recovered)
 		}
 	})
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		count, err := storage.ObserveUnconfirmedBankRefunds(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-refund-readback", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC refund readback incomplete: confirmed=%d", count)
+		}
+	})
 	var nextReconcileAt time.Time
 	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		// Failed provider reconciliation is not a completed accounting run.
