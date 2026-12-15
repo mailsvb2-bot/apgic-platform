@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/eventspine"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/runtimepostgres"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/workercycle"
 )
@@ -58,7 +59,20 @@ func main() {
 	defer stop()
 	log.Printf("APGIC outbox worker started batch=%d poll=%s", batchSize, pollInterval)
 
+	mailProvider := os.Getenv("APGIC_WAITLIST_EMAIL_PROVIDER_ID")
+	mailSender := httpapi.NewWaitlistEmailSender(os.Getenv("APGIC_SMTP_ADDRESS"), os.Getenv("APGIC_SMTP_USERNAME"), os.Getenv("APGIC_SMTP_PASSWORD"), os.Getenv("APGIC_SMTP_FROM"))
 	var loops workercycle.Group
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		if mailProvider == "" || mailSender == nil {
+			recordObservation(ctx, storage, "waitlist-email", 0, nil, true)
+			return
+		}
+		count, err := storage.DeliverWaitlistEmail(ctx, mailProvider, batchSize, mailSender)
+		recordObservation(ctx, storage, "waitlist-email", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Print("APGIC waitlist email cycle incomplete")
+		}
+	})
 	loops.Start(ctx, time.Minute, func(ctx context.Context) {
 		cycleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()

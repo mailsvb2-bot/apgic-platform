@@ -24,6 +24,7 @@ var requiredTables = []string{
 	"notification_intents",
 	"notification_deliveries",
 	"notification_push_dispatches",
+	"notification_email_dispatches",
 	"client_mutation_records",
 	"help_intents",
 	"client_personal_preferences",
