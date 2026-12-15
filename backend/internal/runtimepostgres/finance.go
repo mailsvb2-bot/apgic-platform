@@ -87,7 +87,7 @@ type FinanceOrderStatus = finance.OrderStatus
 
 // SettleCompletedConsultations is the orchestration entrypoint: every Order
 // whose consultation is COMPLETED and whose payment is captured with a ledger
-// fact, and that has neither an instruction nor a recorded hold, is settled.
+// fact, and that has no instruction, is reconsidered on a bounded cadence.
 func (c *Checker) SettleCompletedConsultations(ctx context.Context, limit int) ([]FinanceSettlementOutcome, error) {
 	if c == nil || c.db == nil {
 		return nil, errors.New("postgres checker is not initialized")
@@ -100,14 +100,27 @@ func (c *Checker) SettleCompletedConsultations(ctx context.Context, limit int) (
 		return nil, err
 	}
 	outcomes := make([]FinanceSettlementOutcome, 0, len(ids))
+	var cycleErr error
 	for _, orderID := range ids {
+		if ctx.Err() != nil {
+			return outcomes, errors.Join(cycleErr, ctx.Err())
+		}
+		claimed, err := c.deferSettlementAttempt(ctx, orderID)
+		if err != nil {
+			cycleErr = errors.Join(cycleErr, fmt.Errorf("schedule settlement %s: %w", orderID, err))
+			continue
+		}
+		if !claimed {
+			continue
+		}
 		outcome, err := c.SettleOrder(ctx, orderID)
 		if err != nil {
-			return outcomes, err
+			cycleErr = errors.Join(cycleErr, fmt.Errorf("settlement %s: %w", orderID, err))
+			continue
 		}
 		outcomes = append(outcomes, outcome)
 	}
-	return outcomes, nil
+	return outcomes, cycleErr
 }
 
 func (c *Checker) financeSettlementCandidates(ctx context.Context, limit int) ([]string, error) {
@@ -132,14 +145,40 @@ func (c *Checker) financeSettlementCandidates(ctx context.Context, limit int) ([
 const financeCandidateSQL = `
 SELECT o.id::text
   FROM orders o
-  JOIN consultation_sessions s ON s.booking_id = o.booking_id AND s.state = 'COMPLETED'
-  JOIN payment_attempts a ON a.order_id = o.id AND a.state = 'SUCCEEDED'
-  JOIN payment_effects e ON e.attempt_id = a.id AND e.effect_kind = 'CAPTURED'
- WHERE NOT EXISTS (SELECT 1 FROM academy_courses ac WHERE ac.product_id = o.product_id)
+  LEFT JOIN finance_settlement_retry_schedule retry ON retry.order_id = o.id
+ WHERE EXISTS (SELECT 1 FROM consultation_sessions s WHERE s.booking_id = o.booking_id AND s.state = 'COMPLETED')
+   AND EXISTS (SELECT 1 FROM payment_attempts a JOIN payment_effects e ON e.attempt_id = a.id AND e.effect_kind = 'CAPTURED'
+               WHERE a.order_id = o.id AND a.state = 'SUCCEEDED')
+   AND NOT EXISTS (SELECT 1 FROM academy_courses ac WHERE ac.product_id = o.product_id)
    AND NOT EXISTS (SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id = o.id)
-   AND NOT EXISTS (SELECT 1 FROM finance_settlement_holds h WHERE h.order_id = o.id)
- ORDER BY o.captured_at, o.id
+   AND NOT EXISTS (SELECT 1 FROM finance_settlement_holds h WHERE h.order_id = o.id AND h.reason_code = 'REFUNDED_BEFORE_SETTLEMENT')
+   AND (retry.retry_after IS NULL OR retry.retry_after <= clock_timestamp())
+ ORDER BY retry.retry_after NULLS FIRST, o.captured_at, o.id
  LIMIT $1`
+
+// A durable scheduling claim is not permission to move money. The canonical
+// settlement transaction still checks all financial and provider invariants.
+func (c *Checker) deferSettlementAttempt(ctx context.Context, orderID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, financeTimeout)
+	defer cancel()
+	return deferSettlementAttemptTx(ctx, c.db, orderID)
+}
+
+type settlementScheduler interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func deferSettlementAttemptTx(ctx context.Context, db settlementScheduler, orderID string) (bool, error) {
+	result, err := db.ExecContext(ctx, `INSERT INTO finance_settlement_retry_schedule(order_id, retry_after)
+VALUES ($1::uuid, clock_timestamp()+interval '5 minutes')
+ON CONFLICT(order_id) DO UPDATE SET retry_after=EXCLUDED.retry_after
+WHERE finance_settlement_retry_schedule.retry_after<=clock_timestamp()`, orderID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
 
 func (c *Checker) SettleOrder(ctx context.Context, orderID string) (FinanceSettlementOutcome, error) {
 	txCtx, cancel := context.WithTimeout(ctx, financeTimeout)

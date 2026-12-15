@@ -24,6 +24,7 @@ var requiredTables = []string{
 	"notification_intents",
 	"notification_deliveries",
 	"notification_push_dispatches",
+	"notification_email_dispatches",
 	"client_mutation_records",
 	"help_intents",
 	"client_personal_preferences",
@@ -53,6 +54,11 @@ var requiredTables = []string{
 	"finance_provider_execution_profiles",
 	"finance_commission_snapshots",
 	"finance_settlement_holds",
+	"finance_settlement_retry_schedule",
+	"bank_refund_notification_recovery",
+	"bank_refund_readback_schedule",
+	"bank_capture_notification_recovery",
+	"bank_reference_recovery",
 	"finance_settlement_instructions",
 	"finance_provider_evidence",
 	"finance_payout_decisions",
@@ -195,15 +201,22 @@ func (c *Checker) Append(record audit.Record) error {
 	if c == nil || c.db == nil {
 		return errors.New("postgres checker is not initialized")
 	}
+	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return appendAuditRecord(writeCtx, c.db, record)
+}
+
+type auditRecordExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func appendAuditRecord(ctx context.Context, db auditRecordExecutor, record audit.Record) error {
 	canonical, err := audit.New(record)
 	if err != nil {
 		return err
 	}
-
-	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := c.db.ExecContext(
-		writeCtx,
+	if _, err := db.ExecContext(
+		ctx,
 		`INSERT INTO audit_records (
 			id, actor_id, action, scope, resource_ref, old_state, new_state,
 			reason, policy_version, correlation_id, occurred_at
@@ -401,8 +414,20 @@ func (c *Checker) CommitBookingLedger(booked *booking.Booking, entry ledger.Entr
 		return canonical, true, nil
 	}
 
+	if err := c.finalizeBookingLedgerTx(writeCtx, tx, booked, canonical); err != nil {
+		return ledger.Entry{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ledger.Entry{}, false, fmt.Errorf("commit atomic booking ledger effect: %w", err)
+	}
+	return canonical, false, nil
+}
+
+// finalizeBookingLedgerTx is shared by the existing ledger commit and the
+// signed bank capture transaction. Its caller owns the transaction.
+func (c *Checker) finalizeBookingLedgerTx(ctx context.Context, tx *sql.Tx, booked *booking.Booking, entry ledger.Entry) error {
 	result, err := tx.ExecContext(
-		writeCtx,
+		ctx,
 		`UPDATE bookings
 		 SET state = $2,
 		     updated_at = $3
@@ -412,29 +437,26 @@ func (c *Checker) CommitBookingLedger(booked *booking.Booking, entry ledger.Entr
 		booked.UpdatedAt,
 	)
 	if err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("update booking in atomic ledger commit: %w", err)
+		return fmt.Errorf("update booking in atomic ledger commit: %w", err)
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("read booking update rows: %w", err)
+		return fmt.Errorf("read booking update rows: %w", err)
 	}
 	if affected != 1 {
-		return ledger.Entry{}, false, fmt.Errorf("atomic booking update affected %d rows", affected)
+		return fmt.Errorf("atomic booking update affected %d rows", affected)
 	}
-	if err := c.issueCapturedBookingMediaEntitlementsTx(writeCtx, tx, booked, canonical); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("persist signed-capture booking media entitlements: %w", err)
+	if err := c.issueCapturedBookingMediaEntitlementsTx(ctx, tx, booked, entry); err != nil {
+		return fmt.Errorf("persist signed-capture booking media entitlements: %w", err)
 	}
-	outboxEvent, err := bookingLedgerOutboxEvent(booked, canonical)
+	outboxEvent, err := bookingLedgerOutboxEvent(booked, entry)
 	if err != nil {
-		return ledger.Entry{}, false, err
+		return err
 	}
-	if err := ensureOutboxEventTx(writeCtx, tx, outboxEvent); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("persist atomic booking outbox event: %w", err)
+	if err := ensureOutboxEventTx(ctx, tx, outboxEvent); err != nil {
+		return fmt.Errorf("persist atomic booking outbox event: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return ledger.Entry{}, false, fmt.Errorf("commit atomic booking ledger effect: %w", err)
-	}
-	return canonical, false, nil
+	return nil
 }
 
 // issueCapturedBookingMediaEntitlementsTx is part of the SAME transaction as

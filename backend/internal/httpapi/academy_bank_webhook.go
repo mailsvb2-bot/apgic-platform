@@ -121,7 +121,13 @@ func registerAcademyBankWebhookWithResolver(
 					"Некорректное банковское уведомление.", false, nil)
 				return
 			}
-			bank, err = resolver.AcademyBankForTerminal(r.Context(), input.TerminalKey)
+			if scoped, ok := resolver.(interface {
+				BankForOrderTerminal(context.Context, string, string) (*payments.TBankAcquiring, error)
+			}); ok {
+				bank, err = scoped.BankForOrderTerminal(r.Context(), input.OrderID, input.TerminalKey)
+			} else {
+				bank, err = resolver.AcademyBankForTerminal(r.Context(), input.TerminalKey)
+			}
 			if err != nil || bank == nil {
 				writeDemandError(w, r, http.StatusServiceUnavailable,
 					"ACADEMY_BANK_CONFIG_UNAVAILABLE",

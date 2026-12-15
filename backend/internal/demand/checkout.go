@@ -1,6 +1,7 @@
 package demand
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -27,6 +28,7 @@ type CheckoutOption struct {
 	PaymentRecipientID string `json:"payment_recipient_id"`
 	PlatformRole       string `json:"platform_role"`
 	APGICAcceptsFunds  bool   `json:"apgic_accepts_funds"`
+	ResumeCreated      bool   `json:"resume_created,omitempty"`
 }
 
 type CheckoutInstruction struct {
@@ -46,6 +48,7 @@ type CheckoutInstruction struct {
 	APGICAcceptsFunds  bool          `json:"apgic_accepts_funds"`
 	Notice             string        `json:"notice"`
 	ReasonCode         string        `json:"reason_code"`
+	PaymentURL         string        `json:"payment_url,omitempty"`
 }
 
 func externalProviders() []payments.ProviderInstance {
@@ -64,6 +67,28 @@ func externalProviders() []payments.ProviderInstance {
 		Status: payments.ProviderActive,
 		Health: payments.HealthHealthy,
 	}}
+}
+
+// LiveCheckoutStore is the existing durable Commerce owner for production
+// payments. It never uses the conformance manifest or in-memory catalog price.
+type LiveCheckoutStore interface {
+	LiveCheckoutOptions(context.Context, string, string) ([]CheckoutOption, error)
+	StartLiveCheckout(context.Context, string, string, string, int64, string) (*CheckoutInstruction, error)
+	ReadLiveOrder(context.Context, string, string, bool) (*OrderStatus, error)
+}
+
+func (s *Service) LiveCheckoutOptions(ctx context.Context, holdID, buyer string) ([]CheckoutOption, error) {
+	if store, ok := s.journeyStore.(LiveCheckoutStore); s.liveSupplyMode && ok {
+		return store.LiveCheckoutOptions(ctx, holdID, buyer)
+	}
+	return nil, ErrLivePaymentUnavailable
+}
+
+func (s *Service) StartLiveCheckout(ctx context.Context, holdID, buyer, method string, amount int64, currency string) (*CheckoutInstruction, error) {
+	if store, ok := s.journeyStore.(LiveCheckoutStore); s.liveSupplyMode && ok {
+		return store.StartLiveCheckout(ctx, holdID, buyer, method, amount, currency)
+	}
+	return nil, ErrLivePaymentUnavailable
 }
 
 func (s *Service) CheckoutOptions(holdID, clientIdentityID string) ([]CheckoutOption, error) {

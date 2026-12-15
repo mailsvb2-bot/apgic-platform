@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/eventspine"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/runtimepostgres"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/workercycle"
 )
 
 const (
@@ -57,57 +59,69 @@ func main() {
 	defer stop()
 	log.Printf("APGIC outbox worker started batch=%d poll=%s", batchSize, pollInterval)
 
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	var nextMarketObservation time.Time
-	var nextWaitlistObservation time.Time
-	for {
-		if now := time.Now(); !now.Before(nextMarketObservation) {
-			count, collectErr := storage.CollectMarketLiquidity(ctx)
-			recordObservation(ctx, storage, "market-liquidity", count, collectErr, false)
-			nextMarketObservation = now.Add(time.Minute)
-			if collectErr != nil && ctx.Err() == nil {
-				log.Printf("APGIC market liquidity collection failed: %v", collectErr)
-			}
+	mailProvider := os.Getenv("APGIC_WAITLIST_EMAIL_PROVIDER_ID")
+	mailSender := httpapi.NewWaitlistEmailSender(os.Getenv("APGIC_SMTP_ADDRESS"), os.Getenv("APGIC_SMTP_USERNAME"), os.Getenv("APGIC_SMTP_PASSWORD"), os.Getenv("APGIC_SMTP_FROM"))
+	var loops workercycle.Group
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		if mailProvider == "" || mailSender == nil {
+			recordObservation(ctx, storage, "waitlist-email", 0, nil, true)
+			return
 		}
-		if now := time.Now(); !now.Before(nextWaitlistObservation) {
-			count, waitErr := storage.QueueWaitlistAvailability(ctx, batchSize)
-			recordObservation(ctx, storage, "waitlist-availability", count, waitErr, false)
-			nextWaitlistObservation = now.Add(time.Minute)
-			if waitErr != nil && ctx.Err() == nil {
-				log.Printf("APGIC waitlist availability cycle failed: %v", waitErr)
-			}
+		count, err := storage.DeliverWaitlistEmail(ctx, mailProvider, batchSize, mailSender)
+		recordObservation(ctx, storage, "waitlist-email", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Print("APGIC waitlist email cycle incomplete")
 		}
-		if os.Getenv("APGIC_LIVE_EVENTS_ENABLED") == "1" {
-			queued, queueErr := storage.QueueDueLiveReminders(ctx, time.Now().UTC(), batchSize)
-			recordObservation(ctx, storage, "live-reminders", queued, queueErr, false)
-			if queueErr != nil && ctx.Err() == nil {
-				log.Printf("R9 live reminder enqueue failed: queued=%d error=%v", queued, queueErr)
-			}
-		} else {
+	})
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		cycleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		count, err := storage.CollectMarketLiquidity(cycleCtx)
+		recordObservation(ctx, storage, "market-liquidity", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC market liquidity collection failed: %v", err)
+		}
+	})
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		cycleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		count, err := storage.QueueWaitlistAvailability(cycleCtx, batchSize)
+		recordObservation(ctx, storage, "waitlist-availability", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC waitlist availability cycle failed: %v", err)
+		}
+	})
+	loops.Start(ctx, pollInterval, func(ctx context.Context) {
+		if os.Getenv("APGIC_LIVE_EVENTS_ENABLED") != "1" {
 			recordObservation(ctx, storage, "live-reminders", 0, nil, true)
+			return
 		}
+		queued, err := storage.QueueDueLiveReminders(ctx, time.Now().UTC(), batchSize)
+		recordObservation(ctx, storage, "live-reminders", queued, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("R9 live reminder enqueue failed: queued=%d error=%v", queued, err)
+		}
+	})
+	loops.Start(ctx, pollInterval, func(ctx context.Context) {
 		delivered, err := storage.DeliverPendingOutbox(ctx, batchSize, deliverer.Deliver)
 		recordObservation(ctx, storage, "outbox", delivered, err, false)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("APGIC outbox delivery cycle incomplete: delivered=%d error=%v", delivered, err)
 		}
-		if calendar != nil {
-			synced, calendarErr := calendar.deliver(ctx, storage, batchSize)
-			recordObservation(ctx, storage, "calendar", synced, calendarErr, false)
-			if calendarErr != nil && ctx.Err() == nil {
-				log.Printf("APGIC calendar delivery incomplete: synced=%d error=%v", synced, calendarErr)
-			}
-		} else {
+	})
+	loops.Start(ctx, pollInterval, func(ctx context.Context) {
+		if calendar == nil {
 			recordObservation(ctx, storage, "calendar", 0, nil, true)
-		}
-		select {
-		case <-ctx.Done():
-			log.Printf("APGIC outbox worker stopped")
 			return
-		case <-ticker.C:
 		}
-	}
+		synced, err := calendar.deliver(ctx, storage, batchSize)
+		recordObservation(ctx, storage, "calendar", synced, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC calendar delivery incomplete: synced=%d error=%v", synced, err)
+		}
+	})
+	loops.Wait()
+	log.Printf("APGIC outbox worker stopped")
 }
 
 func workerSettings() (int, time.Duration, error) {

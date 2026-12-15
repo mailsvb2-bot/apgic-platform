@@ -26,7 +26,7 @@ func TestRequiresDatabaseOnlyForRuntimeEnvironments(t *testing.T) {
 
 func TestRequiredCanonicalTablesAndIndexesAreStable(t *testing.T) {
 	wantTables := map[string]bool{
-		"identities": true, "identity_roles": true, "client_installations": true, "notification_intents": true, "notification_deliveries": true, "notification_push_dispatches": true, "client_mutation_records": true, "help_intents": true, "client_personal_preferences": true, "client_personal_check_ins": true,
+		"identities": true, "identity_roles": true, "client_installations": true, "notification_intents": true, "notification_deliveries": true, "notification_push_dispatches": true, "notification_email_dispatches": true, "client_mutation_records": true, "help_intents": true, "client_personal_preferences": true, "client_personal_check_ins": true,
 		"growth_links": true, "growth_touches": true, "growth_intent_attribution": true, "growth_hold_attribution": true,
 		"outbox_events": true, "audit_records": true, "consent_records": true, "ledger_entries": true,
 		"booking_slots": true, "booking_holds": true, "bookings": true,
@@ -37,7 +37,12 @@ func TestRequiredCanonicalTablesAndIndexesAreStable(t *testing.T) {
 		"specialist_publications": true, "organization_ownerships": true,
 		"finance_commission_rules": true, "finance_provider_execution_profiles": true,
 		"finance_commission_snapshots": true, "finance_settlement_holds": true,
-		"finance_settlement_instructions": true, "finance_provider_evidence": true,
+		"finance_settlement_retry_schedule":  true,
+		"bank_refund_notification_recovery":  true,
+		"bank_refund_readback_schedule":      true,
+		"bank_capture_notification_recovery": true,
+		"bank_reference_recovery":            true,
+		"finance_settlement_instructions":    true, "finance_provider_evidence": true,
 		"finance_payout_decisions": true, "finance_reconciliation_runs": true,
 		"finance_reconciliation_results": true, "finance_reconciliation_discrepancies": true,
 		"finance_dispute_effects": true, "finance_operator_grants": true,

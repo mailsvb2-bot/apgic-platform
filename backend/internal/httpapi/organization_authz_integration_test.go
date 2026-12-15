@@ -147,6 +147,19 @@ func TestCrossTenantOrganizationHTTPDeniesWithoutDisclosureAndAudits(t *testing.
 	if forgedRecorder.Code != http.StatusForbidden || strings.Contains(forgedRecorder.Body.String(), "TOP SECRET ORGANIZATION B") {
 		t.Fatalf("forged tenant context status=%d body=%s", forgedRecorder.Code, forgedRecorder.Body.String())
 	}
+	// Revocation must deny any subsequent read and never expose the name.
+	if _, err = db.Exec(`DELETE FROM organization_memberships WHERE organization_id=$1::uuid AND identity_id=$2::uuid`, orgA, identityID); err != nil {
+		t.Fatal(err)
+	}
+	revoked := httptest.NewRequest(http.MethodGet, "/v1/organizations/"+orgA+"/private-profile", nil)
+	revoked.AddCookie(cookie)
+	revoked.Header.Set("X-Organization-Context", orgA)
+	revoked.Header.Set("X-Correlation-Id", "auth001-revoked")
+	revokedRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(revokedRecorder, revoked)
+	if revokedRecorder.Code != http.StatusForbidden || strings.Contains(revokedRecorder.Body.String(), "Organization A private") {
+		t.Fatalf("revoked membership disclosed profile: %d %s", revokedRecorder.Code, revokedRecorder.Body.String())
+	}
 	var forgedReason, forgedScope string
 	if err := db.QueryRow(`
 		SELECT reason, scope

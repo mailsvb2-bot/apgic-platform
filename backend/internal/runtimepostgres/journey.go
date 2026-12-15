@@ -950,9 +950,9 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 
 	var slotProductID string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(product_id::text, '')
-		   FROM booking_slots
-		  WHERE id = $1::uuid`,
+		`SELECT COALESCE(s.product_id::text,offer.product_id::text,'')
+		   FROM booking_slots s LEFT JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id
+		  WHERE s.id = $1::uuid`,
 		slotID,
 	).Scan(&slotProductID); err != nil {
 		return "", fmt.Errorf("read checkout slot product: %w", err)
@@ -961,6 +961,23 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 		return "", errors.New("checkout slot product mismatch")
 	}
 
+	if persistence.ProviderConfigID != "" {
+		var valid bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM booking_holds h
+			JOIN booking_slots s ON s.id=h.slot_id
+			JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id
+			WHERE h.id=$1::uuid AND h.client_identity_id=$2::uuid AND h.state='ACTIVE'
+			AND h.expires_at>clock_timestamp() AND s.tenant_scope='specialist/live'
+			AND h.specialist_offer_id=offer.id AND offer.product_id=$3::uuid
+			AND offer.price_minor=$4 AND offer.currency=$5 AND apgic_live_offer_valid(offer.id)
+			AND $6='offer/'||offer.id::text AND NOT apgic_account_restricted(h.client_identity_id))`,
+			booked.HoldID, booked.ClientIdentityID, order.ProductID, order.AmountMinor, order.Currency, order.OfferRef).Scan(&valid); err != nil {
+			return "", err
+		}
+		if !valid {
+			return "", demand.ErrHoldNotActive
+		}
+	}
 	var created bool
 	var reason string
 	if err := tx.QueryRowContext(ctx,
@@ -1062,189 +1079,11 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 		return "", fmt.Errorf("persist immutable order: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-		"apgic:payment-provider-bootstrap:"+instruction.ProviderID,
-	); err != nil {
-		return "", fmt.Errorf("lock payment provider bootstrap: %w", err)
-	}
-
-	providerConfigRef := "conformance:" + instruction.ProviderID
-	var providerInstanceID string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE((
-			SELECT id::text
-			FROM connector_instances
-			WHERE capability_class = 'PAYMENT_PROVIDER'
-			  AND provider_kind = $1
-			  AND config_ref = $2
-			LIMIT 1
-		), '')`,
-		instruction.ProviderID,
-		providerConfigRef,
-	).Scan(&providerInstanceID); err != nil {
-		return "", fmt.Errorf("find payment connector: %w", err)
-	}
-	if providerInstanceID == "" {
-		providerInstanceID, err = persistentid.FromRef("payment-connector", instruction.ProviderID)
-		if err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO connector_instances (
-				id, capability_class, provider_kind, status, config_ref
-			) VALUES ($1::uuid, 'PAYMENT_PROVIDER', $2, 'ACTIVE', $3)`,
-			providerInstanceID,
-			instruction.ProviderID,
-			providerConfigRef,
-		); err != nil {
-			return "", fmt.Errorf("persist payment connector: %w", err)
-		}
-	}
-	var connectorCapability, connectorStatus string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT capability_class, status
-		 FROM connector_instances
-		 WHERE id = $1::uuid`,
-		providerInstanceID,
-	).Scan(&connectorCapability, &connectorStatus); err != nil {
-		return "", fmt.Errorf("read payment connector: %w", err)
-	}
-	if connectorCapability != "PAYMENT_PROVIDER" ||
-		(connectorStatus != "ACTIVE" && connectorStatus != "DEGRADED") {
-		return "", errors.New("payment connector is not routable")
-	}
-
-	var providerConfigID string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE((
-			SELECT id::text
-			FROM payment_provider_config_versions
-			WHERE provider_instance_id = $1::uuid
-			  AND config_version = $2
-			LIMIT 1
-		), '')`,
-		providerInstanceID,
-		persistence.RoutingPolicyVersion,
-	).Scan(&providerConfigID); err != nil {
-		return "", fmt.Errorf("find provider config: %w", err)
-	}
-	if providerConfigID == "" {
-		providerConfigID, err = persistentid.FromRef(
-			"payment-provider-config",
-			providerInstanceID+":"+persistence.RoutingPolicyVersion,
-		)
-		if err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO payment_provider_config_versions (
-				id, provider_instance_id, config_version, status, priority, manifest_version,
-				certification_evidence_refs, jurisdiction_codes, currencies, method_codes,
-				rail_codes, execution_owner, effective_from, routing_weight_bps,
-				credential_version_ref
-			) VALUES (
-				$1::uuid, $2::uuid, $3, 'ACTIVE', 0, 'conformance-external-v1',
-				ARRAY['conformance:not-production-psp'], ARRAY['RU'], ARRAY['RUB'],
-				ARRAY['BANK_CARD','SBP'], ARRAY['BANK_TRANSFER_RAIL'], $4,
-				$5, 10000, 'conformance:external-bank:v1'
-			)`,
-			providerConfigID,
-			providerInstanceID,
-			persistence.RoutingPolicyVersion,
-			instruction.ExecutionOwner,
-			persistence.DecidedAt.Add(-time.Second),
-		); err != nil {
-			return "", fmt.Errorf("persist provider config: %w", err)
-		}
-	}
-
-	var healthSnapshotID, health, guardrail string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(id::text, ''), COALESCE(health, ''), COALESCE(guardrail_action, '')
-		 FROM (
-			SELECT id, health, guardrail_action
-			FROM payment_provider_health_snapshots
-			WHERE provider_config_id = $1::uuid
-			  AND observed_at <= $2
-			ORDER BY observed_at DESC, created_at DESC, id DESC
-			LIMIT 1
-		 ) latest
-		 RIGHT JOIN (SELECT 1) sentinel ON true`,
-		providerConfigID,
-		persistence.DecidedAt,
-	).Scan(&healthSnapshotID, &health, &guardrail); err != nil {
-		return "", fmt.Errorf("find provider health snapshot: %w", err)
-	}
-	if healthSnapshotID == "" {
-		healthSnapshotID, err = persistentid.FromRef(
-			"payment-provider-health",
-			providerConfigID+":baseline",
-		)
-		if err != nil {
-			return "", err
-		}
-		result, err := tx.ExecContext(ctx,
-			`INSERT INTO payment_provider_health_snapshots (
-				id, provider_config_id, health, conversion_rate_bps, latency_p95_ms,
-				provider_reported_fee_bps, reconciliation_pending_count,
-				reconciliation_mismatch_count, guardrail_action, evidence_refs, observed_at
-			) VALUES (
-				$1::uuid, $2::uuid, 'HEALTHY', 10000, 0, 0, 0, 0,
-				'ALLOW_NEW_ATTEMPTS', ARRAY['conformance:not-production-health'], $3
-			)
-			ON CONFLICT (id) DO NOTHING`,
-			healthSnapshotID,
-			providerConfigID,
-			persistence.DecidedAt,
-		)
-		if err != nil {
-			return "", fmt.Errorf("persist provider health snapshot: %w", err)
-		}
-		inserted, err := result.RowsAffected()
-		if err != nil {
-			return "", fmt.Errorf("read provider health snapshot insert result: %w", err)
-		}
-		if inserted == 0 {
-			var existingProviderConfigID string
-			var observedAt time.Time
-			if err := tx.QueryRowContext(ctx,
-				`SELECT provider_config_id::text, health, guardrail_action, observed_at
-				   FROM payment_provider_health_snapshots
-				  WHERE id = $1::uuid`,
-				healthSnapshotID,
-			).Scan(&existingProviderConfigID, &health, &guardrail, &observedAt); err != nil {
-				return "", fmt.Errorf("read concurrent provider health baseline: %w", err)
-			}
-			if existingProviderConfigID != providerConfigID {
-				return "", errors.New("provider health baseline belongs to another provider config")
-			}
-			if observedAt.After(persistence.DecidedAt) {
-				return "", errors.New("provider health baseline is newer than routing decision")
-			}
-		} else {
-			health = "HEALTHY"
-			guardrail = "ALLOW_NEW_ATTEMPTS"
-		}
-	}
-	if health == "UNAVAILABLE" || guardrail != "ALLOW_NEW_ATTEMPTS" {
-		return "", errors.New("provider health blocks new payment attempts")
-	}
-
-	candidateEvidence, err := json.Marshal([]map[string]any{{
-		"provider_id": instruction.ProviderID,
-		"eligible":    true,
-	}})
+	providerConfigID, healthSnapshotID, candidateEvidence, healthEvidence, err := c.checkoutRoutingTx(ctx, tx, persistence)
 	if err != nil {
-		return "", fmt.Errorf("encode routing candidates: %w", err)
+		return "", err
 	}
-	healthEvidence, err := json.Marshal(map[string]any{
-		"health":           health,
-		"guardrail_action": guardrail,
-	})
-	if err != nil {
-		return "", fmt.Errorf("encode routing health: %w", err)
-	}
+
 	routingDecisionID, err := persistentid.FromRef("payment-routing-decision", order.ID)
 	if err != nil {
 		return "", err
@@ -1293,21 +1132,215 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 	); err != nil {
 		return "", fmt.Errorf("persist payment attempt: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE payment_attempts
+	if persistence.ProviderConfigID == "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE payment_attempts
 		 SET state = 'SENT',
 		     updated_at = $2
 		 WHERE id = $1::uuid`,
-		paymentAttemptID,
-		persistence.DecidedAt,
-	); err != nil {
-		return "", fmt.Errorf("mark payment attempt sent: %w", err)
+			paymentAttemptID,
+			persistence.DecidedAt,
+		); err != nil {
+			return "", fmt.Errorf("mark payment attempt sent: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return "", fmt.Errorf("commit durable checkout: %w", err)
 	}
 	return "BOOK_CREATED", nil
+}
+
+func (c *Checker) checkoutRoutingTx(ctx context.Context, tx *sql.Tx, persistence demand.CheckoutPersistence) (string, string, []byte, []byte, error) {
+	instruction := persistence.Instruction
+	var err error
+	if persistence.ProviderConfigID != "" {
+		return c.liveCheckoutRoutingTx(ctx, tx, persistence)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"apgic:payment-provider-bootstrap:"+instruction.ProviderID,
+	); err != nil {
+		return "", "", nil, nil, fmt.Errorf("lock payment provider bootstrap: %w", err)
+	}
+
+	providerConfigRef := "conformance:" + instruction.ProviderID
+	var providerInstanceID string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE((
+			SELECT id::text
+			FROM connector_instances
+			WHERE capability_class = 'PAYMENT_PROVIDER'
+			  AND provider_kind = $1
+			  AND config_ref = $2
+			LIMIT 1
+		), '')`,
+		instruction.ProviderID,
+		providerConfigRef,
+	).Scan(&providerInstanceID); err != nil {
+		return "", "", nil, nil, fmt.Errorf("find payment connector: %w", err)
+	}
+	if providerInstanceID == "" {
+		providerInstanceID, err = persistentid.FromRef("payment-connector", instruction.ProviderID)
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO connector_instances (
+				id, capability_class, provider_kind, status, config_ref
+			) VALUES ($1::uuid, 'PAYMENT_PROVIDER', $2, 'ACTIVE', $3)`,
+			providerInstanceID,
+			instruction.ProviderID,
+			providerConfigRef,
+		); err != nil {
+			return "", "", nil, nil, fmt.Errorf("persist payment connector: %w", err)
+		}
+	}
+	var connectorCapability, connectorStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT capability_class, status
+		 FROM connector_instances
+		 WHERE id = $1::uuid`,
+		providerInstanceID,
+	).Scan(&connectorCapability, &connectorStatus); err != nil {
+		return "", "", nil, nil, fmt.Errorf("read payment connector: %w", err)
+	}
+	if connectorCapability != "PAYMENT_PROVIDER" ||
+		(connectorStatus != "ACTIVE" && connectorStatus != "DEGRADED") {
+		return "", "", nil, nil, errors.New("payment connector is not routable")
+	}
+
+	var providerConfigID string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE((
+			SELECT id::text
+			FROM payment_provider_config_versions
+			WHERE provider_instance_id = $1::uuid
+			  AND config_version = $2
+			LIMIT 1
+		), '')`,
+		providerInstanceID,
+		persistence.RoutingPolicyVersion,
+	).Scan(&providerConfigID); err != nil {
+		return "", "", nil, nil, fmt.Errorf("find provider config: %w", err)
+	}
+	if providerConfigID == "" {
+		providerConfigID, err = persistentid.FromRef(
+			"payment-provider-config",
+			providerInstanceID+":"+persistence.RoutingPolicyVersion,
+		)
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO payment_provider_config_versions (
+				id, provider_instance_id, config_version, status, priority, manifest_version,
+				certification_evidence_refs, jurisdiction_codes, currencies, method_codes,
+				rail_codes, execution_owner, effective_from, routing_weight_bps,
+				credential_version_ref
+			) VALUES (
+				$1::uuid, $2::uuid, $3, 'ACTIVE', 0, 'conformance-external-v1',
+				ARRAY['conformance:not-production-psp'], ARRAY['RU'], ARRAY['RUB'],
+				ARRAY['BANK_CARD','SBP'], ARRAY['BANK_TRANSFER_RAIL'], $4,
+				$5, 10000, 'conformance:external-bank:v1'
+			)`,
+			providerConfigID,
+			providerInstanceID,
+			persistence.RoutingPolicyVersion,
+			instruction.ExecutionOwner,
+			persistence.DecidedAt.Add(-time.Second),
+		); err != nil {
+			return "", "", nil, nil, fmt.Errorf("persist provider config: %w", err)
+		}
+	}
+
+	var healthSnapshotID, health, guardrail string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(id::text, ''), COALESCE(health, ''), COALESCE(guardrail_action, '')
+		 FROM (
+			SELECT id, health, guardrail_action
+			FROM payment_provider_health_snapshots
+			WHERE provider_config_id = $1::uuid
+			  AND observed_at <= $2
+			ORDER BY observed_at DESC, created_at DESC, id DESC
+			LIMIT 1
+		 ) latest
+		 RIGHT JOIN (SELECT 1) sentinel ON true`,
+		providerConfigID,
+		persistence.DecidedAt,
+	).Scan(&healthSnapshotID, &health, &guardrail); err != nil {
+		return "", "", nil, nil, fmt.Errorf("find provider health snapshot: %w", err)
+	}
+	if healthSnapshotID == "" {
+		healthSnapshotID, err = persistentid.FromRef(
+			"payment-provider-health",
+			providerConfigID+":baseline",
+		)
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+		result, err := tx.ExecContext(ctx,
+			`INSERT INTO payment_provider_health_snapshots (
+				id, provider_config_id, health, conversion_rate_bps, latency_p95_ms,
+				provider_reported_fee_bps, reconciliation_pending_count,
+				reconciliation_mismatch_count, guardrail_action, evidence_refs, observed_at
+			) VALUES (
+				$1::uuid, $2::uuid, 'HEALTHY', 10000, 0, 0, 0, 0,
+				'ALLOW_NEW_ATTEMPTS', ARRAY['conformance:not-production-health'], $3
+			)
+			ON CONFLICT (id) DO NOTHING`,
+			healthSnapshotID,
+			providerConfigID,
+			persistence.DecidedAt,
+		)
+		if err != nil {
+			return "", "", nil, nil, fmt.Errorf("persist provider health snapshot: %w", err)
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return "", "", nil, nil, fmt.Errorf("read provider health snapshot insert result: %w", err)
+		}
+		if inserted == 0 {
+			var existingProviderConfigID string
+			var observedAt time.Time
+			if err := tx.QueryRowContext(ctx,
+				`SELECT provider_config_id::text, health, guardrail_action, observed_at
+				   FROM payment_provider_health_snapshots
+				  WHERE id = $1::uuid`,
+				healthSnapshotID,
+			).Scan(&existingProviderConfigID, &health, &guardrail, &observedAt); err != nil {
+				return "", "", nil, nil, fmt.Errorf("read concurrent provider health baseline: %w", err)
+			}
+			if existingProviderConfigID != providerConfigID {
+				return "", "", nil, nil, errors.New("provider health baseline belongs to another provider config")
+			}
+			if observedAt.After(persistence.DecidedAt) {
+				return "", "", nil, nil, errors.New("provider health baseline is newer than routing decision")
+			}
+		} else {
+			health = "HEALTHY"
+			guardrail = "ALLOW_NEW_ATTEMPTS"
+		}
+	}
+	if health == "UNAVAILABLE" || guardrail != "ALLOW_NEW_ATTEMPTS" {
+		return "", "", nil, nil, errors.New("provider health blocks new payment attempts")
+	}
+
+	candidateEvidence, err := json.Marshal([]map[string]any{{
+		"provider_id": instruction.ProviderID,
+		"eligible":    true,
+	}})
+	if err != nil {
+		return "", "", nil, nil, fmt.Errorf("encode routing candidates: %w", err)
+	}
+	healthEvidence, err := json.Marshal(map[string]any{
+		"health":           health,
+		"guardrail_action": guardrail,
+	})
+	if err != nil {
+		return "", "", nil, nil, fmt.Errorf("encode routing health: %w", err)
+	}
+	return providerConfigID, healthSnapshotID, candidateEvidence, healthEvidence, nil
 }
 
 func (c *Checker) Expire(now time.Time) error {

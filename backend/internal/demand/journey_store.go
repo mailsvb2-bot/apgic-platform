@@ -25,6 +25,7 @@ type CheckoutPersistence struct {
 	LegalSnapshot        legal.TransactionSnapshot
 	Order                commerce.OrderSnapshot
 	RoutingPolicyVersion string
+	ProviderConfigID     string
 	DecidedAt            time.Time
 }
 

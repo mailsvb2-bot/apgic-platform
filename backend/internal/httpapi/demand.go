@@ -41,6 +41,8 @@ type checkoutRequest struct {
 	HoldID           string `json:"hold_id"`
 	ClientIdentityID string `json:"client_identity_id"`
 	MethodCode       string `json:"method_code"`
+	AmountMinor      int64  `json:"amount_minor"`
+	Currency         string `json:"currency"`
 }
 
 type providerEventRequest struct {
@@ -296,11 +298,17 @@ func registerDemand(
 		if !ok {
 			return
 		}
-		if !allowConformanceProviderEvents {
-			if service.CatalogMode() == demand.CatalogModeLive {
-				writeDemandFailure(w, r, demand.ErrLivePaymentUnavailable)
+		if service.CatalogMode() == demand.CatalogModeLive {
+			options, err := service.LiveCheckoutOptions(r.Context(), r.PathValue("id"), clientIdentityID)
+			if err != nil {
+				writeDemandFailure(w, r, err)
 				return
 			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]any{"hold_id": r.PathValue("id"), "apgic_accepts_funds": false, "options": options})
+			return
+		}
+		if !allowConformanceProviderEvents {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "PAYMENT_PROVIDER_UNAVAILABLE", "Внешний исполнитель оплаты пока не подключён.", false, nil)
 			return
 		}
@@ -330,11 +338,17 @@ func registerDemand(
 		if !ok {
 			return
 		}
-		if !allowConformanceProviderEvents {
-			if service.CatalogMode() == demand.CatalogModeLive {
-				writeDemandFailure(w, r, demand.ErrLivePaymentUnavailable)
+		if service.CatalogMode() == demand.CatalogModeLive {
+			instruction, err := service.StartLiveCheckout(r.Context(), body.HoldID, clientIdentityID, body.MethodCode, body.AmountMinor, body.Currency)
+			if err != nil {
+				writeDemandFailure(w, r, err)
 				return
 			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusCreated, instruction)
+			return
+		}
+		if !allowConformanceProviderEvents {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "PAYMENT_PROVIDER_UNAVAILABLE", "Внешний исполнитель оплаты пока не подключён.", false, nil)
 			return
 		}

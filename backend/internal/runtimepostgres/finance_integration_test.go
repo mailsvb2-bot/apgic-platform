@@ -79,6 +79,16 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	})
 	mustExec(t, tx, financeTestProviderProfile)
 
+	// Retry scheduling never alters the immutable holds or authorizes a payout.
+	claimed, err := deferSettlementAttemptTx(ctx, tx, financeTestOrderID)
+	if err != nil || !claimed {
+		t.Fatalf("first retry claim: %v %v", claimed, err)
+	}
+	claimed, err = deferSettlementAttemptTx(ctx, tx, financeTestOrderID)
+	if err != nil || claimed {
+		t.Fatalf("duplicate retry claim: %v %v", claimed, err)
+	}
+
 	// 2. Settlement instruction exactly once, on the original provider.
 	outcome, err := settleOrderTx(ctx, tx, financeTestOrderID, now)
 	if err != nil || outcome.Status != "INSTRUCTED" {

@@ -42,9 +42,8 @@ func (c *Checker) AcademyRunBankCheckout(
 	if err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
-	// Never regenerate a payment URL by calling Init on a persisted attempt.
-	// This covers concurrent HTTP workers, timeouts and process restarts.
-	if prepared.Replayed {
+	// Only unclaimed CREATED may continue; the atomic claim prevents duplicate Init.
+	if prepared.Replayed && (prepared.State != "CREATED" || prepared.ProviderReference.Valid) {
 		return AcademyBankCheckoutResult{OrderID: prepared.OrderID,
 			AttemptID: prepared.AttemptID, State: prepared.State}, academy.ErrConflict
 	}
@@ -58,7 +57,24 @@ func (c *Checker) AcademyRunBankCheckout(
 		prepared.AttemptID, bank.TerminalKey()); err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
-	if err = c.AcademyClaimBankInit(buyer, prepared.OrderID, prepared.AttemptID); err != nil {
+	return c.executePreparedBankInit(ctx, buyer, prepared, receipt, description, notificationURL, bank, false)
+}
+
+// executePreparedBankInit uses the same durable claim, transport and binding
+// for direct purchases and consultations. No caller may retry Init after SENT.
+func (c *Checker) executePreparedBankInit(ctx context.Context, buyer string, prepared AcademyBankAttempt,
+	receipt json.RawMessage, description, notificationURL string, bank *payments.TBankAcquiring,
+	consultation bool,
+) (AcademyBankCheckoutResult, error) {
+	if ctx == nil || bank == nil || prepared.BuyerID != buyer ||
+		prepared.State != "CREATED" || prepared.AmountMinor <= 0 || prepared.Currency != "RUB" ||
+		len(receipt) == 0 || description == "" || notificationURL == "" {
+		return AcademyBankCheckoutResult{}, academy.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return AcademyBankCheckoutResult{}, err
+	}
+	if err := c.claimBankInit(buyer, prepared.OrderID, prepared.AttemptID, bank.TerminalKey(), consultation); err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
 	result, err := bank.Init(ctx, payments.TBankInitRequest{
@@ -69,8 +85,8 @@ func (c *Checker) AcademyRunBankCheckout(
 		// Don't reset SENT to CREATED: bank may already have accepted Init.
 		return AcademyBankCheckoutResult{}, errors.Join(academy.ErrUnavailable, err)
 	}
-	if err = c.AcademyBindBankInit(buyer, prepared.OrderID, prepared.AttemptID,
-		bank.TerminalKey(), result.PaymentID); err != nil {
+	if err = c.bindBankInit(buyer, prepared.OrderID, prepared.AttemptID,
+		bank.TerminalKey(), result.PaymentID, consultation); err != nil {
 		// PSP response may be valid even when the DB update times out.
 		// Never return a payment URL without a committed provider binding.
 		return AcademyBankCheckoutResult{}, err

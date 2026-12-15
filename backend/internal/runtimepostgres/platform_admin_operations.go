@@ -38,7 +38,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
 		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
-		('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180),('waitlist-availability',180))
+		('finance-refund-recovery',600),('finance-refund-readback',600),('finance-capture-recovery',600),('finance-bank-reference-recovery',600),('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180),('waitlist-availability',180),('waitlist-email',180))
 		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
 		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
 		'status',CASE WHEN w.observed_at IS NULL THEN 'UNKNOWN'
@@ -80,7 +80,14 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
+		'refund_recovery_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
+		SELECT r.id AS refund_id,r.order_id,r.state,r.updated_at,r.policy_version,q.confirmed_at AS bank_refunded_at FROM refund_requests r
+		LEFT JOIN bank_refund_readback_schedule q ON q.refund_id=r.id
+		WHERE r.state='AMBIGUOUS' OR (r.state IN ('SENT','PENDING','REQUESTED') AND (r.updated_at<now()-interval '15 minutes' OR q.confirmed_at IS NOT NULL))
+		ORDER BY (q.confirmed_at IS NOT NULL) DESC,r.updated_at,r.id LIMIT 100) q),
 		'counts',jsonb_build_object(
+		'finance_settlement_held',(SELECT count(DISTINCT h.order_id) FROM finance_settlement_holds h WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=h.order_id)),
+		'finance_settlement_retry_pending',(SELECT count(*) FROM finance_settlement_retry_schedule r WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=r.order_id) AND NOT EXISTS(SELECT 1 FROM finance_settlement_holds h WHERE h.order_id=r.order_id AND h.reason_code='REFUNDED_BEFORE_SETTLEMENT')),
 		'finance_cost_unattributed',(SELECT count(*) FROM ledger_entries l WHERE l.debit_account_ref LIKE 'platform/variable-cost/%' AND NOT EXISTS(SELECT 1 FROM finance_variable_cost_attributions a WHERE a.ledger_entry_id=l.id)),
 		'booking_confirmed_safety_incidents',(SELECT count(*) FROM booking_service_report_decisions d JOIN booking_service_reports r ON r.id=d.report_id WHERE d.outcome='CONFIRMED' AND r.kind='SAFETY_REPORT'),
 		'booking_complaints',(SELECT count(*) FROM booking_service_reports WHERE kind='COMPLAINT'),
@@ -91,6 +98,13 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		'calendar_failed',(SELECT count(*) FROM calendar_sync_jobs WHERE state IN ('FAILED_RETRYABLE','CONFLICT')),
 		'notification_unconfirmed',(SELECT count(*) FROM notification_deliveries WHERE state IN ('PENDING','SENT','FAILED_RETRYABLE') AND updated_at<now()-interval '5 minutes'),
 		'payment_uncertain',(SELECT count(*) FROM payment_attempts WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
+		'finance_open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id)),
+		'refund_proof_recovery_pending',(SELECT count(*) FROM bank_refund_notification_recovery),
+		'refund_bank_confirmed_webhook_missing',(SELECT count(*) FROM bank_refund_readback_schedule q JOIN refund_requests r ON r.id=q.refund_id WHERE q.confirmed_at IS NOT NULL AND r.state IN ('SENT','PENDING','AMBIGUOUS') AND NOT EXISTS(SELECT 1 FROM bank_refund_notification_recovery n WHERE n.refund_id=r.id)),
+		'waitlist_email_uncertain',(SELECT count(*) FROM notification_email_dispatches q JOIN notification_deliveries d ON d.id=q.delivery_id WHERE d.state='PENDING' AND q.reserved_at<clock_timestamp()-interval '1 minute'),
+		'capture_proof_recovery_pending',(SELECT count(*) FROM bank_capture_notification_recovery),
+		'bank_reference_recovery_pending',(SELECT count(*) FROM bank_reference_recovery),
+		'refund_requested_old',(SELECT count(*) FROM refund_requests WHERE state='REQUESTED' AND created_at<now()-interval '15 minutes'),
 		'refund_uncertain',(SELECT count(*) FROM refund_requests WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
 		'connector_degraded',(SELECT count(*) FROM connector_instances WHERE status='DEGRADED'),
 		'consultation_recovering',(SELECT count(*) FROM consultation_sessions WHERE state='RECOVERING'),

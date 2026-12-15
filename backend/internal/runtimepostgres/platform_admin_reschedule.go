@@ -32,7 +32,12 @@ func (c *Checker) ClientWaitlistReschedule(ctx context.Context, actor, waitID, s
 	err = c.db.QueryRowContext(ctx, `SELECT w.booking_id::text, COALESCE(r.old_slot_id,b.slot_id)::text
 		FROM client_waitlist w JOIN bookings b ON b.id=w.booking_id
 		LEFT JOIN booking_reschedules r ON r.id=w.id
-		WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.mode='EARLIER' AND b.client_identity_id=$2::uuid`, waitID, actor).Scan(&bookingID, &sourceID)
+		WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.mode='EARLIER' AND b.client_identity_id=$2::uuid
+		UNION ALL
+		SELECT r.booking_id::text,r.old_slot_id::text FROM booking_reschedules r JOIN bookings b ON b.id=r.booking_id
+		JOIN audit_records a ON a.id=r.id AND a.action='client.booking.reschedule' AND a.actor_id=$2::uuid::text
+		WHERE r.id=$1::uuid AND r.actor_id=$2::uuid AND b.client_identity_id=$2::uuid
+		AND NOT EXISTS(SELECT 1 FROM client_waitlist w WHERE w.id=r.id)`, waitID, actor).Scan(&bookingID, &sourceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", specialist.ErrSlotConflict
 	}
@@ -84,6 +89,13 @@ func (c *Checker) rescheduleBooking(ctx context.Context, actor, bookingID, sourc
 		var waitOwner string
 		err = tx.QueryRowContext(ctx, `SELECT identity_id::text FROM client_waitlist
 			WHERE id=$1::uuid AND booking_id=$2::uuid AND mode='EARLIER' FOR UPDATE`, operationID, bookingID).Scan(&waitOwner)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A deleted preference cannot authorize a new revision. Only the
+			// previously committed, audited client operation may be replayed.
+			err = tx.QueryRowContext(ctx, `SELECT r.actor_id::text FROM booking_reschedules r
+				JOIN audit_records a ON a.id=r.id AND a.action='client.booking.reschedule' AND a.actor_id=$3::uuid::text
+				WHERE r.id=$1::uuid AND r.booking_id=$2::uuid AND r.actor_id=$3::uuid`, operationID, bookingID, actor).Scan(&waitOwner)
+		}
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (waitOwner != actor || actor != client)) {
 			return specialist.ErrOfferNotAuthorized
 		}

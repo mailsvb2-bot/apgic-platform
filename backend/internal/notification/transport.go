@@ -78,6 +78,7 @@ type DeliveryPlan struct {
 	DeliveryID         string
 	IntentID           string
 	BookingID          string
+	WaitlistID         string
 	DataClass          string
 	Channel            Channel
 	EndpointRef        string
@@ -145,10 +146,10 @@ func (s *TransportService) Claim(ctx context.Context, intent Intent, request Del
 }
 
 func PlanDelivery(intent Intent, request DeliveryRequest, policy DeliveryPolicy) (DeliveryPlan, DeliveryAudit, error) {
-	if !intent.Transactional || strings.TrimSpace(intent.ID) == "" || strings.TrimSpace(intent.BookingID) == "" ||
+	if !intent.Transactional || strings.TrimSpace(intent.ID) == "" || !intent.validScope() ||
 		strings.TrimSpace(intent.DataClass) == "" || strings.TrimSpace(request.DeliveryID) == "" ||
 		strings.TrimSpace(request.AuditID) == "" || strings.TrimSpace(request.ActorID) == "" ||
-		!validChannel(request.Channel) || strings.TrimSpace(request.EndpointRef) == "" ||
+		!validChannel(request.Channel) || (intent.WaitlistID != "" && request.Channel != ChannelEmail) || strings.TrimSpace(request.EndpointRef) == "" ||
 		strings.TrimSpace(request.ProviderInstanceID) == "" || request.OccurredAt.IsZero() ||
 		strings.TrimSpace(policy.Version) == "" {
 		return DeliveryPlan{}, DeliveryAudit{}, ErrInvalidDelivery
@@ -168,6 +169,7 @@ func PlanDelivery(intent Intent, request DeliveryRequest, policy DeliveryPolicy)
 		DeliveryID:         strings.TrimSpace(request.DeliveryID),
 		IntentID:           strings.TrimSpace(intent.ID),
 		BookingID:          strings.TrimSpace(intent.BookingID),
+		WaitlistID:         strings.TrimSpace(intent.WaitlistID),
 		DataClass:          strings.TrimSpace(intent.DataClass),
 		Channel:            request.Channel,
 		EndpointRef:        strings.TrimSpace(request.EndpointRef),
@@ -178,6 +180,9 @@ func PlanDelivery(intent Intent, request DeliveryRequest, policy DeliveryPolicy)
 		ReasonCode:         reason,
 		PolicyVersion:      strings.TrimSpace(policy.Version),
 		OccurredAt:         request.OccurredAt.UTC(),
+	}
+	if intent.WaitlistID != "" {
+		plan.PreviewMode = PreviewGeneric
 	}
 	decision := DeliveryAudit{
 		ID:            strings.TrimSpace(request.AuditID),

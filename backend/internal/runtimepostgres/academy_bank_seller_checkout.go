@@ -19,7 +19,7 @@ import (
 )
 
 // The seller policy is provisioned by an operator only. It must be approved
-// in academy_bank_seller_bindings and its full byte digest must match the
+// in commerce_bank_seller_bindings and its full byte digest must match the
 // immutable approval before a client can trigger an acquiring request.
 // Secrets NEVER enter SQL, browser responses or logs.
 type academyBankSellerSecret struct {
@@ -48,7 +48,11 @@ func academyLoadApprovedBankSellerSecret(configID, terminal, expectedDigest stri
 	if !academyMediaUUID(configID) || terminal == "" || len(expectedDigest) != 64 {
 		return academyBankSellerSecret{}, academy.ErrUnavailable
 	}
-	directory := filepath.Clean(os.Getenv("APGIC_ACADEMY_TBANK_SECRETS_DIR"))
+	directory := os.Getenv("APGIC_TBANK_SECRETS_DIR")
+	if directory == "" {
+		directory = os.Getenv("APGIC_ACADEMY_TBANK_SECRETS_DIR")
+	}
+	directory = filepath.Clean(directory)
 	if !filepath.IsAbs(directory) || !strings.HasPrefix(directory, "/run/secrets/apgic/") {
 		return academyBankSellerSecret{}, academy.ErrUnavailable
 	}
@@ -115,7 +119,7 @@ func (c *Checker) AcademyStartBankCheckout(
   seller.approved_config_sha256
  FROM academy_courses course
  JOIN products product ON product.id=course.product_id
- JOIN academy_bank_seller_bindings seller ON
+ JOIN commerce_bank_seller_bindings seller ON
   seller.product_owner_ref=lower(product.owner_type)||'/'||product.owner_id::text
  JOIN payment_provider_config_versions cfg ON cfg.id=seller.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
@@ -159,15 +163,7 @@ func (c *Checker) AcademyStartBankCheckout(
 		RoutingPolicyVersion:    seller.RoutingPolicyVersion,
 		CommissionMinor:         seller.CommissionMinor, ProviderConfigID: configID,
 	}
-	receipt, err := json.Marshal(map[string]any{
-		"Taxation": seller.FiscalTaxation, "Email": seller.ReceiptEmail,
-		"Items": []map[string]any{{
-			"Name": seller.Description, "Price": offer.PriceMinor,
-			"Quantity": 1, "Amount": offer.PriceMinor,
-			"Tax": seller.ReceiptTax, "PaymentObject": seller.ReceiptPaymentObject,
-		}},
-		"Payments": map[string]any{"Electronic": offer.PriceMinor},
-	})
+	receipt, err := bankSellerReceipt(seller, offer.PriceMinor)
 	if err != nil {
 		return academy.BankCheckoutRedirect{}, academy.ErrUnavailable
 	}
@@ -180,4 +176,16 @@ func (c *Checker) AcademyStartBankCheckout(
 	return academy.BankCheckoutRedirect{
 		OrderID: outcome.OrderID, PaymentURL: outcome.PaymentURL, State: outcome.State,
 	}, nil
+}
+
+func bankSellerReceipt(seller academyBankSellerSecret, price int64) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{
+		"Taxation": seller.FiscalTaxation, "Email": seller.ReceiptEmail,
+		"Items": []map[string]any{{
+			"Name": seller.Description, "Price": price,
+			"Quantity": 1, "Amount": price,
+			"Tax": seller.ReceiptTax, "PaymentObject": seller.ReceiptPaymentObject,
+		}},
+		"Payments": map[string]any{"Electronic": price},
+	})
 }

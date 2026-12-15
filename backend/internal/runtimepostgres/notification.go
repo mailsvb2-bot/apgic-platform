@@ -20,13 +20,13 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 	}
 	defer tx.Rollback()
 
-	var bookingID string
+	var bookingID, waitlistID string
 	var dataClass string
 	var policyVersion string
 	var channelAllowed bool
 	var sensitivePreviewPolicy string
 	err = tx.QueryRowContext(ctx, `
-		SELECT booking_id::text,
+		SELECT COALESCE(booking_id::text, ''), COALESCE(waitlist_id::text, ''),
 		       data_class,
 		       channel_policy_version,
 		       COALESCE((channel_preferences ->> $2)::boolean, false),
@@ -35,6 +35,7 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 		WHERE id::text = $1
 	`, plan.IntentID, string(plan.Channel)).Scan(
 		&bookingID,
+		&waitlistID,
 		&dataClass,
 		&policyVersion,
 		&channelAllowed,
@@ -46,8 +47,27 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 	if err != nil {
 		return notification.DeliveryPlan{}, false, err
 	}
-	if bookingID != plan.BookingID || dataClass != plan.DataClass || policyVersion != plan.PolicyVersion {
+	if bookingID != plan.BookingID || waitlistID != plan.WaitlistID || dataClass != plan.DataClass || policyVersion != plan.PolicyVersion {
 		return notification.DeliveryPlan{}, false, notification.ErrInvalidDelivery
+	}
+
+	if waitlistID != "" {
+		if plan.Channel != notification.ChannelEmail {
+			return notification.DeliveryPlan{}, false, notification.ErrInvalidDelivery
+		}
+		var active bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM notification_intents i JOIN client_waitlist w ON w.id=i.waitlist_id
+			WHERE i.id=$1::uuid AND w.identity_id=i.recipient_identity_id
+			AND w.availability_notified_at=i.waitlist_notice_at
+			AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+			AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
+			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
+		)`, plan.IntentID).Scan(&active)
+		if err != nil {
+			return notification.DeliveryPlan{}, false, err
+		}
+		channelAllowed = channelAllowed && active
 	}
 
 	if channelAllowed {
@@ -62,6 +82,10 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 		plan.Channel,
 		strings.EqualFold(sensitivePreviewPolicy, "FULL_ALLOWED"),
 	)
+
+	if waitlistID != "" {
+		plan.PreviewMode = notification.PreviewGeneric
+	}
 
 	if plan.State == notification.DeliverySuppressed {
 		var duplicate bool
@@ -174,6 +198,7 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 		existing.Channel = notification.Channel(channel)
 		existing.State = notification.DeliveryState(state)
 		existing.BookingID = plan.BookingID
+		existing.WaitlistID = plan.WaitlistID
 		existing.DataClass = plan.DataClass
 		existing.PolicyVersion = plan.PolicyVersion
 		existing.PreviewMode = plan.PreviewMode

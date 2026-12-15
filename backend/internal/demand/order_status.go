@@ -1,6 +1,7 @@
 package demand
 
 import (
+	"context"
 	"strings"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
@@ -26,6 +27,11 @@ type OrderStatus struct {
 func (s *Service) ReadOrderStatus(orderID, clientIdentityID string) (*OrderStatus, error) {
 	if s == nil || strings.TrimSpace(orderID) == "" || strings.TrimSpace(clientIdentityID) == "" {
 		return nil, ErrOrderNotFound
+	}
+	if s.liveSupplyMode {
+		if store, ok := s.journeyStore.(LiveCheckoutStore); ok {
+			return store.ReadLiveOrder(context.Background(), orderID, clientIdentityID, false)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

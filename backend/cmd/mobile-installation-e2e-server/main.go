@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/audit"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/authz"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/clientcompat"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
@@ -40,18 +41,25 @@ func newConformanceOrganizationAuthStore() *conformanceOrganizationAuthStore {
 	return &conformanceOrganizationAuthStore{records: make(map[string]audit.Record)}
 }
 
-func (s *conformanceOrganizationAuthStore) ActiveOrganizationMembership(identityID, organizationID string) (bool, error) {
-	return strings.TrimSpace(identityID) != "" && strings.TrimSpace(organizationID) == authzOwnOrganizationID, nil
-}
-
-func (s *conformanceOrganizationAuthStore) OrganizationPrivateName(organizationID string) (string, bool, error) {
-	switch strings.TrimSpace(organizationID) {
+func (s *conformanceOrganizationAuthStore) AuthorizeOrganizationProfile(ctx context.Context, input authz.Input) (authz.Result, string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return authz.Result{}, "", false, err
+	}
+	input.TenantContextDenied = strings.TrimSpace(input.Principal.ID) == "" || strings.TrimSpace(input.Principal.TenantID) != authzOwnOrganizationID
+	result, err := (authz.Evaluator{
+		PolicyVersion: "authz-policy-v1",
+		Appender:      s,
+	}).Authorize(input)
+	if err != nil || result.Decision != authz.Allow {
+		return result, "", false, err
+	}
+	switch strings.TrimSpace(input.Resource.TenantID) {
 	case authzOwnOrganizationID:
-		return authzOwnPrivateName, true, nil
+		return result, authzOwnPrivateName, true, nil
 	case authzForeignOrganizationID:
-		return authzForeignPrivateName, true, nil
+		return result, authzForeignPrivateName, true, nil
 	default:
-		return "", false, nil
+		return result, "", false, nil
 	}
 }
 

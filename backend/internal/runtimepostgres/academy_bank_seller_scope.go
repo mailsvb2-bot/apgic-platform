@@ -28,7 +28,7 @@ func (c *Checker) AcademyBankSellerTerminalAuthorized(
   JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
   JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
   JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
-  JOIN academy_bank_seller_bindings seller
+  JOIN commerce_bank_seller_bindings seller
     ON seller.product_owner_ref=o.product_owner_ref
    AND seller.provider_config_id=cfg.id
    AND seller.credential_version_ref=cfg.credential_version_ref
