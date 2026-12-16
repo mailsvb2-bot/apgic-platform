@@ -140,6 +140,17 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	if _, err = tx.ExecContext(dbctx, "DELETE FROM bank_capture_notification_recovery WHERE attempt_id=$1::uuid", current.AttemptID); err != nil {
 		return AcademyBankCaptureResult{}, err
 	}
+	// Preserve bank-origin deal identity in the same transaction as capture.
+	// This is an observation, not an instruction to distribute funds.
+	dealID, err := payments.TBankSignedDealID(signedNotification)
+	if err != nil {
+		return AcademyBankCaptureResult{}, err
+	}
+	if dealID != "" {
+		if err = recordBankDealTx(dbctx, tx, current.AttemptID, current.ConfigID, dealID); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+	}
 	outcome := AcademyBankCaptureResult{OrderID: orderID, PaymentAttemptID: current.AttemptID}
 	if current.State == "SUCCEEDED" {
 		if current.BookingID != "" {
