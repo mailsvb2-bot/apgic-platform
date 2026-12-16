@@ -654,7 +654,7 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	}
 	// Serialize evidence before inserting FK-backed rows: concurrent streams
 	// must not upgrade shared row locks after both have inserted evidence.
-	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR UPDATE`, payload.SettlementInstructionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
 		return FinanceEvidenceDecision{}, err
 	}
 	// An unsolicited "paid out" notice must not advance the customer-facing
@@ -751,6 +751,7 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 type financeInstruction struct {
 	ID, OrderID, ProviderConfigID, ProviderInstanceID, Currency, BeneficiaryRef, ProfileID, CaptureLedgerEntryID string
 	TotalMinor, BeneficiaryMinor                                                                                 int64
+	BankDealID                                                                                                   string
 }
 
 func loadInstructionTx(ctx context.Context, tx *sql.Tx, id string) (financeInstruction, error) {
@@ -758,11 +759,12 @@ func loadInstructionTx(ctx context.Context, tx *sql.Tx, id string) (financeInstr
 	err := tx.QueryRowContext(ctx, `
 SELECT i.id::text, i.order_id::text, i.provider_config_id::text, p.provider_instance_id::text, i.currency,
        i.beneficiary_ref, i.provider_profile_id::text, i.capture_ledger_entry_id::text,
-       i.total_amount_minor, i.beneficiary_amount_minor
+       i.total_amount_minor, i.beneficiary_amount_minor, COALESCE(d.deal_id,'')
   FROM finance_settlement_instructions i
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
+  LEFT JOIN bank_deal_bindings d ON d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id
  WHERE i.id = $1::uuid`, id).Scan(&i.ID, &i.OrderID, &i.ProviderConfigID, &i.ProviderInstanceID, &i.Currency,
-		&i.BeneficiaryRef, &i.ProfileID, &i.CaptureLedgerEntryID, &i.TotalMinor, &i.BeneficiaryMinor)
+		&i.BeneficiaryRef, &i.ProfileID, &i.CaptureLedgerEntryID, &i.TotalMinor, &i.BeneficiaryMinor, &i.BankDealID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return i, ErrFinanceNotFound
 	}
