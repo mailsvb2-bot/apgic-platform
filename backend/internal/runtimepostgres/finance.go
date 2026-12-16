@@ -779,6 +779,75 @@ SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
 	return id, ref, gross, fee, true, nil
 }
 
+// RecoverFinancePayouts resumes previously blocked decisions from durable
+// evidence. It does not send money or create a second execution path.
+func (c *Checker) RecoverFinancePayouts(ctx context.Context, limit int) (int, error) {
+	if c == nil || c.db == nil || ctx == nil || limit < 1 || limit > 1000 {
+		return 0, errors.New("invalid finance payout recovery batch")
+	}
+	cycle, stop := context.WithTimeout(ctx, 2*time.Minute)
+	defer stop()
+	rows, err := c.db.QueryContext(cycle, `SELECT i.id::text FROM finance_settlement_instructions i
+ JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_provider_evidence
+ WHERE settlement_instruction_id=i.id AND evidence_kind='PAYOUT_ELIGIBILITY'
+ ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1) e ON true
+ WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
+ AND i.beneficiary_amount_minor>0
+ AND EXISTS (SELECT 1 FROM finance_provider_execution_profiles p WHERE p.id=i.provider_profile_id AND p.capabilities @> ARRAY['PAYOUT_EXECUTION']::text[])
+ AND EXISTS (SELECT 1 FROM finance_provider_evidence s WHERE s.settlement_instruction_id=i.id AND s.evidence_kind='SETTLEMENT_EXECUTED')
+ AND NOT EXISTS (SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
+ AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')
+ ORDER BY i.created_at,i.id LIMIT $1`, limit)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	var cycleErr error
+	for _, id := range ids {
+		if cycle.Err() != nil {
+			return count, errors.Join(cycleErr, cycle.Err())
+		}
+		attempt, cancel := context.WithTimeout(cycle, financeTimeout)
+		reason, err := c.recoverFinancePayout(attempt, id)
+		cancel()
+		if err != nil {
+			cycleErr = errors.Join(cycleErr, err)
+			continue
+		}
+		if reason == "PAYOUT_INSTRUCTION_READY" {
+			count++
+		}
+	}
+	return count, cycleErr
+}
+
+func (c *Checker) recoverFinancePayout(ctx context.Context, id string) (string, error) {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	reason, err := reevaluatePayoutTx(ctx, tx, id, time.Now().UTC())
+	if err != nil {
+		return "", err
+	}
+	return reason, tx.Commit()
+}
+
 // Reevaluate from the latest persisted eligibility, not arrival order.
 func reevaluatePayoutTx(ctx context.Context, tx *sql.Tx, instructionID string, now time.Time) (string, error) {
 	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR UPDATE`, instructionID); err != nil {

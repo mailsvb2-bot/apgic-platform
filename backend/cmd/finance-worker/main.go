@@ -100,6 +100,13 @@ func main() {
 			log.Printf("APGIC refund readback incomplete: confirmed=%d", count)
 		}
 	})
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		count, err := storage.RecoverFinancePayouts(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-payout-recovery", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC payout recovery incomplete: processed=%d", count)
+		}
+	})
 	var nextReconcileAt time.Time
 	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		// Failed provider reconciliation is not a completed accounting run.
