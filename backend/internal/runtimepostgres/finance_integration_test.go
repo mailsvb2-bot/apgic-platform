@@ -150,6 +150,26 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("stale sequence must be rejected: %v", err)
 	}
 
+	// Eligibility may arrive before settlement, including after a restart.
+	// Keep the initial blocked decision and create exactly one later ALLOW.
+	withSavepoint(t, tx, func() {
+		eligible := true
+		early := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		early.PayoutEligible = &eligible
+		early.ComplianceEvidenceRef = "provider-kyc/early"
+		if d, err := record(financeTestProviderB, "early-eligibility", digest("a"), early); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
+			t.Fatalf("early eligibility: %+v %v", d, err)
+		}
+		if d, err := record(financeTestProviderB, "late-settlement", digest("b"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
+			t.Fatalf("late settlement: %+v %v", d, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		var blocked, allowed int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE decision='BLOCKED'),count(*) FILTER (WHERE decision='ALLOW') FROM finance_payout_decisions WHERE settlement_instruction_id=$1::uuid`, instructionID).Scan(&blocked, &allowed); err != nil || blocked != 1 || allowed != 1 {
+			t.Fatalf("payout decision history blocked=%d allowed=%d err=%v", blocked, allowed, err)
+		}
+	})
+
 	// 5. Idempotent provider intake.
 	if d, err := record(financeTestProviderB, "b-settled-1", digest("1"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
 		t.Fatalf("settlement evidence not accepted: %+v %v", d, err)
