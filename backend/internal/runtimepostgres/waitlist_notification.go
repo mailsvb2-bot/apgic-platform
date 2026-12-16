@@ -75,11 +75,13 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 			'{"PUSH":false,"EMAIL":true,"SMS":false}'::jsonb,availability_notified_at,before_at,'REQUESTED_WAITLIST','GENERIC_ONLY'
 			FROM marked`, view.Request.ID, owner)
 			if err != nil {
-				return count, err
+				cycleErr = errors.Join(cycleErr, err)
+				continue
 			}
 			n, err := result.RowsAffected()
 			if err != nil {
-				return count, err
+				cycleErr = errors.Join(cycleErr, err)
+				continue
 			}
 			count += int(n)
 		}
