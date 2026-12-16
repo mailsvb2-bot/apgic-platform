@@ -288,12 +288,20 @@ VALUES ($1::uuid, $2::uuid, $3, $4) ON CONFLICT (order_id, reason_code) DO NOTHI
 		return outcome, nil
 	}
 
-	var refunded bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refund_requests WHERE order_id = $1::uuid AND state = 'SUCCEEDED')`, orderID).Scan(&refunded); err != nil {
+	// Serialize with refund admission, which locks the original payment attempt.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM payment_attempts WHERE id=$1::uuid FOR UPDATE`, facts.AttemptID); err != nil {
+		return outcome, err
+	}
+	var refunded, refundPending bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refund_requests WHERE order_id = $1::uuid AND state = 'SUCCEEDED'),
+		EXISTS (SELECT 1 FROM refund_requests WHERE order_id=$1::uuid AND state IN ('REQUESTED','SENT','PENDING','AMBIGUOUS'))`, orderID).Scan(&refunded, &refundPending); err != nil {
 		return outcome, fmt.Errorf("read refund state: %w", err)
 	}
 	if refunded {
 		return hold("REFUNDED_BEFORE_SETTLEMENT")
+	}
+	if refundPending {
+		return hold("REFUND_PENDING")
 	}
 
 	demandSource := ""
@@ -718,12 +726,14 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 			return FinanceEvidenceDecision{}, err
 		}
 		decision.ReasonCode = "FINANCE_VARIABLE_COST_RECORDED"
-	case "PAYOUT_ELIGIBILITY":
-		reason, err := decidePayoutTx(ctx, tx, evidenceID, payload, now)
+	case "SETTLEMENT_EXECUTED", "PAYOUT_ELIGIBILITY":
+		reason, err := reevaluatePayoutTx(ctx, tx, payload.SettlementInstructionID, now)
 		if err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
-		decision.ReasonCode = reason
+		if reason != "" && payload.EvidenceKind == "PAYOUT_ELIGIBILITY" {
+			decision.ReasonCode = reason
+		}
 	case "DISPUTE_CHARGEBACK", "DISPUTE_REFUND", "DISPUTE_REVERSAL":
 		if err := recordDisputeTx(ctx, tx, evidenceID, providerInstanceID, payload, occurredAt); err != nil {
 			return FinanceEvidenceDecision{}, err
@@ -769,6 +779,28 @@ SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
 	return id, ref, gross, fee, true, nil
 }
 
+// Reevaluate from the latest persisted eligibility, not arrival order.
+func reevaluatePayoutTx(ctx context.Context, tx *sql.Tx, instructionID string, now time.Time) (string, error) {
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR UPDATE`, instructionID); err != nil {
+		return "", err
+	}
+	var id string
+	var eligible bool
+	var compliance string
+	err := tx.QueryRowContext(ctx, `SELECT id::text,payout_eligible,COALESCE(compliance_evidence_ref,'')
+		FROM finance_provider_evidence WHERE settlement_instruction_id=$1::uuid AND evidence_kind='PAYOUT_ELIGIBILITY'
+		ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1`, instructionID).Scan(&id, &eligible, &compliance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return decidePayoutTx(ctx, tx, id, FinanceEvidencePayload{
+		SettlementInstructionID: instructionID, PayoutEligible: &eligible, ComplianceEvidenceRef: compliance,
+	}, now)
+}
+
 func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, payload FinanceEvidencePayload, now time.Time) (string, error) {
 	instruction, err := loadInstructionTx(ctx, tx, payload.SettlementInstructionID)
 	if err != nil {
@@ -793,13 +825,29 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 		ProviderID: instruction.ProviderConfigID, ExecutionOwner: finance.ExternalExecutionOwner,
 		Capabilities: strings.Split(capabilities, ","),
 	}
-	decisionID, err := persistentid.FromRef("finance-payout-decision", eligibilityID)
+	var refundBlocked bool
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM payment_attempts WHERE id=(SELECT payment_attempt_id FROM finance_settlement_instructions WHERE id=$1::uuid) FOR UPDATE`, instruction.ID); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM refund_requests WHERE order_id=$1::uuid AND state<>'FAILED_TERMINAL')`, instruction.OrderID).Scan(&refundBlocked); err != nil {
+		return "", err
+	}
+	reasonKey := eligibilityID
+	if settled {
+		reasonKey += "/" + settlementID
+	}
+	if refundBlocked {
+		reasonKey += "/refund-blocked"
+	}
+	decisionID, err := persistentid.FromRef("finance-payout-decision", reasonKey)
 	if err != nil {
 		return "", err
 	}
 	reason := "PAYOUT_INSTRUCTION_READY"
 	var payout finance.PayoutInstruction
-	if !settled {
+	if refundBlocked {
+		reason = "PAYOUT_REFUND_BLOCKED"
+	} else if !settled {
 		reason = "PAYOUT_SETTLEMENT_EVIDENCE_MISSING"
 	} else {
 		payout, err = finance.BuildPayoutInstruction(finance.PayoutEligibility{
@@ -833,7 +881,7 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 	if settled {
 		settlementEvidence = settlementID
 	}
-	idempotency := "payout-decision:" + eligibilityID
+	idempotency := "payout-decision:" + reasonKey
 	if reason == "PAYOUT_INSTRUCTION_READY" {
 		decision = "ALLOW"
 		idempotency = payout.IdempotencyKey
@@ -841,7 +889,7 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO finance_payout_decisions (id, idempotency_key, settlement_instruction_id, eligibility_evidence_id,
   settlement_evidence_id, decision, reason_code, execution_owner, beneficiary_ref, amount_minor, currency, decided_at)
-VALUES ($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,'EXTERNAL_PROVIDER',$8,$9,$10,$11)`,
+VALUES ($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,'EXTERNAL_PROVIDER',$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
 		decisionID, idempotency, instruction.ID, eligibilityID, settlementEvidence, decision, reason,
 		instruction.BeneficiaryRef, instruction.BeneficiaryMinor, instruction.Currency, now); err != nil {
 		return "", fmt.Errorf("persist payout decision: %w", err)
@@ -986,7 +1034,10 @@ SELECT i.id::text
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
  WHERE p.provider_instance_id = $1::uuid AND i.created_at < $3
    AND (i.created_at >= $2 OR NOT EXISTS (
-     SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id = i.id))
+     SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id = i.id)
+     OR EXISTS (SELECT 1 FROM finance_provider_evidence ev
+       WHERE ev.settlement_instruction_id=i.id AND ev.evidence_kind IN ('STATEMENT_LINE','SETTLEMENT_EXECUTED','PAYOUT_EXECUTED')
+       AND ev.received_at > (SELECT max(prior.decided_at) FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id=i.id)))
    AND NOT EXISTS (
      SELECT 1 FROM finance_reconciliation_results done
       WHERE done.run_id = $4::uuid AND done.settlement_instruction_id = i.id)
