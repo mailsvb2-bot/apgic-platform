@@ -32,7 +32,13 @@ func (a *TBankAcquiring) ReadPayoutState(ctx context.Context, orderID, paymentID
 	if err != nil || id == 0 || strconv.FormatUint(id, 10) != paymentID {
 		return TBankPayoutState{}, ErrTBankPayout
 	}
-	fields := map[string]any{"TerminalKey": a.terminalKey, "PaymentId": paymentID}
+	return a.payoutRequest(ctx, "GetState", orderID, paymentID, 0, map[string]any{"PaymentId": paymentID}, sandbox)
+}
+
+// payoutRequest is the single transport for the token-authenticated A2C
+// protocol. A response is an observation only. No automatic retries.
+func (a *TBankAcquiring) payoutRequest(ctx context.Context, method, orderID, paymentID string, amount int64, fields map[string]any, sandbox bool) (TBankPayoutState, error) {
+	fields["TerminalKey"] = a.terminalKey
 	token, err := TBankToken(fields, a.password)
 	if err != nil {
 		return TBankPayoutState{}, ErrTBankPayout
@@ -42,9 +48,9 @@ func (a *TBankAcquiring) ReadPayoutState(ctx context.Context, orderID, paymentID
 	if err != nil {
 		return TBankPayoutState{}, ErrTBankPayout
 	}
-	endpoint := "https://securepay.tinkoff.ru/e2c/v2/GetState/"
+	endpoint := "https://securepay.tinkoff.ru/e2c/v2/" + method + "/"
 	if sandbox {
-		endpoint = "https://rest-api-test.tinkoff.ru/e2c/v2/GetState/"
+		endpoint = "https://rest-api-test.tinkoff.ru/e2c/v2/" + method + "/"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -73,8 +79,18 @@ func (a *TBankAcquiring) ReadPayoutState(ctx context.Context, orderID, paymentID
 		json.Unmarshal(value["Status"], &status) != nil ||
 		json.Unmarshal(value["ErrorCode"], &errorCode) != nil ||
 		(string(value["Success"]) != "true" && string(value["Success"]) != `"true"`) ||
-		errorCode != "0" || terminal != a.terminalKey || order != orderID || payment != paymentID {
+		errorCode != "0" || terminal != a.terminalKey || order != orderID || (paymentID != "" && payment != paymentID) {
 		return TBankPayoutState{}, ErrTBankPayout
+	}
+	id, err := strconv.ParseUint(payment, 10, 64)
+	if err != nil || id == 0 || strconv.FormatUint(id, 10) != payment {
+		return TBankPayoutState{}, ErrTBankPayout
+	}
+	if amount > 0 {
+		var got int64
+		if json.Unmarshal(value["Amount"], &got) != nil || got != amount {
+			return TBankPayoutState{}, ErrTBankPayout
+		}
 	}
 	switch status {
 	case "NEW", "CHECKING", "CHECKED", "AUTHORIZING", "AUTHORIZED", "CREDIT_CHECKING", "COMPLETING", "COMPLETED", "REJECTED":
