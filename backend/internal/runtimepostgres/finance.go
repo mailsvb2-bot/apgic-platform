@@ -652,6 +652,11 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	} else if payload.CostCategory != "" {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
+	// Serialize evidence before inserting FK-backed rows: concurrent streams
+	// must not upgrade shared row locks after both have inserted evidence.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR UPDATE`, payload.SettlementInstructionID); err != nil {
+		return FinanceEvidenceDecision{}, err
+	}
 	// An unsolicited "paid out" notice must not advance the customer-facing
 	// financial status before our authorized provider payout instruction exists.
 	// The bank executes the payment; APGIC only validates the evidence chain.
@@ -787,17 +792,7 @@ func (c *Checker) RecoverFinancePayouts(ctx context.Context, limit int) (int, er
 	}
 	cycle, stop := context.WithTimeout(ctx, 2*time.Minute)
 	defer stop()
-	rows, err := c.db.QueryContext(cycle, `SELECT i.id::text FROM finance_settlement_instructions i
- JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_provider_evidence
- WHERE settlement_instruction_id=i.id AND evidence_kind='PAYOUT_ELIGIBILITY'
- ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1) e ON true
- WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
- AND i.beneficiary_amount_minor>0
- AND EXISTS (SELECT 1 FROM finance_provider_execution_profiles p WHERE p.id=i.provider_profile_id AND p.capabilities @> ARRAY['PAYOUT_EXECUTION']::text[])
- AND EXISTS (SELECT 1 FROM finance_provider_evidence s WHERE s.settlement_instruction_id=i.id AND s.evidence_kind='SETTLEMENT_EXECUTED')
- AND NOT EXISTS (SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
- AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')
- ORDER BY i.created_at,i.id LIMIT $1`, limit)
+	rows, err := c.db.QueryContext(cycle, financePayoutRecoverySQL, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -834,6 +829,18 @@ func (c *Checker) RecoverFinancePayouts(ctx context.Context, limit int) (int, er
 	}
 	return count, cycleErr
 }
+
+const financePayoutRecoverySQL = `SELECT i.id::text FROM finance_settlement_instructions i
+ JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_provider_evidence
+ WHERE settlement_instruction_id=i.id AND evidence_kind='PAYOUT_ELIGIBILITY'
+ ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1) e ON true
+ WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
+ AND i.beneficiary_amount_minor>0
+ AND EXISTS (SELECT 1 FROM finance_provider_execution_profiles p WHERE p.id=i.provider_profile_id AND p.capabilities @> ARRAY['PAYOUT_EXECUTION']::text[])
+ AND EXISTS (SELECT 1 FROM finance_provider_evidence s WHERE s.settlement_instruction_id=i.id AND s.evidence_kind='SETTLEMENT_EXECUTED')
+ AND NOT EXISTS (SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
+ AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')
+ ORDER BY i.created_at,i.id LIMIT $1`
 
 func (c *Checker) recoverFinancePayout(ctx context.Context, id string) (string, error) {
 	tx, err := c.db.BeginTx(ctx, nil)

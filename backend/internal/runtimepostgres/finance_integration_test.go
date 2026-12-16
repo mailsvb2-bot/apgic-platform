@@ -170,6 +170,37 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		}
 	})
 
+	// A pre-upgrade blocked decision can already have both proofs persisted.
+	// Seed only the missing historical evidence, then exercise the exact
+	// worker selection and canonical reevaluation without a new webhook.
+	withSavepoint(t, tx, func() {
+		eligible := true
+		early := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		early.PayoutEligible = &eligible
+		early.ComplianceEvidenceRef = "provider-kyc/recovery"
+		if d, err := record(financeTestProviderB, "recover-eligibility", digest("a"), early); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
+			t.Fatalf("recovery eligibility: %+v %v", d, err)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at)
+ VALUES ('00000000-0000-0000-0000-0000000f46ff',$1::uuid,'historical-settlement',$2,'SETTLEMENT_EXECUTED',$3::uuid,'ci-b/historical',20000,300,'RUB',now(),now())`, financeTestProviderB, digest("b"), instructionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidate string
+		if err := tx.QueryRowContext(ctx, financePayoutRecoverySQL, 1000).Scan(&candidate); err != nil || candidate != instructionID {
+			t.Fatalf("recovery candidate: %s %v", candidate, err)
+		}
+		if reason, err := reevaluatePayoutTx(ctx, tx, candidate, now); err != nil || reason != "PAYOUT_INSTRUCTION_READY" {
+			t.Fatalf("recovery decision: %s %v", reason, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		if reason, err := reevaluatePayoutTx(ctx, tx, candidate, now); err != nil || reason != "PAYOUT_ALREADY_INSTRUCTED" {
+			t.Fatalf("recovery replay: %s %v", reason, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+	})
+
 	// 5. Idempotent provider intake.
 	if d, err := record(financeTestProviderB, "b-settled-1", digest("1"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
 		t.Fatalf("settlement evidence not accepted: %+v %v", d, err)
