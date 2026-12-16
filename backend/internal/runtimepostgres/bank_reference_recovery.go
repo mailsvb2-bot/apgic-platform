@@ -64,7 +64,7 @@ func (c *Checker) RecoverBankReferences(ctx context.Context, limit int) (int, er
 			cancel()
 			return count, errors.Join(cycleErr, err)
 		}
-		bank, err := c.BankForOrderTerminal(attemptCtx, order, terminal)
+		bank, err := c.BankForAttemptTerminal(attemptCtx, order, attempt, terminal)
 		if err == nil {
 			var payment string
 			payment, err = bank.FindOrderPayment(attemptCtx, order, amount)
