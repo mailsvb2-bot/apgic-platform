@@ -107,6 +107,7 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("allocation does not converge with order snapshot: fee=%d beneficiary=%d", fee, beneficiary)
 	}
 	assertOutbox(t, tx, "finance-settlement-requested:"+instructionID)
+	assertFinanceGatewayReceipt(t, tx, "finance-settlement-requested:"+instructionID)
 	// User-visible finance status must never anticipate provider execution.
 	if pending, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		pending == nil || pending.SettlementStatus != "INSTRUCTED" ||
@@ -240,6 +241,7 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("second payout instruction issued: %+v %v", d, err)
 	}
 	assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+	assertFinanceGatewayReceipt(t, tx, "finance-payout-requested:"+instructionID)
 	if awaiting, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		awaiting == nil || awaiting.PayoutStatus != "INSTRUCTED" ||
 		awaiting.ReconciliationOutcome != "NOT_RECONCILED" {
@@ -438,6 +440,8 @@ SELECT d.id::text FROM finance_reconciliation_discrepancies d
 		return err
 	})
 	assertOutbox(t, tx, "finance-discrepancy-resolved:"+discrepancyID)
+	assertFinanceGatewayReceipt(t, tx, "finance-discrepancy-opened:"+discrepancyID)
+	assertFinanceGatewayReceipt(t, tx, "finance-discrepancy-resolved:"+discrepancyID)
 	if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		status.DiscrepancyStatus != "RESOLVED" || status.DiscrepancyResolution != "PROVIDER_CORRECTION_CONFIRMED" {
 		t.Fatalf("resolution not surfaced in status: %+v %v", status, err)
@@ -500,5 +504,22 @@ func assertOutbox(t *testing.T, tx *sql.Tx, key string) {
 	var count int
 	if err := tx.QueryRow(`SELECT count(*) FROM outbox_events WHERE idempotency_key=$1 AND delivery_status='PENDING'`, key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("outbox event %s missing: %d %v", key, count, err)
+	}
+}
+
+// Exercise the migrated gateway constraint using actual Finance outbox rows.
+// The following status assertions still require separate provider evidence.
+// This tests the database boundary, not the gateway's HTTP authentication.
+func assertFinanceGatewayReceipt(t *testing.T, tx *sql.Tx, key string) {
+	t.Helper()
+	result, err := tx.Exec(`INSERT INTO event_gateway_receipts
+ (event_id,idempotency_key,event_type,aggregate_ref,payload_digest)
+ SELECT event_id,idempotency_key,event_type,aggregate_ref,repeat('a',64)
+ FROM outbox_events WHERE idempotency_key=$1 AND producer='finance-r4'`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("Finance gateway receipt for %s: rows=%d err=%v", key, n, err)
 	}
 }
