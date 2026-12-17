@@ -75,7 +75,7 @@ func validFinanceGatewayEnvelope(e event) bool {
 	}
 	var p struct {
 		SettlementInstructionID string `json:"settlement_instruction_id"`
-		DiscrepancyID            string `json:"discrepancy_id"`
+		DiscrepancyID           string `json:"discrepancy_id"`
 	}
 	if json.Unmarshal(e.Payload, &p) != nil || p.SettlementInstructionID == "" ||
 		e.AggregateRef != "settlement/"+p.SettlementInstructionID || e.CausationID == "" {
