@@ -79,6 +79,9 @@ func (e *smtpBeforeDataError) Unwrap() error { return e.err }
 // Retry only before DATA, within the original durable dispatch reservation.
 // Never retry an uncertain submission or a cancelled operation.
 func retryBeforeSMTPData(ctx context.Context, send func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	err := send()
 	var beforeData *smtpBeforeDataError
 	if !errors.As(err, &beforeData) || ctx.Err() != nil {

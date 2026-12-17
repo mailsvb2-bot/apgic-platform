@@ -18,7 +18,7 @@ func TestWaitlistSMTPRetryBoundary(t *testing.T) {
 		{"accepted", nil, false, 1, false},
 		{"before data", &smtpBeforeDataError{err: failure}, false, 2, false},
 		{"uncertain data", failure, false, 1, true},
-		{"cancelled", &smtpBeforeDataError{err: failure}, true, 1, true},
+		{"cancelled before send", &smtpBeforeDataError{err: failure}, true, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -38,5 +38,20 @@ func TestWaitlistSMTPRetryBoundary(t *testing.T) {
 				t.Fatalf("calls=%d err=%v", calls, err)
 			}
 		})
+	}
+}
+
+func TestWaitlistSMTPCancellationBetweenAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failure := errors.New("connection failed before DATA")
+	calls := 0
+	err := retryBeforeSMTPData(ctx, func() error {
+		calls++
+		cancel()
+		return &smtpBeforeDataError{err: failure}
+	})
+	if calls != 1 || !errors.Is(err, failure) {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
