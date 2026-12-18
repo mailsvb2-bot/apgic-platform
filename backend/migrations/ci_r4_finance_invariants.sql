@@ -89,10 +89,44 @@ INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_
  0,0,'RUB',false,NULL,now(),now()),
 ('00000000-0000-0000-0000-0000000f4633','00000000-0000-0000-0000-00000000d002','b-statement',
  'sha256:' || repeat('3',64),'STATEMENT_LINE','00000000-0000-0000-0000-0000000f4620','ci-b/statement',
- 20000,350,'RUB',NULL,NULL,now(),now()),
+ 20000,350,'RUB',NULL,NULL,now(),now());
+
+-- The direct PostgreSQL intake must enforce the same payment boundary as the API.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, payload_sha256, evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at) VALUES
+      ('00000000-0000-0000-0000-0000000f4634','00000000-0000-0000-0000-00000000d002','b-paid',
+ 'sha256:' || repeat('4',64),'PAYOUT_EXECUTED','00000000-0000-0000-0000-0000000f4620','ci-b/paid',
+ 18000,0,'RUB',now(),now());
+    RAISE EXCEPTION 'payout evidence accepted without ALLOW';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+
+INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, payload_sha256, evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor, currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at) VALUES
+('00000000-0000-0000-0000-0000000f4635','00000000-0000-0000-0000-00000000d002','b-elig-yes',
+ 'sha256:' || repeat('8',64),'PAYOUT_ELIGIBILITY','00000000-0000-0000-0000-0000000f4620','ci-b/eligible',
+ 0,0,'RUB',true,'ci-b/compliance',now(),now());
+INSERT INTO finance_payout_decisions VALUES ('00000000-0000-0000-0000-0000000f4636','payout:ci-r4',
+ '00000000-0000-0000-0000-0000000f4620','00000000-0000-0000-0000-0000000f4635',
+ '00000000-0000-0000-0000-0000000f4631','ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',
+ 'identity/specialist-r4',18000,'RUB',now());
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, payload_sha256, evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at) VALUES
+      ('00000000-0000-0000-0000-0000000f4634','00000000-0000-0000-0000-00000000d002','b-paid',
+ 'sha256:' || repeat('4',64),'PAYOUT_EXECUTED','00000000-0000-0000-0000-0000000f4620','ci-b/paid',
+ 17999,0,'RUB',now(),now());
+    RAISE EXCEPTION 'payout evidence accepted with incorrect beneficiary amount';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+
+INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, payload_sha256, evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at) VALUES
 ('00000000-0000-0000-0000-0000000f4634','00000000-0000-0000-0000-00000000d002','b-paid',
  'sha256:' || repeat('4',64),'PAYOUT_EXECUTED','00000000-0000-0000-0000-0000000f4620','ci-b/paid',
- 18000,0,'RUB',NULL,NULL,now(),now());
+ 18000,0,'RUB',now(),now());
 
 INSERT INTO finance_reconciliation_runs VALUES ('00000000-0000-0000-0000-0000000f4640',
   '00000000-0000-0000-0000-00000000d002', now() - interval '1 hour', now() + interval '1 hour', now());

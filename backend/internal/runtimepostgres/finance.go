@@ -665,16 +665,12 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 		if err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
-		if instruction.ProviderInstanceID != providerInstanceID ||
-			instruction.Currency != payload.Currency ||
-			instruction.BeneficiaryMinor != payload.GrossAmountMinor {
+		if instruction.ProviderInstanceID != providerInstanceID || instruction.Currency != payload.Currency {
 			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 		}
 		var authorized bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM finance_payout_decisions
-			WHERE settlement_instruction_id = $1::uuid AND decision = 'ALLOW'
-		)`, instruction.ID).Scan(&authorized); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT apgic_finance_payout_confirmation_allowed($1::uuid, $2::bigint)`,
+			instruction.ID, payload.GrossAmountMinor).Scan(&authorized); err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
 		if !authorized {
