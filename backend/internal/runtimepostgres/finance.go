@@ -770,8 +770,9 @@ SELECT i.id::text, i.order_id::text, i.provider_config_id::text, p.provider_inst
 func latestEvidenceTx(ctx context.Context, tx *sql.Tx, instructionID, kind string) (id, ref string, gross, fee int64, found bool, err error) {
 	err = tx.QueryRowContext(ctx, `
 SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
-  FROM finance_provider_evidence
+  FROM finance_provider_evidence e
  WHERE settlement_instruction_id = $1::uuid AND evidence_kind = $2
+   AND ($2 <> 'PAYOUT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_authorized_payout_evidence p WHERE p.id=e.id))
  ORDER BY occurred_at DESC, received_at DESC, id DESC LIMIT 1`, instructionID, kind).Scan(&id, &ref, &gross, &fee)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", 0, 0, false, nil

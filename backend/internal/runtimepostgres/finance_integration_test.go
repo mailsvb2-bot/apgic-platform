@@ -259,6 +259,27 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	}); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 		t.Fatalf("wrong payout currency accepted: %v", err)
 	}
+	// Historical evidence can predate the authorization even if its amount
+	// matches. A later ALLOW must not promote it to a confirmed payout.
+	historical := now.Add(-time.Minute)
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-historical-payout", digest("e"),
+		ev("PAYOUT_EXECUTED", 18000, 0), historical, historical); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
+		status == nil || status.PayoutStatus != "INSTRUCTED" {
+		t.Fatalf("historical payout was shown as authorized: %+v %v", status, err)
+	}
+
+	withSavepoint(t, tx, func() {
+		if _, err := record(financeTestProviderB, "b-historical-statement", digest("f"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-time.Hour), now.Add(time.Hour), now)
+		if err != nil || report.Pending != 1 || report.Matched != 0 {
+			t.Fatalf("historical payout was reconciled: %+v %v", report, err)
+		}
+	})
 	if _, err := record(financeTestProviderB, "b-paid-1", digest("6"), ev("PAYOUT_EXECUTED", 18000, 0)); err != nil {
 		t.Fatal(err)
 	}
