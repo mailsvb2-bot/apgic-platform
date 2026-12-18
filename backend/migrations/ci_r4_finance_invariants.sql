@@ -91,6 +91,81 @@ INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_
  'sha256:' || repeat('3',64),'STATEMENT_LINE','00000000-0000-0000-0000-0000000f4620','ci-b/statement',
  20000,350,'RUB',NULL,NULL,now(),now());
 
+-- Payment execution and provider cost evidence share one guard, but cost
+-- evidence has its own audited grant. The settling provider has no implicit
+-- grant, and a different connector may submit only its approved cost class.
+DO $$
+DECLARE
+  settlement constant uuid := '00000000-0000-0000-0000-0000000f4620';
+  settler constant uuid := '00000000-0000-0000-0000-00000000d002';
+  supplier constant uuid := '00000000-0000-0000-0000-00000000d001';
+  approval constant uuid := '00000000-0000-0000-0000-0000000f4650';
+  revocation constant uuid := '00000000-0000-0000-0000-0000000f4654';
+BEGIN
+  BEGIN
+    INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id,
+      payload_sha256, evidence_kind, settlement_instruction_id, provider_reference,
+      gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at, cost_category)
+    VALUES ('00000000-0000-0000-0000-0000000f4651', settler, 'ci-unapproved-cost',
+      'sha256:' || repeat('a',64), 'VARIABLE_COST', settlement, 'ci/unapproved-cost',
+      100, 0, 'RUB', now(), now(), 'MEDIA');
+    RAISE EXCEPTION 'variable cost accepted without approval';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'variable cost provider permission required' THEN RAISE; END IF;
+  END;
+
+  INSERT INTO audit_records (id, actor_id, action, scope, resource_ref, new_state, reason, policy_version)
+  VALUES (approval, 'ci-finance-admin', 'platform.admin.finance.provider.cost.permission', 'apgic/platform-admin',
+    'finance-provider-cost/' || supplier::text || '/' || settlement::text || '/MEDIA',
+    jsonb_build_object('action','APPROVE','provider',supplier::text,'settlement',settlement::text,'category','MEDIA'),
+    'CI cost scope proof', 'finance-provider-cost-v1');
+  INSERT INTO finance_provider_cost_permissions
+    (provider_instance_id, settlement_instruction_id, category, approval_ref, approved_at)
+  VALUES (supplier, settlement, 'MEDIA', 'audit:' || approval::text, now());
+
+  INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id,
+    payload_sha256, evidence_kind, settlement_instruction_id, provider_reference,
+    gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at, cost_category)
+  VALUES ('00000000-0000-0000-0000-0000000f4652', supplier, 'ci-approved-media-cost',
+    'sha256:' || repeat('b',64), 'VARIABLE_COST', settlement, 'ci/approved-media-cost',
+    100, 0, 'RUB', now(), now(), 'MEDIA');
+
+  BEGIN
+    INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id,
+      payload_sha256, evidence_kind, settlement_instruction_id, provider_reference,
+      gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at, cost_category)
+    VALUES ('00000000-0000-0000-0000-0000000f4653', supplier, 'ci-wrong-category-cost',
+      'sha256:' || repeat('c',64), 'VARIABLE_COST', settlement, 'ci/wrong-category-cost',
+      100, 0, 'RUB', now(), now(), 'MESSAGING');
+    RAISE EXCEPTION 'MEDIA approval accepted MESSAGING cost';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'variable cost provider permission required' THEN RAISE; END IF;
+  END;
+
+  INSERT INTO audit_records (id, actor_id, action, scope, resource_ref, new_state, reason, policy_version)
+  VALUES (revocation, 'ci-finance-admin', 'platform.admin.finance.provider.cost.permission', 'apgic/platform-admin',
+    'finance-provider-cost/' || supplier::text || '/' || settlement::text || '/MEDIA',
+    jsonb_build_object('action','REVOKE','provider',supplier::text,'settlement',settlement::text,'category','MEDIA'),
+    'CI cost revocation proof', 'finance-provider-cost-v1');
+  UPDATE finance_provider_cost_permissions SET revoked_at=now(), revocation_ref='audit:' || revocation::text
+    WHERE provider_instance_id=supplier AND settlement_instruction_id=settlement AND category='MEDIA';
+  BEGIN
+    INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id,
+      payload_sha256, evidence_kind, settlement_instruction_id, provider_reference,
+      gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at, cost_category)
+    VALUES ('00000000-0000-0000-0000-0000000f4655', supplier, 'ci-revoked-media-cost',
+      'sha256:' || repeat('d',64), 'VARIABLE_COST', settlement, 'ci/revoked-media-cost',
+      100, 0, 'RUB', now(), now(), 'MEDIA');
+    RAISE EXCEPTION 'revoked permission accepted new cost';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'variable cost provider permission required' THEN RAISE; END IF;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM finance_provider_evidence WHERE external_event_id='ci-approved-media-cost'
+                 AND provider_instance_id=supplier AND settlement_instruction_id=settlement) THEN
+    RAISE EXCEPTION 'revocation removed historical cost evidence';
+  END IF;
+END $$;
+
 -- The direct PostgreSQL intake must enforce the same payment boundary as the API.
 DO $$
 BEGIN
