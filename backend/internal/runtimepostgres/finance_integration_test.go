@@ -266,6 +266,12 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		ev("PAYOUT_EXECUTED", 18000, 0), historical, historical); err != nil {
 		t.Fatal(err)
 	}
+	// A delayed delivery does not turn a pre-authorization payout into a
+	// current payout, even when provider, amount and currency all match.
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-delayed-payout", digest("f"),
+		ev("PAYOUT_EXECUTED", 18000, 0), historical, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
 		status == nil || status.PayoutStatus != "INSTRUCTED" {
 		t.Fatalf("historical payout was shown as authorized: %+v %v", status, err)
