@@ -286,7 +286,31 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 			t.Fatalf("historical payout was reconciled: %+v %v", report, err)
 		}
 	})
+	withSavepoint(t, tx, func() {
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-old-rejection", digest("f"),
+			ev("PAYOUT_FAILED", 18000, 0), historical, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := record(financeTestProviderB, "b-other-amount-rejection", digest("f"), ev("PAYOUT_FAILED", 17999, 0)); err != nil {
+			t.Fatal(err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "INSTRUCTED" {
+			t.Fatalf("unmatched rejection changed payout status: %+v %v", status, err)
+		}
+		if _, err := record(financeTestProviderB, "b-matched-rejection", digest("f"), ev("PAYOUT_FAILED", 18000, 0)); err != nil {
+			t.Fatal(err)
+		}
+		status, err = readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "BLOCKED" || status.PayoutReasonCode != "PAYOUT_PROVIDER_REJECTED" {
+			t.Fatalf("specialist did not see the provider rejection: %+v %v", status, err)
+		}
+	})
 	if _, err := record(financeTestProviderB, "b-paid-1", digest("6"), ev("PAYOUT_EXECUTED", 18000, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := record(financeTestProviderB, "b-late-rejection", digest("f"), ev("PAYOUT_FAILED", 18000, 0)); err != nil {
 		t.Fatal(err)
 	}
 

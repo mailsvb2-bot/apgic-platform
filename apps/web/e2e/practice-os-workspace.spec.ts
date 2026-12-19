@@ -10,12 +10,12 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{
   slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
  }]}}));
- let phase: "INSTRUCTED" | "PROVIDER_PAID_OUT" = "INSTRUCTED";
+ let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" = "INSTRUCTED";
  let settled = false;
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
   platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
-  settlement_status:settled ? "PROVIDER_SETTLED" : "INSTRUCTED",payout_status:phase,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
+  settlement_status:settled ? "PROVIDER_SETTLED" : "INSTRUCTED",payout_status:phase,payout_reason_code:phase === "BLOCKED" ? "PAYOUT_PROVIDER_REJECTED" : undefined,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
  const nav=page.getByRole("navigation",{name:"Навигация кабинета специалиста"});
@@ -24,6 +24,9 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.")).toBeVisible();
  await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ phase = "BLOCKED";
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Провайдер сообщил об отказе в выплате")).toBeVisible();
  phase = "PROVIDER_PAID_OUT";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { payoutLabels, settlementLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
+import { describePayout, payoutLabels, settlementLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
 
 const orderID = "00000000-0000-4000-8000-000000000450";
 const status = {
@@ -59,4 +59,12 @@ test("a created instruction is not an external confirmation or delivery receipt"
   }));
   assert.match(settlementLabels[phase.settlement_status], /ещё не подтвердил расчёт/);
   assert.match(payoutLabels[phase.payout_status], /ещё не подтвердил выплату/);
+});
+
+test("an explicit provider rejection is distinct from an unspecified block", async () => {
+  const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, payout_status: "BLOCKED", payout_reason_code: "PAYOUT_PROVIDER_REJECTED",
+  }));
+  assert.match(describePayout(phase), /отказе в выплате/);
+  assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
 });

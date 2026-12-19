@@ -4,7 +4,7 @@ import {Pressable, Text, TextInput, View} from "react-native";
 import {
   discrepancyLabels,
   formatMinor,
-  payoutLabels,
+  describePayout,
   readOwnedFinanceStatus,
   reconciliationLabels,
   settlementLabels,
@@ -95,7 +95,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
             <Text>К выплате специалисту провайдером: {formatMinor(status.beneficiary_amount_minor, status.currency)}</Text>
           ) : null}
           <Text>Расчёт: {settlementLabels[status.settlement_status]}</Text>
-          <Text>Выплата: {payoutLabels[status.payout_status]}</Text>
+          <Text>Выплата: {describePayout(status)}</Text>
           <Text>Сверка: {reconciliationLabels[status.reconciliation_outcome]}</Text>
           {status.discrepancy_status !== "NONE" ? <Text>Расхождение: {discrepancyLabels[status.discrepancy_status]}</Text> : null}
           {status.disputed_amount_minor > 0 ? (

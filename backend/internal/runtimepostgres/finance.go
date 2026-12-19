@@ -1375,6 +1375,30 @@ SELECT decision, reason_code FROM finance_payout_decisions
 		revenue.PayoutEvidenceRef = "finance-evidence/" + id
 	}
 
+	// Only scoped, post-authorization rejection can replace the pending state.
+	// A rejection never revokes already accepted proof of execution.
+	if status.PayoutStatus == "INSTRUCTED" {
+		var rejected bool
+		err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM finance_provider_evidence e
+  JOIN finance_settlement_instructions s ON s.id=e.settlement_instruction_id
+  JOIN payment_provider_config_versions p ON p.id=s.provider_config_id
+  JOIN finance_payout_decisions d ON d.settlement_instruction_id=s.id AND d.decision='ALLOW'
+  WHERE s.id=$1::uuid AND e.evidence_kind='PAYOUT_FAILED'
+    AND e.provider_instance_id=p.provider_instance_id AND e.currency=s.currency
+    AND e.gross_amount_minor=s.beneficiary_amount_minor
+    AND d.decided_at<=e.occurred_at AND e.occurred_at<=e.received_at
+    AND e.received_at<=clock_timestamp()
+)`, instructionID).Scan(&rejected)
+		if err != nil {
+			return nil, err
+		}
+		if rejected {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_PROVIDER_REJECTED"
+		}
+	}
+
 	status.ReconciliationOutcome = "NOT_RECONCILED"
 	var outcome string
 	var discrepancyID sql.NullString

@@ -23,6 +23,11 @@ export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> =
   INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
   PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
 };
+export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" | "payout_reason_code">): string {
+  return status.payout_status === "BLOCKED" && status.payout_reason_code === "PAYOUT_PROVIDER_REJECTED"
+    ? "Провайдер сообщил об отказе в выплате"
+    : payoutLabels[status.payout_status];
+}
 export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
   NOT_RECONCILED: "Сверка ещё не проводилась",
   MATCHED: "Сверка с провайдером сошлась",

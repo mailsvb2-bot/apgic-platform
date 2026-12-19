@@ -108,7 +108,7 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
             <><dt>К выплате специалисту провайдером</dt><dd>{money(status.beneficiary_amount_minor, status.currency)}</dd></>
           ) : null}
           <dt>Расчёт</dt><dd>{SETTLEMENT_LABELS[status.settlement_status]}</dd>
-          <dt>Выплата</dt><dd>{PAYOUT_LABELS[status.payout_status]}</dd>
+          <dt>Выплата</dt><dd>{status.payout_status === "BLOCKED" && status.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ? "Провайдер сообщил об отказе в выплате" : PAYOUT_LABELS[status.payout_status]}</dd>
           <dt>Сверка</dt><dd>{RECONCILIATION_LABELS[status.reconciliation_outcome]}</dd>
           {status.discrepancy_status !== "NONE" ? (
             <><dt>Расхождение</dt><dd>{DISCREPANCY_LABELS[status.discrepancy_status]}</dd></>
