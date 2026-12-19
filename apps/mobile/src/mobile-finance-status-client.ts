@@ -1,12 +1,6 @@
-import { isFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status.ts";
+import { readFinanceOrderStatus, requireFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status.ts";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
-
-type FinanceFetch = (url: string, init?: {
-  credentials?: "include";
-  headers?: Record<string, string>;
-  cache?: "no-store";
-}) => Promise<{ status: number; json(): Promise<unknown> }>;
 
 // Owner-facing, provider-executed financial status. APGIC never holds funds:
 // every label describes a provider fact or an APGIC instruction, never a
@@ -40,15 +34,12 @@ export const discrepancyLabels: Record<FinanceOrderStatus["discrepancy_status"],
   RESOLVED: "Расхождение закрыто с подтверждением",
 };
 
-export function requireOwnedFinanceStatus(payload: unknown, orderID: string): FinanceOrderStatus {
-  if (!isFinanceOrderStatus(payload, orderID)) throw new Error("FINANCE_STATUS_INVALID");
-  return payload;
-}
+export const requireOwnedFinanceStatus = requireFinanceOrderStatus;
 
 export async function readOwnedFinanceStatus(
   config: BookingClientConfig,
   orderID: string,
-  request: FinanceFetch = (url, init) => fetch(url, init),
+  request?: Parameters<typeof readFinanceOrderStatus>[2],
 ): Promise<FinanceOrderStatus> {
   if (!orderID.trim() || /[/?#]/.test(orderID)) throw new Error("FINANCE_ORDER_ID_INVALID");
   let origin: URL;
@@ -58,18 +49,7 @@ export async function readOwnedFinanceStatus(
       origin.search || origin.hash || (origin.pathname && origin.pathname !== "/")) {
     throw new Error("FINANCE_ORIGIN_INVALID");
   }
-  const response = await request(origin.origin + "/v1/finance/orders/" + encodeURIComponent(orderID) + "/status", {
-    credentials: "include",
-    cache: "no-store",
-    headers: {
-      Accept: "application/json",
-      ...(config.sessionCookie ? { Cookie: config.sessionCookie } : {}),
-    },
-  });
-  if (response.status === 401 || response.status === 403) throw new Error("FINANCE_SESSION_REQUIRED");
-  if (response.status === 404) throw new Error("FINANCE_ORDER_NOT_FOUND");
-  if (response.status !== 200) throw new Error("FINANCE_STATUS_UNAVAILABLE");
-  return requireOwnedFinanceStatus(await response.json(), orderID);
+  return readFinanceOrderStatus(orderID, { origin: origin.origin, sessionCookie: config.sessionCookie }, request);
 }
 
 export function formatMinor(minor: number, currency: string): string {

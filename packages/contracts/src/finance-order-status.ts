@@ -26,3 +26,48 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     ["NONE", "OPEN", "RESOLVED"].some(value => value === data.discrepancy_status)
   );
 }
+
+type FinanceRequest = (url: string, init?: {
+  credentials?: "include";
+  headers?: Record<string, string>;
+  cache?: "no-store";
+  signal?: AbortSignal;
+}) => Promise<{ status: number; json(): Promise<unknown> }>;
+
+const FINANCE_STATUS_TIMEOUT_MS = 8000;
+
+export function requireFinanceOrderStatus(value: unknown, orderID: string): FinanceOrderStatus {
+  if (!isFinanceOrderStatus(value, orderID)) throw new Error("FINANCE_STATUS_INVALID");
+  return value;
+}
+
+// One deadline for retrieving and decoding the provider-owned projection.
+// A response whose body is still pending is not a confirmed status.
+export async function readFinanceOrderStatus(
+  orderID: string,
+  config: { origin?: string; sessionCookie?: string } = {},
+  request: FinanceRequest = (url, init) => fetch(url, init),
+): Promise<FinanceOrderStatus> {
+  const controller = new AbortController();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    deadline = setTimeout(() => {
+      reject(new Error("FINANCE_STATUS_TIMEOUT"));
+      controller.abort();
+    }, FINANCE_STATUS_TIMEOUT_MS);
+  });
+  const read = async () => {
+    const response = await request(`${config.origin ?? ""}/v1/finance/orders/${encodeURIComponent(orderID)}/status`, {
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "application/json", ...(config.sessionCookie ? { Cookie: config.sessionCookie } : {}) },
+      signal: controller.signal,
+    });
+    if (response.status === 401 || response.status === 403) throw new Error("FINANCE_SESSION_REQUIRED");
+    if (response.status === 404) throw new Error("FINANCE_ORDER_NOT_FOUND");
+    if (response.status !== 200) throw new Error("FINANCE_STATUS_UNAVAILABLE");
+    return requireFinanceOrderStatus(await response.json(), orderID);
+  };
+  try { return await Promise.race([timedOut, read()]); }
+  finally { if (deadline !== undefined) clearTimeout(deadline); }
+}

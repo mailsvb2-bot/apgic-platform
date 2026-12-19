@@ -72,3 +72,28 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.getByRole("button",{name:"Управлять расписанием"}).click();
  await expect(page.getByRole("button",{name:"Добавить свободное время"})).toBeVisible();
 });
+
+test("finance screen exits a stalled check and can confirm on retry",async({page})=>{
+ const endpoint="**/v1/finance/orders/"+order+"/status";
+ let attempts=0;
+ await page.route(endpoint,async route=>{
+  if(++attempts===1)return; // No response headers arrive during the first read.
+  await route.fulfill({json:{
+   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+   settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+   reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
+  }});
+ });
+ await page.goto("/orders/"+order+"/finance");
+ await page.clock.install();
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ const refresh=view.getByRole("button",{name:"Проверить расчёт и выплату"});
+ await Promise.all([page.waitForRequest(endpoint),refresh.click()]);
+ await expect(view.getByRole("button",{name:"Проверяем статус…"})).toBeDisabled();
+ await page.clock.runFor(8000);
+ await expect(view.getByRole("alert")).toHaveText("Сервер не ответил вовремя. Повторите проверку.");
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await refresh.click();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
+ expect(attempts).toBe(2);
+});

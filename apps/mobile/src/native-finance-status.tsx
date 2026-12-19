@@ -16,6 +16,7 @@ const validOrderID = /^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
 type Props = {baseURL: string; sessionCookie?: string; enabled: boolean; initialOrderID?: string};
 
 const errorText: Record<string, string> = {
+  FINANCE_STATUS_TIMEOUT: "Сервер не ответил вовремя. Повторите проверку.",
   FINANCE_SESSION_REQUIRED: "Войдите, чтобы увидеть финансовый статус заказа.",
   FINANCE_ORDER_NOT_FOUND: "Заказ не найден или недоступен для вашей учётной записи.",
 };
@@ -80,7 +81,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
         onChangeText={value => { clearStatus(); setInputID(value); }}
         placeholder="Идентификатор заказа"
       />
-      <Pressable accessibilityRole="button" accessibilityLabel="native-finance-refresh" onPress={() => void read()}>
+      <Pressable accessibilityRole="button" accessibilityLabel="native-finance-refresh" disabled={state === "LOADING"} onPress={() => void read()}>
         <Text>{state === "LOADING" ? "Загружаем…" : "Показать статус"}</Text>
       </Pressable>
       {state === "ERROR" ? <Text accessibilityRole="alert" accessibilityLabel="native-finance-error">{error}</Text> : null}

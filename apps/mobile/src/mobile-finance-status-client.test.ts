@@ -71,3 +71,24 @@ test("an explicit provider rejection is distinct from an unspecified block", asy
   assert.match(describePayout(phase), /отказе в выплате/);
   assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
 });
+
+test("finance status times out while the body stalls, then allows a fresh read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let releaseBody: (value: unknown) => void = () => {};
+  let requestSignal: AbortSignal | undefined;
+  const config = { baseURL: "https://apgic.ru" };
+  const pending = readOwnedFinanceStatus(config, orderID, async (_url, init) => {
+    requestSignal = init?.signal;
+    return { status: 200, json: () => new Promise(resolve => { releaseBody = resolve; }) };
+  });
+  const result = assert.rejects(pending, /FINANCE_STATUS_TIMEOUT/);
+  await Promise.resolve();
+  t.mock.timers.tick(7999);
+  assert.equal(requestSignal?.aborted, false);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(requestSignal?.aborted, true);
+  releaseBody(status);
+  const retry = await readOwnedFinanceStatus(config, orderID, reply(status));
+  assert.equal(retry.payout_status, "PROVIDER_PAID_OUT");
+});
