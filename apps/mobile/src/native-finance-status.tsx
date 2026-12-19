@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from "react";
+import React, {useLayoutEffect, useRef, useState} from "react";
 import {Pressable, Text, TextInput, View} from "react-native";
 
 import {
@@ -32,13 +32,20 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
   const [error, setError] = useState("");
   const epoch = useRef(0);
 
+  function clearStatus() {
+    epoch.current += 1;
+    setStatus(null);
+    setError("");
+    setState("IDLE");
+  }
+
   async function read(requestedOrderID = inputID.trim()) {
+    const current = ++epoch.current;
     const orderID = requestedOrderID.trim();
     if (!validOrderID.test(orderID)) {
       setState("ERROR"); setStatus(null); setError("Укажите идентификатор заказа.");
       return;
     }
-    const current = ++epoch.current;
     setState("LOADING"); setStatus(null); setError("");
     try {
       const fresh = await readOwnedFinanceStatus({baseURL, sessionCookie}, orderID);
@@ -52,20 +59,12 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     }
   }
 
-  useEffect(() => {
-    if (!enabled) return;
+  useLayoutEffect(() => {
     const orderID = initialOrderID?.trim() ?? "";
-    if (!orderID) {
-      epoch.current += 1;
-      setInputID("");
-      setStatus(null);
-      setError("");
-      setState("IDLE");
-      return;
-    }
-    if (!validOrderID.test(orderID)) return;
-    setInputID(orderID);
-    void read(orderID);
+    setInputID(enabled ? orderID : "");
+    clearStatus();
+    if (enabled && orderID) void read(orderID);
+    return () => { epoch.current += 1; };
   }, [initialOrderID, baseURL, sessionCookie, enabled]);
 
   if (!enabled) return null;
@@ -78,7 +77,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
         autoCapitalize="none"
         autoCorrect={false}
         value={inputID}
-        onChangeText={setInputID}
+        onChangeText={value => { clearStatus(); setInputID(value); }}
         placeholder="Идентификатор заказа"
       />
       <Pressable accessibilityRole="button" accessibilityLabel="native-finance-refresh" onPress={() => void read()}>
