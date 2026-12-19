@@ -4,6 +4,29 @@ import type { FinanceOrderStatus } from "./generated/apgic-v1.ts";
 const isMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+// The reason belongs to the provider-owned projection. Unknown or absent
+// block reasons cannot be presented as a bank rejection.
+export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> = {
+  NOT_ELIGIBLE: "Выплата недоступна до расчёта",
+  AWAITING_PROVIDER_ELIGIBILITY: "Ожидаем подтверждения провайдером условий выплаты",
+  BLOCKED: "Выплата приостановлена. Причина пока не подтверждена.",
+  INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
+  PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
+};
+
+export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" | "payout_reason_code">): string {
+  if (status.payout_status === "BLOCKED") {
+    switch (status.payout_reason_code) {
+      case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
+      case "PAYOUT_REFUND_BLOCKED": return "Выплата приостановлена: по заказу есть возврат.";
+      case "PAYOUT_SETTLEMENT_EVIDENCE_MISSING": return "Выплата ждёт подтверждения расчёта от провайдера.";
+      case "PAYOUT_PROVIDER_CAPABILITY_MISSING": return "Этот платёжный провайдер не поддерживает выплату по заказу.";
+      case "PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED": return "Провайдер ещё не подтвердил, что по заказу возможна выплата.";
+    }
+  }
+  return payoutLabels[status.payout_status];
+}
+
 export function isFinanceOrderStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
   if (!value || typeof value !== "object") return false;
   const data = value as Partial<FinanceOrderStatus>;
@@ -13,6 +36,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     data.execution_owner === "EXTERNAL_PROVIDER" &&
     (data.commission_policy_version === undefined || typeof data.commission_policy_version === "string") &&
     (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
+    (data.payout_reason_code !== "PAYOUT_PROVIDER_REJECTED" || data.payout_status === "BLOCKED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
     (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&

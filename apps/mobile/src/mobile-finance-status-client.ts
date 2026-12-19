@@ -11,18 +11,7 @@ export const settlementLabels: Record<FinanceOrderStatus["settlement_status"], s
   INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
   PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
 };
-export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> = {
-  NOT_ELIGIBLE: "Выплата пока недоступна",
-  AWAITING_PROVIDER_ELIGIBILITY: "Ожидаем проверку провайдера",
-  BLOCKED: "Провайдер не подтвердил выплату",
-  INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
-  PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
-};
-export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" | "payout_reason_code">): string {
-  return status.payout_status === "BLOCKED" && status.payout_reason_code === "PAYOUT_PROVIDER_REJECTED"
-    ? "Провайдер сообщил об отказе в выплате"
-    : payoutLabels[status.payout_status];
-}
+export { describePayout, payoutLabels } from "../../../packages/contracts/src/finance-order-status.ts";
 export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
   NOT_RECONCILED: "Сверка ещё не проводилась",
   MATCHED: "Сверка с провайдером сошлась",

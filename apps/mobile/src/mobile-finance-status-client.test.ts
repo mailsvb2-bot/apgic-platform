@@ -36,6 +36,7 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
     { ...status, platform_fee_minor: 3000 },
     { ...status, commission_policy_version: { code: "v1" } },
     { ...status, payout_reason_code: { code: "PAYOUT_PROVIDER_REJECTED" } },
+    { ...status, payout_reason_code: "PAYOUT_PROVIDER_REJECTED" },
     { ...status, settlement_status: "INSTRUCTED" },
     { ...status, apgic_balance_minor: 18000 },
     { ...status, total_amount_minor: 1.5 },
@@ -70,6 +71,23 @@ test("an explicit provider rejection is distinct from an unspecified block", asy
   }));
   assert.match(describePayout(phase), /отказе в выплате/);
   assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
+});
+
+test("the specialist sees which party can clear a blocked payout", async () => {
+  const cases = [
+    ["PAYOUT_REFUND_BLOCKED", "Выплата приостановлена: по заказу есть возврат."],
+    ["PAYOUT_SETTLEMENT_EVIDENCE_MISSING", "Выплата ждёт подтверждения расчёта от провайдера."],
+    ["PAYOUT_PROVIDER_CAPABILITY_MISSING", "Этот платёжный провайдер не поддерживает выплату по заказу."],
+    ["PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED", "Провайдер ещё не подтвердил, что по заказу возможна выплата."],
+  ] as const;
+  for (const [reason, label] of cases) {
+    const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+      ...status, payout_status: "BLOCKED", payout_reason_code: reason,
+    }));
+    assert.equal(describePayout(phase), label);
+  }
+  assert.equal(describePayout({ payout_status: "BLOCKED", payout_reason_code: "FUTURE_UNKNOWN_REASON" }),
+    payoutLabels.BLOCKED);
 });
 
 test("finance status times out while the body stalls, then allows a fresh read", async t => {

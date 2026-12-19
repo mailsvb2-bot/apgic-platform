@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
+import { describePayout, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of R4 provider-executed financial facts. APGIC never
@@ -12,14 +12,6 @@ const SETTLEMENT_LABELS: Record<FinanceOrderStatus["settlement_status"], string>
   HELD: "Расчёт приостановлен до настройки политики или провайдера",
   INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
   PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
-};
-
-const PAYOUT_LABELS: Record<FinanceOrderStatus["payout_status"], string> = {
-  NOT_ELIGIBLE: "Выплата недоступна до расчёта",
-  AWAITING_PROVIDER_ELIGIBILITY: "Ожидаем подтверждения провайдером условий выплаты",
-  BLOCKED: "Выплата заблокирована провайдером или политикой",
-  INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
-  PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
 };
 
 const RECONCILIATION_LABELS: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
@@ -87,7 +79,7 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
             <><dt>К выплате специалисту провайдером</dt><dd>{money(status.beneficiary_amount_minor, status.currency)}</dd></>
           ) : null}
           <dt>Расчёт</dt><dd>{SETTLEMENT_LABELS[status.settlement_status]}</dd>
-          <dt>Выплата</dt><dd>{status.payout_status === "BLOCKED" && status.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ? "Провайдер сообщил об отказе в выплате" : PAYOUT_LABELS[status.payout_status]}</dd>
+          <dt>Выплата</dt><dd>{describePayout(status)}</dd>
           <dt>Сверка</dt><dd>{RECONCILIATION_LABELS[status.reconciliation_outcome]}</dd>
           {status.discrepancy_status !== "NONE" ? (
             <><dt>Расхождение</dt><dd>{DISCREPANCY_LABELS[status.discrepancy_status]}</dd></>
