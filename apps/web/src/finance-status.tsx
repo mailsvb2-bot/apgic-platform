@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of R4 provider-executed financial facts. APGIC never
@@ -33,32 +34,6 @@ const DISCREPANCY_LABELS: Record<FinanceOrderStatus["discrepancy_status"], strin
   RESOLVED: "Расхождение закрыто с подтверждением",
 };
 
-const isMinor = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-const ownsLabel = (labels: object, key: unknown): boolean =>
-  typeof key === "string" && Object.prototype.hasOwnProperty.call(labels, key);
-
-function isStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
-  if (!value || typeof value !== "object") return false;
-  const data = value as Partial<FinanceOrderStatus>;
-  return (
-    data.order_id === orderID &&
-    data.execution_owner === "EXTERNAL_PROVIDER" &&
-    typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
-    isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
-    (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&
-    (data.beneficiary_amount_minor === undefined || isMinor(data.beneficiary_amount_minor)) &&
-    (data.platform_fee_minor === undefined || data.beneficiary_amount_minor === undefined ||
-      data.platform_fee_minor + data.beneficiary_amount_minor === data.total_amount_minor) &&
-    (data.payout_status !== "PROVIDER_PAID_OUT" || data.settlement_status === "PROVIDER_SETTLED") &&
-    ownsLabel(SETTLEMENT_LABELS, data.settlement_status) &&
-    ownsLabel(PAYOUT_LABELS, data.payout_status) &&
-    ownsLabel(RECONCILIATION_LABELS, data.reconciliation_outcome) &&
-    ownsLabel(DISCREPANCY_LABELS, data.discrepancy_status)
-  );
-}
-
 function money(minor: number, currency: string): string {
   return new Intl.NumberFormat("ru-RU", { style: "currency", currency }).format(minor / 100);
 }
@@ -90,7 +65,7 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
       if (!response.ok) { setState("ERROR"); return; }
       const payload: unknown = await response.json();
       if (current !== epoch.current) return;
-      if (!isStatus(payload, orderID)) { setState("ERROR"); return; }
+      if (!isFinanceOrderStatus(payload, orderID)) { setState("ERROR"); return; }
       setStatus(payload);
       setState("READY");
     } catch {

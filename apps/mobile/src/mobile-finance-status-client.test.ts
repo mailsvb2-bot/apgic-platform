@@ -32,6 +32,7 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
     { ...status, order_id: "foreign" },
     { ...status, execution_owner: "APGIC" },
     { ...status, discrepancy_status: "IGNORED" },
+    ...["discrepancy_status", "reconciliation_outcome", "payout_status", "settlement_status"].map(field => ({ ...status, [field]: "toString" })),
     { ...status, platform_fee_minor: 3000 },
     { ...status, settlement_status: "INSTRUCTED" },
     { ...status, apgic_balance_minor: 18000 },

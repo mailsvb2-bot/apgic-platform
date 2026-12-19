@@ -1,3 +1,4 @@
+import { isFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status.ts";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
 
@@ -39,30 +40,9 @@ export const discrepancyLabels: Record<FinanceOrderStatus["discrepancy_status"],
   RESOLVED: "Расхождение закрыто с подтверждением",
 };
 
-const optionalMinor = (value: unknown) =>
-  value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
-
 export function requireOwnedFinanceStatus(payload: unknown, orderID: string): FinanceOrderStatus {
-  if (!payload || typeof payload !== "object") throw new Error("FINANCE_STATUS_INVALID");
-  const v = payload as Partial<FinanceOrderStatus>;
-  if (v.order_id !== orderID || v.execution_owner !== "EXTERNAL_PROVIDER" ||
-      typeof v.currency !== "string" || !/^[A-Z]{3}$/.test(v.currency) ||
-      typeof v.total_amount_minor !== "number" || !Number.isSafeInteger(v.total_amount_minor) || v.total_amount_minor < 0 ||
-      !optionalMinor(v.platform_fee_minor) || !optionalMinor(v.beneficiary_amount_minor) ||
-      typeof v.disputed_amount_minor !== "number" || !Number.isSafeInteger(v.disputed_amount_minor) || v.disputed_amount_minor < 0 ||
-      !(typeof v.settlement_status === "string" && v.settlement_status in settlementLabels) ||
-      !(typeof v.payout_status === "string" && v.payout_status in payoutLabels) ||
-      !(typeof v.reconciliation_outcome === "string" && v.reconciliation_outcome in reconciliationLabels) ||
-      !(typeof v.discrepancy_status === "string" && v.discrepancy_status in discrepancyLabels) ||
-      (v.platform_fee_minor !== undefined && v.beneficiary_amount_minor !== undefined &&
-        v.platform_fee_minor + v.beneficiary_amount_minor !== v.total_amount_minor) ||
-      (v.payout_status === "PROVIDER_PAID_OUT" && v.settlement_status !== "PROVIDER_SETTLED")) {
-    throw new Error("FINANCE_STATUS_INVALID");
-  }
-  for (const key of Object.keys(v)) {
-    if (/balance|wallet|custody|escrow/i.test(key)) throw new Error("FINANCE_STATUS_INVALID");
-  }
-  return v as FinanceOrderStatus;
+  if (!isFinanceOrderStatus(payload, orderID)) throw new Error("FINANCE_STATUS_INVALID");
+  return payload;
 }
 
 export async function readOwnedFinanceStatus(
