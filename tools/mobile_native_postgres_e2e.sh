@@ -36,7 +36,7 @@ for migration in "$ROOT"/backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql
   psql "$APGIC_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
 done
 export APGIC_ENVIRONMENT=STAGING APGIC_RELEASE_TRACK=R0
-export APGIC_HTTP_ADDR=127.0.0.1:43114
+export APGIC_HTTP_ADDR=127.0.0.1:0
 export APGIC_JURISDICTION_MATRIX_VERSION=jurisdiction-ci-v1
 export APGIC_RETENTION_POLICY_VERSION=retention-ci-v1
 export APGIC_SLO_POLICY_VERSION=slo-r0-ci-v1
@@ -58,15 +58,17 @@ export APGIC_ANDROID_MIN_VERSION=1.4.0 APGIC_ANDROID_RECOMMENDED_VERSION=1.6.0 A
 (cd "$ROOT/backend" && go build -o "$work/api" ./cmd/api)
 "$work/api" >"$work/api.log" 2>&1 &
 api_pid=$!
-ready=0
+api_url=""
 for attempt in $(seq 1 60); do
   kill -0 "$api_pid"
-  if curl -fsS --max-time 2 http://127.0.0.1:43114/readyz | grep -q '"status":"ready"'; then
-    ready=1
+  # The API reports the actual address only after the socket is bound.
+  addr="$(sed -nE 's/.* APGIC API listening on (127\.0\.0\.1:[1-9][0-9]{0,4})$/\1/p' "$work/api.log")"
+  if [[ -n "$addr" ]] && curl -fsS --max-time 2 "http://$addr/readyz" | grep -q '"status":"ready"'; then
+    api_url="http://$addr"
     break
   fi
   sleep 1
 done
-test "$ready" = 1
-export APGIC_NATIVE_ORG_PRODUCT_BASE_URL=http://127.0.0.1:43114
+test -n "$api_url"
+export APGIC_NATIVE_ORG_PRODUCT_BASE_URL="$api_url"
 bash "$ROOT/tools/mobile_${surface}_capability_e2e.sh"

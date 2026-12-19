@@ -59,18 +59,25 @@ func TestAcademyVideoHTTPReconnectStopsInFlightAndSeek(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		authorized := func() bool { return credential.Load().(string) == "original" }
 		done := make(chan struct{})
+		deadline := newAcademyVideoResponseDeadline(w)
+		revoke := func() {
+			cancel()
+			deadline.revoke()
+			select {
+			case observed <- struct{}{}:
+			default:
+			}
+		}
 		go func() {
 			defer close(done)
-			academyWatchVideoEntitlement(ctx, func() {
-				academyCancelRevokedVideoResponse(w, cancel)
-				select {
-				case observed <- struct{}{}:
-				default:
-				}
-			}, 5*time.Millisecond, authorized)
+			academyWatchVideoEntitlement(ctx, revoke, 5*time.Millisecond, authorized)
 		}()
 		defer func() { cancel(); <-done }()
-		_ = academyCopyVideoAuthorized(w, upstream.Body, authorized)
+		// Match production: the synchronous per-write check can win the
+		// race against the periodic watcher after the first flush.
+		if academyCopyVideoAuthorized(&academyVideoLearnerWriter{w: w, deadline: deadline}, upstream.Body, authorized) == errAcademyVideoRevoked {
+			revoke()
+		}
 	}))
 	defer gateway.Close()
 	client := gateway.Client()

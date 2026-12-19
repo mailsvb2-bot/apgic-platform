@@ -1,0 +1,12 @@
+-- A delayed provider notice must not prove a payout predating its authorization.
+CREATE OR REPLACE VIEW finance_authorized_payout_evidence AS
+SELECT e.id,e.settlement_instruction_id,e.occurred_at,e.received_at
+FROM finance_provider_evidence e
+JOIN finance_settlement_instructions s ON s.id=e.settlement_instruction_id
+JOIN payment_provider_config_versions p ON p.id=s.provider_config_id
+JOIN finance_payout_decisions d ON d.settlement_instruction_id=s.id AND d.decision='ALLOW'
+WHERE e.evidence_kind='PAYOUT_EXECUTED'
+  AND e.provider_instance_id=p.provider_instance_id AND e.currency=s.currency
+  AND e.gross_amount_minor=s.beneficiary_amount_minor AND d.decided_at<=e.received_at
+  AND d.decided_at<=e.occurred_at;
+REVOKE ALL ON finance_authorized_payout_evidence FROM PUBLIC;

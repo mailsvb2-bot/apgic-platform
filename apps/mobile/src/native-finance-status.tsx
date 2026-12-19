@@ -1,10 +1,10 @@
-import React, {useEffect, useRef, useState} from "react";
+import React, {useLayoutEffect, useRef, useState} from "react";
 import {Pressable, Text, TextInput, View} from "react-native";
 
 import {
   discrepancyLabels,
   formatMinor,
-  payoutLabels,
+  describePayout,
   readOwnedFinanceStatus,
   reconciliationLabels,
   settlementLabels,
@@ -16,6 +16,7 @@ const validOrderID = /^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
 type Props = {baseURL: string; sessionCookie?: string; enabled: boolean; initialOrderID?: string};
 
 const errorText: Record<string, string> = {
+  FINANCE_STATUS_TIMEOUT: "Сервер не ответил вовремя. Повторите проверку.",
   FINANCE_SESSION_REQUIRED: "Войдите, чтобы увидеть финансовый статус заказа.",
   FINANCE_ORDER_NOT_FOUND: "Заказ не найден или недоступен для вашей учётной записи.",
 };
@@ -32,13 +33,20 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
   const [error, setError] = useState("");
   const epoch = useRef(0);
 
+  function clearStatus() {
+    epoch.current += 1;
+    setStatus(null);
+    setError("");
+    setState("IDLE");
+  }
+
   async function read(requestedOrderID = inputID.trim()) {
+    const current = ++epoch.current;
     const orderID = requestedOrderID.trim();
     if (!validOrderID.test(orderID)) {
       setState("ERROR"); setStatus(null); setError("Укажите идентификатор заказа.");
       return;
     }
-    const current = ++epoch.current;
     setState("LOADING"); setStatus(null); setError("");
     try {
       const fresh = await readOwnedFinanceStatus({baseURL, sessionCookie}, orderID);
@@ -52,20 +60,12 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     }
   }
 
-  useEffect(() => {
-    if (!enabled) return;
+  useLayoutEffect(() => {
     const orderID = initialOrderID?.trim() ?? "";
-    if (!orderID) {
-      epoch.current += 1;
-      setInputID("");
-      setStatus(null);
-      setError("");
-      setState("IDLE");
-      return;
-    }
-    if (!validOrderID.test(orderID)) return;
-    setInputID(orderID);
-    void read(orderID);
+    setInputID(enabled ? orderID : "");
+    clearStatus();
+    if (enabled && orderID) void read(orderID);
+    return () => { epoch.current += 1; };
   }, [initialOrderID, baseURL, sessionCookie, enabled]);
 
   if (!enabled) return null;
@@ -78,10 +78,10 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
         autoCapitalize="none"
         autoCorrect={false}
         value={inputID}
-        onChangeText={setInputID}
+        onChangeText={value => { clearStatus(); setInputID(value); }}
         placeholder="Идентификатор заказа"
       />
-      <Pressable accessibilityRole="button" accessibilityLabel="native-finance-refresh" onPress={() => void read()}>
+      <Pressable accessibilityRole="button" accessibilityLabel="native-finance-refresh" disabled={state === "LOADING"} onPress={() => void read()}>
         <Text>{state === "LOADING" ? "Загружаем…" : "Показать статус"}</Text>
       </Pressable>
       {state === "ERROR" ? <Text accessibilityRole="alert" accessibilityLabel="native-finance-error">{error}</Text> : null}
@@ -95,7 +95,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
             <Text>К выплате специалисту провайдером: {formatMinor(status.beneficiary_amount_minor, status.currency)}</Text>
           ) : null}
           <Text>Расчёт: {settlementLabels[status.settlement_status]}</Text>
-          <Text>Выплата: {payoutLabels[status.payout_status]}</Text>
+          <Text>Выплата: {describePayout(status)}</Text>
           <Text>Сверка: {reconciliationLabels[status.reconciliation_outcome]}</Text>
           {status.discrepancy_status !== "NONE" ? <Text>Расхождение: {discrepancyLabels[status.discrepancy_status]}</Text> : null}
           {status.disputed_amount_minor > 0 ? (

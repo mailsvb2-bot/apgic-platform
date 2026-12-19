@@ -50,6 +50,19 @@ func (c *Checker) BankForTerminal(ctx context.Context, terminal string) (*paymen
 // Revocation blocks new Init but must not erase already incurred obligations.
 // No fallback to a newer terminal credential is permitted.
 func (c *Checker) BankForOrderTerminal(ctx context.Context, orderID, terminal string) (*payments.TBankAcquiring, error) {
+	return c.bankForOrderAttemptTerminal(ctx, orderID, "", terminal)
+}
+
+// BankForAttemptTerminal binds recovery to the persisted original attempt,
+// even when another attempt for the same order used the same terminal.
+func (c *Checker) BankForAttemptTerminal(ctx context.Context, orderID, attemptID, terminal string) (*payments.TBankAcquiring, error) {
+	if !academyMediaUUID(attemptID) {
+		return nil, academy.ErrDenied
+	}
+	return c.bankForOrderAttemptTerminal(ctx, orderID, attemptID, terminal)
+}
+
+func (c *Checker) bankForOrderAttemptTerminal(ctx context.Context, orderID, attemptID, terminal string) (*payments.TBankAcquiring, error) {
 	if ctx == nil || c == nil || c.db == nil || !academyMediaUUID(orderID) || terminal == "" || len(terminal) > 128 {
 		return nil, academy.ErrDenied
 	}
@@ -62,12 +75,12 @@ func (c *Checker) BankForOrderTerminal(ctx context.Context, orderID, terminal st
  JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
  AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
  AND seller.approved_at<=pa.created_at AND (seller.revoked_at IS NULL OR seller.revoked_at>=pa.created_at)
- WHERE o.id=$1::uuid AND seller.terminal_key=$2 AND ci.provider_kind='TBANK'
+ WHERE o.id=$1::uuid AND (NULLIF($3,'') IS NULL OR pa.id=NULLIF($3,'')::uuid) AND seller.terminal_key=$2 AND ci.provider_kind='TBANK'
  AND ci.capability_class='PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
  AND pa.state IN ('SENT','PENDING','AMBIGUOUS','SUCCEEDED')
  AND (pa.provider_reference IS NULL OR split_part(pa.provider_reference,'/',2)=$2)
- ORDER BY pa.created_at DESC,pa.id DESC,seller.approved_at DESC,seller.id DESC LIMIT 1`, orderID, terminal).Scan(&configID, &digest)
+ ORDER BY pa.created_at DESC,pa.id DESC,seller.approved_at DESC,seller.id DESC LIMIT 1`, orderID, terminal, attemptID).Scan(&configID, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, academy.ErrDenied
 	}

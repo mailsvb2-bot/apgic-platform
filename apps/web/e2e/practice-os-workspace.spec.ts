@@ -10,17 +10,47 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{
   slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
  }]}}));
+ let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" = "INSTRUCTED";
+ let settled = false;
+ let currency = "RUB";
+ let total = 500000;
+ let commissionPolicy: unknown = "v1";
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
-  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
-  platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
-  settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
+  platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:commissionPolicy,
+  settlement_status:settled ? "PROVIDER_SETTLED" : "INSTRUCTED",payout_status:phase,payout_reason_code:phase === "BLOCKED" ? "PAYOUT_PROVIDER_REJECTED" : undefined,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
  const nav=page.getByRole("navigation",{name:"Навигация кабинета специалиста"});
  await nav.getByRole("button",{name:"Расписание"}).click();
  await expect(page.getByRole("link",{name:"История встречи"})).toHaveAttribute("href","/specialist/consultations/"+booking);
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.")).toBeVisible();
+ await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ phase = "BLOCKED";
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Провайдер сообщил об отказе в выплате")).toBeVisible();
+ phase = "PROVIDER_PAID_OUT";
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await expect(page.getByRole("region",{name:"Финансовый статус заказа"}).getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+ settled = true;
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату")).toBeVisible();
+ const statusView = page.getByRole("region",{name:"Финансовый статус заказа"});
+ for (const [invalidCurrency, invalidTotal, invalidPolicy] of [["invalid",500000,"v1"], ["RUB",500001,"v1"], ["RUB",500000,{code:"v1"}]] as const) {
+  currency = invalidCurrency;
+  total = invalidTotal;
+  commissionPolicy = invalidPolicy;
+  await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+  await expect(statusView.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+  await expect(statusView.getByText("Провайдер подтвердил выплату")).toHaveCount(0);
+ }
+ currency = "RUB";
+ total = 500000;
+ commissionPolicy = "v1";
+ await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(statusView.getByText("Провайдер подтвердил выплату")).toBeVisible();
  await nav.getByRole("button",{name:"Группы и вебинары"}).click();
  await expect(page.getByRole("link",{name:"Управлять мероприятиями"})).toHaveAttribute("href","/organization/live-events");
  await nav.getByRole("button",{name:"Привлечение клиентов"}).click();
@@ -41,4 +71,29 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toBeVisible();
  await page.getByRole("button",{name:"Управлять расписанием"}).click();
  await expect(page.getByRole("button",{name:"Добавить свободное время"})).toBeVisible();
+});
+
+test("finance screen exits a stalled check and can confirm on retry",async({page})=>{
+ const endpoint="**/v1/finance/orders/"+order+"/status";
+ let attempts=0;
+ await page.route(endpoint,async route=>{
+  if(++attempts===1)return; // No response headers arrive during the first read.
+  await route.fulfill({json:{
+   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+   settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+   reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
+  }});
+ });
+ await page.goto("/orders/"+order+"/finance");
+ await page.clock.install();
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ const refresh=view.getByRole("button",{name:"Проверить расчёт и выплату"});
+ await Promise.all([page.waitForRequest(endpoint),refresh.click()]);
+ await expect(view.getByRole("button",{name:"Проверяем статус…"})).toBeDisabled();
+ await page.clock.runFor(8000);
+ await expect(view.getByRole("alert")).toHaveText("Сервер не ответил вовремя. Повторите проверку.");
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await refresh.click();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
+ expect(attempts).toBe(2);
 });

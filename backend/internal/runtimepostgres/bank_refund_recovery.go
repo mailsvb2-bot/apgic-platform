@@ -18,7 +18,7 @@ const refundRecoveryClaimSQL = `WITH due AS (
 	UPDATE bank_refund_notification_recovery q SET retry_after=clock_timestamp()+interval '5 minutes'
 	FROM due WHERE q.refund_id=due.refund_id RETURNING q.refund_id,q.signed_payload
 )
-SELECT r.order_id::text,r.provider_reference,q.signed_payload FROM claimed q
+SELECT r.order_id::text,r.original_payment_attempt_id::text,r.provider_reference,q.signed_payload FROM claimed q
 JOIN refund_requests r ON r.id=q.refund_id`
 
 const captureRecoveryClaimSQL = `WITH due AS (
@@ -29,7 +29,7 @@ const captureRecoveryClaimSQL = `WITH due AS (
 	UPDATE bank_capture_notification_recovery q SET retry_after=clock_timestamp()+interval '5 minutes'
 	FROM due WHERE q.attempt_id=due.attempt_id RETURNING q.attempt_id,q.signed_payload
 )
-SELECT p.order_id::text,COALESCE(p.provider_reference,''),q.signed_payload FROM claimed q
+SELECT p.order_id::text,p.id::text,COALESCE(p.provider_reference,''),q.signed_payload FROM claimed q
 JOIN payment_attempts p ON p.id=q.attempt_id`
 
 // RecoverBankRefundNotifications replays signed evidence, never Cancel.
@@ -61,9 +61,9 @@ func (c *Checker) recoverBankNotifications(ctx context.Context, limit int, refun
 			return count, errors.Join(cycleErr, cycleCtx.Err())
 		}
 		attemptCtx, cancel := context.WithTimeout(cycleCtx, 25*time.Second)
-		var order, reference string
+		var order, paymentAttempt, reference string
 		var raw []byte
-		err := c.db.QueryRowContext(attemptCtx, query).Scan(&order, &reference, &raw)
+		err := c.db.QueryRowContext(attemptCtx, query).Scan(&order, &paymentAttempt, &reference, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			cancel()
 			break
@@ -86,7 +86,7 @@ func (c *Checker) recoverBankNotifications(ctx context.Context, limit int, refun
 			cycleErr = errors.Join(cycleErr, errors.New("invalid recovery provider reference"))
 			continue
 		}
-		bank, err := c.BankForOrderTerminal(attemptCtx, order, terminal)
+		bank, err := c.BankForAttemptTerminal(attemptCtx, order, paymentAttempt, terminal)
 		if err == nil {
 			if refund {
 				err = c.AcademyCommitBankRefund(attemptCtx, order, raw, bank)
@@ -136,7 +136,7 @@ func (c *Checker) ObserveUnconfirmedBankRefunds(ctx context.Context, limit int) 
 			return count, errors.Join(cycleErr, cycle.Err())
 		}
 		attempt, stop := context.WithTimeout(cycle, 25*time.Second)
-		var id, order, reference string
+		var id, order, paymentAttempt, reference string
 		var amount int64
 		err = c.db.QueryRowContext(attempt, `WITH due AS (
 			SELECT q.refund_id FROM bank_refund_readback_schedule q JOIN refund_requests r ON r.id=q.refund_id
@@ -147,8 +147,8 @@ func (c *Checker) ObserveUnconfirmedBankRefunds(ctx context.Context, limit int) 
 			UPDATE bank_refund_readback_schedule q SET retry_after=clock_timestamp()+interval '5 minutes'
 			FROM due WHERE q.refund_id=due.refund_id RETURNING q.refund_id
 		)
-		SELECT r.id::text,r.order_id::text,r.provider_reference,r.amount_minor FROM claimed q
-		JOIN refund_requests r ON r.id=q.refund_id`).Scan(&id, &order, &reference, &amount)
+		SELECT r.id::text,r.order_id::text,r.original_payment_attempt_id::text,r.provider_reference,r.amount_minor FROM claimed q
+		JOIN refund_requests r ON r.id=q.refund_id`).Scan(&id, &order, &paymentAttempt, &reference, &amount)
 		if errors.Is(err, sql.ErrNoRows) {
 			stop()
 			break
@@ -163,7 +163,7 @@ func (c *Checker) ObserveUnconfirmedBankRefunds(ctx context.Context, limit int) 
 			cycleErr = errors.Join(cycleErr, errors.New("invalid refund readback reference"))
 			continue
 		}
-		bank, err := c.BankForOrderTerminal(attempt, order, terminal)
+		bank, err := c.BankForAttemptTerminal(attempt, order, paymentAttempt, terminal)
 		if err == nil {
 			_, err = bank.GetRefundedState(attempt, payments.TBankCaptureExpectation{TerminalKey: terminal, OrderID: order, PaymentID: payment, AmountMinor: amount})
 		}

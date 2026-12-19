@@ -53,7 +53,9 @@ func NewWaitlistEmailSender(address, username, password, from string) func(conte
 		if normalizeAccountEmail(recipient) != recipient {
 			return errors.New("invalid mail envelope")
 		}
-		return sendAccountSMTP(ctx, address, host, username, password, from, recipient, waitlistEmailMessage(from, recipient))
+		return retryBeforeSMTPData(ctx, func() error {
+			return sendAccountSMTP(ctx, address, host, username, password, from, recipient, waitlistEmailMessage(from, recipient))
+		})
 	}
 }
 
@@ -66,27 +68,49 @@ func waitlistEmailMessage(from, recipient string) []byte {
 	return message.Bytes()
 }
 
+// smtpBeforeDataError proves that no message body was submitted.
+type smtpBeforeDataError struct {
+	err error
+}
+
+func (e *smtpBeforeDataError) Error() string { return e.err.Error() }
+func (e *smtpBeforeDataError) Unwrap() error { return e.err }
+
+// Retry only before DATA, within the original durable dispatch reservation.
+// Never retry an uncertain submission or a cancelled operation.
+func retryBeforeSMTPData(ctx context.Context, send func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := send()
+	var beforeData *smtpBeforeDataError
+	if !errors.As(err, &beforeData) || ctx.Err() != nil {
+		return err
+	}
+	return send()
+}
+
 func sendAccountSMTP(ctx context.Context, address, host, username, password, from, recipient string, message []byte) error {
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return err
+		return &smtpBeforeDataError{err: err}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return err
+		return &smtpBeforeDataError{err: err}
 	}
 	defer client.Close()
 	if err = client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
-		return err
+		return &smtpBeforeDataError{err: err}
 	}
 	if err = client.Mail(from); err != nil {
-		return err
+		return &smtpBeforeDataError{err: err}
 	}
 	if err = client.Rcpt(recipient); err != nil {
-		return err
+		return &smtpBeforeDataError{err: err}
 	}
 	writer, err := client.Data()
 	if err != nil {

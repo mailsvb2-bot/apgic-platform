@@ -107,6 +107,7 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("allocation does not converge with order snapshot: fee=%d beneficiary=%d", fee, beneficiary)
 	}
 	assertOutbox(t, tx, "finance-settlement-requested:"+instructionID)
+	assertFinanceGatewayReceipt(t, tx, "finance-settlement-requested:"+instructionID)
 	// User-visible finance status must never anticipate provider execution.
 	if pending, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		pending == nil || pending.SettlementStatus != "INSTRUCTED" ||
@@ -150,6 +151,57 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("stale sequence must be rejected: %v", err)
 	}
 
+	// Eligibility may arrive before settlement, including after a restart.
+	// Keep the initial blocked decision and create exactly one later ALLOW.
+	withSavepoint(t, tx, func() {
+		eligible := true
+		early := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		early.PayoutEligible = &eligible
+		early.ComplianceEvidenceRef = "provider-kyc/early"
+		if d, err := record(financeTestProviderB, "early-eligibility", digest("a"), early); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
+			t.Fatalf("early eligibility: %+v %v", d, err)
+		}
+		if d, err := record(financeTestProviderB, "late-settlement", digest("b"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
+			t.Fatalf("late settlement: %+v %v", d, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		var blocked, allowed int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE decision='BLOCKED'),count(*) FILTER (WHERE decision='ALLOW') FROM finance_payout_decisions WHERE settlement_instruction_id=$1::uuid`, instructionID).Scan(&blocked, &allowed); err != nil || blocked != 1 || allowed != 1 {
+			t.Fatalf("payout decision history blocked=%d allowed=%d err=%v", blocked, allowed, err)
+		}
+	})
+
+	// A pre-upgrade blocked decision can already have both proofs persisted.
+	// Seed only the missing historical evidence, then exercise the exact
+	// worker selection and canonical reevaluation without a new webhook.
+	withSavepoint(t, tx, func() {
+		eligible := true
+		early := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		early.PayoutEligible = &eligible
+		early.ComplianceEvidenceRef = "provider-kyc/recovery"
+		if d, err := record(financeTestProviderB, "recover-eligibility", digest("a"), early); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
+			t.Fatalf("recovery eligibility: %+v %v", d, err)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at)
+ VALUES ('00000000-0000-0000-0000-0000000f46ff',$1::uuid,'historical-settlement',$2,'SETTLEMENT_EXECUTED',$3::uuid,'ci-b/historical',20000,300,'RUB',now(),now())`, financeTestProviderB, digest("b"), instructionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidate string
+		if err := tx.QueryRowContext(ctx, financePayoutRecoverySQL, 1000).Scan(&candidate); err != nil || candidate != instructionID {
+			t.Fatalf("recovery candidate: %s %v", candidate, err)
+		}
+		if reason, err := reevaluatePayoutTx(ctx, tx, candidate, now); err != nil || reason != "PAYOUT_INSTRUCTION_READY" {
+			t.Fatalf("recovery decision: %s %v", reason, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		if reason, err := reevaluatePayoutTx(ctx, tx, candidate, now); err != nil || reason != "PAYOUT_ALREADY_INSTRUCTED" {
+			t.Fatalf("recovery replay: %s %v", reason, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+	})
+
 	// 5. Idempotent provider intake.
 	if d, err := record(financeTestProviderB, "b-settled-1", digest("1"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
 		t.Fatalf("settlement evidence not accepted: %+v %v", d, err)
@@ -189,6 +241,7 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatalf("second payout instruction issued: %+v %v", d, err)
 	}
 	assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+	assertFinanceGatewayReceipt(t, tx, "finance-payout-requested:"+instructionID)
 	if awaiting, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		awaiting == nil || awaiting.PayoutStatus != "INSTRUCTED" ||
 		awaiting.ReconciliationOutcome != "NOT_RECONCILED" {
@@ -206,7 +259,58 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	}); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 		t.Fatalf("wrong payout currency accepted: %v", err)
 	}
+	// Historical evidence can predate the authorization even if its amount
+	// matches. A later ALLOW must not promote it to a confirmed payout.
+	historical := now.Add(-time.Minute)
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-historical-payout", digest("e"),
+		ev("PAYOUT_EXECUTED", 18000, 0), historical, historical); err != nil {
+		t.Fatal(err)
+	}
+	// A delayed delivery does not turn a pre-authorization payout into a
+	// current payout, even when provider, amount and currency all match.
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-delayed-payout", digest("f"),
+		ev("PAYOUT_EXECUTED", 18000, 0), historical, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
+		status == nil || status.PayoutStatus != "INSTRUCTED" {
+		t.Fatalf("historical payout was shown as authorized: %+v %v", status, err)
+	}
+
+	withSavepoint(t, tx, func() {
+		if _, err := record(financeTestProviderB, "b-historical-statement", digest("f"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-time.Hour), now.Add(time.Hour), now)
+		if err != nil || report.Pending != 1 || report.Matched != 0 {
+			t.Fatalf("historical payout was reconciled: %+v %v", report, err)
+		}
+	})
+	withSavepoint(t, tx, func() {
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-old-rejection", digest("f"),
+			ev("PAYOUT_FAILED", 18000, 0), historical, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := record(financeTestProviderB, "b-other-amount-rejection", digest("f"), ev("PAYOUT_FAILED", 17999, 0)); err != nil {
+			t.Fatal(err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "INSTRUCTED" {
+			t.Fatalf("unmatched rejection changed payout status: %+v %v", status, err)
+		}
+		if _, err := record(financeTestProviderB, "b-matched-rejection", digest("f"), ev("PAYOUT_FAILED", 18000, 0)); err != nil {
+			t.Fatal(err)
+		}
+		status, err = readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "BLOCKED" || status.PayoutReasonCode != "PAYOUT_PROVIDER_REJECTED" {
+			t.Fatalf("specialist did not see the provider rejection: %+v %v", status, err)
+		}
+	})
 	if _, err := record(financeTestProviderB, "b-paid-1", digest("6"), ev("PAYOUT_EXECUTED", 18000, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := record(financeTestProviderB, "b-late-rejection", digest("f"), ev("PAYOUT_FAILED", 18000, 0)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -387,6 +491,8 @@ SELECT d.id::text FROM finance_reconciliation_discrepancies d
 		return err
 	})
 	assertOutbox(t, tx, "finance-discrepancy-resolved:"+discrepancyID)
+	assertFinanceGatewayReceipt(t, tx, "finance-discrepancy-opened:"+discrepancyID)
+	assertFinanceGatewayReceipt(t, tx, "finance-discrepancy-resolved:"+discrepancyID)
 	if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		status.DiscrepancyStatus != "RESOLVED" || status.DiscrepancyResolution != "PROVIDER_CORRECTION_CONFIRMED" {
 		t.Fatalf("resolution not surfaced in status: %+v %v", status, err)
@@ -449,5 +555,22 @@ func assertOutbox(t *testing.T, tx *sql.Tx, key string) {
 	var count int
 	if err := tx.QueryRow(`SELECT count(*) FROM outbox_events WHERE idempotency_key=$1 AND delivery_status='PENDING'`, key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("outbox event %s missing: %d %v", key, count, err)
+	}
+}
+
+// Exercise the migrated gateway constraint using actual Finance outbox rows.
+// The following status assertions still require separate provider evidence.
+// This tests the database boundary, not the gateway's HTTP authentication.
+func assertFinanceGatewayReceipt(t *testing.T, tx *sql.Tx, key string) {
+	t.Helper()
+	result, err := tx.Exec(`INSERT INTO event_gateway_receipts
+ (event_id,idempotency_key,event_type,aggregate_ref,payload_digest)
+ SELECT event_id,idempotency_key,event_type,aggregate_ref,repeat('a',64)
+ FROM outbox_events WHERE idempotency_key=$1 AND producer='finance-r4'`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("Finance gateway receipt for %s: rows=%d err=%v", key, n, err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
 
 func TestGatewayAcademyCanonicalOutboxEnvelope(t *testing.T) {
@@ -53,6 +55,62 @@ func TestGatewayAcademyCanonicalOutboxEnvelope(t *testing.T) {
 			tc.change(&bad)
 			if validGatewayEnvelope(bad) {
 				t.Fatal("invalid Academy event accepted")
+			}
+		})
+	}
+}
+
+func TestGatewayFinanceCanonicalOutboxEnvelope(t *testing.T) {
+	instruction := "34746d83-fa08-458a-9750-1466083aea71"
+	other := "8dfd43b4-b565-4290-8a3e-7b58cb09a88c"
+	for _, tc := range []struct {
+		kind, scope, ref string
+	}{
+		{"finance.settlement_instruction.requested", "finance-settlement-requested", instruction},
+		{"finance.payout_instruction.requested", "finance-payout-requested", instruction},
+		{"finance.dispute_effect.recorded", "finance-dispute-recorded", other},
+		{"finance.reconciliation_discrepancy.opened", "finance-discrepancy-opened", other},
+		{"finance.reconciliation_discrepancy.resolved", "finance-discrepancy-resolved", other},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			id, err := persistentid.FromRef("outbox-"+tc.scope, tc.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]string{"settlement_instruction_id": instruction, "discrepancy_id": other})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := event{
+				EventID:          id,
+				EventType:        tc.kind,
+				IdempotencyKey:   tc.scope + ":" + tc.ref,
+				AggregateRef:     "settlement/" + instruction,
+				AggregateVersion: 1,
+				SchemaVersion:    "1",
+				Producer:         "finance-r4",
+				CorrelationID:    "finance/" + tc.ref,
+				CausationID:      "provider/evidence",
+				Payload:          body,
+			}
+			if !validGatewayEnvelope(e) {
+				t.Fatal("canonical Finance event rejected")
+			}
+			for _, mutate := range []func(*event){
+				func(e *event) { e.Producer = "foreign" },
+				func(e *event) { e.EventType = "finance.payout_executed" },
+				func(e *event) { e.EventID = other },
+				func(e *event) { e.IdempotencyKey += "-altered" },
+				func(e *event) { e.CorrelationID += "-altered" },
+				func(e *event) { e.AggregateRef = "settlement/" + other },
+				func(e *event) { e.CausationID = "" },
+				func(e *event) { e.Payload = json.RawMessage(`{}`) },
+			} {
+				bad := e
+				mutate(&bad)
+				if validGatewayEnvelope(bad) {
+					t.Fatal("altered Finance envelope accepted")
+				}
 			}
 		})
 	}

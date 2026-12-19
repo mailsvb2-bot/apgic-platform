@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -325,8 +326,12 @@ func main() {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Printf("APGIC API listening on %s", addr)
-	log.Fatal(server.ListenAndServe())
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("APGIC API listening on %s", listener.Addr())
+	log.Fatal(server.Serve(listener))
 }
 
 type providerWebhookKeyResolver map[string]ed25519.PublicKey

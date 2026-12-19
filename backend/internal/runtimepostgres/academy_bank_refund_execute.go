@@ -58,12 +58,12 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	if c == nil || c.db == nil || (!academyEnabled && !consultationEnabled) {
 		return academy.ErrUnavailable
 	}
-	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key,o.id::text
+	const basis = `SELECT pa.provider_reference,r.amount_minor,seller.terminal_key,o.id::text,pa.id::text
 ` + pendingBankRefundSQL + ` AND r.id=$1::uuid
  AND ((r.booking_id IS NULL AND $2::boolean) OR (r.booking_id IS NOT NULL AND $3::boolean))`
-	var reference, terminal, orderID string
+	var reference, terminal, orderID, paymentAttempt string
 	var amount int64
-	err := c.db.QueryRowContext(ctx, basis, refundID, academyEnabled, consultationEnabled).Scan(&reference, &amount, &terminal, &orderID)
+	err := c.db.QueryRowContext(ctx, basis, refundID, academyEnabled, consultationEnabled).Scan(&reference, &amount, &terminal, &orderID, &paymentAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
@@ -74,7 +74,7 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 	if !ok || terminal != refTerminal || len(paymentID) > 20 || amount <= 0 || amount > 10000000000 {
 		return academy.ErrDenied
 	}
-	bank, err := c.BankForOrderTerminal(ctx, orderID, terminal)
+	bank, err := c.BankForAttemptTerminal(ctx, orderID, paymentAttempt, terminal)
 	if err != nil {
 		return err
 	}
@@ -84,16 +84,16 @@ func (c *Checker) AcademyExecuteApprovedBankRefund(ctx context.Context, refundID
 		return err
 	}
 	defer tx.Rollback()
-	var currentRef, currentTerminal, currentOrderID string
+	var currentRef, currentTerminal, currentOrderID, currentAttempt string
 	var currentAmount int64
-	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID, academyEnabled, consultationEnabled).Scan(&currentRef, &currentAmount, &currentTerminal, &currentOrderID)
+	err = tx.QueryRowContext(dbctx, basis+" FOR UPDATE OF r", refundID, academyEnabled, consultationEnabled).Scan(&currentRef, &currentAmount, &currentTerminal, &currentOrderID, &currentAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.ErrConflict
 	}
 	if err != nil {
 		return err
 	}
-	if currentRef != reference || currentAmount != amount || currentTerminal != terminal || currentOrderID != orderID {
+	if currentRef != reference || currentAmount != amount || currentTerminal != terminal || currentOrderID != orderID || currentAttempt != paymentAttempt {
 		return academy.ErrConflict
 	}
 	result, err := tx.ExecContext(dbctx, `UPDATE refund_requests SET state='SENT',

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
+import { describePayout, payoutLabels, settlementLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
 
 const orderID = "00000000-0000-4000-8000-000000000450";
 const status = {
@@ -32,7 +32,10 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
     { ...status, order_id: "foreign" },
     { ...status, execution_owner: "APGIC" },
     { ...status, discrepancy_status: "IGNORED" },
+    ...["discrepancy_status", "reconciliation_outcome", "payout_status", "settlement_status"].map(field => ({ ...status, [field]: "toString" })),
     { ...status, platform_fee_minor: 3000 },
+    { ...status, commission_policy_version: { code: "v1" } },
+    { ...status, payout_reason_code: { code: "PAYOUT_PROVIDER_REJECTED" } },
     { ...status, settlement_status: "INSTRUCTED" },
     { ...status, apgic_balance_minor: 18000 },
     { ...status, total_amount_minor: 1.5 },
@@ -50,4 +53,42 @@ test("native finance status maps session, ownership and outage to typed errors",
   }
   await assert.rejects(readOwnedFinanceStatus({ baseURL: "http://evil.example" }, orderID, reply(status)), /FINANCE_ORIGIN_INVALID/);
   await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, "../x", reply(status)), /FINANCE_ORDER_ID_INVALID/);
+});
+
+test("a created instruction is not an external confirmation or delivery receipt", async () => {
+  const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, settlement_status: "INSTRUCTED", payout_status: "INSTRUCTED",
+    reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
+  }));
+  assert.match(settlementLabels[phase.settlement_status], /ещё не подтвердил расчёт/);
+  assert.match(payoutLabels[phase.payout_status], /ещё не подтвердил выплату/);
+});
+
+test("an explicit provider rejection is distinct from an unspecified block", async () => {
+  const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, payout_status: "BLOCKED", payout_reason_code: "PAYOUT_PROVIDER_REJECTED",
+  }));
+  assert.match(describePayout(phase), /отказе в выплате/);
+  assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
+});
+
+test("finance status times out while the body stalls, then allows a fresh read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let releaseBody: (value: unknown) => void = () => {};
+  let requestSignal: AbortSignal | undefined;
+  const config = { baseURL: "https://apgic.ru" };
+  const pending = readOwnedFinanceStatus(config, orderID, async (_url, init) => {
+    requestSignal = init?.signal;
+    return { status: 200, json: () => new Promise(resolve => { releaseBody = resolve; }) };
+  });
+  const result = assert.rejects(pending, /FINANCE_STATUS_TIMEOUT/);
+  await Promise.resolve();
+  t.mock.timers.tick(7999);
+  assert.equal(requestSignal?.aborted, false);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(requestSignal?.aborted, true);
+  releaseBody(status);
+  const retry = await readOwnedFinanceStatus(config, orderID, reply(status));
+  assert.equal(retry.payout_status, "PROVIDER_PAID_OUT");
 });

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
 
-// Accept only the two persistently recorded event families that this gateway
+// Accept only the persistently recorded event families that this gateway
 // can verify against the canonical outbox table in the same transaction.
 // This is a durable receipt endpoint, not an independent Academy event owner.
 func validGatewayEnvelope(e event) bool {
@@ -29,6 +31,9 @@ func validGatewayEnvelope(e event) bool {
 		var trailing any
 		return dec.Decode(&trailing) == io.EOF
 	}
+	if strings.HasPrefix(e.EventType, "finance.") {
+		return validFinanceGatewayEnvelope(e)
+	}
 	// Academy events are emitted exclusively by academyEvent() in the
 	// existing transaction. Reject forged envelope metadata before the
 	// canonical SQL row and full payload comparison in consume().
@@ -44,4 +49,52 @@ func validGatewayEnvelope(e event) bool {
 		return false
 	}
 	return true
+}
+
+// Finance receipts acknowledge transport to this gateway only, not bank
+// execution. The original owner and its signed provider evidence remain
+// authoritative. Match the same scope/ref convention as financeOutboxEvent.
+func validFinanceGatewayEnvelope(e event) bool {
+	if e.Producer != "finance-r4" || e.SchemaVersion != "1" || e.AggregateVersion != 1 {
+		return false
+	}
+	var scope string
+	switch e.EventType {
+	case "finance.settlement_instruction.requested":
+		scope = "finance-settlement-requested"
+	case "finance.payout_instruction.requested":
+		scope = "finance-payout-requested"
+	case "finance.dispute_effect.recorded":
+		scope = "finance-dispute-recorded"
+	case "finance.reconciliation_discrepancy.opened":
+		scope = "finance-discrepancy-opened"
+	case "finance.reconciliation_discrepancy.resolved":
+		scope = "finance-discrepancy-resolved"
+	default:
+		return false
+	}
+	var p struct {
+		SettlementInstructionID string `json:"settlement_instruction_id"`
+		DiscrepancyID           string `json:"discrepancy_id"`
+	}
+	if json.Unmarshal(e.Payload, &p) != nil || p.SettlementInstructionID == "" ||
+		e.AggregateRef != "settlement/"+p.SettlementInstructionID || e.CausationID == "" {
+		return false
+	}
+	ref, ok := strings.CutPrefix(e.CorrelationID, "finance/")
+	if !ok || ref == "" || e.IdempotencyKey != scope+":"+ref {
+		return false
+	}
+	switch e.EventType {
+	case "finance.settlement_instruction.requested", "finance.payout_instruction.requested":
+		if ref != p.SettlementInstructionID {
+			return false
+		}
+	case "finance.reconciliation_discrepancy.opened", "finance.reconciliation_discrepancy.resolved":
+		if ref != p.DiscrepancyID {
+			return false
+		}
+	}
+	id, err := persistentid.FromRef("outbox-"+scope, ref)
+	return err == nil && id == e.EventID
 }
