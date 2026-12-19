@@ -33,19 +33,29 @@ const DISCREPANCY_LABELS: Record<FinanceOrderStatus["discrepancy_status"], strin
   RESOLVED: "Расхождение закрыто с подтверждением",
 };
 
+const isMinor = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const ownsLabel = (labels: object, key: unknown): boolean =>
+  typeof key === "string" && Object.prototype.hasOwnProperty.call(labels, key);
+
 function isStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
   if (!value || typeof value !== "object") return false;
   const data = value as Partial<FinanceOrderStatus>;
   return (
     data.order_id === orderID &&
     data.execution_owner === "EXTERNAL_PROVIDER" &&
-    typeof data.currency === "string" &&
-    typeof data.total_amount_minor === "number" &&
+    typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
+    isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
+    (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&
+    (data.beneficiary_amount_minor === undefined || isMinor(data.beneficiary_amount_minor)) &&
+    (data.platform_fee_minor === undefined || data.beneficiary_amount_minor === undefined ||
+      data.platform_fee_minor + data.beneficiary_amount_minor === data.total_amount_minor) &&
     (data.payout_status !== "PROVIDER_PAID_OUT" || data.settlement_status === "PROVIDER_SETTLED") &&
-    typeof data.settlement_status === "string" && data.settlement_status in SETTLEMENT_LABELS &&
-    typeof data.payout_status === "string" && data.payout_status in PAYOUT_LABELS &&
-    typeof data.reconciliation_outcome === "string" && data.reconciliation_outcome in RECONCILIATION_LABELS &&
-    typeof data.discrepancy_status === "string" && data.discrepancy_status in DISCREPANCY_LABELS
+    ownsLabel(SETTLEMENT_LABELS, data.settlement_status) &&
+    ownsLabel(PAYOUT_LABELS, data.payout_status) &&
+    ownsLabel(RECONCILIATION_LABELS, data.reconciliation_outcome) &&
+    ownsLabel(DISCREPANCY_LABELS, data.discrepancy_status)
   );
 }
 

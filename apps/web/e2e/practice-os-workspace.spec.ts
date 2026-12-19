@@ -12,8 +12,10 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  }]}}));
  let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" = "INSTRUCTED";
  let settled = false;
+ let currency = "RUB";
+ let total = 500000;
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
-  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
   platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
   settlement_status:settled ? "PROVIDER_SETTLED" : "INSTRUCTED",payout_status:phase,payout_reason_code:phase === "BLOCKED" ? "PAYOUT_PROVIDER_REJECTED" : undefined,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
@@ -34,6 +36,18 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  settled = true;
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату")).toBeVisible();
+ const statusView = page.getByRole("region",{name:"Финансовый статус заказа"});
+ for (const [invalidCurrency, invalidTotal] of [["invalid",500000], ["RUB",500001]] as const) {
+  currency = invalidCurrency;
+  total = invalidTotal;
+  await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+  await expect(statusView.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+  await expect(statusView.getByText("Провайдер подтвердил выплату")).toHaveCount(0);
+ }
+ currency = "RUB";
+ total = 500000;
+ await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(statusView.getByText("Провайдер подтвердил выплату")).toBeVisible();
  await nav.getByRole("button",{name:"Группы и вебинары"}).click();
  await expect(page.getByRole("link",{name:"Управлять мероприятиями"})).toHaveAttribute("href","/organization/live-events");
  await nav.getByRole("button",{name:"Привлечение клиентов"}).click();
