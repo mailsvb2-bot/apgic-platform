@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
+import { payoutLabels, settlementLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
 
 const orderID = "00000000-0000-4000-8000-000000000450";
 const status = {
@@ -50,4 +50,13 @@ test("native finance status maps session, ownership and outage to typed errors",
   }
   await assert.rejects(readOwnedFinanceStatus({ baseURL: "http://evil.example" }, orderID, reply(status)), /FINANCE_ORIGIN_INVALID/);
   await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, "../x", reply(status)), /FINANCE_ORDER_ID_INVALID/);
+});
+
+test("a created instruction is not an external confirmation or delivery receipt", async () => {
+  const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, settlement_status: "INSTRUCTED", payout_status: "INSTRUCTED",
+    reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
+  }));
+  assert.match(settlementLabels[phase.settlement_status], /ещё не подтвердил расчёт/);
+  assert.match(payoutLabels[phase.payout_status], /ещё не подтвердил выплату/);
 });

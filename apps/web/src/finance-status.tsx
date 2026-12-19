@@ -9,7 +9,7 @@ import type { FinanceOrderStatus } from "../../../packages/contracts/src/generat
 const SETTLEMENT_LABELS: Record<FinanceOrderStatus["settlement_status"], string> = {
   NOT_INSTRUCTED: "Расчёт ещё не сформирован",
   HELD: "Расчёт приостановлен до настройки политики или провайдера",
-  INSTRUCTED: "Инструкция расчёта передана провайдеру",
+  INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
   PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
 };
 
@@ -17,7 +17,7 @@ const PAYOUT_LABELS: Record<FinanceOrderStatus["payout_status"], string> = {
   NOT_ELIGIBLE: "Выплата недоступна до расчёта",
   AWAITING_PROVIDER_ELIGIBILITY: "Ожидаем подтверждения провайдером условий выплаты",
   BLOCKED: "Выплата заблокирована провайдером или политикой",
-  INSTRUCTED: "Инструкция выплаты передана провайдеру",
+  INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
   PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
 };
 
@@ -41,6 +41,7 @@ function isStatus(value: unknown, orderID: string): value is FinanceOrderStatus 
     data.execution_owner === "EXTERNAL_PROVIDER" &&
     typeof data.currency === "string" &&
     typeof data.total_amount_minor === "number" &&
+    (data.payout_status !== "PROVIDER_PAID_OUT" || data.settlement_status === "PROVIDER_SETTLED") &&
     typeof data.settlement_status === "string" && data.settlement_status in SETTLEMENT_LABELS &&
     typeof data.payout_status === "string" && data.payout_status in PAYOUT_LABELS &&
     typeof data.reconciliation_outcome === "string" && data.reconciliation_outcome in RECONCILIATION_LABELS &&

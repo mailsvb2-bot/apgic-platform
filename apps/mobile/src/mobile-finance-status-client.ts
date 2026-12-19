@@ -13,14 +13,14 @@ type FinanceFetch = (url: string, init?: {
 export const settlementLabels: Record<FinanceOrderStatus["settlement_status"], string> = {
   NOT_INSTRUCTED: "Расчёт ещё не начат",
   HELD: "Расчёт приостановлен до проверки",
-  INSTRUCTED: "Инструкция расчёта передана провайдеру",
+  INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
   PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
 };
 export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> = {
   NOT_ELIGIBLE: "Выплата пока недоступна",
   AWAITING_PROVIDER_ELIGIBILITY: "Ожидаем проверку провайдера",
   BLOCKED: "Провайдер не подтвердил выплату",
-  INSTRUCTED: "Инструкция выплаты передана провайдеру",
+  INSTRUCTED: "Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.",
   PROVIDER_PAID_OUT: "Провайдер подтвердил выплату",
 };
 export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
