@@ -14,9 +14,10 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  let settled = false;
  let currency = "RUB";
  let total = 500000;
+ let commissionPolicy: unknown = "v1";
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
-  platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
+  platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:commissionPolicy,
   settlement_status:settled ? "PROVIDER_SETTLED" : "INSTRUCTED",payout_status:phase,payout_reason_code:phase === "BLOCKED" ? "PAYOUT_PROVIDER_REJECTED" : undefined,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
@@ -37,15 +38,17 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату")).toBeVisible();
  const statusView = page.getByRole("region",{name:"Финансовый статус заказа"});
- for (const [invalidCurrency, invalidTotal] of [["invalid",500000], ["RUB",500001]] as const) {
+ for (const [invalidCurrency, invalidTotal, invalidPolicy] of [["invalid",500000,"v1"], ["RUB",500001,"v1"], ["RUB",500000,{code:"v1"}]] as const) {
   currency = invalidCurrency;
   total = invalidTotal;
+  commissionPolicy = invalidPolicy;
   await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
   await expect(statusView.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
   await expect(statusView.getByText("Провайдер подтвердил выплату")).toHaveCount(0);
  }
  currency = "RUB";
  total = 500000;
+ commissionPolicy = "v1";
  await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(statusView.getByText("Провайдер подтвердил выплату")).toBeVisible();
  await nav.getByRole("button",{name:"Группы и вебинары"}).click();

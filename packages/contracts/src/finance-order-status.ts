@@ -11,6 +11,8 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     data.order_id === orderID &&
     !Object.keys(data).some(key => /balance|wallet|custody|escrow/i.test(key)) &&
     data.execution_owner === "EXTERNAL_PROVIDER" &&
+    (data.commission_policy_version === undefined || typeof data.commission_policy_version === "string") &&
+    (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
     (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&
