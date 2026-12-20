@@ -4,6 +4,37 @@ import type { FinanceOrderStatus } from "./generated/apgic-v1.ts";
 const isMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const SETTLEMENT_LABELS: Record<FinanceOrderStatus["settlement_status"], string> = {
+  NOT_INSTRUCTED: "Расчёт ещё не сформирован",
+  HELD: "Расчёт приостановлен. Последняя причина не подтверждена.",
+  INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
+  PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
+};
+
+export function describeSettlement(
+  status: Pick<FinanceOrderStatus, "settlement_status" | "settlement_hold_reasons">,
+): string {
+  if (status.settlement_status !== "HELD") return SETTLEMENT_LABELS[status.settlement_status];
+  const reasons = status.settlement_hold_reasons ?? [];
+  // Holds are recorded over time; only a completed refund is terminal here.
+  // Never present a historical pending refund as the bank's current status.
+  if (reasons.includes("REFUNDED_BEFORE_SETTLEMENT")) return "Провайдер подтвердил возврат до расчёта. Инструкция расчёта не сформирована.";
+  if (reasons.includes("REFUND_PENDING")) return "Расчёт приостановлен: ранее ожидалось подтверждение возврата. Текущий статус возврата здесь не подтверждён.";
+  if (reasons.some(reason => reason === "POLICY_NOT_CONFIGURED" || reason === "POLICY_SNAPSHOT_MISMATCH")) {
+    return "Расчёт приостановлен. Зафиксирована проблема с правилами комиссии.";
+  }
+  if (reasons.some(reason => reason === "PROVIDER_PROFILE_MISSING" || reason === "PROVIDER_CAPABILITY_MISSING" ||
+      reason === "PROVIDER_AFFINITY_VIOLATION")) {
+    return "Расчёт приостановлен. Зафиксирована проблема с настройкой платёжного провайдера.";
+  }
+  return SETTLEMENT_LABELS.HELD;
+}
+
+export function beneficiaryAmountLabel(status: Pick<FinanceOrderStatus, "payout_status">): string {
+  if (status.payout_status === "PROVIDER_PAID_OUT") return "Провайдер выплатил специалисту";
+  return "Рассчитанная доля специалиста";
+}
+
 // The reason belongs to the provider-owned projection. Unknown or absent
 // block reasons cannot be presented as a bank rejection.
 export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> = {
@@ -35,6 +66,8 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     !Object.keys(data).some(key => /balance|wallet|custody|escrow/i.test(key)) &&
     data.execution_owner === "EXTERNAL_PROVIDER" &&
     (data.commission_policy_version === undefined || typeof data.commission_policy_version === "string") &&
+    (data.settlement_hold_reasons === undefined || (Array.isArray(data.settlement_hold_reasons) &&
+      data.settlement_hold_reasons.every(reason => typeof reason === "string"))) &&
     (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
     (data.payout_reason_code !== "PAYOUT_PROVIDER_REJECTED" || data.payout_status === "BLOCKED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&

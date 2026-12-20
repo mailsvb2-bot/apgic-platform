@@ -1,19 +1,12 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { describePayout, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
+import { beneficiaryAmountLabel, describePayout, describeSettlement, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of R4 provider-executed financial facts. APGIC never
 // holds, nets or pays out funds; this view must not imply a balance or a
 // payout that the external provider has not evidenced.
-const SETTLEMENT_LABELS: Record<FinanceOrderStatus["settlement_status"], string> = {
-  NOT_INSTRUCTED: "Расчёт ещё не сформирован",
-  HELD: "Расчёт приостановлен до настройки политики или провайдера",
-  INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
-  PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
-};
-
 const RECONCILIATION_LABELS: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
   NOT_RECONCILED: "Сверка ещё не проводилась",
   MATCHED: "Сверка с провайдером сошлась",
@@ -86,9 +79,9 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
             <><dt>Комиссия платформы</dt><dd>{money(status.platform_fee_minor, status.currency)} (политика {status.commission_policy_version})</dd></>
           ) : null}
           {typeof status.beneficiary_amount_minor === "number" ? (
-            <><dt>К выплате специалисту провайдером</dt><dd>{money(status.beneficiary_amount_minor, status.currency)}</dd></>
+            <><dt>{beneficiaryAmountLabel(status)}</dt><dd>{money(status.beneficiary_amount_minor, status.currency)}</dd></>
           ) : null}
-          <dt>Расчёт</dt><dd>{SETTLEMENT_LABELS[status.settlement_status]}</dd>
+          <dt>Расчёт</dt><dd>{describeSettlement(status)}</dd>
           <dt>Выплата</dt><dd>{describePayout(status)}</dd>
           <dt>Сверка</dt><dd>{RECONCILIATION_LABELS[status.reconciliation_outcome]}</dd>
           {status.discrepancy_status !== "NONE" ? (

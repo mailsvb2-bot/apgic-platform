@@ -2,12 +2,13 @@ import React, {useLayoutEffect, useRef, useState} from "react";
 import {Pressable, Text, TextInput, View} from "react-native";
 
 import {
+  beneficiaryAmountLabel,
   discrepancyLabels,
   formatMinor,
   describePayout,
   readOwnedFinanceStatus,
   reconciliationLabels,
-  settlementLabels,
+  describeSettlement,
 } from "./mobile-finance-status-client.ts";
 import type {FinanceOrderStatus} from "../../../packages/contracts/src/generated/apgic-v1.ts";
 
@@ -105,9 +106,9 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
             <Text>Комиссия платформы: {formatMinor(status.platform_fee_minor, status.currency)}</Text>
           ) : null}
           {status.beneficiary_amount_minor !== undefined ? (
-            <Text>К выплате специалисту провайдером: {formatMinor(status.beneficiary_amount_minor, status.currency)}</Text>
+            <Text>{beneficiaryAmountLabel(status)}: {formatMinor(status.beneficiary_amount_minor, status.currency)}</Text>
           ) : null}
-          <Text>Расчёт: {settlementLabels[status.settlement_status]}</Text>
+          <Text>Расчёт: {describeSettlement(status)}</Text>
           <Text>Выплата: {describePayout(status)}</Text>
           <Text>Сверка: {reconciliationLabels[status.reconciliation_outcome]}</Text>
           {status.discrepancy_status !== "NONE" ? <Text>Расхождение: {discrepancyLabels[status.discrepancy_status]}</Text> : null}

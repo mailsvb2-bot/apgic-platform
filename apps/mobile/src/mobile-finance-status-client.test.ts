@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describePayout, payoutLabels, settlementLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
+import { beneficiaryAmountLabel, describePayout, describeSettlement, payoutLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
 
 const orderID = "00000000-0000-4000-8000-000000000450";
 const status = {
@@ -38,6 +38,8 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
     { ...status, payout_reason_code: { code: "PAYOUT_PROVIDER_REJECTED" } },
     { ...status, payout_reason_code: "PAYOUT_PROVIDER_REJECTED" },
     { ...status, settlement_status: "INSTRUCTED" },
+    { ...status, settlement_hold_reasons: "REFUND_PENDING" },
+    { ...status, settlement_hold_reasons: ["REFUND_PENDING", null] },
     { ...status, apgic_balance_minor: 18000 },
     { ...status, total_amount_minor: 1.5 },
   ]) {
@@ -61,8 +63,22 @@ test("a created instruction is not an external confirmation or delivery receipt"
     ...status, settlement_status: "INSTRUCTED", payout_status: "INSTRUCTED",
     reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
   }));
-  assert.match(settlementLabels[phase.settlement_status], /ещё не подтвердил расчёт/);
+  assert.match(describeSettlement(phase), /ещё не подтвердил расчёт/);
   assert.match(payoutLabels[phase.payout_status], /ещё не подтвердил выплату/);
+});
+
+test("the specialist sees an evidenced refund before settlement, not a balance owed", async () => {
+  const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, settlement_status: "HELD", payout_status: "NOT_ELIGIBLE",
+    settlement_hold_reasons: ["POLICY_NOT_CONFIGURED", "REFUND_PENDING", "REFUNDED_BEFORE_SETTLEMENT"],
+    platform_fee_minor: undefined, beneficiary_amount_minor: undefined,
+  }));
+  assert.match(describeSettlement(phase), /подтвердил возврат до расчёта/);
+  assert.match(describeSettlement({ ...phase, settlement_hold_reasons: ["REFUND_PENDING"] }), /ранее ожидалось/);
+  assert.match(describeSettlement({ ...phase, settlement_hold_reasons: ["NEW_REASON"] }), /причина не подтверждена/);
+  assert.equal(beneficiaryAmountLabel({ payout_status: "INSTRUCTED" }), "Рассчитанная доля специалиста");
+  assert.equal(beneficiaryAmountLabel({ payout_status: "BLOCKED" }), "Рассчитанная доля специалиста");
+  assert.equal(beneficiaryAmountLabel({ payout_status: "PROVIDER_PAID_OUT" }), "Провайдер выплатил специалисту");
 });
 
 test("an explicit provider rejection is distinct from an unspecified block", async () => {

@@ -5,13 +5,7 @@ import type { BookingClientConfig } from "./mobile-booking-client.ts";
 // Owner-facing, provider-executed financial status. APGIC never holds funds:
 // every label describes a provider fact or an APGIC instruction, never a
 // balance, wallet or payable amount held by APGIC.
-export const settlementLabels: Record<FinanceOrderStatus["settlement_status"], string> = {
-  NOT_INSTRUCTED: "Расчёт ещё не начат",
-  HELD: "Расчёт приостановлен до проверки",
-  INSTRUCTED: "Инструкция расчёта сформирована. Провайдер ещё не подтвердил расчёт.",
-  PROVIDER_SETTLED: "Провайдер подтвердил расчёт",
-};
-export { describePayout, payoutLabels } from "../../../packages/contracts/src/finance-order-status.ts";
+export { beneficiaryAmountLabel, describePayout, describeSettlement, payoutLabels } from "../../../packages/contracts/src/finance-order-status.ts";
 export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
   NOT_RECONCILED: "Сверка ещё не проводилась",
   MATCHED: "Сверка с провайдером сошлась",
