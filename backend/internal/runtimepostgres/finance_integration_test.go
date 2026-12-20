@@ -472,6 +472,15 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 	if _, err := record(financeTestProviderB, "b-statement-2", digest("8"), ev("STATEMENT_LINE", 20000, 350)); err != nil {
 		t.Fatal(err)
 	}
+	// Marketplace and operations consume the same projection. Keep the
+	// settlement in their denominator, but never count the stale match.
+	var pendingCount, staleMatches int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE reconciliation_id IS NULL),
+       count(*) FILTER (WHERE outcome='MATCHED')
+  FROM finance_current_settlement_reconciliation WHERE settlement_id=$1::uuid`, instructionID).
+		Scan(&pendingCount, &staleMatches); err != nil || pendingCount != 1 || staleMatches != 0 {
+		t.Fatalf("new statement not pending across readers: pending=%d stale=%d err=%v", pendingCount, staleMatches, err)
+	}
 	// A newer statement invalidates the displayed match before the next
 	// reconciliation run. This must not revoke the proved payout.
 	if fresh, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||

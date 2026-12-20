@@ -1418,33 +1418,23 @@ SELECT EXISTS (
 	}
 
 	status.ReconciliationOutcome = "NOT_RECONCILED"
-	// The historical result remains auditable. Display it as current only
-	// while it still covers the latest facts selected by the finance owner
-	// in this same repeatable-read snapshot. Payout is a separate fact.
-	var outcome, reconciledSettlement, reconciledPayout, reconciledStatement string
+	// The shared projection only returns a result covering the current inputs.
+	var outcome string
 	var discrepancyID sql.NullString
 	err = tx.QueryRowContext(ctx, `
-SELECT r.outcome, r.settlement_evidence_id::text, r.payout_evidence_id::text,
-       r.statement_evidence_id::text, d.id::text
+SELECT projection.outcome, d.id::text
   FROM finance_current_settlement_reconciliation projection
-  JOIN finance_reconciliation_results r ON r.id=projection.reconciliation_id
-  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id=r.id
- WHERE projection.settlement_id = $1::uuid`, instructionID).
-		Scan(&outcome, &reconciledSettlement, &reconciledPayout, &reconciledStatement, &discrepancyID)
+  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id=projection.reconciliation_id
+ WHERE projection.settlement_id = $1::uuid AND projection.reconciliation_id IS NOT NULL`, instructionID).
+		Scan(&outcome, &discrepancyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if err == nil && reconciledSettlement == settlementEvidenceID && reconciledPayout == payoutEvidenceID {
-		statementEvidenceID, _, _, _, found, err := latestEvidenceTx(ctx, tx, instructionID, "STATEMENT_LINE")
-		if err != nil {
-			return nil, err
-		}
-		if found && reconciledStatement == statementEvidenceID {
-			status.ReconciliationOutcome = outcome
-			revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
-			if discrepancyID.Valid {
-				revenue.DiscrepancyEvidenceRef = "discrepancy/" + discrepancyID.String
-			}
+	if err == nil {
+		status.ReconciliationOutcome = outcome
+		revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
+		if discrepancyID.Valid {
+			revenue.DiscrepancyEvidenceRef = "discrepancy/" + discrepancyID.String
 		}
 	}
 
