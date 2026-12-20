@@ -1,18 +1,12 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { beneficiaryAmountLabel, describePayout, describeSettlement, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
+import { beneficiaryAmountLabel, describePayout, describeSettlement, reconciliationLabels, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of R4 provider-executed financial facts. APGIC never
 // holds, nets or pays out funds; this view must not imply a balance or a
 // payout that the external provider has not evidenced.
-const RECONCILIATION_LABELS: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
-  NOT_RECONCILED: "Сверка ещё не проводилась",
-  MATCHED: "Сверка с провайдером сошлась",
-  MISMATCH: "Обнаружено расхождение; им занимается финансовая служба",
-};
-
 const DISCREPANCY_LABELS: Record<FinanceOrderStatus["discrepancy_status"], string> = {
   NONE: "Расхождений нет",
   OPEN: "Расхождение на разборе у финансовой службы",
@@ -83,7 +77,7 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
           ) : null}
           <dt>Расчёт</dt><dd>{describeSettlement(status)}</dd>
           <dt>Выплата</dt><dd>{describePayout(status)}</dd>
-          <dt>Сверка</dt><dd>{RECONCILIATION_LABELS[status.reconciliation_outcome]}</dd>
+          <dt>Сверка</dt><dd>{reconciliationLabels[status.reconciliation_outcome]}</dd>
           {status.discrepancy_status !== "NONE" ? (
             <><dt>Расхождение</dt><dd>{DISCREPANCY_LABELS[status.discrepancy_status]}</dd></>
           ) : null}

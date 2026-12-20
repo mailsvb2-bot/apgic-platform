@@ -47,6 +47,21 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
   }
 });
 
+test("a bank reconciliation cannot confirm an unpaid instruction or a rejected payout", async () => {
+  for (const payout of ["INSTRUCTED", "BLOCKED"] as const) {
+    for (const outcome of ["MATCHED", "MISMATCH"] as const) {
+      await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+        ...status, payout_status: payout, reconciliation_outcome: outcome,
+      })), /FINANCE_STATUS_INVALID/);
+    }
+  }
+  const corrected = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
+    ...status, reconciliation_outcome: "MATCHED",
+  }));
+  assert.equal(corrected.payout_status, "PROVIDER_PAID_OUT");
+  assert.equal(corrected.reconciliation_outcome, "MATCHED");
+});
+
 test("native finance status maps session, ownership and outage to typed errors", async () => {
   for (const [code, expected] of [
     [401, /FINANCE_SESSION_REQUIRED/], [403, /FINANCE_SESSION_REQUIRED/],
@@ -71,6 +86,7 @@ test("the specialist sees an evidenced refund before settlement, not a balance o
   const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
     ...status, settlement_status: "HELD", payout_status: "NOT_ELIGIBLE",
     settlement_hold_reasons: ["POLICY_NOT_CONFIGURED", "REFUND_PENDING", "REFUNDED_BEFORE_SETTLEMENT"],
+    reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
     platform_fee_minor: undefined, beneficiary_amount_minor: undefined,
   }));
   assert.match(describeSettlement(phase), /подтвердил возврат до расчёта/);
@@ -84,6 +100,7 @@ test("the specialist sees an evidenced refund before settlement, not a balance o
 test("an explicit provider rejection is distinct from an unspecified block", async () => {
   const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
     ...status, payout_status: "BLOCKED", payout_reason_code: "PAYOUT_PROVIDER_REJECTED",
+    reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
   }));
   assert.match(describePayout(phase), /отказе в выплате/);
   assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
@@ -99,6 +116,7 @@ test("the specialist sees which party can clear a blocked payout", async () => {
   for (const [reason, label] of cases) {
     const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
       ...status, payout_status: "BLOCKED", payout_reason_code: reason,
+      reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
     }));
     assert.equal(describePayout(phase), label);
   }

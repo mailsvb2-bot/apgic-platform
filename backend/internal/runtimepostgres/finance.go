@@ -1278,7 +1278,9 @@ func (c *Checker) ReadFinanceOrderStatus(ctx context.Context, orderID, identityI
 	}
 	txCtx, cancel := context.WithTimeout(ctx, financeTimeout)
 	defer cancel()
-	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	// Settlement, payout and reconciliation are separate reads. A worker
+	// committing between them must not produce a contradictory response.
+	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

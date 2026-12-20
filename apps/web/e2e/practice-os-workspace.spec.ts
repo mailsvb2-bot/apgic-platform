@@ -12,6 +12,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  }]}}));
  let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" | "NOT_ELIGIBLE" = "INSTRUCTED";
  let settled = false;
+ let outcome = "NOT_RECONCILED";
  let holdReasons: string[] | undefined;
  let blockReason = "PAYOUT_REFUND_BLOCKED";
  let currency = "RUB";
@@ -20,7 +21,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
   platform_fee_minor:holdReasons ? undefined : 75000,beneficiary_amount_minor:holdReasons ? undefined : 425000,commission_policy_version:commissionPolicy,
-  settlement_status:holdReasons ? "HELD" : settled ? "PROVIDER_SETTLED" : "INSTRUCTED",settlement_hold_reasons:holdReasons,payout_status:phase,payout_reason_code:phase === "BLOCKED" ? blockReason : undefined,reconciliation_outcome:settled ? "MATCHED" : "NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0
+  settlement_status:holdReasons ? "HELD" : settled ? "PROVIDER_SETTLED" : "INSTRUCTED",settlement_hold_reasons:holdReasons,payout_status:phase,payout_reason_code:phase === "BLOCKED" ? blockReason : undefined,reconciliation_outcome:outcome,discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
  const nav=page.getByRole("navigation",{name:"Навигация кабинета специалиста"});
@@ -43,16 +44,25 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  blockReason = "PAYOUT_PROVIDER_REJECTED";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер сообщил об отказе в выплате")).toBeVisible();
+ const statusView = page.getByRole("region",{name:"Финансовый статус заказа"});
+ settled = true;
+ outcome = "MATCHED";
+ await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(statusView.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+ await expect(statusView.getByText("Сверка с провайдером сошлась",{exact:true})).toHaveCount(0);
+ settled = false;
+ outcome = "NOT_RECONCILED";
  phase = "PROVIDER_PAID_OUT";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
  await expect(page.getByRole("region",{name:"Финансовый статус заказа"}).getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
  settled = true;
+ outcome = "MATCHED";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер подтвердил выплату")).toBeVisible();
  await expect(page.getByText("Провайдер выплатил специалисту",{exact:true})).toBeVisible();
  await expect(page.getByText("Рассчитанная доля специалиста",{exact:true})).toHaveCount(0);
- const statusView = page.getByRole("region",{name:"Финансовый статус заказа"});
+ await expect(statusView.getByText("Сверка с провайдером сошлась",{exact:true})).toBeVisible();
  for (const [invalidCurrency, invalidTotal, invalidPolicy] of [["invalid",500000,"v1"], ["RUB",500001,"v1"], ["RUB",500000,{code:"v1"}]] as const) {
   currency = invalidCurrency;
   total = invalidTotal;

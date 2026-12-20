@@ -58,6 +58,14 @@ export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" 
   return payoutLabels[status.payout_status];
 }
 
+// A historic reconciliation can cease to be valid. This status only
+// describes the current authorized result, not whether a check ever ran.
+export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_outcome"], string> = {
+  NOT_RECONCILED: "Нет подтверждённого результата сверки",
+  MATCHED: "Сверка с провайдером сошлась",
+  MISMATCH: "Обнаружено расхождение; им занимается финансовая служба",
+};
+
 export function isFinanceOrderStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
   if (!value || typeof value !== "object") return false;
   const data = value as Partial<FinanceOrderStatus>;
@@ -79,6 +87,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     (data.payout_status !== "PROVIDER_PAID_OUT" || data.settlement_status === "PROVIDER_SETTLED") &&
     ["NOT_INSTRUCTED", "HELD", "INSTRUCTED", "PROVIDER_SETTLED"].some(value => value === data.settlement_status) &&
     ["NOT_ELIGIBLE", "AWAITING_PROVIDER_ELIGIBILITY", "BLOCKED", "INSTRUCTED", "PROVIDER_PAID_OUT"].some(value => value === data.payout_status) &&
+    (data.reconciliation_outcome === "NOT_RECONCILED" || data.payout_status === "PROVIDER_PAID_OUT") &&
     ["NOT_RECONCILED", "MATCHED", "MISMATCH"].some(value => value === data.reconciliation_outcome) &&
     ["NONE", "OPEN", "RESOLVED"].some(value => value === data.discrepancy_status)
   );
