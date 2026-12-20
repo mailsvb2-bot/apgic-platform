@@ -62,6 +62,13 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		  ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
 		CROSS JOIN bounds b
 		WHERE r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at
+	), reconciliation_recheck AS (
+		SELECT count(*) AS pending FROM finance_current_settlement_reconciliation projection
+		CROSS JOIN bounds b WHERE projection.reconciliation_id IS NULL
+		AND EXISTS (
+			SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id=projection.settlement_id
+			AND prior.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND prior.decided_at<=b.observed_at
+		)
 	), pending AS (
 		SELECT currency,count(*) AS pending_payments, count(*) FILTER(WHERE state='AMBIGUOUS') AS ambiguous_payments,
 			sum(amount_minor) AS pending_payment_minor
@@ -112,4 +119,5 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		'runs',(SELECT count(*) FROM finance_reconciliation_runs r CROSS JOIN bounds b WHERE r.started_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.started_at<=b.observed_at),
 		'matched_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MATCHED'),
 		'mismatch_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MISMATCH'),
+		'needs_recheck',(SELECT pending FROM reconciliation_recheck),
 		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`
