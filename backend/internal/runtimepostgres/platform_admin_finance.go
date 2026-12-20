@@ -29,8 +29,19 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 		return nil, err
 	}
 	var result []byte
-	err = tx.QueryRowContext(ctx, `WITH bounds AS (
-		SELECT (now() AT TIME ZONE 'UTC')::date AS today, now() AS observed_at
+	err = tx.QueryRowContext(ctx, platformAdminFinanceSQL, days, actor).Scan(&result)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(result), nil
+}
+
+// An immutable historical result is not necessarily current evidence of payment.
+const platformAdminFinanceSQL = `WITH bounds AS (
+		SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date AS today, statement_timestamp() AS observed_at
 	), days AS (
 		SELECT b.today-n AS day FROM bounds b CROSS JOIN generate_series(0,$1::integer-1) n
 	), events AS (
@@ -45,6 +56,12 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 		SELECT (s.created_at AT TIME ZONE 'UTC')::date,s.currency,'fee_instruction',s.platform_fee_minor
 		FROM finance_settlement_instructions s CROSS JOIN bounds b
 		WHERE s.created_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND s.created_at<=b.observed_at
+	), reconciliation_results AS (
+		SELECT r.outcome FROM finance_reconciliation_results r
+		JOIN finance_authorized_payout_evidence proof
+		  ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
+		CROSS JOIN bounds b
+		WHERE r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at
 	), pending AS (
 		SELECT currency,count(*) AS pending_payments, count(*) FILTER(WHERE state='AMBIGUOUS') AS ambiguous_payments,
 			sum(amount_minor) AS pending_payment_minor
@@ -83,7 +100,7 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 		SELECT r.booking_id,r.responsibility,r.basis,r.review_id,r.revision,o.id AS order_id,o.amount_minor::text AS amount_minor,o.currency,
 		(SELECT f.state FROM refund_requests f WHERE f.order_id=o.id ORDER BY f.created_at DESC,f.id LIMIT 1) AS refund_state,
 		(r.responsibility IN ('SPECIALIST','PLATFORM') AND EXISTS(
-			SELECT 1 `+noShowBankRefundCandidatesSQL+`
+			SELECT 1 ` + noShowBankRefundCandidatesSQL + `
 			AND b.id=r.booking_id AND s.specialist_identity_id<>$2::uuid AND b.client_identity_id<>$2::uuid
 		)) AS refund_eligible
 		FROM booking_no_show_responsibility r JOIN orders o ON o.booking_id=r.booking_id
@@ -93,14 +110,6 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 		ORDER BY r.ends_at DESC,r.booking_id LIMIT 100) q),
 		'reconciliation',jsonb_build_object(
 		'runs',(SELECT count(*) FROM finance_reconciliation_runs r CROSS JOIN bounds b WHERE r.started_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.started_at<=b.observed_at),
-		'matched_results',(SELECT count(*) FROM finance_reconciliation_results r CROSS JOIN bounds b WHERE r.outcome='MATCHED' AND r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at),
-		'mismatch_results',(SELECT count(*) FROM finance_reconciliation_results r CROSS JOIN bounds b WHERE r.outcome='MISMATCH' AND r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at),
-		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`, days, actor).Scan(&result)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return json.RawMessage(result), nil
-}
+		'matched_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MATCHED'),
+		'mismatch_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MISMATCH'),
+		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`

@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -317,12 +318,35 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		// First create the immutable result as the old worker would have
 		// done, then upgrade and retry the same reconciliation period.
 		migration("000168_finance_payout_occurrence_boundary.sql")
+		adminMatches := func() int {
+			t.Helper()
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, platformAdminFinanceSQL, 7, financeTestSpecialistID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var panel struct {
+				Reconciliation struct {
+					Matched int `json:"matched_results"`
+				} `json:"reconciliation"`
+			}
+			if err := json.Unmarshal(raw, &panel); err != nil {
+				t.Fatal(err)
+			}
+			return panel.Reconciliation.Matched
+		}
+		baseline := adminMatches()
 		start, end := now.Add(-time.Hour), now.Add(time.Hour)
 		oldRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
 		if err != nil || oldRun.Matched != 1 {
 			t.Fatalf("failed to reproduce the old matched result: %+v %v", oldRun, err)
 		}
+		if got := adminMatches(); got != baseline+1 {
+			t.Fatalf("historically accepted payout was not visible in admin report: %d", got)
+		}
 		migration("000169_finance_payout_receipt_chronology.sql")
+		if got := adminMatches(); got != baseline {
+			t.Fatalf("admin report still counts invalid historical payout as matched: %d", got)
+		}
 		currentRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
 		if err != nil || currentRun.RunID != oldRun.RunID || currentRun.Matched != 0 || currentRun.Mismatched != 0 || currentRun.Pending != 1 {
 			t.Fatalf("retry treated an invalid historical result as finished: %+v %v", currentRun, err)
@@ -336,6 +360,9 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		newRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(time.Minute), end, time.Now().UTC())
 		if err != nil || newRun.RunID == oldRun.RunID || newRun.Matched != 1 || newRun.Pending != 0 {
 			t.Fatalf("next period did not recover against valid proof: %+v %v", newRun, err)
+		}
+		if got := adminMatches(); got != baseline+1 {
+			t.Fatalf("admin report did not count exactly one valid result: %d", got)
 		}
 	})
 
