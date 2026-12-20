@@ -1359,11 +1359,13 @@ SELECT i.id::text, i.completion_evidence_ref, c.policy_version, c.id::text, i.pl
 	revenue.CommissionEvidenceRef = "commission/" + snapshotID
 
 	status.SettlementStatus = "INSTRUCTED"
-	if id, _, _, _, ok, err := latestEvidenceTx(ctx, tx, instructionID, "SETTLEMENT_EXECUTED"); err != nil {
+	settlementEvidenceID, _, _, _, settled, err := latestEvidenceTx(ctx, tx, instructionID, "SETTLEMENT_EXECUTED")
+	if err != nil {
 		return nil, err
-	} else if ok {
+	}
+	if settled {
 		status.SettlementStatus = "PROVIDER_SETTLED"
-		revenue.SettlementEvidenceRef = "finance-evidence/" + id
+		revenue.SettlementEvidenceRef = "finance-evidence/" + settlementEvidenceID
 	}
 
 	status.PayoutStatus = "AWAITING_PROVIDER_ELIGIBILITY"
@@ -1382,11 +1384,13 @@ SELECT decision, reason_code FROM finance_payout_decisions
 			status.PayoutStatus = "BLOCKED"
 		}
 	}
-	if id, _, _, _, ok, err := latestEvidenceTx(ctx, tx, instructionID, "PAYOUT_EXECUTED"); err != nil {
+	payoutEvidenceID, _, _, _, paid, err := latestEvidenceTx(ctx, tx, instructionID, "PAYOUT_EXECUTED")
+	if err != nil {
 		return nil, err
-	} else if ok {
+	}
+	if paid {
 		status.PayoutStatus = "PROVIDER_PAID_OUT"
-		revenue.PayoutEvidenceRef = "finance-evidence/" + id
+		revenue.PayoutEvidenceRef = "finance-evidence/" + payoutEvidenceID
 	}
 
 	// Only scoped, post-authorization rejection can replace the pending state.
@@ -1414,23 +1418,36 @@ SELECT EXISTS (
 	}
 
 	status.ReconciliationOutcome = "NOT_RECONCILED"
-	var outcome string
+	// The historical result remains auditable. Display it as current only
+	// while it still covers the latest facts selected by the finance owner
+	// in this same repeatable-read snapshot. Payout is a separate fact.
+	var outcome, reconciledSettlement, reconciledPayout, reconciledStatement string
 	var discrepancyID sql.NullString
 	err = tx.QueryRowContext(ctx, `
-SELECT r.outcome, d.id::text
-  FROM finance_current_settlement_reconciliation r
-  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.reconciliation_id
- WHERE r.settlement_id = $1::uuid AND r.reconciliation_id IS NOT NULL`, instructionID).Scan(&outcome, &discrepancyID)
+SELECT r.outcome, r.settlement_evidence_id::text, r.payout_evidence_id::text,
+       r.statement_evidence_id::text, d.id::text
+  FROM finance_current_settlement_reconciliation projection
+  JOIN finance_reconciliation_results r ON r.id=projection.reconciliation_id
+  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id=r.id
+ WHERE projection.settlement_id = $1::uuid`, instructionID).
+		Scan(&outcome, &reconciledSettlement, &reconciledPayout, &reconciledStatement, &discrepancyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if err == nil {
-		status.ReconciliationOutcome = outcome
-		revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
-		if discrepancyID.Valid {
-			revenue.DiscrepancyEvidenceRef = "discrepancy/" + discrepancyID.String
+	if err == nil && reconciledSettlement == settlementEvidenceID && reconciledPayout == payoutEvidenceID {
+		statementEvidenceID, _, _, _, found, err := latestEvidenceTx(ctx, tx, instructionID, "STATEMENT_LINE")
+		if err != nil {
+			return nil, err
+		}
+		if found && reconciledStatement == statementEvidenceID {
+			status.ReconciliationOutcome = outcome
+			revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
+			if discrepancyID.Valid {
+				revenue.DiscrepancyEvidenceRef = "discrepancy/" + discrepancyID.String
+			}
 		}
 	}
+
 	if status.DiscrepancyStatus, status.DiscrepancyResolution, err = financeDiscrepancyStatusTx(ctx, tx, instructionID); err != nil {
 		return nil, err
 	}

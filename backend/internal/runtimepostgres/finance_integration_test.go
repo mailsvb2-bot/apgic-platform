@@ -472,6 +472,13 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 	if _, err := record(financeTestProviderB, "b-statement-2", digest("8"), ev("STATEMENT_LINE", 20000, 350)); err != nil {
 		t.Fatal(err)
 	}
+	// A newer statement invalidates the displayed match before the next
+	// reconciliation run. This must not revoke the proved payout.
+	if fresh, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
+		fresh == nil || fresh.PayoutStatus != "PROVIDER_PAID_OUT" || fresh.ReconciliationOutcome != "NOT_RECONCILED" ||
+		fresh.RevenueAssurance == "PASS" {
+		t.Fatalf("new statement left a misleading payout reconciliation: %+v %v", fresh, err)
+	}
 	mismatch, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end.Add(time.Minute), now.Add(time.Minute))
 	if err != nil || mismatch.Mismatched != 1 {
 		t.Fatalf("mismatch not typed: %+v %v", mismatch, err)
