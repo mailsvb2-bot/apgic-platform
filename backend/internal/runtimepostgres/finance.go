@@ -1098,11 +1098,17 @@ VALUES ($1::uuid,$2::uuid,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, runID, provide
 	if err != nil {
 		return report, fmt.Errorf("persist reconciliation run: %w", err)
 	}
-	// Preserve finalized results, but resume instructions whose provider
-	// evidence had not arrived on the previous pass.
+	// Historical results are immutable. If the referenced payout no longer
+	// proves settlement, leave this period pending; a later period can
+	// reconcile the instruction with valid evidence.
 	if err := tx.QueryRowContext(ctx, `
-SELECT count(*) FILTER (WHERE outcome = 'MATCHED'), count(*) FILTER (WHERE outcome = 'MISMATCH')
-  FROM finance_reconciliation_results WHERE run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched); err != nil {
+SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND r.outcome = 'MATCHED'),
+       count(*) FILTER (WHERE proof.id IS NOT NULL AND r.outcome = 'MISMATCH'),
+       count(*) FILTER (WHERE proof.id IS NULL)
+  FROM finance_reconciliation_results r
+  LEFT JOIN finance_authorized_payout_evidence proof
+    ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
+ WHERE r.run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched, &report.Pending); err != nil {
 		return report, err
 	}
 
@@ -1112,7 +1118,10 @@ SELECT i.id::text
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
  WHERE p.provider_instance_id = $1::uuid AND i.created_at < $3
    AND (i.created_at >= $2 OR NOT EXISTS (
-     SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id = i.id)
+     SELECT 1 FROM finance_reconciliation_results prior
+     JOIN finance_authorized_payout_evidence proof
+       ON proof.id=prior.payout_evidence_id AND proof.settlement_instruction_id=prior.settlement_instruction_id
+     WHERE prior.settlement_instruction_id = i.id)
      OR EXISTS (SELECT 1 FROM finance_provider_evidence ev
        WHERE ev.settlement_instruction_id=i.id AND ev.evidence_kind IN ('STATEMENT_LINE','SETTLEMENT_EXECUTED','PAYOUT_EXECUTED')
        AND ev.received_at > (SELECT max(prior.decided_at) FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id=i.id)))

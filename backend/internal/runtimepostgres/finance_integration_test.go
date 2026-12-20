@@ -306,6 +306,37 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		if err != nil || report.Pending != 1 || report.Matched != 0 {
 			t.Fatalf("future payout already in the ledger was reconciled: %+v %v", report, err)
 		}
+		migration := func(name string) {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, tx, string(data))
+		}
+		// First create the immutable result as the old worker would have
+		// done, then upgrade and retry the same reconciliation period.
+		migration("000168_finance_payout_occurrence_boundary.sql")
+		start, end := now.Add(-time.Hour), now.Add(time.Hour)
+		oldRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
+		if err != nil || oldRun.Matched != 1 {
+			t.Fatalf("failed to reproduce the old matched result: %+v %v", oldRun, err)
+		}
+		migration("000169_finance_payout_receipt_chronology.sql")
+		currentRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
+		if err != nil || currentRun.RunID != oldRun.RunID || currentRun.Matched != 0 || currentRun.Mismatched != 0 || currentRun.Pending != 1 {
+			t.Fatalf("retry treated an invalid historical result as finished: %+v %v", currentRun, err)
+		}
+		// Even outside the new reporting window, the old result cannot
+		// suppress reconciliation of the authorized payout.
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-corrected-payout", digest("f"),
+			ev("PAYOUT_EXECUTED", 18000, 0), received, received); err != nil {
+			t.Fatal(err)
+		}
+		newRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(time.Minute), end, time.Now().UTC())
+		if err != nil || newRun.RunID == oldRun.RunID || newRun.Matched != 1 || newRun.Pending != 0 {
+			t.Fatalf("next period did not recover against valid proof: %+v %v", newRun, err)
+		}
 	})
 
 	// Historical evidence can predate the authorization even if its amount
