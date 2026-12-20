@@ -146,3 +146,23 @@ test("calendar rejects damaged provider rows and recovers without hiding valid p
  await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
  expect(errors).toEqual([]);
 });
+
+test("specialist reads the exact bank payout in currencies with different minor units",async({page})=>{
+ let currency="JPY",fee=21,beneficiary=300;
+ await page.route("**/v1/finance/orders/"+order+"/status",route=>route.fulfill({json:{
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:fee+beneficiary,
+  platform_fee_minor:fee,beneficiary_amount_minor:beneficiary,commission_policy_version:"v1",
+  settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",reconciliation_outcome:"MATCHED",
+  discrepancy_status:"NONE",disputed_amount_minor:0
+ }}));
+ await page.goto("/orders/"+order+"/finance");
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ const refresh=view.getByRole("button",{name:"Проверить расчёт и выплату"});
+ await refresh.click();
+ await expect(view.getByText(/^321\s*¥$/)).toBeVisible();
+ await expect(view.getByText(/^300\s*¥$/)).toBeVisible();
+ currency="KWD";fee=123;beneficiary=4567;
+ await refresh.click();
+ await expect(view.getByText(/^4,690\s*KWD$/)).toBeVisible();
+ await expect(view.getByText(/^4,567\s*KWD$/)).toBeVisible();
+});

@@ -1,5 +1,7 @@
 "use client";
 
+import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FinanceOpenDiscrepancy, FinanceOpenDiscrepancyList } from "../../../packages/contracts/src/generated/apgic-v1";
 
@@ -19,11 +21,11 @@ function isDiscrepancy(value: unknown): value is FinanceOpenDiscrepancy {
   const row = value as Partial<FinanceOpenDiscrepancy>;
   return typeof row.discrepancy_id === "string" &&
     (row.kind === "PROVIDER_LEDGER_MISMATCH" || row.kind === "STATEMENT_MISSING") &&
-    typeof row.currency === "string" &&
-    typeof row.expected_fee_minor === "number" &&
-    typeof row.provider_fee_minor === "number" &&
-    typeof row.expected_gross_minor === "number" &&
-    typeof row.provider_gross_minor === "number" &&
+    typeof row.currency === "string" && /^[A-Z]{3}$/.test(row.currency) &&
+    typeof row.expected_fee_minor === "number" && Number.isSafeInteger(row.expected_fee_minor) &&
+    typeof row.provider_fee_minor === "number" && Number.isSafeInteger(row.provider_fee_minor) &&
+    typeof row.expected_gross_minor === "number" && Number.isSafeInteger(row.expected_gross_minor) &&
+    typeof row.provider_gross_minor === "number" && Number.isSafeInteger(row.provider_gross_minor) &&
     typeof row.created_at === "string" &&
     typeof row.provider_instance_id === "string" &&
     typeof row.settlement_instruction_id === "string" &&
@@ -38,7 +40,7 @@ function isList(value: unknown): value is FinanceOpenDiscrepancyList {
 }
 
 function money(minor: number, currency: string): string {
-  return new Intl.NumberFormat("ru-RU", { style: "currency", currency }).format(minor / 100);
+  return formatFinanceMinor(minor, currency, "symbol");
 }
 
 export default function FinanceOperationsQueue() {

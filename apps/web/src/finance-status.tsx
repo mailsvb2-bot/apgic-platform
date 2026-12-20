@@ -1,5 +1,7 @@
 "use client";
 
+import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
+
 import { useLayoutEffect, useRef, useState } from "react";
 import { beneficiaryAmountLabel, describePayout, describeSettlement, reconciliationLabels, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
@@ -14,7 +16,7 @@ const DISCREPANCY_LABELS: Record<FinanceOrderStatus["discrepancy_status"], strin
 };
 
 function money(minor: number, currency: string): string {
-  return new Intl.NumberFormat("ru-RU", { style: "currency", currency }).format(minor / 100);
+  return formatFinanceMinor(minor, currency, "symbol");
 }
 
 export default function FinanceStatusView({ orderID }: { orderID: string }) {

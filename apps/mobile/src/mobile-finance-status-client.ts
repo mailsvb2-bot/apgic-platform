@@ -30,8 +30,4 @@ export async function readOwnedFinanceStatus(
   return readFinanceOrderStatus(orderID, { origin: origin.origin, sessionCookie: config.sessionCookie, signal: config.signal }, request);
 }
 
-export function formatMinor(minor: number, currency: string): string {
-  const whole = Math.trunc(minor / 100);
-  const fraction = String(Math.abs(minor % 100)).padStart(2, "0");
-  return `${whole.toLocaleString("ru-RU")},${fraction} ${currency}`;
-}
+export { formatFinanceMinor as formatMinor } from "../../../packages/contracts/src/finance-money.ts";

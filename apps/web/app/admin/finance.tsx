@@ -1,19 +1,12 @@
 "use client";
 
 import {useEffect,useState} from "react";
+import {formatFinanceMinor as money} from "../../../../packages/contracts/src/finance-money";
 
 type Day={day:string;captured_minor:string;refunded_minor:string;instructed_fee_minor:string};
 type Currency={currency:string;captured_minor:string;refunded_minor:string;net_capture_minor:string;instructed_fee_minor:string;captures:number;refunds:number;pending_payments:number;ambiguous_payments:number;pending_payment_minor:string;pending_refunds:number;ambiguous_refunds:number;pending_refund_minor:string;series:Day[]};
 type Report={no_show_financial_review?:{booking_id:string;order_id:string;responsibility:string;basis:string;amount_minor:string;currency:string;revision:number;refund_eligible:boolean;refund_state:string|null}[];observed_at:string;days:number;timezone:string;currencies:Currency[];reconciliation:{runs:number;matched_results:number;mismatch_results:number;needs_recheck?:number;open_discrepancies:number}};
 
-function money(raw:string,currency:string){
- const n=BigInt(raw);
- const negative=n<0n;
- const abs=negative?-n:n;
- const digits=new Intl.NumberFormat("ru-RU",{style:"currency",currency}).resolvedOptions().maximumFractionDigits??2;
- const scale=10n**BigInt(digits);
- return (negative?"−":"")+(abs/scale).toLocaleString("ru-RU")+(digits?","+String(abs%scale).padStart(digits,"0"):"")+" "+currency;
-}
 function chartWidth(value:string,max:bigint){return max===0n?0:Number(BigInt(value)*10000n/max)/100;}
 export function FinancePanel(){
  const [days,setDays]=useState(30);

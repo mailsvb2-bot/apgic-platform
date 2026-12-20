@@ -168,3 +168,9 @@ test("switching orders aborts the old status read even if its body is still pend
   assert.equal(anotherRequest, false);
   assert.equal((await readOwnedFinanceStatus({ baseURL: config.baseURL }, orderID, reply(status))).payout_status, "PROVIDER_PAID_OUT");
 });
+
+test("finance presentation conserves minor units for zero-, two- and three-decimal currencies", () => {
+  assert.equal(formatMinor(321, "JPY"), "321 JPY");
+  assert.equal(formatMinor(4690, "KWD"), "4,690 KWD");
+  assert.equal(formatMinor(123, "RUB"), "1,23 RUB");
+});
