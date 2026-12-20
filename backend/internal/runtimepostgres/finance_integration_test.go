@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 )
 
 const (
@@ -259,6 +260,54 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	}); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 		t.Fatalf("wrong payout currency accepted: %v", err)
 	}
+	// A receipt cannot attest to a payout that has not happened yet, even
+	// when the provider, amount and payout authorization all match.
+	received := time.Now().UTC()
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-future-payout", digest("f"),
+		ev("PAYOUT_EXECUTED", 18000, 0), received.Add(time.Minute), received); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+		t.Fatalf("future-dated payout confirmation accepted: %v", err)
+	}
+
+	// The same rule protects direct ingestion. The view must also hide any
+	// older invalid evidence without mutating its append-only source row.
+	insertFuturePayout := func() error {
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO finance_provider_evidence
+ (id, provider_instance_id, external_event_id, payload_sha256, evidence_kind, settlement_instruction_id,
+  provider_reference, gross_amount_minor, provider_fee_minor, currency, occurred_at, received_at)
+VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payout', $2,
+        'PAYOUT_EXECUTED', $3::uuid, 'ci-b/legacy-future-payout', 18000, 0, 'RUB', $4, $5)`,
+			financeTestProviderB, digest("f"), instructionID, received.Add(time.Minute), received)
+		return err
+	}
+	withSavepointExpectError(t, tx, func() error {
+		err := insertFuturePayout()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "finance_payout_receipt_chronology" {
+			t.Fatalf("direct insertion did not enforce payout chronology: %v", err)
+		}
+		return err
+	})
+	withSavepoint(t, tx, func() {
+		// Model an invalid row carried forward by the NOT VALID migration.
+		// Rolling back the savepoint restores both the constraint and fixtures.
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence DROP CONSTRAINT finance_payout_receipt_chronology")
+		if err := insertFuturePayout(); err != nil {
+			t.Fatal(err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "INSTRUCTED" {
+			t.Fatalf("future payout already in the ledger was shown as paid: %+v %v", status, err)
+		}
+		if _, err := record(financeTestProviderB, "b-future-statement", digest("f"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		report, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-time.Hour), now.Add(time.Hour), time.Now().UTC())
+		if err != nil || report.Pending != 1 || report.Matched != 0 {
+			t.Fatalf("future payout already in the ledger was reconciled: %+v %v", report, err)
+		}
+	})
+
 	// Historical evidence can predate the authorization even if its amount
 	// matches. A later ALLOW must not promote it to a confirmed payout.
 	historical := now.Add(-time.Minute)

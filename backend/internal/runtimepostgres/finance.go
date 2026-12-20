@@ -661,6 +661,9 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	// financial status before our authorized provider payout instruction exists.
 	// The bank executes the payment; APGIC only validates the evidence chain.
 	if payload.EvidenceKind == "PAYOUT_EXECUTED" {
+		if occurredAt.After(now) {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
 		instruction, err := loadInstructionTx(ctx, tx, payload.SettlementInstructionID)
 		if err != nil {
 			return FinanceEvidenceDecision{}, err
