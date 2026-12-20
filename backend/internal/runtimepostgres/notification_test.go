@@ -21,6 +21,9 @@ func TestNotificationTransportClaimIsIdempotentAuditedAndOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	t.Run("revoked_waitlist_cannot_dispatch_email", func(t *testing.T) {
+		proveWaitlistNotificationRevocation(t, store)
+	})
 
 	const (
 		intentID   = "00000000-0000-0000-0000-00000000f101"
