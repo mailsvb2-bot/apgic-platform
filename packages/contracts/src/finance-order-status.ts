@@ -69,10 +69,19 @@ export function requireFinanceOrderStatus(value: unknown, orderID: string): Fina
 // A response whose body is still pending is not a confirmed status.
 export async function readFinanceOrderStatus(
   orderID: string,
-  config: { origin?: string; sessionCookie?: string } = {},
+  config: { origin?: string; sessionCookie?: string; signal?: AbortSignal } = {},
   request: FinanceRequest = (url, init) => fetch(url, init),
 ): Promise<FinanceOrderStatus> {
+  if (config.signal?.aborted) throw new Error("FINANCE_STATUS_CANCELLED");
   const controller = new AbortController();
+  let cancel = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => {
+      reject(new Error("FINANCE_STATUS_CANCELLED"));
+      controller.abort();
+    };
+  });
+  config.signal?.addEventListener("abort", cancel, { once: true });
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
     deadline = setTimeout(() => {
@@ -92,6 +101,9 @@ export async function readFinanceOrderStatus(
     if (response.status !== 200) throw new Error("FINANCE_STATUS_UNAVAILABLE");
     return requireFinanceOrderStatus(await response.json(), orderID);
   };
-  try { return await Promise.race([timedOut, read()]); }
-  finally { if (deadline !== undefined) clearTimeout(deadline); }
+  try { return await Promise.race([timedOut, cancelled, read()]); }
+  finally {
+    if (deadline !== undefined) clearTimeout(deadline);
+    config.signal?.removeEventListener("abort", cancel);
+  }
 }

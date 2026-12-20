@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { describePayout, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
@@ -34,19 +34,27 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
   const [status, setStatus] = useState<FinanceOrderStatus | null>(null);
   const [state, setState] = useState<"IDLE" | "LOADING" | "READY" | "NOT_FOUND" | "DENIED" | "TIMEOUT" | "ERROR">("IDLE");
   const epoch = useRef(0);
-  useEffect(() => {
+  const pendingRequest = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
     epoch.current += 1;
     setStatus(null);
     setState("IDLE");
-    return () => { epoch.current += 1; };
+    return () => {
+      epoch.current += 1;
+      pendingRequest.current?.abort();
+      pendingRequest.current = null;
+    };
   }, [orderID]);
 
   async function read() {
     const current = ++epoch.current;
+    pendingRequest.current?.abort();
+    const controller = new AbortController();
+    pendingRequest.current = controller;
     setState("LOADING");
     setStatus(null);
     try {
-      const payload = await readFinanceOrderStatus(orderID);
+      const payload = await readFinanceOrderStatus(orderID, { signal: controller.signal });
       if (current !== epoch.current) return;
       setStatus(payload);
       setState("READY");
@@ -55,6 +63,8 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
       const code = cause instanceof Error ? cause.message : "";
       setState(code === "FINANCE_SESSION_REQUIRED" ? "DENIED" : code === "FINANCE_ORDER_NOT_FOUND" ? "NOT_FOUND" :
         code === "FINANCE_STATUS_TIMEOUT" ? "TIMEOUT" : "ERROR");
+    } finally {
+      if (pendingRequest.current === controller) pendingRequest.current = null;
     }
   }
 

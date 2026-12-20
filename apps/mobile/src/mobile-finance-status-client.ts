@@ -26,7 +26,7 @@ export const discrepancyLabels: Record<FinanceOrderStatus["discrepancy_status"],
 export const requireOwnedFinanceStatus = requireFinanceOrderStatus;
 
 export async function readOwnedFinanceStatus(
-  config: BookingClientConfig,
+  config: BookingClientConfig & { signal?: AbortSignal },
   orderID: string,
   request?: Parameters<typeof readFinanceOrderStatus>[2],
 ): Promise<FinanceOrderStatus> {
@@ -38,7 +38,7 @@ export async function readOwnedFinanceStatus(
       origin.search || origin.hash || (origin.pathname && origin.pathname !== "/")) {
     throw new Error("FINANCE_ORIGIN_INVALID");
   }
-  return readFinanceOrderStatus(orderID, { origin: origin.origin, sessionCookie: config.sessionCookie }, request);
+  return readFinanceOrderStatus(orderID, { origin: origin.origin, sessionCookie: config.sessionCookie, signal: config.signal }, request);
 }
 
 export function formatMinor(minor: number, currency: string): string {

@@ -33,23 +33,34 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
   const [error, setError] = useState("");
   const epoch = useRef(0);
 
-  function clearStatus() {
+  const pendingRequest = useRef<AbortController | null>(null);
+
+  function cancelStatusRequest() {
     epoch.current += 1;
+    pendingRequest.current?.abort();
+    pendingRequest.current = null;
+  }
+
+  function clearStatus() {
+    cancelStatusRequest();
     setStatus(null);
     setError("");
     setState("IDLE");
   }
 
   async function read(requestedOrderID = inputID.trim()) {
-    const current = ++epoch.current;
+    cancelStatusRequest();
+    const current = epoch.current;
     const orderID = requestedOrderID.trim();
     if (!validOrderID.test(orderID)) {
       setState("ERROR"); setStatus(null); setError("Укажите идентификатор заказа.");
       return;
     }
     setState("LOADING"); setStatus(null); setError("");
+    const controller = new AbortController();
+    pendingRequest.current = controller;
     try {
-      const fresh = await readOwnedFinanceStatus({baseURL, sessionCookie}, orderID);
+      const fresh = await readOwnedFinanceStatus({baseURL, sessionCookie, signal: controller.signal}, orderID);
       if (current !== epoch.current) return;
       setStatus(fresh); setState("READY");
     } catch (cause) {
@@ -57,6 +68,8 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
       const code = cause instanceof Error ? cause.message : "";
       setState("ERROR");
       setError(errorText[code] ?? "Финансовый статус временно недоступен. Попробуйте позже.");
+    } finally {
+      if (pendingRequest.current === controller) pendingRequest.current = null;
     }
   }
 
@@ -65,7 +78,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     setInputID(enabled ? orderID : "");
     clearStatus();
     if (enabled && orderID) void read(orderID);
-    return () => { epoch.current += 1; };
+    return cancelStatusRequest;
   }, [initialOrderID, baseURL, sessionCookie, enabled]);
 
   if (!enabled) return null;

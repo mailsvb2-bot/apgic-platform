@@ -110,3 +110,27 @@ test("finance status times out while the body stalls, then allows a fresh read",
   const retry = await readOwnedFinanceStatus(config, orderID, reply(status));
   assert.equal(retry.payout_status, "PROVIDER_PAID_OUT");
 });
+
+test("switching orders aborts the old status read even if its body is still pending", async () => {
+  const account = new AbortController();
+  const config = { baseURL: "https://apgic.ru", signal: account.signal };
+  let releaseBody: (value: unknown) => void = () => {};
+  let signal: AbortSignal | undefined;
+  const old = readOwnedFinanceStatus(config, orderID, async (_url, init) => {
+    signal = init?.signal;
+    return { status: 200, json: () => new Promise(resolve => { releaseBody = resolve; }) };
+  });
+  const cancelled = assert.rejects(old, /FINANCE_STATUS_CANCELLED/);
+  await Promise.resolve();
+  account.abort();
+  releaseBody(status);
+  await cancelled;
+  assert.equal(signal?.aborted, true);
+  let anotherRequest = false;
+  await assert.rejects(readOwnedFinanceStatus(config, orderID, async () => {
+    anotherRequest = true;
+    return reply(status)();
+  }), /FINANCE_STATUS_CANCELLED/);
+  assert.equal(anotherRequest, false);
+  assert.equal((await readOwnedFinanceStatus({ baseURL: config.baseURL }, orderID, reply(status))).payout_status, "PROVIDER_PAID_OUT");
+});
