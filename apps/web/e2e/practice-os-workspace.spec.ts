@@ -102,3 +102,27 @@ test("finance screen exits a stalled check and can confirm on retry",async({page
  await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
  expect(attempts).toBe(2);
 });
+
+test("calendar rejects damaged provider rows and recovers without hiding valid payouts permanently",async({page})=>{
+ const start=new Date();start.setDate(15);start.setHours(12,0,0,0);
+ const end=new Date(start.getTime()+3600000);
+ const valid={slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:start.toISOString(),ends_at:end.toISOString()};
+ let entry:unknown={...valid,starts_at:"not a timestamp"};
+ await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[entry]}}));
+ await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+  settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+  reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
+ }}));
+ const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
+ await page.goto("/specialist");
+ await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();
+ const view=page.getByRole("region",{name:"Календарь и записи специалиста"});
+ await expect(view.getByRole("alert")).toHaveText("Сервер не подтвердил список записей.");
+ await expect(view.getByRole("button",{name:"Проверить расчёт и выплату"})).toHaveCount(0);
+ entry=valid;
+ await view.getByRole("button",{name:"Обновить",exact:true}).click();
+ await view.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
+ expect(errors).toEqual([]);
+});

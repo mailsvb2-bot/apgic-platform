@@ -7,6 +7,17 @@ import {SchedulePolicyEditor} from "./schedule-policy";
 type Offer = {id:string;topic_id:string;state:string};
 type Entry = {slot_id:string;editable?:boolean;bookable?:boolean;priority?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
+function isEntry(value:unknown):value is Entry {
+ if(!value||typeof value!=="object")return false;
+ const entry=value as Partial<Entry>;
+ if(typeof entry.slot_id!=="string"||!entry.slot_id.trim()
+    ||typeof entry.starts_at!=="string"||typeof entry.ends_at!=="string")return false;
+ const start=Date.parse(entry.starts_at),end=Date.parse(entry.ends_at);
+ return Number.isFinite(start)&&Number.isFinite(end)&&start<end
+   &&[entry.booking_id,entry.order_id,entry.booking_state,entry.consultation_state,entry.topic_id,entry.availability]
+     .every(field=>field===undefined||typeof field==="string")
+   &&[entry.editable,entry.bookable,entry.priority].every(field=>field===undefined||typeof field==="boolean");
+}
 function monthRange(month:string){
  const [year,part]=month.split("-").map(Number);
  const from=new Date(year,part-1,1);
@@ -58,9 +69,9 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    const params=new URLSearchParams(range);
    const response=await fetch(`/v1/specialist/workspace?${params}`,{cache:"no-store",credentials:"include",signal});
    if(!response.ok)throw new Error(response.status===401?"Войдите в кабинет специалиста.":"Не удалось загрузить календарь и записи.");
-   const data=await response.json() as {entries:Entry[]};
-   if(!Array.isArray(data.entries))throw new Error("Сервер не подтвердил список записей.");
-   if(!signal?.aborted&&request===requestRef.current)setItems(data.entries);
+   const entries=(await response.json() as {entries?:unknown}|null)?.entries;
+   if(!Array.isArray(entries)||!entries.every(isEntry))throw new Error("Сервер не подтвердил список записей.");
+   if(!signal?.aborted&&request===requestRef.current)setItems(entries);
   }catch(e){if(!signal?.aborted&&request===requestRef.current){setError(e instanceof Error?e.message:"Ошибка загрузки.");setItems([]);}}
   finally{if(!signal?.aborted&&request===requestRef.current)setLoading(false);}
  },[month]);
