@@ -47,6 +47,31 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
   }
 });
 
+test("the pending or held view cannot display an incomplete settlement split", async () => {
+  const config = { baseURL: "https://apgic.ru" };
+  const pending = {
+    ...status, settlement_status: "INSTRUCTED", payout_status: "AWAITING_PROVIDER_ELIGIBILITY",
+    reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
+  };
+  const paused = {
+    ...pending, settlement_status: "HELD", payout_status: "NOT_ELIGIBLE",
+    settlement_hold_reasons: ["REFUND_PENDING"], commission_policy_version: undefined,
+    platform_fee_minor: undefined, beneficiary_amount_minor: undefined,
+  };
+  for (const inconsistent of [
+    { ...pending, platform_fee_minor: undefined },
+    { ...pending, beneficiary_amount_minor: undefined },
+    { ...pending, platform_fee_minor: undefined, beneficiary_amount_minor: undefined },
+    { ...pending, payout_status: "NOT_ELIGIBLE" },
+    { ...paused, payout_status: "AWAITING_PROVIDER_ELIGIBILITY" },
+    { ...paused, platform_fee_minor: 2000, beneficiary_amount_minor: 18000 },
+  ]) {
+    await assert.rejects(readOwnedFinanceStatus(config, orderID, reply(inconsistent)), /FINANCE_STATUS_INVALID/);
+  }
+  assert.equal((await readOwnedFinanceStatus(config, orderID, reply(pending))).beneficiary_amount_minor, 18000);
+  assert.equal((await readOwnedFinanceStatus(config, orderID, reply(paused))).beneficiary_amount_minor, undefined);
+});
+
 test("a paid status must carry the actual positive beneficiary amount", async () => {
   const config = { baseURL: "https://apgic.ru" };
   for (const amounts of [

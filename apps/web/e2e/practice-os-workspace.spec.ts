@@ -212,3 +212,33 @@ test("specialist reads the exact bank payout in currencies with different minor 
  await expect(view.getByText(/^4,690\s*KWD$/)).toBeVisible();
  await expect(view.getByText(/^4,567\s*KWD$/)).toBeVisible();
 });
+
+test("finance screen never shows a partial or premature specialist amount",async({page})=>{
+ let phase:"partial"|"held-with-money"|"held"|"corrected"="partial";
+ await page.route("**/v1/finance/orders/"+order+"/status",route=>route.fulfill({json:{
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+  settlement_status:phase==="held"||phase==="held-with-money"?"HELD":"INSTRUCTED",
+  payout_status:phase==="held"||phase==="held-with-money"?"NOT_ELIGIBLE":"AWAITING_PROVIDER_ELIGIBILITY",
+  platform_fee_minor:phase==="partial"||phase==="held"?undefined:75000,
+  beneficiary_amount_minor:phase==="held"?undefined:425000,
+  settlement_hold_reasons:phase==="held"?["REFUNDED_BEFORE_SETTLEMENT"]:undefined,
+  reconciliation_outcome:"NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0,
+ }}));
+ await page.goto("/orders/"+order+"/finance");
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ const refresh=view.getByRole("button",{name:"Проверить расчёт и выплату"});
+ for(const broken of ["partial","held-with-money"] as const){
+  phase=broken;
+  await refresh.click();
+  await expect(view.getByRole("alert")).toBeVisible();
+  await expect(view.getByText("Рассчитанная доля специалиста",{exact:true})).toHaveCount(0);
+ }
+ phase="held";
+ await refresh.click();
+ await expect(view.getByText(/Провайдер подтвердил возврат до расчёта/)).toBeVisible();
+ await expect(view.getByText("Рассчитанная доля специалиста",{exact:true})).toHaveCount(0);
+ phase="corrected";
+ await refresh.click();
+ await expect(view.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+});

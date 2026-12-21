@@ -71,6 +71,16 @@ export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_out
 export function isFinanceOrderStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
   if (!value || typeof value !== "object") return false;
   const data = value as Partial<FinanceOrderStatus>;
+  const hasSettlementInstruction = data.settlement_status === "INSTRUCTED" ||
+    data.settlement_status === "PROVIDER_SETTLED";
+  const fee = data.platform_fee_minor;
+  const beneficiary = data.beneficiary_amount_minor;
+  // The backend writes the calculation as one instruction. A partial pair
+  // has no authoritative total, and before the instruction neither share
+  // exists. Don't show numbers from a broken or mixed-version projection.
+  const validSettlementSplit = hasSettlementInstruction
+    ? isMinor(fee) && isMinor(beneficiary) && fee + beneficiary === data.total_amount_minor
+    : fee === undefined && beneficiary === undefined;
   const providerPayoutBlock = data.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
   const needsVerifiedSettlement = providerPayoutBlock || data.payout_status === "INSTRUCTED" ||
@@ -86,10 +96,8 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     (!providerPayoutBlock || data.payout_status === "BLOCKED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
-    (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&
-    (data.beneficiary_amount_minor === undefined || isMinor(data.beneficiary_amount_minor)) &&
-    (data.platform_fee_minor === undefined || data.beneficiary_amount_minor === undefined ||
-      data.platform_fee_minor + data.beneficiary_amount_minor === data.total_amount_minor) &&
+    validSettlementSplit &&
+    (hasSettlementInstruction ? data.payout_status !== "NOT_ELIGIBLE" : data.payout_status === "NOT_ELIGIBLE") &&
     (!needsVerifiedSettlement || (
       data.settlement_status === "PROVIDER_SETTLED" &&
       isMinor(data.platform_fee_minor) &&
