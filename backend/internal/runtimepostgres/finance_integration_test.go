@@ -298,6 +298,25 @@ INSERT INTO finance_provider_evidence
 		if err != nil || status == nil || status.PayoutStatus != "AWAITING_PROVIDER_ELIGIBILITY" {
 			t.Fatalf("specialist saw a payout instruction without eligible evidence: %+v %v", status, err)
 		}
+		withSavepoint(t, tx, func() {
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO finance_payout_decisions
+ (id,idempotency_key,settlement_instruction_id,eligibility_evidence_id,settlement_evidence_id,decision,
+  reason_code,execution_owner,beneficiary_ref,amount_minor,currency,decided_at)
+SELECT '00000000-0000-0000-0000-0000000f46f7','payout:t-future',s.id,'00000000-0000-0000-0000-0000000f46f8',
+       e.id,'ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',s.beneficiary_ref,s.beneficiary_amount_minor,s.currency,now()
+FROM finance_settlement_instructions s
+JOIN finance_verified_settlement_evidence e ON e.settlement_instruction_id=s.id
+WHERE s.id=$1::uuid
+`, instructionID); err != nil {
+				t.Fatal(err)
+			}
+			status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+			if err != nil || status == nil || status.SettlementStatus != "PROVIDER_SETTLED" || status.PayoutStatus != "BLOCKED" ||
+				status.PayoutReasonCode != "PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED" {
+				t.Fatalf("specialist saw the wrong reason for the invalid eligibility: %+v %v", status, err)
+			}
+		})
 		// A genuine receipt still schedules the payout once, despite the old row.
 		if d, err := record(financeTestProviderB, "t-actual", digest("d"), proof); err != nil || d.ReasonCode != "PAYOUT_INSTRUCTION_READY" {
 			t.Fatalf("current eligibility did not recover: %+v %v", d, err)
