@@ -49,6 +49,7 @@ export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" 
   if (status.payout_status === "BLOCKED") {
     switch (status.payout_reason_code) {
       case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
+      case "PAYOUT_ZERO_BENEFICIARY": return "По этому расчёту нет суммы к выплате.";
       case "PAYOUT_REFUND_BLOCKED": return "Выплата приостановлена: по заказу есть возврат.";
       case "PAYOUT_SETTLEMENT_EVIDENCE_MISSING": return "Выплата ждёт подтверждения расчёта от провайдера.";
       case "PAYOUT_PROVIDER_CAPABILITY_MISSING": return "Этот платёжный провайдер не поддерживает выплату по заказу.";

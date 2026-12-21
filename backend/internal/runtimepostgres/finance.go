@@ -939,7 +939,9 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 	}
 	reason := "PAYOUT_INSTRUCTION_READY"
 	var payout finance.PayoutInstruction
-	if refundBlocked {
+	if instruction.BeneficiaryMinor == 0 {
+		reason = "PAYOUT_ZERO_BENEFICIARY"
+	} else if refundBlocked {
 		reason = "PAYOUT_REFUND_BLOCKED"
 	} else if !settled {
 		reason = "PAYOUT_SETTLEMENT_EVIDENCE_MISSING"
@@ -1412,6 +1414,9 @@ SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL FROM finan
 		default:
 			status.PayoutStatus = "BLOCKED"
 		}
+	}
+	if beneficiary == 0 {
+		status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_ZERO_BENEFICIARY"
 	}
 	payoutEvidenceID, _, _, _, paid, err := latestEvidenceTx(ctx, tx, instructionID, "PAYOUT_EXECUTED")
 	if err != nil {

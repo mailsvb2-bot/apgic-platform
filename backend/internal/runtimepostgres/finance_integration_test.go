@@ -62,8 +62,66 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	mustExec(t, tx, string(fixture))
 	now := time.Now().UTC()
+
+	// A zero beneficiary share is a complete settlement, not a failed
+	// receipt or an instruction waiting to be sent to a bank.
+	withSavepoint(t, tx, func() {
+		zeroFixture := strings.Replace(string(fixture), "'RUB',2000,'pricing-r2-ci-v1'", "'RUB',20000,'pricing-r2-ci-v1'", 1)
+		mustExec(t, tx, zeroFixture)
+		mustExec(t, tx, strings.Replace(financeTestCommissionRule, ",1000,", ",10000,", 1))
+		mustExec(t, tx, financeTestProviderProfile)
+		result, err := settleOrderTx(ctx, tx, financeTestOrderID, now)
+		if err != nil || result.Status != "INSTRUCTED" {
+			t.Fatalf("zero-beneficiary settlement: %+v %v", result, err)
+		}
+		allowed := true
+		receipt := now.Add(time.Second)
+		settled := FinanceEvidencePayload{
+			EvidenceKind: "SETTLEMENT_EXECUTED", SettlementInstructionID: result.SettlementInstructionID,
+			ProviderReference: "ci-b/zero-settlement", GrossAmountMinor: 20000, Currency: "RUB",
+		}
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "zero-settled", "sha256:"+strings.Repeat("a", 64), settled, receipt, receipt); err != nil {
+			t.Fatal(err)
+		}
+		eligible := FinanceEvidencePayload{
+			EvidenceKind: "PAYOUT_ELIGIBILITY", SettlementInstructionID: result.SettlementInstructionID,
+			ProviderReference: "ci-b/zero-eligible", PayoutEligible: &allowed, ComplianceEvidenceRef: "ci-b/kyc", Currency: "RUB",
+		}
+		decision, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "zero-eligible", "sha256:"+strings.Repeat("b", 64), eligible, receipt, receipt)
+		if err != nil || !decision.Accepted || decision.ReasonCode != "PAYOUT_ZERO_BENEFICIARY" {
+			t.Fatalf("zero allocation discarded a valid provider receipt: %+v %v", decision, err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.SettlementStatus != "PROVIDER_SETTLED" ||
+			status.PayoutStatus != "BLOCKED" || status.PayoutReasonCode != "PAYOUT_ZERO_BENEFICIARY" ||
+			status.BeneficiaryAmountMinor == nil || *status.BeneficiaryAmountMinor != 0 {
+			t.Fatalf("specialist did not see a settled order with no payable share: %+v %v", status, err)
+		}
+		withSavepointExpectError(t, tx, func() error {
+			_, err := tx.ExecContext(ctx, `
+INSERT INTO finance_payout_decisions
+ (id,idempotency_key,settlement_instruction_id,eligibility_evidence_id,settlement_evidence_id,decision,
+  reason_code,execution_owner,beneficiary_ref,amount_minor,currency,decided_at)
+SELECT '00000000-0000-0000-0000-0000000f46f6','payout:zero-direct',s.id,$2::uuid,e.id,
+       'ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',s.beneficiary_ref,0,s.currency,now()
+FROM finance_settlement_instructions s
+JOIN finance_verified_settlement_evidence e ON e.settlement_instruction_id=s.id
+WHERE s.id=$1::uuid
+`, result.SettlementInstructionID, decision.EvidenceID)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.ConstraintName != "finance_payout_positive_authorization" {
+				t.Fatalf("zero authorization was not rejected by the database: %v", err)
+			}
+			return err
+		})
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM outbox_events WHERE idempotency_key=$1`,
+			"finance-payout-requested:"+result.SettlementInstructionID).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("zero allocation produced an outgoing instruction: %d %v", n, err)
+		}
+	})
+	mustExec(t, tx, string(fixture))
 
 	adminCounts := func() (int, int) {
 		t.Helper()
@@ -826,6 +884,7 @@ func withSavepoint(t *testing.T, tx *sql.Tx, body func()) {
 	mustExec(t, tx, "SAVEPOINT finance_probe")
 	body()
 	mustExec(t, tx, "ROLLBACK TO SAVEPOINT finance_probe")
+	mustExec(t, tx, "RELEASE SAVEPOINT finance_probe")
 }
 
 func withSavepointExpectError(t *testing.T, tx *sql.Tx, body func() error) {
@@ -835,6 +894,7 @@ func withSavepointExpectError(t *testing.T, tx *sql.Tx, body func() error) {
 		t.Fatal("finance invariant violation was accepted")
 	}
 	mustExec(t, tx, "ROLLBACK TO SAVEPOINT finance_probe")
+	mustExec(t, tx, "RELEASE SAVEPOINT finance_probe")
 }
 
 func assertOutbox(t *testing.T, tx *sql.Tx, key string) {
