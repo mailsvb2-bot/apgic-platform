@@ -657,7 +657,7 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
 		return FinanceEvidenceDecision{}, err
 	}
-	if payload.EvidenceKind == "PAYOUT_ELIGIBILITY" && occurredAt.After(now) {
+	if (payload.EvidenceKind == "PAYOUT_ELIGIBILITY" || payload.EvidenceKind == "STATEMENT_LINE") && occurredAt.After(now) {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
 	// Settlement is a proof of the captured gross, not the net payout,
@@ -792,6 +792,7 @@ SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
  WHERE settlement_instruction_id = $1::uuid AND evidence_kind = $2
    AND ($2 <> 'PAYOUT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_authorized_payout_evidence p WHERE p.id=e.id))
    AND ($2 <> 'SETTLEMENT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_verified_settlement_evidence s WHERE s.id=e.id))
+   AND ($2 <> 'STATEMENT_LINE' OR EXISTS (SELECT 1 FROM finance_verified_statement_evidence s WHERE s.id=e.id))
  ORDER BY occurred_at DESC, received_at DESC, id DESC LIMIT 1`, instructionID, kind).Scan(&id, &ref, &gross, &fee)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", 0, 0, false, nil
@@ -1120,13 +1121,15 @@ VALUES ($1::uuid,$2::uuid,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, runID, provide
 	// proves settlement, leave this period pending; a later period can
 	// reconcile the instruction with valid evidence.
 	if err := tx.QueryRowContext(ctx, `
-SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND r.outcome = 'MATCHED'),
-       count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND r.outcome = 'MISMATCH'),
-       count(*) FILTER (WHERE proof.id IS NULL OR settled.id IS NULL)
+SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND stmt.id IS NOT NULL AND r.outcome = 'MATCHED'),
+       count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND stmt.id IS NOT NULL AND r.outcome = 'MISMATCH'),
+       count(*) FILTER (WHERE proof.id IS NULL OR settled.id IS NULL OR stmt.id IS NULL)
   FROM finance_reconciliation_results r
   LEFT JOIN finance_authorized_payout_evidence proof
     ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
   LEFT JOIN finance_verified_settlement_evidence settled ON settled.id=r.settlement_evidence_id
+  LEFT JOIN finance_verified_statement_evidence stmt
+    ON stmt.id=r.statement_evidence_id AND stmt.settlement_instruction_id=r.settlement_instruction_id
  WHERE r.run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched, &report.Pending); err != nil {
 		return report, err
 	}
@@ -1141,9 +1144,12 @@ SELECT i.id::text
      JOIN finance_authorized_payout_evidence proof
        ON proof.id=prior.payout_evidence_id AND proof.settlement_instruction_id=prior.settlement_instruction_id
      JOIN finance_verified_settlement_evidence settled ON settled.id=prior.settlement_evidence_id
+     JOIN finance_verified_statement_evidence stmt
+       ON stmt.id=prior.statement_evidence_id AND stmt.settlement_instruction_id=i.id
      WHERE prior.settlement_instruction_id = i.id)
      OR EXISTS (SELECT 1 FROM finance_provider_evidence ev
        WHERE ev.settlement_instruction_id=i.id AND ev.evidence_kind IN ('STATEMENT_LINE','SETTLEMENT_EXECUTED','PAYOUT_EXECUTED')
+       AND (ev.evidence_kind <> 'STATEMENT_LINE' OR EXISTS (SELECT 1 FROM finance_verified_statement_evidence s WHERE s.id=ev.id))
        AND ev.received_at > (SELECT max(prior.decided_at) FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id=i.id)))
    AND NOT EXISTS (
      SELECT 1 FROM finance_reconciliation_results done

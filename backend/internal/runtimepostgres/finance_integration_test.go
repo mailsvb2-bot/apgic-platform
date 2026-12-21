@@ -697,6 +697,41 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 	if err != nil || pendingAgain.RunID != pendingReport.RunID || pendingAgain.Pending != 1 {
 		t.Fatalf("pending reconciliation disappeared on replay: %+v %v", pendingAgain, err)
 	}
+	// A future-dated bank statement cannot confirm a completed payout's
+	// reconciliation or hide a later real statement that arrives in order.
+	statementReceived := time.Now().UTC()
+	futureStatement := statementReceived.Add(time.Hour)
+	if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-future-statement",
+		digest("f"), ev("STATEMENT_LINE", 20000, 300), futureStatement, statementReceived); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+		t.Fatalf("statement dated after receipt was accepted: %v", err)
+	}
+	withSavepoint(t, tx, func() {
+		// Model an audited row carried over from before the NOT VALID check.
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence DROP CONSTRAINT finance_statement_receipt_chronology")
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO finance_provider_evidence (id,provider_instance_id,external_event_id,payload_sha256,
+  evidence_kind,settlement_instruction_id,provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at)
+VALUES ('00000000-0000-0000-0000-0000000f46fb',$1::uuid,'legacy-future-statement',$2,
+        'STATEMENT_LINE',$3::uuid,'ci-b/legacy-future-statement',20000,999,'RUB',$4,$5)`,
+			financeTestProviderB, digest("f"), instructionID, futureStatement, statementReceived); err != nil {
+			t.Fatal(err)
+		}
+		wait, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, now)
+		if err != nil || wait.Pending != 1 || wait.Matched+wait.Mismatched != 0 {
+			t.Fatalf("legacy statement changed reconciliation without proof: %+v %v", wait, err)
+		}
+		if _, err := record(financeTestProviderB, "b-valid-after-legacy", digest("7"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		real, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
+		if err != nil || real.Matched != 1 || real.Pending+real.Mismatched != 0 {
+			t.Fatalf("a real statement did not finish reconciliation: %+v %v", real, err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "PROVIDER_PAID_OUT" || status.ReconciliationOutcome != "MATCHED" {
+			t.Fatalf("specialist did not see reconciled confirmed payout: %+v %v", status, err)
+		}
+	})
 	if _, err := record(financeTestProviderB, "b-statement-1", digest("7"), ev("STATEMENT_LINE", 20000, 300)); err != nil {
 		t.Fatal(err)
 	}
