@@ -222,6 +222,46 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
 	})
 
+	// Direct ingestion uses the same canonical settlement boundary.
+	withSavepointExpectError(t, tx, func() error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,
+ provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at)
+ VALUES ('00000000-0000-0000-0000-0000000f46ff',$1::uuid,'invalid-gross',$2,'SETTLEMENT_EXECUTED',$3::uuid,
+ 'ci-b/incorrect-gross',19999,300,'RUB',now(),now())`, financeTestProviderB, digest("b"), instructionID)
+		return err
+	})
+
+	// Settlement is the prerequisite to revealing or authorizing a payout.
+	withSavepoint(t, tx, func() {
+		eligible := true
+		readiness := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		readiness.PayoutEligible, readiness.ComplianceEvidenceRef = &eligible, "provider-kyc/settlement-proof"
+		if d, err := record(financeTestProviderB, "proof-eligibility", digest("a"), readiness); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
+			t.Fatalf("eligibility without settlement: %+v %v", d, err)
+		}
+		if _, err := record(financeTestProviderB, "wrong-settlement-total", digest("b"), ev("SETTLEMENT_EXECUTED", 19999, 300)); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("wrong settlement total accepted: %v", err)
+		}
+		receipt := time.Now().UTC()
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "future-settlement", digest("b"),
+			ev("SETTLEMENT_EXECUTED", 20000, 300), receipt.Add(time.Minute), receipt); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("settlement future to receipt accepted: %v", err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.SettlementStatus != "INSTRUCTED" || status.PayoutStatus != "BLOCKED" {
+			t.Fatalf("incorrect settlement promoted readiness: %+v %v", status, err)
+		}
+		if d, err := record(financeTestProviderB, "verified-settlement", digest("b"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
+			t.Fatalf("correct settlement did not recover: %+v %v", d, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		status, err = readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.SettlementStatus != "PROVIDER_SETTLED" || status.PayoutStatus != "INSTRUCTED" {
+			t.Fatalf("verified settlement was not shown as awaiting the payout: %+v %v", status, err)
+		}
+	})
+
 	// 5. Idempotent provider intake.
 	if d, err := record(financeTestProviderB, "b-settled-1", digest("1"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
 		t.Fatalf("settlement evidence not accepted: %+v %v", d, err)

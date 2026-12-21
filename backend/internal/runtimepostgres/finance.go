@@ -657,6 +657,18 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
 		return FinanceEvidenceDecision{}, err
 	}
+	// Settlement is a proof of the captured gross, not the net payout,
+	// and cannot have occurred after the provider receipt.
+	if payload.EvidenceKind == "SETTLEMENT_EXECUTED" {
+		instruction, err := loadInstructionTx(ctx, tx, payload.SettlementInstructionID)
+		if err != nil {
+			return FinanceEvidenceDecision{}, err
+		}
+		if occurredAt.After(now) || instruction.ProviderInstanceID != providerInstanceID ||
+			instruction.Currency != payload.Currency || instruction.TotalMinor != payload.GrossAmountMinor {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+	}
 	// An unsolicited "paid out" notice must not advance the customer-facing
 	// financial status before our authorized provider payout instruction exists.
 	// The bank executes the payment; APGIC only validates the evidence chain.
@@ -776,6 +788,7 @@ SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
   FROM finance_provider_evidence e
  WHERE settlement_instruction_id = $1::uuid AND evidence_kind = $2
    AND ($2 <> 'PAYOUT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_authorized_payout_evidence p WHERE p.id=e.id))
+   AND ($2 <> 'SETTLEMENT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_verified_settlement_evidence s WHERE s.id=e.id))
  ORDER BY occurred_at DESC, received_at DESC, id DESC LIMIT 1`, instructionID, kind).Scan(&id, &ref, &gross, &fee)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", 0, 0, false, nil
@@ -839,7 +852,7 @@ const financePayoutRecoverySQL = `SELECT i.id::text FROM finance_settlement_inst
  WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
  AND i.beneficiary_amount_minor>0
  AND EXISTS (SELECT 1 FROM finance_provider_execution_profiles p WHERE p.id=i.provider_profile_id AND p.capabilities @> ARRAY['PAYOUT_EXECUTION']::text[])
- AND EXISTS (SELECT 1 FROM finance_provider_evidence s WHERE s.settlement_instruction_id=i.id AND s.evidence_kind='SETTLEMENT_EXECUTED')
+ AND EXISTS (SELECT 1 FROM finance_verified_settlement_evidence s WHERE s.settlement_instruction_id=i.id)
  AND NOT EXISTS (SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
  AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')
  ORDER BY i.created_at,i.id LIMIT $1`
@@ -1102,12 +1115,13 @@ VALUES ($1::uuid,$2::uuid,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, runID, provide
 	// proves settlement, leave this period pending; a later period can
 	// reconcile the instruction with valid evidence.
 	if err := tx.QueryRowContext(ctx, `
-SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND r.outcome = 'MATCHED'),
-       count(*) FILTER (WHERE proof.id IS NOT NULL AND r.outcome = 'MISMATCH'),
-       count(*) FILTER (WHERE proof.id IS NULL)
+SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND r.outcome = 'MATCHED'),
+       count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND r.outcome = 'MISMATCH'),
+       count(*) FILTER (WHERE proof.id IS NULL OR settled.id IS NULL)
   FROM finance_reconciliation_results r
   LEFT JOIN finance_authorized_payout_evidence proof
     ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
+  LEFT JOIN finance_verified_settlement_evidence settled ON settled.id=r.settlement_evidence_id
  WHERE r.run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched, &report.Pending); err != nil {
 		return report, err
 	}
@@ -1121,6 +1135,7 @@ SELECT i.id::text
      SELECT 1 FROM finance_reconciliation_results prior
      JOIN finance_authorized_payout_evidence proof
        ON proof.id=prior.payout_evidence_id AND proof.settlement_instruction_id=prior.settlement_instruction_id
+     JOIN finance_verified_settlement_evidence settled ON settled.id=prior.settlement_evidence_id
      WHERE prior.settlement_instruction_id = i.id)
      OR EXISTS (SELECT 1 FROM finance_provider_evidence ev
        WHERE ev.settlement_instruction_id=i.id AND ev.evidence_kind IN ('STATEMENT_LINE','SETTLEMENT_EXECUTED','PAYOUT_EXECUTED')
