@@ -47,6 +47,19 @@ test("native finance status fails closed on foreign, custodial or inconsistent p
   }
 });
 
+test("a paid status must carry the actual positive beneficiary amount", async () => {
+  const config = { baseURL: "https://apgic.ru" };
+  for (const amounts of [
+    { ...status, beneficiary_amount_minor: undefined },
+    { ...status, platform_fee_minor: undefined },
+    { ...status, platform_fee_minor: status.total_amount_minor, beneficiary_amount_minor: 0 },
+  ]) {
+    await assert.rejects(readOwnedFinanceStatus(config, orderID, reply(amounts)), /FINANCE_STATUS_INVALID/);
+  }
+  const confirmed = await readOwnedFinanceStatus(config, orderID, reply(status));
+  assert.equal(confirmed.beneficiary_amount_minor, 18000);
+});
+
 test("a bank reconciliation cannot confirm an unpaid instruction or a rejected payout", async () => {
   for (const payout of ["INSTRUCTED", "BLOCKED"] as const) {
     for (const outcome of ["MATCHED", "MISMATCH"] as const) {

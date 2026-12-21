@@ -84,7 +84,11 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     (data.beneficiary_amount_minor === undefined || isMinor(data.beneficiary_amount_minor)) &&
     (data.platform_fee_minor === undefined || data.beneficiary_amount_minor === undefined ||
       data.platform_fee_minor + data.beneficiary_amount_minor === data.total_amount_minor) &&
-    (data.payout_status !== "PROVIDER_PAID_OUT" || data.settlement_status === "PROVIDER_SETTLED") &&
+    (data.payout_status !== "PROVIDER_PAID_OUT" || (
+      data.settlement_status === "PROVIDER_SETTLED" &&
+      isMinor(data.platform_fee_minor) &&
+      isMinor(data.beneficiary_amount_minor) && data.beneficiary_amount_minor > 0
+    )) &&
     ["NOT_INSTRUCTED", "HELD", "INSTRUCTED", "PROVIDER_SETTLED"].some(value => value === data.settlement_status) &&
     ["NOT_ELIGIBLE", "AWAITING_PROVIDER_ELIGIBILITY", "BLOCKED", "INSTRUCTED", "PROVIDER_PAID_OUT"].some(value => value === data.payout_status) &&
     (data.reconciliation_outcome === "NOT_RECONCILED" || data.payout_status === "PROVIDER_PAID_OUT") &&

@@ -18,9 +18,10 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  let currency = "RUB";
  let total = 500000;
  let commissionPolicy: unknown = "v1";
+ let beneficiaryAmount: number | undefined = 425000;
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
-  platform_fee_minor:holdReasons ? undefined : 75000,beneficiary_amount_minor:holdReasons ? undefined : 425000,commission_policy_version:commissionPolicy,
+  platform_fee_minor:holdReasons ? undefined : 75000,beneficiary_amount_minor:holdReasons ? undefined : beneficiaryAmount,commission_policy_version:commissionPolicy,
   settlement_status:holdReasons ? "HELD" : settled ? "PROVIDER_SETTLED" : "INSTRUCTED",settlement_hold_reasons:holdReasons,payout_status:phase,payout_reason_code:phase === "BLOCKED" ? blockReason : undefined,reconciliation_outcome:outcome,discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
@@ -74,6 +75,11 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  currency = "RUB";
  total = 500000;
  commissionPolicy = "v1";
+ beneficiaryAmount = undefined;
+ await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(statusView.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+ await expect(statusView.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ beneficiaryAmount = 425000;
  await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(statusView.getByText("Провайдер подтвердил выплату")).toBeVisible();
  await nav.getByRole("button",{name:"Группы и вебинары"}).click();
@@ -106,6 +112,7 @@ test("finance screen exits a stalled check and can confirm on retry",async({page
   await route.fulfill({json:{
    order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
    settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+   platform_fee_minor:75000,beneficiary_amount_minor:425000,
    reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
   }});
  });
@@ -132,6 +139,7 @@ test("calendar rejects damaged provider rows and recovers without hiding valid p
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
   settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+  platform_fee_minor:75000,beneficiary_amount_minor:425000,
   reconciliation_outcome:"MATCHED",discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
