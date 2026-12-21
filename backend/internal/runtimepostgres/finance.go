@@ -1134,23 +1134,17 @@ SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AN
 		return report, err
 	}
 
+	// The same projection shown to the specialist owns currentness. Receipt
+	// time alone misses a committed statement that was invisible to an earlier
+	// read, and a previously recorded payout can change its eligibility.
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.id::text
   FROM finance_settlement_instructions i
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
  WHERE p.provider_instance_id = $1::uuid AND i.created_at < $3
    AND (i.created_at >= $2 OR NOT EXISTS (
-     SELECT 1 FROM finance_reconciliation_results prior
-     JOIN finance_authorized_payout_evidence proof
-       ON proof.id=prior.payout_evidence_id AND proof.settlement_instruction_id=prior.settlement_instruction_id
-     JOIN finance_verified_settlement_evidence settled ON settled.id=prior.settlement_evidence_id
-     JOIN finance_verified_statement_evidence stmt
-       ON stmt.id=prior.statement_evidence_id AND stmt.settlement_instruction_id=i.id
-     WHERE prior.settlement_instruction_id = i.id)
-     OR EXISTS (SELECT 1 FROM finance_provider_evidence ev
-       WHERE ev.settlement_instruction_id=i.id AND ev.evidence_kind IN ('STATEMENT_LINE','SETTLEMENT_EXECUTED','PAYOUT_EXECUTED')
-       AND (ev.evidence_kind <> 'STATEMENT_LINE' OR EXISTS (SELECT 1 FROM finance_verified_statement_evidence s WHERE s.id=ev.id))
-       AND ev.received_at > (SELECT max(prior.decided_at) FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id=i.id)))
+     SELECT 1 FROM finance_current_settlement_reconciliation current_result
+     WHERE current_result.settlement_id = i.id AND current_result.reconciliation_id IS NOT NULL))
    AND NOT EXISTS (
      SELECT 1 FROM finance_reconciliation_results done
       WHERE done.run_id = $4::uuid AND done.settlement_instruction_id = i.id)

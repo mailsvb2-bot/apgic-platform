@@ -754,6 +754,47 @@ VALUES ('00000000-0000-0000-0000-0000000f46fb',$1::uuid,'legacy-future-statement
 		t.Fatalf("finance status leaked to unrelated identity: %+v %v", s, err)
 	}
 
+	// The receipt time can precede an earlier reconciliation decision
+	// even when the new statement became visible only after that decision
+	// (for example, provider ingestion and reconciliation overlap).
+	withSavepoint(t, tx, func() {
+		oldDecision := now.Add(5 * time.Minute)
+		oldRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end.Add(time.Second), oldDecision)
+		if err != nil || oldRun.Matched != 1 {
+			t.Fatalf("initial decision not recorded: %+v %v", oldRun, err)
+		}
+		corrected, err := record(financeTestProviderB, "b-visible-after-tick", digest("e"), ev("STATEMENT_LINE", 20000, 310))
+		if err != nil || !corrected.Accepted {
+			t.Fatalf("corrected statement not recorded: %+v %v", corrected, err)
+		}
+		var received time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT received_at FROM finance_verified_statement_evidence WHERE id=$1::uuid`, corrected.EvidenceID).Scan(&received); err != nil || !received.Before(oldDecision) {
+			t.Fatalf("fixture correction must have a receipt older than the prior decision: %v %v", received, err)
+		}
+		if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
+			status == nil || status.ReconciliationOutcome != "NOT_RECONCILED" || status.PayoutStatus != "PROVIDER_PAID_OUT" {
+			t.Fatalf("older receipt should invalidate the match, but not the payout: %+v %v", status, err)
+		}
+		nextStart, nextEnd := now.Add(time.Minute), end.Add(time.Hour)
+		rechecked, err := reconcileProviderTx(ctx, tx, financeTestProviderB, nextStart, nextEnd, oldDecision.Add(time.Minute))
+		if err != nil || rechecked.Mismatched != 1 || rechecked.Pending+rechecked.Matched != 0 {
+			t.Fatalf("next period skipped proved newer statement with older receipt: %+v %v", rechecked, err)
+		}
+		var used string
+		if err := tx.QueryRowContext(ctx, `SELECT statement_evidence_id::text FROM finance_reconciliation_results
+			WHERE run_id=$1::uuid AND settlement_instruction_id=$2::uuid`, rechecked.RunID, instructionID).Scan(&used); err != nil || used != corrected.EvidenceID {
+			t.Fatalf("recheck used the wrong statement: %q %v", used, err)
+		}
+		if status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID); err != nil ||
+			status == nil || status.ReconciliationOutcome != "MISMATCH" || status.PayoutStatus != "PROVIDER_PAID_OUT" {
+			t.Fatalf("specialist did not see reconciled discrepancy: %+v %v", status, err)
+		}
+		quiet, err := reconcileProviderTx(ctx, tx, financeTestProviderB, nextEnd, nextEnd.Add(time.Hour), oldDecision.Add(2*time.Minute))
+		if err != nil || quiet.Pending+quiet.Matched+quiet.Mismatched != 0 {
+			t.Fatalf("next period recreated an unchanged reconciliation: %+v %v", quiet, err)
+		}
+	})
+
 	// The initial statement has no explicit fee payer. It cannot authorize closure.
 	var contributionReady bool
 	if err := tx.QueryRowContext(ctx, `SELECT ready FROM finance_contribution_sources WHERE order_id=$1::uuid`, financeTestOrderID).Scan(&contributionReady); err != nil || contributionReady {
