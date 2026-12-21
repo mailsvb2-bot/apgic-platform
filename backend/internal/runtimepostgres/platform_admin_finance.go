@@ -57,11 +57,10 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		FROM finance_settlement_instructions s CROSS JOIN bounds b
 		WHERE s.created_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND s.created_at<=b.observed_at
 	), reconciliation_results AS (
-		SELECT r.outcome FROM finance_reconciliation_results r
-		JOIN finance_authorized_payout_evidence proof
-		  ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
+		SELECT projection.outcome FROM finance_current_settlement_reconciliation projection
 		CROSS JOIN bounds b
-		WHERE r.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.decided_at<=b.observed_at
+		WHERE projection.decided_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC'
+		AND projection.decided_at<=b.observed_at
 	), reconciliation_recheck AS (
 		SELECT count(*) AS pending FROM finance_current_settlement_reconciliation projection
 		CROSS JOIN bounds b WHERE projection.reconciliation_id IS NULL

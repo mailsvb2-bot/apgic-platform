@@ -65,6 +65,24 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	mustExec(t, tx, string(fixture))
 	now := time.Now().UTC()
 
+	adminCounts := func() (int, int) {
+		t.Helper()
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, platformAdminFinanceSQL, 7, financeTestSpecialistID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var panel struct {
+			Reconciliation struct {
+				Matched      int  `json:"matched_results"`
+				NeedsRecheck *int `json:"needs_recheck"`
+			} `json:"reconciliation"`
+		}
+		if err := json.Unmarshal(raw, &panel); err != nil || panel.Reconciliation.NeedsRecheck == nil {
+			t.Fatalf("missing recheck count in admin finance report: %s (%v)", raw, err)
+		}
+		return panel.Reconciliation.Matched, *panel.Reconciliation.NeedsRecheck
+	}
+
 	// 1. Fail closed: no commission rule, then no provider execution profile.
 	withSavepoint(t, tx, func() {
 		outcome, err := settleOrderTx(ctx, tx, financeTestOrderID, now)
@@ -318,23 +336,6 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		// First create the immutable result as the old worker would have
 		// done, then upgrade and retry the same reconciliation period.
 		migration("000168_finance_payout_occurrence_boundary.sql")
-		adminCounts := func() (int, int) {
-			t.Helper()
-			var raw []byte
-			if err := tx.QueryRowContext(ctx, platformAdminFinanceSQL, 7, financeTestSpecialistID).Scan(&raw); err != nil {
-				t.Fatal(err)
-			}
-			var panel struct {
-				Reconciliation struct {
-					Matched      int  `json:"matched_results"`
-					NeedsRecheck *int `json:"needs_recheck"`
-				} `json:"reconciliation"`
-			}
-			if err := json.Unmarshal(raw, &panel); err != nil || panel.Reconciliation.NeedsRecheck == nil {
-				t.Fatalf("missing recheck count in admin finance report: %s (%v)", raw, err)
-			}
-			return panel.Reconciliation.Matched, *panel.Reconciliation.NeedsRecheck
-		}
 		baseline, baselineRecheck := adminCounts()
 		start, end := now.Add(-time.Hour), now.Add(time.Hour)
 		oldRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
@@ -469,6 +470,7 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 
 	// 7. Provider statement mismatch becomes a typed discrepancy, not drift.
 	time.Sleep(2 * time.Millisecond)
+	priorMatches, priorRecheck := adminCounts()
 	if _, err := record(financeTestProviderB, "b-statement-2", digest("8"), ev("STATEMENT_LINE", 20000, 350)); err != nil {
 		t.Fatal(err)
 	}
@@ -480,6 +482,9 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
   FROM finance_current_settlement_reconciliation WHERE settlement_id=$1::uuid`, instructionID).
 		Scan(&pendingCount, &staleMatches); err != nil || pendingCount != 1 || staleMatches != 0 {
 		t.Fatalf("new statement not pending across readers: pending=%d stale=%d err=%v", pendingCount, staleMatches, err)
+	}
+	if matches, recheck := adminCounts(); matches != priorMatches-1 || recheck != priorRecheck+1 {
+		t.Fatalf("admin counted both a stale match and a recheck: matches=%d (was %d), recheck=%d (was %d)", matches, priorMatches, recheck, priorRecheck)
 	}
 	// A newer statement invalidates the displayed match before the next
 	// reconciliation run. This must not revoke the proved payout.
