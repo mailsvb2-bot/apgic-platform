@@ -1390,14 +1390,20 @@ SELECT i.id::text, i.completion_evidence_ref, c.policy_version, c.id::text, i.pl
 
 	status.PayoutStatus = "AWAITING_PROVIDER_ELIGIBILITY"
 	var decision, reason string
-	var verifiedAuthorization, pinnedSettlement bool
+	var verifiedAuthorization, pinnedSettlement, eligibilityRevoked bool
 	err = tx.QueryRowContext(ctx, `
-SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL FROM finance_payout_decisions d
+SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.payout_eligible IS FALSE
+ FROM finance_payout_decisions d
  LEFT JOIN finance_verified_payout_authorizations v ON v.id=d.id
  LEFT JOIN finance_verified_settlement_evidence proof ON proof.id=d.settlement_evidence_id
    AND proof.settlement_instruction_id=d.settlement_instruction_id
+ LEFT JOIN LATERAL (
+   SELECT e.payout_eligible FROM finance_verified_payout_eligibility e
+    WHERE e.settlement_instruction_id=d.settlement_instruction_id
+    ORDER BY e.occurred_at DESC,e.received_at DESC,e.id DESC LIMIT 1
+ ) latest ON true
  WHERE d.settlement_instruction_id = $1::uuid
- ORDER BY (d.decision = 'ALLOW') DESC, d.decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason, &verifiedAuthorization, &pinnedSettlement)
+ ORDER BY (d.decision = 'ALLOW') DESC, d.decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason, &verifiedAuthorization, &pinnedSettlement, &eligibilityRevoked)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -1448,6 +1454,11 @@ SELECT EXISTS (
 		}
 		if rejected {
 			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_PROVIDER_REJECTED"
+		} else if eligibilityRevoked {
+			// A current eligibility revocation is not a rejection of the
+			// already-instructed payout. Keep the historical authorization
+			// intact so it can still be matched to an authentic receipt.
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED"
 		}
 	}
 

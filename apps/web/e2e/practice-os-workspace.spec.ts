@@ -42,6 +42,11 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Выплата приостановлена: по заказу есть возврат.",{exact:true})).toBeVisible();
  await expect(page.getByText("Провайдер сообщил об отказе в выплате",{exact:true})).toHaveCount(0);
+ blockReason = "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет.",{exact:true})).toBeVisible();
+ await expect(page.getByText("Провайдер сообщил об отказе в выплате",{exact:true})).toHaveCount(0);
+ await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
  blockReason = "PAYOUT_PROVIDER_REJECTED";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер сообщил об отказе в выплате")).toBeVisible();

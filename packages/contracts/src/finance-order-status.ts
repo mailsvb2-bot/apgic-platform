@@ -49,6 +49,7 @@ export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" 
   if (status.payout_status === "BLOCKED") {
     switch (status.payout_reason_code) {
       case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
+      case "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED": return "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет.";
       case "PAYOUT_ZERO_BENEFICIARY": return "По этому расчёту нет суммы к выплате.";
       case "PAYOUT_REFUND_BLOCKED": return "Выплата приостановлена: по заказу есть возврат.";
       case "PAYOUT_SETTLEMENT_EVIDENCE_MISSING": return "Выплата ждёт подтверждения расчёта от провайдера.";
@@ -78,7 +79,8 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     (data.settlement_hold_reasons === undefined || (Array.isArray(data.settlement_hold_reasons) &&
       data.settlement_hold_reasons.every(reason => typeof reason === "string"))) &&
     (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
-    (data.payout_reason_code !== "PAYOUT_PROVIDER_REJECTED" || data.payout_status === "BLOCKED") &&
+    ((data.payout_reason_code !== "PAYOUT_PROVIDER_REJECTED" &&
+      data.payout_reason_code !== "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED") || data.payout_status === "BLOCKED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
     (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&

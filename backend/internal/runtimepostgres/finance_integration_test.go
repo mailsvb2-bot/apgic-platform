@@ -631,6 +631,47 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 			t.Fatalf("specialist did not see the provider rejection: %+v %v", status, err)
 		}
 	})
+	withSavepoint(t, tx, func() {
+		audit := func(wantStatus, wantReason string) {
+			t.Helper()
+			view, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+			if err != nil || view == nil || view.PayoutStatus != wantStatus || view.PayoutReasonCode != wantReason {
+				t.Fatalf("latest eligibility/payout projection: want %s/%s; got %+v (%v)", wantStatus, wantReason, view, err)
+			}
+			assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+		}
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-delayed-old-ineligible", digest("f"),
+			blocked, now, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		audit("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
+
+		// The provider reports a current loss of eligibility, not a failed
+		// payout. A previously formed instruction is not current evidence.
+		paidAt := time.Now().UTC()
+		if _, err := record(financeTestProviderB, "b-current-ineligible", digest("f"), blocked); err != nil {
+			t.Fatal(err)
+		}
+		audit("BLOCKED", "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED")
+
+		// Restored eligibility does not submit a second payout instruction.
+		if d, err := record(financeTestProviderB, "b-restored-eligibility", digest("f"), allowed); err != nil || d.ReasonCode != "PAYOUT_ALREADY_INSTRUCTED" {
+			t.Fatalf("restored eligibility reissued payout: %+v %v", d, err)
+		}
+		audit("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
+		if _, err := record(financeTestProviderB, "b-current-ineligible-again", digest("f"), blocked); err != nil {
+			t.Fatal(err)
+		}
+		audit("BLOCKED", "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED")
+
+		// A genuine bank receipt of prior execution can arrive after a
+		// newer eligibility update. Show the receipt, not the current hold.
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-delayed-actual-payment", digest("f"),
+			ev("PAYOUT_EXECUTED", 18000, 0), paidAt, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		audit("PROVIDER_PAID_OUT", "PAYOUT_INSTRUCTION_READY")
+	})
 	if _, err := record(financeTestProviderB, "b-paid-1", digest("6"), ev("PAYOUT_EXECUTED", 18000, 0)); err != nil {
 		t.Fatal(err)
 	}
