@@ -71,6 +71,10 @@ export const reconciliationLabels: Record<FinanceOrderStatus["reconciliation_out
 export function isFinanceOrderStatus(value: unknown, orderID: string): value is FinanceOrderStatus {
   if (!value || typeof value !== "object") return false;
   const data = value as Partial<FinanceOrderStatus>;
+  const providerPayoutBlock = data.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ||
+    data.payout_reason_code === "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
+  const needsVerifiedSettlement = providerPayoutBlock || data.payout_status === "INSTRUCTED" ||
+    data.payout_status === "PROVIDER_PAID_OUT";
   return (
     data.order_id === orderID &&
     !Object.keys(data).some(key => /balance|wallet|custody|escrow/i.test(key)) &&
@@ -79,15 +83,14 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     (data.settlement_hold_reasons === undefined || (Array.isArray(data.settlement_hold_reasons) &&
       data.settlement_hold_reasons.every(reason => typeof reason === "string"))) &&
     (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
-    ((data.payout_reason_code !== "PAYOUT_PROVIDER_REJECTED" &&
-      data.payout_reason_code !== "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED") || data.payout_status === "BLOCKED") &&
+    (!providerPayoutBlock || data.payout_status === "BLOCKED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
     (data.platform_fee_minor === undefined || isMinor(data.platform_fee_minor)) &&
     (data.beneficiary_amount_minor === undefined || isMinor(data.beneficiary_amount_minor)) &&
     (data.platform_fee_minor === undefined || data.beneficiary_amount_minor === undefined ||
       data.platform_fee_minor + data.beneficiary_amount_minor === data.total_amount_minor) &&
-    (data.payout_status !== "PROVIDER_PAID_OUT" || (
+    (!needsVerifiedSettlement || (
       data.settlement_status === "PROVIDER_SETTLED" &&
       isMinor(data.platform_fee_minor) &&
       isMinor(data.beneficiary_amount_minor) && data.beneficiary_amount_minor > 0

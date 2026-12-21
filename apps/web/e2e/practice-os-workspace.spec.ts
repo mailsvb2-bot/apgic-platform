@@ -11,7 +11,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
   slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
  }]}}));
  let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" | "NOT_ELIGIBLE" = "INSTRUCTED";
- let settled = false;
+ let settled = true;
  let outcome = "NOT_RECONCILED";
  let holdReasons: string[] | undefined;
  let blockReason = "PAYOUT_REFUND_BLOCKED";
@@ -107,6 +107,39 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByRole("region",{name:"Показатели практики за выбранный месяц"})).toBeVisible();
  await page.getByRole("button",{name:"Управлять расписанием"}).click();
  await expect(page.getByRole("button",{name:"Добавить свободное время"})).toBeVisible();
+});
+
+test("finance screen rejects unproven instructions and cannot show a bank rejection for an unsettled order", async ({page}) => {
+ let settlement = "INSTRUCTED";
+ let payout = "INSTRUCTED";
+ let reason: string | undefined;
+ await page.route("**/v1/finance/orders/"+order+"/status", route => route.fulfill({json: {
+  order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+  platform_fee_minor:75000,beneficiary_amount_minor:425000,settlement_status:settlement,
+  payout_status:payout,payout_reason_code:reason,reconciliation_outcome:"NOT_RECONCILED",
+  discrepancy_status:"NONE",disputed_amount_minor:0
+ }}));
+ await page.goto("/orders/"+order+"/finance");
+ const view = page.getByRole("region", {name:"Финансовый статус заказа"});
+ const refresh = view.getByRole("button", {name:"Проверить расчёт и выплату"});
+ await refresh.click();
+ await expect(view.getByRole("alert")).toHaveText("Не удалось подтвердить статус на сервере. Повторите проверку.");
+ await expect(view.getByText(/Инструкция выплаты сформирована/)).toHaveCount(0);
+
+ payout = "AWAITING_PROVIDER_ELIGIBILITY";
+ await refresh.click();
+ await expect(view.getByText(/Провайдер ещё не подтвердил расчёт/)).toBeVisible();
+
+ payout = "BLOCKED";
+ reason = "PAYOUT_PROVIDER_REJECTED";
+ await refresh.click();
+ await expect(view.getByRole("alert")).toBeVisible();
+ await expect(view.getByText(/Провайдер сообщил об отказе/)).toHaveCount(0);
+
+ settlement = "PROVIDER_SETTLED";
+ await refresh.click();
+ await expect(view.getByText(/Провайдер сообщил об отказе/)).toBeVisible();
+ await expect(view.getByText("Провайдер подтвердил выплату", {exact:true})).toHaveCount(0);
 });
 
 test("finance screen exits a stalled check and can confirm on retry",async({page})=>{

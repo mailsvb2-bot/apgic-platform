@@ -75,6 +75,35 @@ test("a bank reconciliation cannot confirm an unpaid instruction or a rejected p
   assert.equal(corrected.reconciliation_outcome, "MATCHED");
 });
 
+test("native specialist cannot see an instruction or bank rejection before settlement proof", async () => {
+  const config = { baseURL: "https://apgic.ru" };
+  const expected = {
+    ...status, reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
+  };
+  for (const phase of [
+    { payout_status: "INSTRUCTED" },
+    { payout_status: "BLOCKED", payout_reason_code: "PAYOUT_PROVIDER_REJECTED" },
+    { payout_status: "BLOCKED", payout_reason_code: "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED" },
+  ]) {
+    for (const invalid of [
+      { settlement_status: "INSTRUCTED" },
+      { settlement_status: "HELD" },
+      { beneficiary_amount_minor: undefined },
+      { platform_fee_minor: expected.total_amount_minor, beneficiary_amount_minor: 0 },
+    ]) {
+      await assert.rejects(readOwnedFinanceStatus(config, orderID, reply({
+        ...expected, ...phase, ...invalid,
+      })), /FINANCE_STATUS_INVALID/);
+    }
+    const afterProof = await readOwnedFinanceStatus(config, orderID, reply({ ...expected, ...phase }));
+    assert.equal(afterProof.payout_status, phase.payout_status);
+  }
+  const waiting = await readOwnedFinanceStatus(config, orderID, reply({
+    ...expected, settlement_status: "INSTRUCTED", payout_status: "AWAITING_PROVIDER_ELIGIBILITY",
+  }));
+  assert.match(describeSettlement(waiting), /ещё не подтвердил расчёт/);
+});
+
 test("native finance status maps session, ownership and outage to typed errors", async () => {
   for (const [code, expected] of [
     [401, /FINANCE_SESSION_REQUIRED/], [403, /FINANCE_SESSION_REQUIRED/],
@@ -88,10 +117,10 @@ test("native finance status maps session, ownership and outage to typed errors",
 
 test("a created instruction is not an external confirmation or delivery receipt", async () => {
   const phase = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({
-    ...status, settlement_status: "INSTRUCTED", payout_status: "INSTRUCTED",
+    ...status, payout_status: "INSTRUCTED",
     reconciliation_outcome: "NOT_RECONCILED", discrepancy_status: "NONE",
   }));
-  assert.match(describeSettlement(phase), /ещё не подтвердил расчёт/);
+  assert.match(describeSettlement(phase), /подтвердил расчёт/);
   assert.match(payoutLabels[phase.payout_status], /ещё не подтвердил выплату/);
 });
 
