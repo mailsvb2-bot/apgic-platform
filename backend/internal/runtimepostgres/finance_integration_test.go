@@ -262,6 +262,49 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		}
 	})
 
+	// Future eligibility is neither current user permission nor recovery input.
+	// Retain older historical rows for audit without authorizing an instruction.
+	withSavepoint(t, tx, func() {
+		if _, err := record(financeTestProviderB, "t-settled", digest("a"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		allowed := true
+		proof := ev("PAYOUT_ELIGIBILITY", 0, 0)
+		proof.PayoutEligible, proof.ComplianceEvidenceRef = &allowed, "kyc/eligible"
+		receipt := time.Now().UTC()
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "t-future", digest("b"),
+			proof, receipt.Add(time.Minute), receipt); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("future eligibility could authorize an outgoing instruction: %v", err)
+		}
+		insertLegacy := func() error {
+			_, err := tx.ExecContext(ctx, `
+INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,
+  provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at,payout_eligible,compliance_evidence_ref)
+ VALUES ('00000000-0000-0000-0000-0000000f46f8',$1::uuid,'t-future-legacy',$2,'PAYOUT_ELIGIBILITY',$3::uuid,
+         'ci-b/t-future-legacy',0,0,'RUB',$4,$5,true,'kyc/future')
+`, financeTestProviderB, digest("c"), instructionID, receipt.Add(time.Minute), receipt)
+			return err
+		}
+		withSavepointExpectError(t, tx, insertLegacy)
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence DROP CONSTRAINT finance_eligibility_receipt_chronology")
+		if err := insertLegacy(); err != nil {
+			t.Fatal(err)
+		}
+		if reason, err := reevaluatePayoutTx(ctx, tx, instructionID, receipt); err != nil || reason != "" {
+			t.Fatalf("historical invalid eligibility was recovered as current: %q %v", reason, err)
+		}
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "AWAITING_PROVIDER_ELIGIBILITY" {
+			t.Fatalf("specialist saw a payout instruction without eligible evidence: %+v %v", status, err)
+		}
+		// A genuine receipt still schedules the payout once, despite the old row.
+		if d, err := record(financeTestProviderB, "t-actual", digest("d"), proof); err != nil || d.ReasonCode != "PAYOUT_INSTRUCTION_READY" {
+			t.Fatalf("current eligibility did not recover: %+v %v", d, err)
+		}
+		assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+	})
+
 	// An authorization created before settlement verification is immutable,
 	// but must not keep presenting an unproven payout as ready or paid.
 	withSavepoint(t, tx, func() {

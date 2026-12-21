@@ -657,6 +657,9 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
 		return FinanceEvidenceDecision{}, err
 	}
+	if payload.EvidenceKind == "PAYOUT_ELIGIBILITY" && occurredAt.After(now) {
+		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+	}
 	// Settlement is a proof of the captured gross, not the net payout,
 	// and cannot have occurred after the provider receipt.
 	if payload.EvidenceKind == "SETTLEMENT_EXECUTED" {
@@ -846,8 +849,8 @@ func (c *Checker) RecoverFinancePayouts(ctx context.Context, limit int) (int, er
 }
 
 const financePayoutRecoverySQL = `SELECT i.id::text FROM finance_settlement_instructions i
- JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_provider_evidence
- WHERE settlement_instruction_id=i.id AND evidence_kind='PAYOUT_ELIGIBILITY'
+ JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_verified_payout_eligibility
+ WHERE settlement_instruction_id=i.id
  ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1) e ON true
  WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
  AND i.beneficiary_amount_minor>0
@@ -879,7 +882,7 @@ func reevaluatePayoutTx(ctx context.Context, tx *sql.Tx, instructionID string, n
 	var eligible bool
 	var compliance string
 	err := tx.QueryRowContext(ctx, `SELECT id::text,payout_eligible,COALESCE(compliance_evidence_ref,'')
-		FROM finance_provider_evidence WHERE settlement_instruction_id=$1::uuid AND evidence_kind='PAYOUT_ELIGIBILITY'
+		FROM finance_verified_payout_eligibility WHERE settlement_instruction_id=$1::uuid
 		ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1`, instructionID).Scan(&id, &eligible, &compliance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
