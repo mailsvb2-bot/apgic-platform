@@ -262,6 +262,62 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		}
 	})
 
+	// An authorization created before settlement verification is immutable,
+	// but must not keep presenting an unproven payout as ready or paid.
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence DISABLE TRIGGER finance_provider_evidence_guard")
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,
+  provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at,payout_eligible,compliance_evidence_ref)
+ VALUES ('00000000-0000-0000-0000-0000000f46fc',$1::uuid,'legacy-under-settled',$2,'SETTLEMENT_EXECUTED',$3::uuid,
+         'ci-b/legacy-under-settled',19999,300,'RUB',now(),now(),NULL,NULL),
+        ('00000000-0000-0000-0000-0000000f46fd',$1::uuid,'legacy-eligible',$2,'PAYOUT_ELIGIBILITY',$3::uuid,
+         'ci-b/legacy-eligible',0,0,'RUB',now(),now(),true,'provider-kyc/legacy');
+`, financeTestProviderB, digest("a"), instructionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO finance_payout_decisions
+ (id,idempotency_key,settlement_instruction_id,eligibility_evidence_id,settlement_evidence_id,decision,
+  reason_code,execution_owner,beneficiary_ref,amount_minor,currency,decided_at)
+SELECT '00000000-0000-0000-0000-0000000f46fb','payout:legacy-bad',id,'00000000-0000-0000-0000-0000000f46fd',
+       '00000000-0000-0000-0000-0000000f46fc','ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',
+       beneficiary_ref,beneficiary_amount_minor,currency,now()
+FROM finance_settlement_instructions WHERE id=$1::uuid
+`, instructionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,
+  provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at)
+ VALUES ('00000000-0000-0000-0000-0000000f46fa',$1::uuid,'legacy-paid',$2,'PAYOUT_EXECUTED',$3::uuid,
+         'ci-b/legacy-paid',18000,0,'RUB',now(),now())
+`, financeTestProviderB, digest("b"), instructionID); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence ENABLE TRIGGER finance_provider_evidence_guard")
+		check := func() {
+			t.Helper()
+			status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+			if err != nil || status == nil || status.PayoutStatus != "BLOCKED" ||
+				status.PayoutReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" || status.ReconciliationOutcome != "NOT_RECONCILED" {
+				t.Fatalf("historic authorization without its own verified settlement was still effective: %+v %v", status, err)
+			}
+		}
+		check()
+		if _, err := record(financeTestProviderB, "verified-after-legacy", digest("c"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil {
+			t.Fatal(err)
+		}
+		// New evidence cannot retroactively repair a different authorization
+		// or silently send the same historical payout a second time.
+		check()
+		if _, err := record(financeTestProviderB, "paid-on-legacy", digest("d"), ev("PAYOUT_EXECUTED", 18000, 0)); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("payout confirmation accepted on unsupported decision: %v", err)
+		}
+	})
+
 	// 5. Idempotent provider intake.
 	if d, err := record(financeTestProviderB, "b-settled-1", digest("1"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil || !d.Accepted {
 		t.Fatalf("settlement evidence not accepted: %+v %v", d, err)

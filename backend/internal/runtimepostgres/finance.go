@@ -1385,17 +1385,23 @@ SELECT i.id::text, i.completion_evidence_ref, c.policy_version, c.id::text, i.pl
 
 	status.PayoutStatus = "AWAITING_PROVIDER_ELIGIBILITY"
 	var decision, reason string
+	var verifiedAuthorization bool
 	err = tx.QueryRowContext(ctx, `
-SELECT decision, reason_code FROM finance_payout_decisions
- WHERE settlement_instruction_id = $1::uuid ORDER BY (decision = 'ALLOW') DESC, decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason)
+SELECT d.decision,d.reason_code,v.id IS NOT NULL FROM finance_payout_decisions d
+ LEFT JOIN finance_verified_payout_authorizations v ON v.id=d.id
+ WHERE d.settlement_instruction_id = $1::uuid
+ ORDER BY (d.decision = 'ALLOW') DESC, d.decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason, &verifiedAuthorization)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {
 		status.PayoutReasonCode = reason
-		if decision == "ALLOW" {
+		switch {
+		case verifiedAuthorization:
 			status.PayoutStatus = "INSTRUCTED"
-		} else {
+		case decision == "ALLOW":
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_SETTLEMENT_EVIDENCE_MISSING"
+		default:
 			status.PayoutStatus = "BLOCKED"
 		}
 	}
