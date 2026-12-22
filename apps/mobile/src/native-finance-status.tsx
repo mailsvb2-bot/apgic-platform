@@ -1,7 +1,8 @@
 import React, {useLayoutEffect, useRef, useState} from "react";
-import {Pressable, Text, TextInput, View} from "react-native";
+import {AppState, Pressable, Text, TextInput, View} from "react-native";
 
 import {
+  FINANCE_STATUS_REFRESH_MS,
   beneficiaryAmountLabel,
   discrepancyLabels,
   formatMinor,
@@ -35,6 +36,8 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
   const epoch = useRef(0);
 
   const pendingRequest = useRef<AbortController | null>(null);
+  const requestedOrder = useRef("");
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
 
   function cancelStatusRequest() {
     epoch.current += 1;
@@ -42,9 +45,11 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     pendingRequest.current = null;
   }
 
-  function clearStatus() {
+  function clearStatus(forgetOrder = true) {
     cancelStatusRequest();
+    if (forgetOrder) requestedOrder.current = "";
     setStatus(null);
+    setCheckedAt(null);
     setError("");
     setState("IDLE");
   }
@@ -54,19 +59,23 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     const current = epoch.current;
     const orderID = requestedOrderID.trim();
     if (!validOrderID.test(orderID)) {
+      requestedOrder.current = "";
+      setCheckedAt(null);
       setState("ERROR"); setStatus(null); setError("Укажите идентификатор заказа.");
       return;
     }
-    setState("LOADING"); setStatus(null); setError("");
+    requestedOrder.current = orderID;
+    setState("LOADING"); setStatus(null); setCheckedAt(null); setError("");
     const controller = new AbortController();
     pendingRequest.current = controller;
     try {
       const fresh = await readOwnedFinanceStatus({baseURL, sessionCookie, signal: controller.signal}, orderID);
       if (current !== epoch.current) return;
-      setStatus(fresh); setState("READY");
+      setStatus(fresh); setCheckedAt(new Date()); setState("READY");
     } catch (cause) {
       if (current !== epoch.current) return;
       const code = cause instanceof Error ? cause.message : "";
+      if (code === "FINANCE_SESSION_REQUIRED" || code === "FINANCE_ORDER_NOT_FOUND") requestedOrder.current = "";
       setState("ERROR");
       setError(errorText[code] ?? "Финансовый статус временно недоступен. Попробуйте позже.");
     } finally {
@@ -78,8 +87,26 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
     const orderID = initialOrderID?.trim() ?? "";
     setInputID(enabled ? orderID : "");
     clearStatus();
-    if (enabled && orderID) void read(orderID);
-    return cancelStatusRequest;
+    if (enabled && orderID) {
+      if (AppState.currentState === "background" || AppState.currentState === "inactive") requestedOrder.current = orderID;
+      else void read(orderID);
+    }
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") {
+        // Preserve the requested order, not its possibly outdated payout.
+        clearStatus(false);
+      } else if (enabled && requestedOrder.current && !pendingRequest.current) {
+        void read(requestedOrder.current);
+      }
+    });
+    const refresh = setInterval(() => {
+      if (enabled && AppState.currentState === "active" && requestedOrder.current && !pendingRequest.current) void read(requestedOrder.current);
+    }, FINANCE_STATUS_REFRESH_MS);
+    return () => {
+      clearInterval(refresh);
+      subscription.remove();
+      cancelStatusRequest();
+    };
   }, [initialOrderID, baseURL, sessionCookie, enabled]);
 
   if (!enabled) return null;
@@ -101,6 +128,7 @@ export default function NativeFinanceStatus({baseURL, sessionCookie, enabled, in
       {state === "ERROR" ? <Text accessibilityRole="alert" accessibilityLabel="native-finance-error">{error}</Text> : null}
       {state === "READY" && status ? (
         <View accessibilityLabel={`native-finance-state:${status.settlement_status}:${status.payout_status}:${status.discrepancy_status}`}>
+          {checkedAt ? <Text>Проверено в APGIC: {checkedAt.toLocaleString("ru-RU")}</Text> : null}
           <Text>Сумма заказа: {formatMinor(status.total_amount_minor, status.currency)}</Text>
           {status.platform_fee_minor !== undefined ? (
             <Text>Комиссия платформы: {formatMinor(status.platform_fee_minor, status.currency)}</Text>

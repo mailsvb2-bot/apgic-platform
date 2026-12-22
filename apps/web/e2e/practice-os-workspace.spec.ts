@@ -268,3 +268,48 @@ test("finance screen never shows a partial or premature specialist amount",async
  await expect(view.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
  await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
 });
+
+test("returning to the finance screen rechecks a paid status and removes obsolete bank proof",async({page})=>{
+ let phase:"paid"|"conflict"|"denied"="paid";
+ let calls=0;
+ await page.route("**/v1/finance/orders/"+order+"/status",route=>{
+  calls++;
+  if(phase==="denied")return route.fulfill({status:403,json:{}});
+  return route.fulfill({json:{
+   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
+   platform_fee_minor:75000,beneficiary_amount_minor:425000,commission_policy_version:"v1",
+   settlement_status:"PROVIDER_SETTLED",
+   payout_status:phase==="paid"?"PROVIDER_PAID_OUT":"BLOCKED",
+   payout_reason_code:phase==="conflict"?"PAYOUT_BANK_FINAL_STATUS_CONFLICT":undefined,
+   reconciliation_outcome:phase==="paid"?"MATCHED":"NOT_RECONCILED",
+   discrepancy_status:"NONE",disputed_amount_minor:0
+  }});
+ });
+ await page.clock.install();
+ await page.goto("/orders/"+order+"/finance");
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ await view.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
+ await expect(view.locator("time")).toBeVisible();
+ const visibility=async(state:"hidden"|"visible")=>page.evaluate(value=>{
+  Object.defineProperty(document,"visibilityState",{configurable:true,value});
+  document.dispatchEvent(new Event("visibilitychange"));
+ },state);
+ await visibility("hidden");
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await expect(view.locator("time")).toHaveCount(0);
+ await page.clock.fastForward(60_000);
+ expect(calls).toBe(1);
+ phase="conflict";
+ await visibility("visible");
+ await expect(view.getByText(/противоречивые окончательные статусы выплаты/)).toBeVisible();
+ await expect(view.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ expect(calls).toBe(2);
+ phase="denied";
+ await page.clock.fastForward(60_000);
+ await expect(view.getByRole("alert")).toBeVisible();
+ await expect(view.getByText(/противоречивые окончательные статусы выплаты/)).toHaveCount(0);
+ expect(calls).toBe(3);
+ await page.clock.fastForward(60_000);
+ expect(calls).toBe(3);
+});

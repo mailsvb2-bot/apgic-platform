@@ -5,7 +5,7 @@ import type { BookingClientConfig } from "./mobile-booking-client.ts";
 // Owner-facing, provider-executed financial status. APGIC never holds funds:
 // every label describes a provider fact or an APGIC instruction, never a
 // balance, wallet or payable amount held by APGIC.
-export { beneficiaryAmountLabel, describePayout, describeSettlement, payoutLabels, reconciliationLabels } from "../../../packages/contracts/src/finance-order-status.ts";
+export { FINANCE_STATUS_REFRESH_MS, beneficiaryAmountLabel, describePayout, describeSettlement, payoutLabels, reconciliationLabels } from "../../../packages/contracts/src/finance-order-status.ts";
 export const discrepancyLabels: Record<FinanceOrderStatus["discrepancy_status"], string> = {
   NONE: "Расхождений нет",
   OPEN: "Расхождение на разборе у финансовой службы",

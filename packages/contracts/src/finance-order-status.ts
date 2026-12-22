@@ -1,5 +1,8 @@
 import type { FinanceOrderStatus } from "./generated/apgic-v1.ts";
 
+// Foreground refresh is a bounded read of the existing provider-owned status.
+export const FINANCE_STATUS_REFRESH_MS = 60_000;
+
 // The two client surfaces accept the same provider-owned evidence.
 const isMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
