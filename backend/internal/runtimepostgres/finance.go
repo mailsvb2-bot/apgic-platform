@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/eventspine"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
@@ -708,6 +710,10 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		payload.SettlementInstructionID, payload.ProviderReference, payload.GrossAmountMinor,
 		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "finance_payout_receipt_affinity" {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceConflict
+		}
 		return FinanceEvidenceDecision{}, fmt.Errorf("persist finance evidence: %w", err)
 	}
 	affected, err := result.RowsAffected()
@@ -1427,6 +1433,17 @@ SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.pay
 	if paid {
 		status.PayoutStatus = "PROVIDER_PAID_OUT"
 		revenue.PayoutEvidenceRef = "finance-evidence/" + payoutEvidenceID
+	}
+
+	if !paid && status.PayoutStatus == "INSTRUCTED" {
+		var conflict bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM finance_conflicted_payout_receipts WHERE settlement_instruction_id=$1::uuid)`,
+			instructionID).Scan(&conflict); err != nil {
+			return nil, err
+		}
+		if conflict {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_RECEIPT_REFERENCE_CONFLICT"
+		}
 	}
 
 	// Only scoped, post-authorization rejection can replace the pending state.

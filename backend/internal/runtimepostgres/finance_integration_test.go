@@ -651,6 +651,39 @@ INSERT INTO finance_provider_evidence
 				t.Fatal("payout review repeated a row across pages")
 			}
 		}
+		// One provider's outgoing receipt must never pay a second order,
+		// even when both orders have valid decisions and the same amount.
+		other := second.Items[0]
+		if other.InstructionID == instructionID {
+			other = first.Items[0]
+		}
+		proof := ev("PAYOUT_EXECUTED", 18000, 0)
+		proof.ProviderReference = "ci-b/unique-outgoing-payout"
+		if _, err := record(financeTestProviderB, "receipt-first", digest("a"), proof); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := record(financeTestProviderB, "receipt-repeat", digest("b"), proof); err != nil {
+			t.Fatalf("same settlement observation must remain admissible: %v", err)
+		}
+		proof.SettlementInstructionID = other.InstructionID
+		withSavepointExpectError(t, tx, func() error {
+			_, err := record(financeTestProviderB, "receipt-other-order", digest("c"), proof)
+			if !errors.Is(err, ErrFinanceEvidenceConflict) {
+				t.Fatalf("cross-order receipt did not fail as provider evidence conflict: %v", err)
+			}
+			return err
+		})
+		var confirmed int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finance_authorized_payout_evidence WHERE settlement_instruction_id=$1::uuid`, other.InstructionID).Scan(&confirmed); err != nil || confirmed != 0 {
+			t.Fatalf("other settlement incorrectly presented paid: %d %v", confirmed, err)
+		}
+		proof.ProviderReference = "ci-b/different-outgoing-payout"
+		if _, err := record(financeTestProviderB, "receipt-other-real", digest("d"), proof); err != nil {
+			t.Fatalf("independent receipt must be admissible: %v", err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finance_authorized_payout_evidence WHERE settlement_instruction_id=$1::uuid`, other.InstructionID).Scan(&confirmed); err != nil || confirmed != 1 {
+			t.Fatalf("genuine other payout not recognized: %d %v", confirmed, err)
+		}
 	})
 	for _, bad := range []string{"not-a-cursor", "00000000-0000-0000-0000-00000000ffff"} {
 		if _, err := financePayoutReviewTx(ctx, tx, bad); err == nil {
