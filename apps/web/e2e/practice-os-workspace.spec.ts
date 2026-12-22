@@ -15,6 +15,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  let outcome = "NOT_RECONCILED";
  let holdReasons: string[] | undefined;
  let blockReason = "PAYOUT_REFUND_BLOCKED";
+ let pendingBank = false;
  let currency = "RUB";
  let total = 500000;
  let commissionPolicy: unknown = "v1";
@@ -22,7 +23,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency,total_amount_minor:total,
   platform_fee_minor:holdReasons ? undefined : 75000,beneficiary_amount_minor:holdReasons ? undefined : beneficiaryAmount,commission_policy_version:commissionPolicy,
-  settlement_status:holdReasons ? "HELD" : settled ? "PROVIDER_SETTLED" : "INSTRUCTED",settlement_hold_reasons:holdReasons,payout_status:phase,payout_reason_code:phase === "BLOCKED" ? blockReason : undefined,reconciliation_outcome:outcome,discrepancy_status:"NONE",disputed_amount_minor:0
+  settlement_status:holdReasons ? "HELD" : settled ? "PROVIDER_SETTLED" : "INSTRUCTED",settlement_hold_reasons:holdReasons,payout_status:phase,payout_reason_code:phase === "BLOCKED" ? blockReason : pendingBank ? "PAYOUT_BANK_READBACK_PENDING" : undefined,reconciliation_outcome:outcome,discrepancy_status:"NONE",disputed_amount_minor:0
  }}));
  await page.goto("/specialist");
  const nav=page.getByRole("navigation",{name:"Навигация кабинета специалиста"});
@@ -32,6 +33,11 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByText("Инструкция выплаты сформирована. Провайдер ещё не подтвердил выплату.")).toBeVisible();
  await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
  await expect(page.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
+ pendingBank = true;
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Банк принял запрос на выплату. Исполнение ещё не подтверждено.")).toBeVisible();
+ await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ pendingBank = false;
  phase = "NOT_ELIGIBLE";
  holdReasons = ["REFUND_PENDING","REFUNDED_BEFORE_SETTLEMENT"];
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();

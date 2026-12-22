@@ -40,6 +40,7 @@ const (
 	financeConsultationProduct = "consultation_booking"
 )
 
+var financeBankDealPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
 var financeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var (
@@ -71,6 +72,12 @@ type FinanceEvidencePayload struct {
 	ComplianceEvidenceRef   string `json:"compliance_evidence_ref,omitempty"`
 	CostCategory            string `json:"cost_category,omitempty"`
 	PlatformPaidFeeMinor    *int64 `json:"platform_paid_fee_minor,omitempty"`
+	BankPayoutDecisionID    string `json:"bank_payout_decision_id,omitempty"`
+	BankDealID              string `json:"bank_deal_id,omitempty"`
+	BankOrderID             string `json:"bank_order_id,omitempty"`
+	BankPaymentID           string `json:"bank_payment_id,omitempty"`
+	BankStatus              string `json:"bank_status,omitempty"`
+	BankObservationSource   string `json:"bank_observation_source,omitempty"`
 }
 
 type FinanceEvidenceDecision = finance.EvidenceDecision
@@ -540,7 +547,7 @@ func decodeFinanceProviderPayload(raw json.RawMessage) (FinanceEvidencePayload, 
 }
 
 var financeEvidenceKinds = map[string]bool{
-	"SETTLEMENT_EXECUTED": true, "PAYOUT_ELIGIBILITY": true, "PAYOUT_EXECUTED": true,
+	"SETTLEMENT_EXECUTED": true, "PAYOUT_ELIGIBILITY": true, "PAYOUT_ACCEPTED": true, "PAYOUT_EXECUTED": true,
 	"PAYOUT_FAILED": true, "STATEMENT_LINE": true,
 	"DISPUTE_CHARGEBACK": true, "DISPUTE_REFUND": true, "DISPUTE_REVERSAL": true,
 	"VARIABLE_COST": true,
@@ -645,6 +652,17 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	} else if payload.CostCategory != "" {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
+	if payload.BankPayoutDecisionID != "" || payload.BankDealID != "" || payload.BankOrderID != "" ||
+		payload.BankPaymentID != "" || payload.BankStatus != "" || payload.BankObservationSource != "" || payload.EvidenceKind == "PAYOUT_ACCEPTED" {
+		id, err := strconv.ParseUint(payload.BankPaymentID, 10, 64)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != payload.BankPaymentID ||
+			!financeUUIDPattern.MatchString(payload.BankPayoutDecisionID) || payload.BankOrderID != payload.BankPayoutDecisionID ||
+			!financeBankDealPattern.MatchString(payload.BankDealID) || payload.ProviderReference != payload.BankPaymentID ||
+			payload.BankStatus == "" || payload.BankObservationSource == "" ||
+			(payload.EvidenceKind != "PAYOUT_ACCEPTED" && payload.EvidenceKind != "PAYOUT_EXECUTED" && payload.EvidenceKind != "PAYOUT_FAILED") {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+	}
 	// Serialize evidence before inserting FK-backed rows: concurrent streams
 	// must not upgrade shared row locks after both have inserted evidence.
 	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
@@ -668,7 +686,7 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	// An unsolicited "paid out" notice must not advance the customer-facing
 	// financial status before our authorized provider payout instruction exists.
 	// The bank executes the payment; APGIC only validates the evidence chain.
-	if payload.EvidenceKind == "PAYOUT_EXECUTED" {
+	if payload.EvidenceKind == "PAYOUT_EXECUTED" || payload.EvidenceKind == "PAYOUT_ACCEPTED" {
 		if occurredAt.After(now) {
 			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 		}
@@ -703,19 +721,22 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, stream_id, stream_sequence, payload_sha256,
   evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor,
-  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor)
-VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18)
+  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor,
+  bank_payout_decision_id,bank_deal_id,bank_order_id,bank_payment_id,bank_status,bank_observation_source)
+VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18,
+        NULLIF($19,'')::uuid,NULLIF($20,''),NULLIF($21,''),NULLIF($22,''),NULLIF($23,''),NULLIF($24,''))
 ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		evidenceID, providerInstanceID, externalEventID, streamID, int64(sequence), digest, payload.EvidenceKind,
 		payload.SettlementInstructionID, payload.ProviderReference, payload.GrossAmountMinor,
-		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
+		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor,
+		payload.BankPayoutDecisionID, payload.BankDealID, payload.BankOrderID, payload.BankPaymentID, payload.BankStatus, payload.BankObservationSource)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			switch pgErr.ConstraintName {
 			case "finance_payout_receipt_affinity":
 				return FinanceEvidenceDecision{}, ErrFinanceEvidenceConflict
-			case "finance_payout_incoming_reference":
+			case "finance_payout_incoming_reference", "finance_bank_payout_observation":
 				return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 			}
 		}
@@ -999,20 +1020,19 @@ VALUES ($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,'EXTERNAL_PROVIDER',$8,$9,$10,$11
 		return "", fmt.Errorf("persist payout decision: %w", err)
 	}
 	if decision == "ALLOW" {
+		body := map[string]any{
+			"payout_decision_id": decisionID, "settlement_instruction_id": instruction.ID,
+			"idempotency_key": payout.IdempotencyKey, "provider_instance_id": instruction.ProviderInstanceID,
+			"execution_owner": payout.ExecutionOwner, "beneficiary_ref": payout.BeneficiaryRef,
+			"amount_minor": payout.AmountMinor, "currency": payout.Currency,
+			"compliance_evidence_ref": payout.ComplianceEvidenceRef,
+		}
+		if instruction.BankDealID != "" {
+			body["bank_deal_id"], body["bank_order_id"] = instruction.BankDealID, decisionID
+		}
 		if err := ensureOutboxEventTx(ctx, tx, financeOutboxEvent(
 			"finance-payout-requested", instruction.ID, "finance.payout_instruction.requested",
-			"settlement/"+instruction.ID, "finance-evidence/"+eligibilityID, now,
-			map[string]any{
-				"payout_decision_id":        decisionID,
-				"settlement_instruction_id": instruction.ID,
-				"idempotency_key":           payout.IdempotencyKey,
-				"provider_instance_id":      instruction.ProviderInstanceID,
-				"execution_owner":           payout.ExecutionOwner,
-				"beneficiary_ref":           payout.BeneficiaryRef,
-				"amount_minor":              payout.AmountMinor,
-				"currency":                  payout.Currency,
-				"compliance_evidence_ref":   payout.ComplianceEvidenceRef,
-			})); err != nil {
+			"settlement/"+instruction.ID, "finance-evidence/"+eligibilityID, now, body)); err != nil {
 			return "", err
 		}
 	}
@@ -1441,17 +1461,23 @@ SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.pay
 	}
 
 	if !paid && status.PayoutStatus == "INSTRUCTED" {
-		var conflict, incoming bool
+		var conflict, incoming, unverified, bankAccepted bool
 		if err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (SELECT 1 FROM finance_conflicted_payout_receipts WHERE settlement_instruction_id=$1::uuid),
-       EXISTS (SELECT 1 FROM finance_incoming_payout_receipts WHERE settlement_instruction_id=$1::uuid)`,
-			instructionID).Scan(&conflict, &incoming); err != nil {
+       EXISTS (SELECT 1 FROM finance_incoming_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_unverified_bank_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_provider_evidence WHERE settlement_instruction_id=$1::uuid AND evidence_kind='PAYOUT_ACCEPTED')`,
+			instructionID).Scan(&conflict, &incoming, &unverified, &bankAccepted); err != nil {
 			return nil, err
 		}
 		if incoming {
 			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_INCOMING_REFERENCE_REUSED"
 		} else if conflict {
 			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_RECEIPT_REFERENCE_CONFLICT"
+		} else if unverified {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_BANK_READBACK_UNVERIFIED"
+		} else if bankAccepted {
+			status.PayoutReasonCode = "PAYOUT_BANK_READBACK_PENDING"
 		}
 	}
 
@@ -1470,6 +1496,8 @@ SELECT EXISTS (
     AND e.gross_amount_minor=s.beneficiary_amount_minor
     AND d.decided_at<=e.occurred_at AND e.occurred_at<=e.received_at
     AND e.received_at<=clock_timestamp()
+    AND (NOT EXISTS(SELECT 1 FROM bank_deal_bindings b WHERE b.payment_attempt_id=s.payment_attempt_id AND b.provider_config_id=s.provider_config_id)
+         OR EXISTS(SELECT 1 FROM finance_verified_bank_payout_observations v WHERE v.id=e.id))
 )`, instructionID).Scan(&rejected)
 		if err != nil {
 			return nil, err

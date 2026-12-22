@@ -176,6 +176,7 @@ test("an explicit provider rejection is distinct from an unspecified block", asy
 test("the specialist sees which party can clear a blocked payout", async () => {
   const cases = [
     ["PAYOUT_PROVIDER_ELIGIBILITY_REVOKED", "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет."],
+    ["PAYOUT_BANK_READBACK_UNVERIFIED", "Не подтверждён окончательный статус выплаты в банке. Финансовая служба должна проверить сведения."],
     ["PAYOUT_INCOMING_REFERENCE_REUSED", "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения."],
     ["PAYOUT_RECEIPT_REFERENCE_CONFLICT", "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения."],
     ["PAYOUT_ZERO_BENEFICIARY", "По этому расчёту нет суммы к выплате."],
@@ -244,4 +245,12 @@ test("finance presentation conserves minor units for zero-, two- and three-decim
   assert.equal(formatMinor(321, "JPY"), "321 JPY");
   assert.equal(formatMinor(4690, "KWD"), "4,690 KWD");
   assert.equal(formatMinor(123, "RUB"), "1,23 RUB");
+});
+
+test("bank acceptance is never labelled as a completed payout", async () => {
+  const phase = { ...status, payout_status: "INSTRUCTED", payout_reason_code: "PAYOUT_BANK_READBACK_PENDING", reconciliation_outcome: "NOT_RECONCILED" };
+  const observed = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply(phase));
+  assert.equal(describePayout(observed), "Банк принял запрос на выплату. Исполнение ещё не подтверждено.");
+  assert.equal(beneficiaryAmountLabel(observed), "Рассчитанная доля специалиста");
+  await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({ ...phase, payout_status: "PROVIDER_PAID_OUT" })), /FINANCE_STATUS_INVALID/);
 });

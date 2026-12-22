@@ -46,10 +46,12 @@ export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> =
 };
 
 export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" | "payout_reason_code">): string {
+  if (status.payout_status === "INSTRUCTED" && status.payout_reason_code === "PAYOUT_BANK_READBACK_PENDING") return "Банк принял запрос на выплату. Исполнение ещё не подтверждено.";
   if (status.payout_status === "BLOCKED") {
     switch (status.payout_reason_code) {
       case "PAYOUT_INCOMING_REFERENCE_REUSED": return "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения.";
       case "PAYOUT_RECEIPT_REFERENCE_CONFLICT": return "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения.";
+      case "PAYOUT_BANK_READBACK_UNVERIFIED": return "Не подтверждён окончательный статус выплаты в банке. Финансовая служба должна проверить сведения.";
       case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
       case "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED": return "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет.";
       case "PAYOUT_ZERO_BENEFICIARY": return "По этому расчёту нет суммы к выплате.";
@@ -85,6 +87,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     : fee === undefined && beneficiary === undefined;
   const providerPayoutBlock = data.payout_reason_code === "PAYOUT_RECEIPT_REFERENCE_CONFLICT" ||
     data.payout_reason_code === "PAYOUT_INCOMING_REFERENCE_REUSED" ||
+    data.payout_reason_code === "PAYOUT_BANK_READBACK_UNVERIFIED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
   const needsVerifiedSettlement = providerPayoutBlock || data.payout_status === "INSTRUCTED" ||
@@ -98,6 +101,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
       data.settlement_hold_reasons.every(reason => typeof reason === "string"))) &&
     (data.payout_reason_code === undefined || typeof data.payout_reason_code === "string") &&
     (!providerPayoutBlock || data.payout_status === "BLOCKED") &&
+    (data.payout_reason_code !== "PAYOUT_BANK_READBACK_PENDING" || data.payout_status === "INSTRUCTED") &&
     typeof data.currency === "string" && /^[A-Z]{3}$/.test(data.currency) &&
     isMinor(data.total_amount_minor) && isMinor(data.disputed_amount_minor) &&
     validSettlementSplit &&

@@ -84,6 +84,117 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 			}
 		}
 	})
+	// A safe-deal payout must bind the outgoing payment before final state
+	// can enter the specialist's projection. No bank or real funds are used.
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, strings.ReplaceAll(string(fixture), "ci-b/attempt-r4", "tbank/CI-terminal/000123"))
+		mustExec(t, tx, financeTestCommissionRule)
+		mustExec(t, tx, financeTestProviderProfile)
+		mustExec(t, tx, "UPDATE connector_instances SET provider_kind='TBANK' WHERE id='"+financeTestProviderB+"'::uuid")
+		mustExec(t, tx, "INSERT INTO bank_deal_bindings(payment_attempt_id,provider_config_id,deal_id) VALUES ('00000000-0000-0000-0000-0000000f4470','00000000-0000-0000-0000-00000000d102','456')")
+		result, err := settleOrderTx(ctx, tx, financeTestOrderID, now)
+		if err != nil || result.Status != "INSTRUCTED" {
+			t.Fatalf("bank settlement: %+v %v", result, err)
+		}
+		instructionID := result.SettlementInstructionID
+		var sequence uint64
+		record := func(event string, ev FinanceEvidencePayload) (FinanceEvidenceDecision, error) {
+			stamp := time.Now().UTC()
+			body, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev, err = decodeFinanceProviderPayload(body)
+			if err != nil {
+				return FinanceEvidenceDecision{}, err
+			}
+			decision, err := recordSequencedFinanceEvidenceTx(ctx, tx, financeTestProviderB, event, "bank-payout-stream", sequence+1, fmt.Sprintf("sha256:%064x", sequence+1), ev, stamp, stamp)
+			if err == nil && decision.Accepted {
+				sequence++
+			}
+			return decision, err
+		}
+		progress := func(want, reason string) {
+			status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+			if err != nil || status == nil || status.PayoutStatus != want || (reason != "" && status.PayoutReasonCode != reason) {
+				t.Fatalf("specialist payout wanted %s/%s: %+v %v", want, reason, status, err)
+			}
+		}
+		ev := FinanceEvidencePayload{EvidenceKind: "SETTLEMENT_EXECUTED", SettlementInstructionID: instructionID,
+			ProviderReference: "bank/settled", GrossAmountMinor: 20000, Currency: "RUB"}
+		if _, err := record("bank-settlement", ev); err != nil {
+			t.Fatal(err)
+		}
+		allowed := true
+		ev = FinanceEvidencePayload{EvidenceKind: "PAYOUT_ELIGIBILITY", SettlementInstructionID: instructionID,
+			ProviderReference: "bank/eligible", PayoutEligible: &allowed, ComplianceEvidenceRef: "bank/kyc", Currency: "RUB"}
+		if d, err := record("bank-eligibility", ev); err != nil || d.ReasonCode != "PAYOUT_INSTRUCTION_READY" {
+			t.Fatalf("eligibility: %+v %v", d, err)
+		}
+		var decisionID, orderID, dealID string
+		if err := tx.QueryRowContext(ctx, `SELECT id::text FROM finance_verified_payout_authorizations WHERE settlement_instruction_id=$1::uuid`, instructionID).Scan(&decisionID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT payload->>'bank_order_id',payload->>'bank_deal_id' FROM outbox_events WHERE idempotency_key=$1`, "finance-payout-requested:"+instructionID).Scan(&orderID, &dealID); err != nil || orderID != decisionID || dealID != "456" {
+			t.Fatalf("outbox bank identity %s/%s: %v", orderID, dealID, err)
+		}
+		progress("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
+		reject := func(event string, ev FinanceEvidencePayload) {
+			withSavepointExpectError(t, tx, func() error {
+				_, err := record(event, ev)
+				if !errors.Is(err, ErrFinanceEvidenceInvalid) {
+					t.Fatalf("%s wanted evidence invalid, got %v", event, err)
+				}
+				return err
+			})
+		}
+		accepted := FinanceEvidencePayload{EvidenceKind: "PAYOUT_ACCEPTED", SettlementInstructionID: instructionID,
+			ProviderReference: "789", GrossAmountMinor: 18000, Currency: "RUB", BankPayoutDecisionID: decisionID,
+			BankDealID: dealID, BankOrderID: orderID, BankPaymentID: "789", BankStatus: "CHECKED", BankObservationSource: "INIT"}
+		final := accepted
+		final.EvidenceKind, final.BankStatus, final.BankObservationSource = "PAYOUT_EXECUTED", "COMPLETED", "GET_STATE"
+		reject("bank-final-without-acceptance", final)
+		untyped := FinanceEvidencePayload{EvidenceKind: "PAYOUT_EXECUTED", SettlementInstructionID: instructionID, ProviderReference: "789", GrossAmountMinor: 18000, Currency: "RUB"}
+		reject("bank-untyped-paid", untyped)
+		wrong := accepted
+		wrong.BankPaymentID, wrong.ProviderReference = "123", "123"
+		reject("bank-incoming-id", wrong)
+		wrong = accepted
+		wrong.BankDealID = "999"
+		reject("bank-wrong-deal", wrong)
+		if _, err := record("bank-accepted", accepted); err != nil {
+			t.Fatal(err)
+		}
+		progress("INSTRUCTED", "PAYOUT_BANK_READBACK_PENDING")
+		review, err := financePayoutReviewTx(ctx, tx, "")
+		if err != nil || len(review.Items) != 1 || review.Items[0].InstructionID != instructionID || review.Items[0].Reason != "PAYOUT_BANK_READBACK_PENDING" {
+			t.Fatalf("admin cannot distinguish bank acceptance from payment: %+v %v", review, err)
+		}
+		wrong = accepted
+		wrong.BankPaymentID, wrong.ProviderReference = "790", "790"
+		reject("bank-second-outgoing-id", wrong)
+		wrong = final
+		wrong.BankPaymentID, wrong.ProviderReference = "790", "790"
+		reject("bank-final-other-id", wrong)
+		wrong = final
+		wrong.BankObservationSource = "INIT"
+		reject("bank-final-init-only", wrong)
+		wrong = final
+		wrong.BankStatus = "CHECKED"
+		reject("bank-final-not-completed", wrong)
+		wrong = final
+		wrong.GrossAmountMinor = 17999
+		reject("bank-final-amount", wrong)
+		progress("INSTRUCTED", "PAYOUT_BANK_READBACK_PENDING")
+		if _, err := record("bank-final", final); err != nil {
+			t.Fatal(err)
+		}
+		progress("PROVIDER_PAID_OUT", "")
+		review, err = financePayoutReviewTx(ctx, tx, "")
+		if err != nil || len(review.Items) != 0 {
+			t.Fatalf("confirmed payout still in operator queue: %+v %v", review, err)
+		}
+	})
 	// A zero beneficiary share is a complete settlement, not a failed
 	// receipt or an instruction waiting to be sent to a bank.
 	withSavepoint(t, tx, func() {
