@@ -973,6 +973,11 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 	if reason == "PAYOUT_INSTRUCTION_READY" {
 		decision = "ALLOW"
 		idempotency = payout.IdempotencyKey
+		// The worker's timestamp can precede evidence received while it was
+		// waiting for locks. Timestamp authorization at the actual DB decision.
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return "", fmt.Errorf("read payout authorization time: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO finance_payout_decisions (id, idempotency_key, settlement_instruction_id, eligibility_evidence_id,

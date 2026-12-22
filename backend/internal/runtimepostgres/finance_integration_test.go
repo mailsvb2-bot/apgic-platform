@@ -229,6 +229,58 @@ WHERE s.id=$1::uuid
 		t.Fatalf("stale sequence must be rejected: %v", err)
 	}
 
+	// The bank cannot have executed an authorization before the pinned
+	// settlement and compliance receipts actually reached the platform.
+	withSavepoint(t, tx, func() {
+		receipt := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO finance_provider_evidence
+ (id,provider_instance_id,external_event_id,payload_sha256,evidence_kind,settlement_instruction_id,
+  provider_reference,gross_amount_minor,provider_fee_minor,currency,occurred_at,received_at,payout_eligible,compliance_evidence_ref)
+ SELECT '00000000-0000-0000-0000-0000000f46e1'::uuid,p.provider_instance_id,'historic-pinned-settlement','sha256:'||repeat('a',64),
+  'SETTLEMENT_EXECUTED',s.id,'bank/chronology-settlement',s.total_amount_minor,0,s.currency,clock_timestamp()-interval '2 minutes',clock_timestamp(),NULL,NULL
+ FROM finance_settlement_instructions s JOIN payment_provider_config_versions p ON p.id=s.provider_config_id
+ WHERE s.id=$1::uuid
+ UNION ALL
+ SELECT '00000000-0000-0000-0000-0000000f46e2'::uuid,p.provider_instance_id,'historic-pinned-eligibility','sha256:'||repeat('b',64),
+  'PAYOUT_ELIGIBILITY',s.id,'bank/chronology-eligibility',0,0,s.currency,clock_timestamp()-interval '2 minutes',clock_timestamp(),true,'kyc/chronology'
+ FROM finance_settlement_instructions s JOIN payment_provider_config_versions p ON p.id=s.provider_config_id
+ WHERE s.id=$1::uuid`, instructionID); err != nil {
+			t.Fatal(err)
+		}
+		insertBackdated := func() error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO finance_payout_decisions
+ (id,idempotency_key,settlement_instruction_id,eligibility_evidence_id,settlement_evidence_id,decision,
+  reason_code,execution_owner,beneficiary_ref,amount_minor,currency,decided_at)
+ SELECT '00000000-0000-0000-0000-0000000f46e3','historic-backdated-allow',s.id,
+ '00000000-0000-0000-0000-0000000f46e2','00000000-0000-0000-0000-0000000f46e1','ALLOW',
+ 'PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',s.beneficiary_ref,s.beneficiary_amount_minor,s.currency,$2
+ FROM finance_settlement_instructions s WHERE s.id=$1::uuid`, instructionID, receipt.Add(-time.Minute))
+			return err
+		}
+		withSavepointExpectError(t, tx, func() error {
+			err := insertBackdated()
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.ConstraintName != "finance_payout_authorization_chronology" {
+				t.Fatalf("backdated ALLOW was not rejected by chronology guard: %v", err)
+			}
+			return err
+		})
+		// Simulate a row that was written before the corrected insert guard.
+		mustExec(t, tx, "ALTER TABLE finance_payout_decisions DISABLE TRIGGER finance_payout_decisions_guard")
+		if err := insertBackdated(); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, tx, "ALTER TABLE finance_payout_decisions ENABLE TRIGGER finance_payout_decisions_guard")
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "BLOCKED" {
+			t.Fatalf("backdated authorization was exposed as ready: %+v %v", status, err)
+		}
+		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "backdated-execution", digest("c"),
+			ev("PAYOUT_EXECUTED", 18000, 0), receipt.Add(-30*time.Second), time.Now().UTC()); !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("execution before both receipts were observed was accepted: %v", err)
+		}
+	})
+
 	// Eligibility may arrive before settlement, including after a restart.
 	// Keep the initial blocked decision and create exactly one later ALLOW.
 	withSavepoint(t, tx, func() {
@@ -362,7 +414,7 @@ INSERT INTO finance_payout_decisions
  (id,idempotency_key,settlement_instruction_id,eligibility_evidence_id,settlement_evidence_id,decision,
   reason_code,execution_owner,beneficiary_ref,amount_minor,currency,decided_at)
 SELECT '00000000-0000-0000-0000-0000000f46f7','payout:t-future',s.id,'00000000-0000-0000-0000-0000000f46f8',
-       e.id,'ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',s.beneficiary_ref,s.beneficiary_amount_minor,s.currency,now()
+       e.id,'ALLOW','PAYOUT_INSTRUCTION_READY','EXTERNAL_PROVIDER',s.beneficiary_ref,s.beneficiary_amount_minor,s.currency,clock_timestamp()
 FROM finance_settlement_instructions s
 JOIN finance_verified_settlement_evidence e ON e.settlement_instruction_id=s.id
 WHERE s.id=$1::uuid
