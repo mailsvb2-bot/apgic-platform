@@ -14,6 +14,8 @@ import (
 	"testing"
 )
 
+func testAcceptSandboxInit(_ context.Context, _ SandboxPayoutAcceptance) error { return nil }
+
 func TestTBankSandboxPayout(t *testing.T) {
 	for _, rail := range []string{"card", "sbp"} {
 		t.Run(rail, func(t *testing.T) {
@@ -75,7 +77,7 @@ func TestTBankSandboxPayout(t *testing.T) {
 			} else {
 				p.Phone, p.SBPMemberID = "79990000000", "100000000004"
 			}
-			state, err := bank.InitSandboxPayout(context.Background(), p, reserve)
+			state, err := bank.InitSandboxPayout(context.Background(), p, reserve, testAcceptSandboxInit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,16 +156,16 @@ func TestSandboxPayoutClaimAndExactInitIdentity(t *testing.T) {
 	}
 	p := sandboxTestAllocation()
 	denied := func(context.Context, SandboxPayoutClaim) error { return errors.New("already claimed") }
-	if _, err := bank.InitSandboxPayout(context.Background(), p, nil); err == nil {
+	if _, err := bank.InitSandboxPayout(context.Background(), p, nil, testAcceptSandboxInit); err == nil {
 		t.Fatal("missing claim accepted")
 	}
-	if _, err := bank.InitSandboxPayout(context.Background(), p, denied); err == nil {
+	if _, err := bank.InitSandboxPayout(context.Background(), p, denied, testAcceptSandboxInit); err == nil {
 		t.Fatal("denied claim accepted")
 	}
 	if len(calls) != 0 {
 		t.Fatal("invalid Init reached bank")
 	}
-	init, err := bank.InitSandboxPayout(context.Background(), p, reserve)
+	init, err := bank.InitSandboxPayout(context.Background(), p, reserve, testAcceptSandboxInit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +245,7 @@ func TestSandboxPayoutRequiresFreshIndependentChecked(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := sandboxTestAllocation()
-			init, err := bank.InitSandboxPayout(context.Background(), p, reserve)
+			init, err := bank.InitSandboxPayout(context.Background(), p, reserve, testAcceptSandboxInit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +314,7 @@ func TestSandboxPayoutAmbiguousCompletionIsNeverRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := sandboxTestAllocation()
-	init, err := bank.InitSandboxPayout(context.Background(), p, reserve)
+	init, err := bank.InitSandboxPayout(context.Background(), p, reserve, testSandboxDurableAcceptance(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +336,7 @@ func TestSandboxPayoutAmbiguousCompletionIsNeverRetried(t *testing.T) {
 	// turned into another Init or Payment. It can only be matched to the
 	// external provider's recovered authenticated evidence later.
 	restarted, _ := NewTBankAcquiring("terminal", "secret", &http.Client{Transport: transport})
-	if _, err := restarted.InitSandboxPayout(context.Background(), p, testSandboxDurableReserve(dir)); err == nil {
+	if _, err := restarted.InitSandboxPayout(context.Background(), p, testSandboxDurableReserve(dir), testSandboxDurableAcceptance(dir)); err == nil {
 		t.Fatal("durable Init claim bypassed")
 	}
 	if initCalls.Load() != 1 {
@@ -345,11 +347,167 @@ func TestSandboxPayoutAmbiguousCompletionIsNeverRetried(t *testing.T) {
 		t.Fatal("intermediate readback confirmed")
 	}
 	status.Store("COMPLETED")
-	final, err := bank.ConfirmSandboxPayout(context.Background(), p, init)
+	final, err := restarted.RecoverSandboxPayout(context.Background(), p, testSandboxLoadAcceptance(dir))
 	if err != nil || final.Status != "COMPLETED" || final.PaymentID != "123" {
 		t.Fatalf("final readback: %+v %v", final, err)
 	}
 	if paymentCalls.Load() != 1 || readCalls.Load() < 2 {
 		t.Fatal("readback must not replay Payment")
+	}
+}
+
+// File storage models the external provider's durable attempt journal, not
+// APGIC production storage. The original one-shot claim must already exist.
+func testSandboxDurableAcceptance(root string) SandboxPayoutPersistAcceptance {
+	return func(ctx context.Context, acceptance SandboxPayoutAcceptance) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		claimRaw, err := os.ReadFile(filepath.Join(root, acceptance.Claim.OrderID+"-INIT"))
+		if err != nil {
+			return err
+		}
+		var original SandboxPayoutClaim
+		if json.Unmarshal(claimRaw, &original) != nil {
+			return errors.New("invalid original claim")
+		}
+		expected := acceptance.Claim
+		expected.OutgoingPaymentID = ""
+		if expected != original {
+			return errors.New("acceptance does not match original claim")
+		}
+		f, err := os.OpenFile(filepath.Join(root, original.OrderID+"-ACCEPTANCE"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err = json.NewEncoder(f).Encode(acceptance); err != nil {
+			return err
+		}
+		return f.Sync()
+	}
+}
+
+func testSandboxLoadAcceptance(root string) SandboxPayoutLoadAcceptance {
+	return func(ctx context.Context, key SandboxPayoutClaim) (SandboxPayoutAcceptance, error) {
+		if ctx.Err() != nil {
+			return SandboxPayoutAcceptance{}, ctx.Err()
+		}
+		var acceptance SandboxPayoutAcceptance
+		raw, err := os.ReadFile(filepath.Join(root, key.OrderID+"-ACCEPTANCE"))
+		if err != nil {
+			return acceptance, err
+		}
+		if err = json.Unmarshal(raw, &acceptance); err != nil {
+			return acceptance, err
+		}
+		original := acceptance.Claim
+		original.OutgoingPaymentID = ""
+		if original != key {
+			return SandboxPayoutAcceptance{}, errors.New("foreign acceptance")
+		}
+		return acceptance, nil
+	}
+}
+
+func TestSandboxPayoutCannotContinueIfAcceptanceNotDurable(t *testing.T) {
+	var calls []string
+	bank, err := NewTBankAcquiring("terminal", "secret", &http.Client{Transport: payoutReadbackTransport(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path)
+		return sandboxTestHTTP(sandboxTestResponse), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandboxTestAllocation()
+	dir := t.TempDir()
+	reserve := testSandboxDurableReserve(dir)
+	if _, err := bank.InitSandboxPayout(context.Background(), p, reserve, nil); err == nil || len(calls) != 0 {
+		t.Fatal("missing acceptance journal reached bank")
+	}
+	persistFailure := func(context.Context, SandboxPayoutAcceptance) error { return errors.New("storage unavailable") }
+	init, err := bank.InitSandboxPayout(context.Background(), p, reserve, persistFailure)
+	if err == nil || init.PaymentID != "" || len(calls) != 1 {
+		t.Fatal("unpersisted acceptance exposed", init, err, calls)
+	}
+	if _, err := bank.CompleteSandboxCardPayout(context.Background(), p, init, reserve); err == nil {
+		t.Fatal("payment allowed with missing acceptance")
+	}
+	if _, err := bank.InitSandboxPayout(context.Background(), p, reserve, testSandboxDurableAcceptance(dir)); err == nil || len(calls) != 1 {
+		t.Fatal("ambiguous init retried", calls)
+	}
+	if _, err := bank.RecoverSandboxPayout(context.Background(), p, testSandboxLoadAcceptance(dir)); err == nil || len(calls) != 1 {
+		t.Fatal("missing acceptance used for readback", calls)
+	}
+}
+
+func TestSandboxPayoutRestartReadbackMatchesExactAllocation(t *testing.T) {
+	dir := t.TempDir()
+	p := sandboxTestAllocation()
+	// An authenticated Init has been persisted by an earlier adapter instance.
+	bank, err := NewTBankAcquiring("terminal", "secret", &http.Client{Transport: payoutReadbackTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/e2c/v2/Init/" {
+			t.Fatal("unexpected old process operation")
+		}
+		return sandboxTestHTTP(sandboxTestResponse), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bank.InitSandboxPayout(context.Background(), p, testSandboxDurableReserve(dir), testSandboxDurableAcceptance(dir)); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	status := "COMPLETING"
+	response := func() string { return strings.Replace(sandboxTestResponse, "CHECKED", status, 1) }
+	restarted, err := NewTBankAcquiring("terminal", "secret", &http.Client{Transport: payoutReadbackTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Host != "rest-api-test.tinkoff.ru" || req.URL.Path != "/e2c/v2/GetState/" {
+			t.Fatal("recovery attempted mutation", req.URL)
+		}
+		return sandboxTestHTTP(response()), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := testSandboxLoadAcceptance(dir)
+	for _, mutate := range []func(*SandboxPayoutAcceptance){
+		func(a *SandboxPayoutAcceptance) { a.Claim.OrderID = "other" },
+		func(a *SandboxPayoutAcceptance) { a.Claim.DealID = "457" },
+		func(a *SandboxPayoutAcceptance) { a.Claim.AllocationSHA256 = "other" },
+		func(a *SandboxPayoutAcceptance) { a.Claim.Phase = "PAYMENT" },
+		func(a *SandboxPayoutAcceptance) { a.Claim.OutgoingPaymentID = "0123" },
+		func(a *SandboxPayoutAcceptance) { a.AmountMinor++ },
+		func(a *SandboxPayoutAcceptance) { a.InitStatus = "REJECTED" },
+	} {
+		corrupted := func(ctx context.Context, key SandboxPayoutClaim) (SandboxPayoutAcceptance, error) {
+			a, err := load(ctx, key)
+			mutate(&a)
+			return a, err
+		}
+		if _, err := restarted.RecoverSandboxPayout(context.Background(), p, corrupted); err == nil {
+			t.Fatal("corrupt durable acceptance confirmed")
+		}
+	}
+	changed := p
+	changed.RecipientID = "different"
+	if _, err := restarted.RecoverSandboxPayout(context.Background(), changed, load); err == nil || calls != 0 {
+		t.Fatal("foreign allocation reached bank")
+	}
+	if _, err := restarted.RecoverSandboxPayout(context.Background(), p, load); err == nil {
+		t.Fatal("pending is not final")
+	}
+	status = "REJECTED"
+	rejected, err := restarted.RecoverSandboxPayout(context.Background(), p, load)
+	if err != nil || rejected.Status != "REJECTED" || rejected.PaymentID != "123" {
+		t.Fatal(rejected, err)
+	}
+	status = "COMPLETED"
+	final, err := restarted.RecoverSandboxPayout(context.Background(), p, load)
+	if err != nil || final.Status != "COMPLETED" || final.PaymentID != "123" || calls != 3 {
+		t.Fatal(final, err, calls)
+	}
+	if _, err := restarted.CompleteSandboxCardPayout(context.Background(), p, final, testSandboxDurableReserve(dir)); err == nil || calls != 3 {
+		t.Fatal("readback upgraded to write capability")
 	}
 }

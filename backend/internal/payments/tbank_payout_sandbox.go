@@ -38,6 +38,28 @@ type SandboxPayoutClaim struct {
 
 type SandboxPayoutReserve func(context.Context, SandboxPayoutClaim) error
 
+// SandboxPayoutAcceptance is the authenticated Init response's non-secret
+// identity, bound to the exact durable allocation claim. The external
+// provider's existing attempt owner must store it immutably before the
+// adapter exposes a successful Init result. Never serialize card/phone data.
+type SandboxPayoutAcceptance struct {
+	Claim       SandboxPayoutClaim
+	AmountMinor int64
+	InitStatus  string
+}
+
+type SandboxPayoutPersistAcceptance func(context.Context, SandboxPayoutAcceptance) error
+type SandboxPayoutLoadAcceptance func(context.Context, SandboxPayoutClaim) (SandboxPayoutAcceptance, error)
+
+func sandboxAcceptedStatus(status string) bool {
+	switch status {
+	case "NEW", "CHECKING", "CHECKED", "AUTHORIZING", "AUTHORIZED", "CREDIT_CHECKING", "COMPLETING", "COMPLETED":
+		return true
+	default:
+		return false
+	}
+}
+
 // An in-process verified Init receipt is deliberately not reconstructible
 // from arbitrary JSON or PaymentId. Lost process state must be reconciled
 // by the external owner, never guessed/replayed by this adapter.
@@ -72,8 +94,8 @@ func (a *TBankAcquiring) verifiedSandboxInit(p TBankSandboxPayout, init TBankPay
 // InitSandboxPayout implements A2C_V2 section 2.3. Production mutation
 // remains unavailable pending bank certification and durable runtime wiring.
 // SBP Init itself can move money: never follow it with Payment.
-func (a *TBankAcquiring) InitSandboxPayout(ctx context.Context, p TBankSandboxPayout, reserve SandboxPayoutReserve) (TBankPayoutState, error) {
-	if a == nil || a.client == nil || ctx == nil || ctx.Err() != nil || reserve == nil ||
+func (a *TBankAcquiring) InitSandboxPayout(ctx context.Context, p TBankSandboxPayout, reserve SandboxPayoutReserve, persist SandboxPayoutPersistAcceptance) (TBankPayoutState, error) {
+	if a == nil || a.client == nil || ctx == nil || ctx.Err() != nil || reserve == nil || persist == nil ||
 		!tbankOrderPattern.MatchString(p.OrderID) || !positivePayoutID(p.DealID) ||
 		p.RecipientID == "" || len(p.RecipientID) > 128 ||
 		strings.TrimSpace(p.RecipientID) != p.RecipientID ||
@@ -106,6 +128,17 @@ func (a *TBankAcquiring) InitSandboxPayout(ctx context.Context, p TBankSandboxPa
 	state, err := a.payoutRequest(ctx, "Init", p.OrderID, "", p.AmountMinor, fields, true)
 	if err != nil {
 		return TBankPayoutState{}, err
+	}
+	// A lost response or failed journal write is ambiguous. The INIT claim
+	// remains consumed and must not be retried. Payment cannot proceed until
+	// the external attempt owner has durably saved the authenticated identity.
+	if !sandboxAcceptedStatus(state.Status) || state.AmountMinor == nil || *state.AmountMinor != p.AmountMinor ||
+		persist(ctx, SandboxPayoutAcceptance{
+			Claim: SandboxPayoutClaim{Phase: "INIT", OrderID: p.OrderID, DealID: p.DealID,
+				AllocationSHA256: allocation, OutgoingPaymentID: state.PaymentID},
+			AmountMinor: p.AmountMinor, InitStatus: state.Status,
+		}) != nil || ctx.Err() != nil {
+		return TBankPayoutState{}, ErrTBankPayout
 	}
 	state.sandboxInit = &sandboxPayoutInitReceipt{owner: a, allocation: allocation, paymentID: state.PaymentID, orderID: state.OrderID, status: state.Status}
 	return state, nil
@@ -152,7 +185,33 @@ func (a *TBankAcquiring) ConfirmSandboxPayout(ctx context.Context, p TBankSandbo
 	if _, verified := a.verifiedSandboxInit(p, init); !verified {
 		return TBankPayoutState{}, ErrTBankPayout
 	}
-	state, err := a.ReadPayoutState(ctx, p.OrderID, init.PaymentID, true)
+	return a.confirmSandboxPayoutIdentity(ctx, p, init.PaymentID)
+}
+
+// RecoverSandboxPayout is the restart-safe READ-ONLY path. Load is the trusted
+// external attempt owner's immutable journal lookup, not a caller-supplied
+// receipt or an APGIC ledger writer. Match every allocation field before any
+// bank request. This never reconstructs an in-process Init capability and
+// cannot authorize Payment. Unknown/missing acceptance remains unresolved.
+func (a *TBankAcquiring) RecoverSandboxPayout(ctx context.Context, p TBankSandboxPayout, load SandboxPayoutLoadAcceptance) (TBankPayoutState, error) {
+	if a == nil || a.client == nil || ctx == nil || ctx.Err() != nil || load == nil ||
+		!tbankOrderPattern.MatchString(p.OrderID) || !positivePayoutID(p.DealID) || p.AmountMinor <= 0 ||
+		p.AmountMinor > 10000000000 {
+		return TBankPayoutState{}, ErrTBankPayout
+	}
+	key := SandboxPayoutClaim{Phase: "INIT", OrderID: p.OrderID, DealID: p.DealID, AllocationSHA256: a.sandboxAllocationDigest(p)}
+	accepted, err := load(ctx, key)
+	if err != nil || ctx.Err() != nil || accepted.Claim.Phase != key.Phase ||
+		accepted.Claim.OrderID != key.OrderID || accepted.Claim.DealID != key.DealID ||
+		accepted.Claim.AllocationSHA256 != key.AllocationSHA256 || !positivePayoutID(accepted.Claim.OutgoingPaymentID) ||
+		accepted.AmountMinor != p.AmountMinor || !sandboxAcceptedStatus(accepted.InitStatus) {
+		return TBankPayoutState{}, ErrTBankPayout
+	}
+	return a.confirmSandboxPayoutIdentity(ctx, p, accepted.Claim.OutgoingPaymentID)
+}
+
+func (a *TBankAcquiring) confirmSandboxPayoutIdentity(ctx context.Context, p TBankSandboxPayout, outgoingID string) (TBankPayoutState, error) {
+	state, err := a.ReadPayoutState(ctx, p.OrderID, outgoingID, true)
 	if err != nil || (state.Status != "COMPLETED" && state.Status != "REJECTED") || (state.AmountMinor != nil && *state.AmountMinor != p.AmountMinor) {
 		return TBankPayoutState{}, ErrTBankPayout
 	}

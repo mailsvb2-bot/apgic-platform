@@ -51,3 +51,7 @@ The requirements remain **IN_PROGRESS**. The table above is the current evidence
 ## Operator grant provisioning
 
 `backend/cmd/finance-operator-admin` now provisions and revokes `FINANCE_DISCREPANCY_RESOLVE` grants through explicit CLI commands. Grant/revocation and audit evidence are written atomically; the tool requires approval metadata and refuses duplicate active grants. See `docs/operations/finance-operator-grants.md`. The web discrepancy queue is read-only until the production step-up ceremony is connected.
+
+## Sandbox payout restart acceptance
+
+The external sandbox adapter requires its own durable one-shot Init claim and an immutable acceptance journal for the exact provider-returned outgoing payment identity before exposing successful Init. A failed journal write leaves the claim consumed. After an adapter restart, the external attempt owner can load the exact allocation-bound acceptance and perform only fresh GetState on the sandbox terminal; a restored record cannot authorize Payment. Intermediate, mismatched and unavailable responses remain unresolved. The existing external signed evidence ingress and SQL receipt-affinity guard remain the only APGIC financial truth owners; this sandbox adapter does not publish bank evidence or initiate production payouts. Tests simulate the bank and a file-backed external journal, including process restart after lost Payment response. Production terminal certification and a deployed external attempt journal are still required.
