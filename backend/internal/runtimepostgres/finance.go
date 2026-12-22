@@ -763,6 +763,19 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 
 	decision := FinanceEvidenceDecision{EvidenceID: evidenceID, Accepted: true, ReasonCode: "FINANCE_EVIDENCE_ACCEPTED"}
 	switch payload.EvidenceKind {
+	case "PAYOUT_EXECUTED", "PAYOUT_FAILED":
+		if payload.BankObservationSource == "GET_STATE" {
+			var conflict bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finance_conflicted_bank_payout_observations WHERE settlement_instruction_id=$1::uuid)`,
+				payload.SettlementInstructionID).Scan(&conflict); err != nil {
+				return FinanceEvidenceDecision{}, err
+			}
+			if conflict {
+				// Record both contradictory signed results and advance the
+				// provider stream; do not imply that either is confirmed.
+				decision.ReasonCode = "PAYOUT_BANK_FINAL_STATUS_CONFLICT"
+			}
+		}
 	case "VARIABLE_COST":
 		if err := recordProviderVariableCostTx(ctx, tx, evidenceID, providerInstanceID, payload, occurredAt); err != nil {
 			return FinanceEvidenceDecision{}, err
@@ -1455,7 +1468,16 @@ SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.pay
 	if err != nil {
 		return nil, err
 	}
-	if paid {
+	var bankFinalConflict bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finance_conflicted_bank_payout_observations WHERE settlement_instruction_id=$1::uuid)`,
+		instructionID).Scan(&bankFinalConflict); err != nil {
+		return nil, err
+	}
+	if bankFinalConflict {
+		// Check after the paid lookup as well: under READ COMMITTED a
+		// contradictory signed observation may have arrived in between.
+		status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_BANK_FINAL_STATUS_CONFLICT"
+	} else if paid {
 		status.PayoutStatus = "PROVIDER_PAID_OUT"
 		revenue.PayoutEvidenceRef = "finance-evidence/" + payoutEvidenceID
 	}
@@ -1525,7 +1547,7 @@ SELECT projection.outcome, d.id::text
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if err == nil {
+	if err == nil && !bankFinalConflict {
 		status.ReconciliationOutcome = outcome
 		revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
 		if discrepancyID.Valid {

@@ -51,6 +51,7 @@ export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" 
     switch (status.payout_reason_code) {
       case "PAYOUT_INCOMING_REFERENCE_REUSED": return "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения.";
       case "PAYOUT_RECEIPT_REFERENCE_CONFLICT": return "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения.";
+      case "PAYOUT_BANK_FINAL_STATUS_CONFLICT": return "Банк сообщил противоречивые окончательные статусы выплаты. Финансовая служба должна проверить сведения.";
       case "PAYOUT_BANK_READBACK_UNVERIFIED": return "Не подтверждён окончательный статус выплаты в банке. Финансовая служба должна проверить сведения.";
       case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
       case "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED": return "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет.";
@@ -88,6 +89,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
   const providerPayoutBlock = data.payout_reason_code === "PAYOUT_RECEIPT_REFERENCE_CONFLICT" ||
     data.payout_reason_code === "PAYOUT_INCOMING_REFERENCE_REUSED" ||
     data.payout_reason_code === "PAYOUT_BANK_READBACK_UNVERIFIED" ||
+    data.payout_reason_code === "PAYOUT_BANK_FINAL_STATUS_CONFLICT" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
   const needsVerifiedSettlement = providerPayoutBlock || data.payout_status === "INSTRUCTED" ||

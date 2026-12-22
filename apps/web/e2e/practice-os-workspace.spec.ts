@@ -85,6 +85,16 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByText("Провайдер выплатил специалисту",{exact:true})).toBeVisible();
  await expect(page.getByText("Рассчитанная доля специалиста",{exact:true})).toHaveCount(0);
  await expect(statusView.getByText("Сверка с провайдером сошлась",{exact:true})).toBeVisible();
+ phase = "BLOCKED";
+ blockReason = "PAYOUT_BANK_FINAL_STATUS_CONFLICT";
+ outcome = "NOT_RECONCILED";
+ await statusView.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(statusView.getByText("Банк сообщил противоречивые окончательные статусы выплаты. Финансовая служба должна проверить сведения.",{exact:true})).toBeVisible();
+ await expect(statusView.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await expect(statusView.getByText("Сверка с провайдером сошлась",{exact:true})).toHaveCount(0);
+ await expect(statusView.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
+ phase = "PROVIDER_PAID_OUT";
+ outcome = "MATCHED";
  for (const [invalidCurrency, invalidTotal, invalidPolicy] of [["invalid",500000,"v1"], ["RUB",500001,"v1"], ["RUB",500000,{code:"v1"}]] as const) {
   currency = invalidCurrency;
   total = invalidTotal;

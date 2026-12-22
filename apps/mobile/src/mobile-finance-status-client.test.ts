@@ -173,9 +173,19 @@ test("an explicit provider rejection is distinct from an unspecified block", asy
   assert.equal(describePayout({ payout_status: "BLOCKED" }), payoutLabels.BLOCKED);
 });
 
+test("a contradictory bank final status cannot be combined with a paid or reconciled projection", async () => {
+  const conflict = { ...status, payout_status: "BLOCKED", payout_reason_code: "PAYOUT_BANK_FINAL_STATUS_CONFLICT", reconciliation_outcome: "NOT_RECONCILED" };
+  const validated = await readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply(conflict));
+  assert.equal(beneficiaryAmountLabel(validated), "Рассчитанная доля специалиста");
+  assert.match(describePayout(validated), /противоречивые окончательные статусы/);
+  await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({ ...conflict, payout_status: "PROVIDER_PAID_OUT" })), /FINANCE_STATUS_INVALID/);
+  await assert.rejects(readOwnedFinanceStatus({ baseURL: "https://apgic.ru" }, orderID, reply({ ...conflict, reconciliation_outcome: "MATCHED" })), /FINANCE_STATUS_INVALID/);
+});
+
 test("the specialist sees which party can clear a blocked payout", async () => {
   const cases = [
     ["PAYOUT_PROVIDER_ELIGIBILITY_REVOKED", "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет."],
+    ["PAYOUT_BANK_FINAL_STATUS_CONFLICT", "Банк сообщил противоречивые окончательные статусы выплаты. Финансовая служба должна проверить сведения."],
     ["PAYOUT_BANK_READBACK_UNVERIFIED", "Не подтверждён окончательный статус выплаты в банке. Финансовая служба должна проверить сведения."],
     ["PAYOUT_INCOMING_REFERENCE_REUSED", "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения."],
     ["PAYOUT_RECEIPT_REFERENCE_CONFLICT", "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения."],

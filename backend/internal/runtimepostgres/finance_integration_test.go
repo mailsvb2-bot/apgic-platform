@@ -186,6 +186,22 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		wrong.GrossAmountMinor = 17999
 		reject("bank-final-amount", wrong)
 		progress("INSTRUCTED", "PAYOUT_BANK_READBACK_PENDING")
+		// The reverse delivery order is equally contradictory. Roll back
+		// this synthetic branch, including its provider stream cursor.
+		beforeFinal := sequence
+		withSavepoint(t, tx, func() {
+			rejection := final
+			rejection.EvidenceKind, rejection.BankStatus = "PAYOUT_FAILED", "REJECTED"
+			if _, err := record("bank-rejected-first", rejection); err != nil {
+				t.Fatal(err)
+			}
+			progress("BLOCKED", "PAYOUT_PROVIDER_REJECTED")
+			if d, err := record("bank-completed-after-rejection", final); err != nil || d.ReasonCode != "PAYOUT_BANK_FINAL_STATUS_CONFLICT" {
+				t.Fatalf("reverse conflicting final: %+v %v", d, err)
+			}
+			progress("BLOCKED", "PAYOUT_BANK_FINAL_STATUS_CONFLICT")
+		})
+		sequence = beforeFinal
 		if _, err := record("bank-final", final); err != nil {
 			t.Fatal(err)
 		}
@@ -193,6 +209,47 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		review, err = financePayoutReviewTx(ctx, tx, "")
 		if err != nil || len(review.Items) != 0 {
 			t.Fatalf("confirmed payout still in operator queue: %+v %v", review, err)
+		}
+		// Repeated compatible readbacks are not conflicts. A later signed
+		// contradictory final state must invalidate the current paid projection,
+		// not overwrite or erase either immutable bank observation.
+		if _, err := record("bank-final-repeat", final); err != nil {
+			t.Fatal(err)
+		}
+		progress("PROVIDER_PAID_OUT", "")
+		statement := FinanceEvidencePayload{EvidenceKind: "STATEMENT_LINE", SettlementInstructionID: instructionID,
+			ProviderReference: "bank/statement", GrossAmountMinor: 20000, Currency: "RUB"}
+		if _, err := record("bank-statement", statement); err != nil {
+			t.Fatal(err)
+		}
+		verifiedAt := time.Now().UTC()
+		bankReport, err := reconcileProviderTx(ctx, tx, financeTestProviderB, now.Add(-time.Hour), verifiedAt.Add(time.Hour), verifiedAt)
+		if err != nil || bankReport.Matched != 1 {
+			t.Fatalf("bank payout did not reconcile: %+v %v", bankReport, err)
+		}
+		failed := final
+		failed.EvidenceKind, failed.BankStatus = "PAYOUT_FAILED", "REJECTED"
+		if admitted, err := record("bank-conflicting-final", failed); err != nil || !admitted.Accepted || admitted.ReasonCode != "PAYOUT_BANK_FINAL_STATUS_CONFLICT" {
+			t.Fatalf("signed contradictory result must be accepted as evidence, not proof: %+v %v", admitted, err)
+		}
+		progress("BLOCKED", "PAYOUT_BANK_FINAL_STATUS_CONFLICT")
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status.ReconciliationOutcome != "NOT_RECONCILED" {
+			t.Fatalf("a conflicted bank payout still appears reconciled: %+v %v", status, err)
+		}
+		review, err = financePayoutReviewTx(ctx, tx, "")
+		if err != nil || len(review.Items) != 1 || review.Items[0].Reason != "PAYOUT_BANK_FINAL_STATUS_CONFLICT" {
+			t.Fatalf("conflicting payout not returned for operator review: %+v %v", review, err)
+		}
+		if _, err := record("bank-final-third", final); err != nil {
+			t.Fatal(err)
+		}
+		progress("BLOCKED", "PAYOUT_BANK_FINAL_STATUS_CONFLICT")
+		var observations, priorResults int
+		if err := tx.QueryRowContext(ctx, `SELECT
+		 (SELECT count(*) FROM finance_provider_evidence WHERE settlement_instruction_id=$1::uuid AND bank_observation_source='GET_STATE'),
+		 (SELECT count(*) FROM finance_reconciliation_results WHERE settlement_instruction_id=$1::uuid)`, instructionID).Scan(&observations, &priorResults); err != nil || observations != 4 || priorResults < 1 {
+			t.Fatalf("immutable evidence or reconciliation history lost: %d/%d %v", observations, priorResults, err)
 		}
 	})
 	// A zero beneficiary share is a complete settlement, not a failed

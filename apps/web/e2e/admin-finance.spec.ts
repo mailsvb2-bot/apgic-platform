@@ -39,6 +39,7 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
   const items=mode==="empty"?[]:[
    {instruction_id:"i-await",order_id:"o-await",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_INSTRUCTION_READY",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1},
    {instruction_id:"i-block",order_id:"o-block",amount_minor:"9000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_PROVIDER_ELIGIBILITY_REVOKED",reconciliation:"NOT_RECONCILED",dispatch_status:"DELIVERY_RECEIPT_MISSING",dispatch_attempts:2},
+   {instruction_id:"i-conflict",order_id:"o-conflict",amount_minor:"7000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_BANK_FINAL_STATUS_CONFLICT",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1},
   ];
   return route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:items.length,items}}});
  });
@@ -47,8 +48,13 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  const queue=page.getByRole("region",{name:"Выплаты, требующие сверки"});
  await expect(queue.getByText("Ожидает подтверждения провайдера")).toBeVisible();
  await expect(queue.getByText("PAYOUT_PROVIDER_ELIGIBILITY_REVOKED")).toBeVisible();
- await expect(queue.getByText("18000 RUB")).toBeVisible();
- await expect(queue.getByText("Квитанция внутреннего шлюза подтверждена")).toBeVisible();
+ const conflict=queue.getByRole("row").filter({hasText:"i-conflict"});
+ await expect(conflict.getByText("Противоречивые финальные статусы банка; проверить исходные банковские сведения")).toBeVisible();
+ await expect(conflict.getByText("NOT_RECONCILED",{exact:true})).toBeVisible();
+ await expect(conflict.getByText("Квитанция внутреннего шлюза подтверждена")).toBeVisible();
+ const pending=queue.getByRole("row").filter({hasText:"i-await"});
+ await expect(pending.getByText("18000 RUB")).toBeVisible();
+ await expect(pending.getByText("Квитанция внутреннего шлюза подтверждена")).toBeVisible();
  await expect(queue.getByText("Доставка отмечена, но квитанция отсутствует")).toBeVisible();
  await expect(queue.getByText("Попыток: 2")).toBeVisible();
  await expect(queue.getByText("Квитанция внутреннего шлюза не подтверждает выплату банком.",{exact:false})).toBeVisible();
