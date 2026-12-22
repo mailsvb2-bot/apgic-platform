@@ -136,6 +136,13 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 			t.Fatalf("unauthorized operations: %v", err)
 		}
 	}
+	missingPayout := "00000000-0000-0000-0000-00000000ffff"
+	if _, err := db.PlatformAdminPayoutReadback(ctx, other, missingPayout); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("unauthorized exact payout lookup: %v", err)
+	}
+	if value, err := db.PlatformAdminPayoutReadback(ctx, actor, missingPayout); err != nil || value != nil {
+		t.Fatalf("unknown payout must not imply a financial result: %s %v", value, err)
+	}
 	for _, days := range []int{7, 30, 90} {
 		raw, err := db.PlatformAdminFinance(ctx, actor, days)
 		if err != nil {

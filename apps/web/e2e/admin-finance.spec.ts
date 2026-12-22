@@ -104,3 +104,58 @@ test("operator can review later payouts without resubmitting them",async({page})
  await expect(queue.getByText("first-order",{exact:true})).toBeVisible();
  await expect(queue.getByRole("button",{name:"Предыдущая страница выплат"})).toHaveCount(0);
 });
+
+test("exact payout readback remains available after disappearing from the queue and fails closed on conflict",async({page})=>{
+ await page.route("**/v1/admin/overview",route=>route.fulfill({json:{users:2}}));
+ await page.route("**/v1/admin/records/**",route=>route.fulfill({json:{items:[],next_cursor:""}}));
+ await page.route("**/v1/admin/operations**",route=>route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:0,items:[]}}}));
+ const id="00000000-0000-0000-0000-00000000f001";
+ const order="00000000-0000-0000-0000-00000000f002";
+ let mode="pending";
+ await page.route("**/v1/admin/finance/payouts/**",route=>{
+  expect(route.request().method()).toBe("GET");
+  if(mode==="missing")return route.fulfill({status:404,json:{}});
+  if(mode==="denied")return route.fulfill({status:403,json:{}});
+  const paid=mode==="paid"||mode==="contradictory"||mode==="missing-final";
+  const conflict=mode==="conflict";
+  const observation={payment_id:"789111",order_id:"external-order",deal_id:"456111",init_status:"CHECKED",init_reported_at:"2026-12-01T10:00:00Z",...((paid&&mode!=="missing-final")||conflict?{completed_reported_at:"2026-12-01T10:02:00Z"}:{}),...(conflict||mode==="contradictory"?{rejected_reported_at:"2026-12-01T10:04:00Z"}:{})};
+  return route.fulfill({json:{instruction_id:mode==="wrong"?"00000000-0000-0000-0000-00000000f099":id,order_id:order,observed_at:new Date().toISOString(),status:{
+   order_id:order,currency:"RUB",total_amount_minor:20000,platform_fee_minor:2000,beneficiary_amount_minor:18000,settlement_status:"PROVIDER_SETTLED",payout_status:paid?"PROVIDER_PAID_OUT":conflict?"BLOCKED":"INSTRUCTED",payout_reason_code:conflict?"PAYOUT_BANK_FINAL_STATUS_CONFLICT":paid?undefined:"PAYOUT_BANK_READBACK_PENDING",reconciliation_outcome:paid?"MATCHED":"NOT_RECONCILED",discrepancy_status:"NONE",disputed_amount_minor:0,execution_owner:"EXTERNAL_PROVIDER"
+  },bank_observation:observation}});
+ });
+ await page.goto("/admin");
+ await page.getByRole("button",{name:"Мониторинг",exact:true}).click();
+ await expect(page.getByRole("region",{name:"Выплаты, требующие сверки"}).getByText("Нет записей для показа.",{exact:false})).toBeVisible();
+ const lookup=page.getByRole("region",{name:"Точный статус выплаты"});
+ await lookup.getByLabel("Идентификатор расчёта").fill(id);
+ const check=lookup.getByRole("button",{name:"Проверить выплату"});
+ await check.click();
+ await expect(lookup.getByText("Банк принял запрос на выплату. Исполнение ещё не подтверждено.")).toBeVisible();
+ await expect(lookup.getByText("789111",{exact:true})).toBeVisible();
+ mode="paid";
+ await check.click();
+ await expect(lookup.getByText("Провайдер подтвердил выплату",{exact:true})).toBeVisible();
+ await expect(lookup.getByText("Сверка с провайдером сошлась")).toBeVisible();
+ mode="conflict";
+ await check.click();
+ await expect(lookup.getByText("Два противоречивых наблюдения; выплата не подтверждена")).toBeVisible();
+ await expect(lookup.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ mode="contradictory";
+ await check.click();
+ await expect(lookup.getByRole("alert")).toBeVisible();
+ await expect(lookup.getByText("789111",{exact:true})).toHaveCount(0);
+ mode="missing-final";
+ await check.click();
+ await expect(lookup.getByText("Получены противоречивые сведения о выплате.")).toBeVisible();
+ await expect(lookup.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ mode="wrong";
+ await check.click();
+ await expect(lookup.getByText("Сервер не подтвердил точный расчёт.")).toBeVisible();
+ mode="missing";
+ await check.click();
+ await expect(lookup.getByText("Расчёт не найден. Это не подтверждает выплату.")).toBeVisible();
+ mode="denied";
+ await check.click();
+ await expect(lookup.getByText("Нет полномочий.",{exact:true})).toBeVisible();
+ await expect(lookup.getByText("789111",{exact:true})).toHaveCount(0);
+});

@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import {describePayout,describeSettlement,reconciliationLabels,requireFinanceOrderStatus} from "../../../../packages/contracts/src/finance-order-status";
+import type {FinanceOrderStatus} from "../../../../packages/contracts/src/generated/apgic-v1";
 
 type Liquidity={observed_at:string;window_days:number;horizon_days:number;scope:string;items:{topic:string;source_measurements?:Record<string,number>;observed_mature_intent_fulfilled_percent?:number|null;observed_mature_intent_unfulfilled_percent?:number|null;confirmed_intents:number;booked_intents:number;eligible_specialists:number;bookable_specialists:number;free_slots:number;duty_specialists:number;gap_code:string;scale_eligible:boolean;scale_reason:string;missing_evidence:string[];observed_booking_share_percent?:number|null;observed_bookable_specialist_share_percent?:number|null;observed_unbooked_intent_share_percent?:number|null;observed_recently_completed_specialists?:number|null;observed_next_slot_median_minutes?:number|null;observed_next_slot_p95_minutes?:number|null;observed_response_p95_minutes?:number|null;observed_acceptance_p95_minutes?:number|null;observed_no_show_share_percent?:number|null;observed_cancellation_share_percent?:number|null;observed_captured_rub_minor?:string|null;observed_refunded_rub_minor?:string|null;observed_confirmed_complaints?:number|null;observed_confirmed_safety_incidents?:number|null;observed_pending_service_reports?:number|null;observed_matched_settlements?:number|null;observed_mismatched_settlements?:number|null;observed_reconciled_provider_fees_rub_minor?:string|null;observed_pending_settlements?:number|null;observed_attributed_variable_costs_rub_minor?:string|null;observed_orders_with_attributed_costs?:number|null;observed_unresolved_cost_entries?:number|null;observed_unresolved_cost_rub_minor?:string|null;attested_contribution_cohort_orders?:number|null;attested_contribution_reviewed_orders?:number|null;attested_contribution_rub_minor?:string|null;attested_contribution_percent?:number|null;observed_contribution_cohort_orders?:number|null;observed_contribution_measured_orders?:number|null;observed_contribution_residual_rub_minor?:string|null;observed_matched_platform_allocation_rub_minor?:string|null;observed_chargebacks_rub_minor?:string|null;observed_dispute_refunds_rub_minor?:string|null;observed_dispute_reversals_rub_minor?:string|null}[]};
 type ScaleDecision={MarketCellID:string;PolicyVersion:string;EvidenceID:string;Eligible:boolean;ReasonCode:string;MissingSourceMetrics?:string[];SourceObservedAt?:string;SourceMeasurements?:Record<string,number>};
@@ -28,6 +30,68 @@ function BankPayoutEvidence({observation}:{observation?:BankPayoutObservation}){
  {!observation.completed_reported_at&&!observation.rejected_reported_at&&<p>Финальный GetState ещё не получен</p>}
  {observation.completed_reported_at&&observation.rejected_reported_at&&<p role="status">Два противоречивых наблюдения; выплата не подтверждена</p>}
  <small>Это сохранённые сведения провайдера, не новый запрос в банк. Сверяйте по исходящему PaymentID, не отправляйте выплату повторно.</small></>;
+}
+
+type PayoutReadback={instruction_id:string;order_id:string;observed_at:string;status:FinanceOrderStatus;bank_observation?:BankPayoutObservation};
+const payoutUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function ExactPayoutReadback(){
+ const [instruction,setInstruction]=useState("");
+ const [result,setResult]=useState<PayoutReadback|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const request=useRef<AbortController|null>(null);
+ const expiry=useRef<number|null>(null);
+ function reset(){
+  request.current?.abort();request.current=null;
+  if(expiry.current!==null)window.clearTimeout(expiry.current);expiry.current=null;
+  setResult(null);setBusy(false);setError("");
+ }
+ useEffect(()=>{
+  const clear=()=>{if(document.visibilityState!=="visible")reset();};
+  document.addEventListener("visibilitychange",clear);
+  return ()=>{request.current?.abort();request.current=null;document.removeEventListener("visibilitychange",clear);if(expiry.current!==null)window.clearTimeout(expiry.current);};
+ },[]);
+ async function read(){
+  const id=instruction.trim().toLowerCase();
+  if(!payoutUUID.test(id))return;
+  reset();
+  const controller=new AbortController();request.current=controller;setBusy(true);
+  const timeout=window.setTimeout(()=>controller.abort(),8000);
+  try{
+   const response=await fetch("/v1/admin/finance/payouts/"+encodeURIComponent(id),{credentials:"include",cache:"no-store",signal:controller.signal});
+   if(!response.ok)throw new Error(response.status===403||response.status===401?"Нет полномочий.":response.status===404?"Расчёт не найден. Это не подтверждает выплату.":"Статус выплаты недоступен.");
+   const data=await response.json() as PayoutReadback;
+   if(data.instruction_id!==id||!payoutUUID.test(data.order_id)||!Number.isFinite(Date.parse(data.observed_at)))throw new Error("Сервер не подтвердил точный расчёт.");
+   const status=requireFinanceOrderStatus(data.status,data.order_id);
+   const bank=data.bank_observation;
+   if(bank&&(!/^[1-9]\d*$/.test(bank.payment_id)||typeof bank.order_id!=="string"||!bank.order_id||
+    typeof bank.deal_id!=="string"||!bank.deal_id||typeof bank.init_status!=="string"||!bank.init_status||
+    !Number.isFinite(Date.parse(bank.init_reported_at))||
+    (bank.completed_reported_at!==undefined&&!Number.isFinite(Date.parse(bank.completed_reported_at)))||
+    (bank.rejected_reported_at!==undefined&&!Number.isFinite(Date.parse(bank.rejected_reported_at)))))throw new Error("Банковские сведения не подтверждены.");
+   if(status.payout_status==="PROVIDER_PAID_OUT"&&bank&&(!bank.completed_reported_at||bank.rejected_reported_at))throw new Error("Получены противоречивые сведения о выплате.");
+   if(request.current===controller&&!controller.signal.aborted){
+    setResult({...data,status});
+    // Expire based on received time, not the browser's wall-clock offset.
+    expiry.current=window.setTimeout(()=>{setResult(null);expiry.current=null;setError("Проверка устарела. Обновите статус.");},60000);
+   }
+  }catch(e){if(request.current===controller)setError(controller.signal.aborted?"Не удалось подтвердить статус вовремя.":e instanceof Error?e.message:"Не удалось подтвердить статус.");}
+  finally{window.clearTimeout(timeout);if(request.current===controller){request.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Точный статус выплаты">
+  <h3>Проверить конкретную выплату</h3><p>Даже если расчёт исчез из очереди, запрашивайте его по идентификатору. Это чтение сохранённых подтверждений, не отправка денег и не новый запрос в банк.</p>
+  <form onSubmit={e=>{e.preventDefault();void read();}}>
+   <label>Идентификатор расчёта <input value={instruction} onChange={e=>{reset();setInstruction(e.target.value);}} autoComplete="off" /></label>
+   <button type="submit" disabled={busy||!payoutUUID.test(instruction.trim())}>{busy?"Проверяем…":"Проверить выплату"}</button>
+  </form>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<div role="status"><p>Расчёт: <code>{result.instruction_id}</code> · заказ: <code>{result.order_id}</code></p>
+   <p>Проверено в APGIC: {new Date(result.observed_at).toLocaleString("ru-RU")}</p>
+   <p>{describeSettlement(result.status)}</p><p>{describePayout(result.status)}</p><p>{reconciliationLabels[result.status.reconciliation_outcome]}</p>
+   <BankPayoutEvidence observation={result.bank_observation}/>
+  </div>}
+ </section>;
 }
 
 export function OperationsPanel(){
@@ -69,6 +133,7 @@ export function OperationsPanel(){
  {payoutPages.length>1&&<button onClick={()=>movePayoutPage(payoutPages.slice(0,-1))}>Предыдущая страница выплат</button>}
  {snapshot.payout_review_queue.next_cursor&&<button onClick={()=>movePayoutPage([...payoutPages,snapshot.payout_review_queue!.next_cursor!])}>Следующая страница выплат</button>}
  </>:<p>Нет данных об очереди.</p>}</section>
+ <ExactPayoutReadback/>
  <section><h3>Возвраты, требующие сверки</h3><p>Запись в этой очереди не разрешает повторную отправку Cancel.</p>{snapshot.refund_recovery_queue?.length?<table><thead><tr><th>Возврат</th><th>Заказ</th><th>Состояние</th><th>Обновлено</th><th>Политика</th><th>GetState REFUNDED</th></tr></thead><tbody>{snapshot.refund_recovery_queue.map(r=><tr key={r.refund_id}><td>{r.refund_id}</td><td>{r.order_id}</td><td>{r.state}</td><td>{new Date(r.updated_at).toLocaleString("ru-RU")}</td><td>{r.policy_version}</td><td>{r.bank_refunded_at?new Date(r.bank_refunded_at).toLocaleString("ru-RU"):"Нет подтверждения"}</td></tr>)}</tbody></table>:<p>{snapshot.refund_recovery_queue?"Нет записей в очереди.":"Нет данных об очереди."}</p>}</section>
  <section><h3>Профессиональная компетентность</h3>{snapshot.professional_trust?.length?<table><thead><tr><th>Специалист</th><th>Направление</th><th>Проверенные документы</th><th>Курсы Academy</th></tr></thead><tbody>{snapshot.professional_trust.map(t=><tr key={t.specialist_id+":"+t.topic_id}><td>{t.specialist_id}</td><td>{t.topic_id}</td><td>{t.accepted_documents}</td><td>{t.completed_versions}</td></tr>)}</tbody></table>:<p>Нет доступных подтверждённых данных.</p>}</section>
  <NoShowReviewPanel items={snapshot.no_show_reviews??[]} onDone={()=>setRevision(n=>n+1)}/>

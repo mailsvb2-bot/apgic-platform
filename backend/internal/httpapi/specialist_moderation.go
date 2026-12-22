@@ -610,6 +610,39 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		}
 		writeJSON(w, http.StatusOK, result)
 	})
+	mux.HandleFunc("GET /v1/admin/finance/payouts/{instructionID}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		instructionID := r.PathValue("instructionID")
+		if !academyUUID(instructionID) {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Недопустимый идентификатор расчёта.")
+			return
+		}
+		owner, supported := store.(interface {
+			PlatformAdminPayoutReadback(context.Context, string, string) (json.RawMessage, error)
+		})
+		if !supported {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Статус выплаты недоступен.")
+			return
+		}
+		result, err := owner.PlatformAdminPayoutReadback(r.Context(), actor, instructionID)
+		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
+			return
+		}
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Статус выплаты недоступен.")
+			return
+		}
+		if result == nil {
+			writeSpecialistError(w, r, http.StatusNotFound, "ADMIN_PAYOUT_NOT_FOUND", "Расчёт не найден.")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
 	mux.HandleFunc("POST /v1/admin/operations/{kind}/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")

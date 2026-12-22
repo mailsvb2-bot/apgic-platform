@@ -297,3 +297,100 @@ ORDER BY i.created_at, i.id LIMIT 21`, after)
 	}
 	return out, nil
 }
+
+// payoutReadback is an exact, audited view of the existing financial projection.
+// Unlike the bounded review queue it includes already-confirmed payments.
+type payoutReadback struct {
+	InstructionID   string                 `json:"instruction_id"`
+	OrderID         string                 `json:"order_id"`
+	ObservedAt      time.Time              `json:"observed_at"`
+	Status          *FinanceOrderStatus    `json:"status"`
+	BankObservation *bankPayoutObservation `json:"bank_observation,omitempty"`
+}
+
+func (c *Checker) PlatformAdminPayoutReadback(ctx context.Context, actor, instructionID string) (json.RawMessage, error) {
+	if !financeUUIDPattern.MatchString(actor) {
+		return nil, specialist.ErrOfferNotAuthorized
+	}
+	if !financeUUIDPattern.MatchString(instructionID) {
+		return nil, errors.New("invalid payout instruction")
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := authorizePlatformAdminRead(ctx, tx, actor, "finance/payout/"+instructionID); err != nil {
+		return nil, err
+	}
+	result, err := platformAdminPayoutReadbackTx(ctx, tx, instructionID)
+	if err != nil {
+		return nil, err
+	}
+	// Commit the access audit even for a missing instruction.
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, nil
+	}
+	return json.Marshal(result)
+}
+
+func platformAdminPayoutReadbackTx(ctx context.Context, tx *sql.Tx, instructionID string) (*payoutReadback, error) {
+	result := &payoutReadback{InstructionID: instructionID}
+	var specialistIdentity string
+	var bankDeal bool
+	err := tx.QueryRowContext(ctx, `
+SELECT i.order_id::text,s.specialist_identity_id::text,
+ EXISTS(SELECT 1 FROM bank_deal_bindings d WHERE d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id)
+FROM finance_settlement_instructions i JOIN orders o ON o.id=i.order_id
+JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+WHERE i.id=$1::uuid`, instructionID).Scan(&result.OrderID, &specialistIdentity, &bankDeal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The same status owner used by the specialist and the review queue.
+	result.BankObservation, err = bankPayoutObservationTx(ctx, tx, instructionID)
+	if err != nil {
+		return nil, err
+	}
+	result.Status, err = readFinanceOrderStatusTx(ctx, tx, result.OrderID, specialistIdentity)
+	if err != nil {
+		return nil, err
+	}
+	if result.Status == nil {
+		return nil, errors.New("payout readback order disappeared")
+	}
+	// A signed observation may arrive across these READ COMMITTED reads.
+	// An authentic final conflict must be displayed with both observations;
+	// a queue omission or gateway receipt is never the final payout proof.
+	if result.Status.PayoutReasonCode == "PAYOUT_BANK_FINAL_STATUS_CONFLICT" ||
+		result.Status.PayoutReasonCode == "PAYOUT_BANK_READBACK_PENDING" ||
+		(result.Status.PayoutStatus == "PROVIDER_PAID_OUT" && (result.BankObservation == nil || result.BankObservation.CompletedReportedAt == nil)) {
+		result.BankObservation, err = bankPayoutObservationTx(ctx, tx, instructionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// If a contradiction arrived after the shared status read, repeat that
+	// same projector rather than returning a "paid" label beside a conflict.
+	if result.BankObservation != nil && result.BankObservation.CompletedReportedAt != nil && result.BankObservation.RejectedReportedAt != nil &&
+		result.Status.PayoutStatus == "PROVIDER_PAID_OUT" {
+		result.Status, err = readFinanceOrderStatusTx(ctx, tx, result.OrderID, specialistIdentity)
+		if err != nil || result.Status == nil || result.Status.PayoutStatus == "PROVIDER_PAID_OUT" {
+			return nil, errors.New("payout readback has contradictory observations")
+		}
+	}
+	if bankDeal && result.Status.PayoutStatus == "PROVIDER_PAID_OUT" &&
+		(result.BankObservation == nil || result.BankObservation.CompletedReportedAt == nil || result.BankObservation.RejectedReportedAt != nil) {
+		return nil, errors.New("confirmed bank payout lacks unambiguous exact readback")
+	}
+	result.ObservedAt = time.Now().UTC()
+	return result, nil
+}

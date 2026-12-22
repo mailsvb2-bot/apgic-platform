@@ -119,6 +119,17 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 			if err != nil || status == nil || status.PayoutStatus != want || (reason != "" && status.PayoutReasonCode != reason) {
 				t.Fatalf("specialist payout wanted %s/%s: %+v %v", want, reason, status, err)
 			}
+			exact, err := platformAdminPayoutReadbackTx(ctx, tx, instructionID)
+			if err != nil || exact == nil || exact.InstructionID != instructionID || exact.OrderID != financeTestOrderID ||
+				exact.Status == nil || exact.Status.PayoutStatus != want || exact.Status.PayoutReasonCode != status.PayoutReasonCode || exact.ObservedAt.IsZero() {
+				t.Fatalf("exact operator payout readback wanted %s/%s: %+v %v", want, reason, exact, err)
+			}
+			if want == "PROVIDER_PAID_OUT" && (exact.BankObservation == nil || exact.BankObservation.CompletedReportedAt == nil || exact.BankObservation.PaymentID != "789") {
+				t.Fatalf("confirmed payout disappeared without exact evidence: %+v", exact)
+			}
+			if reason == "PAYOUT_BANK_FINAL_STATUS_CONFLICT" && (exact.BankObservation == nil || exact.BankObservation.CompletedReportedAt == nil || exact.BankObservation.RejectedReportedAt == nil) {
+				t.Fatalf("exact conflicting bank proof missing: %+v", exact)
+			}
 		}
 		ev := FinanceEvidencePayload{EvidenceKind: "SETTLEMENT_EXECUTED", SettlementInstructionID: instructionID,
 			ProviderReference: "bank/settled", GrossAmountMinor: 20000, Currency: "RUB"}
