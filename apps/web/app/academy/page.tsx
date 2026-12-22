@@ -31,6 +31,7 @@ async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,stri
  const response=await fetch(path,{method:body===undefined?"GET":"POST",
   headers:{"Content-Type":"application/json",...extraHeaders},
   credentials:"same-origin",cache:"no-store",
+  signal:body===undefined?AbortSignal.timeout(15000):undefined,
   body:body===undefined?undefined:JSON.stringify(body)});
  const data=await response.json().catch(()=>({}));
  if(!response.ok)throw Object.assign(new Error(data.message_safe||data.code||"Сервис временно недоступен"),{code:data.code,status:response.status});
@@ -137,60 +138,69 @@ export default function AcademyPage(){
 
  const checkoutLock=useRef(new Set<string>());
  const [checkoutBusy,setCheckoutBusy]=useState<Record<string,boolean>>({});
- const refresh=useCallback(async()=>{
-  // Public discovery must never become a prerequisite for author work or
-  // learner history: each canonical read has an independent failure boundary.
-  const [publicCourses,owned,learning,reviews,report,cohortList,access,credentials]=await Promise.allSettled([
-   api<{courses:Course[]}>("/v1/academy/courses"),
-   api<{courses:Course[]}>("/v1/academy/my-courses"),
-   api<{enrollments:Enrollment[]}>("/v1/academy/my-enrollments"),
-   api<{attempts:ReviewAttempt[]}>("/v1/academy/review/attempts"),
-   api<AuthorReport>("/v1/academy/author/report"),
-   api<{cohorts:Cohort[]}>("/v1/academy/author/cohorts"),
-   api<{course_ids:string[]}>("/v1/academy/me/course-access"),
-   api<{certificates:LearnerCertificate[]}>("/v1/academy/me/certificates")
-  ]);
-  setCatalog(publicCourses.status==="fulfilled"?publicCourses.value.courses:[]);
-  setCatalogError(publicCourses.status==="rejected"
-   ?publicCourses.reason instanceof Error?publicCourses.reason.message:"Ошибка загрузки каталога":"");
-  if(owned.status==="fulfilled"){
-   setMine(owned.value.courses);
-   setOwnedCoursesError("");
-   setAuthorSessionMissing(false);
-  }else{
-   setMine([]);
-   // A previously open author editor must not remain visible after its
-   // owner-scoped course list becomes unauthorizable or unavailable.
-   setCourse(null);
-   setOwnedCoursesError(owned.reason instanceof Error?owned.reason.message:"Не удалось проверить авторскую сессию");
-   setAuthorSessionMissing((owned.reason as {code?:string})?.code==="CLIENT_SESSION_REQUIRED");
-  }
-  setOwnedCoursesLoaded(true);
-  if(owned.status==="rejected"&&learning.status==="rejected"){
-   setView(current=>current==="home"?"catalog":current);
-  }
-  if(owned.status==="fulfilled"&&owned.value.courses.length===0&&
-     learning.status==="fulfilled"&&learning.value.enrollments.length>0){
-   setView(current=>current==="home"?"learning":current);
-  }
-  // These are identity-scoped projections. An expired session or a failed
-  // readback must never leave the previous owner's private history on screen.
-  setEnrollments(learning.status==="fulfilled"?learning.value.enrollments:[]);
-  // The learner lesson panel is a privileged projection too: revoke it when
-  // the owner-scoped enrollment list can no longer be verified.
-  if(learning.status==="rejected")setActiveEnrollment(null);
-  setLearningError(learning.status==="rejected"
-   ?learning.reason instanceof Error?learning.reason.message:"Не удалось проверить зачисления":"");
-  setPendingReviews(reviews.status==="fulfilled"?reviews.value.attempts:[]);
-  setReviewError(reviews.status==="rejected"
-   ?reviews.reason instanceof Error?reviews.reason.message:"Не удалось проверить работы":"");
-  setAuthorReport(report.status==="fulfilled"?report.value:null);
-  setAuthorCohorts(cohortList.status==="fulfilled"?cohortList.value.cohorts:[]);
-  // Fail closed on expired sessions or unavailable entitlement projection.
-  setVerifiedCourseIDs(access.status==="fulfilled"?access.value.course_ids:[]);
-  setCertificates(credentials.status==="fulfilled"?credentials.value.certificates:[]);
-  setCertificatesUnavailable(credentials.status!=="fulfilled");
+ // One generation owns the currently visible protected course projection.
+ // A newer selection or a canonical ownership revocation invalidates any
+ // outstanding outline, lesson or rights read from the previous selection.
+ const projection=useRef<{kind:"author"|"learner";id:string;version:string}|null>(null);
+ const projectionEpoch=useRef(0);
+ const navigationEpoch=useRef(0);
+ const refreshEpoch=useRef(0);
+ const invalidateProjection=useCallback(()=>{
+  projectionEpoch.current++;projection.current=null;
+  setCourse(null);setActiveEnrollment(null);setModules([]);setLessons([]);
+  setCertificate(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
+  setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
+ const refresh=useCallback(async()=>{
+  const epoch=++refreshEpoch.current;
+  type Result<T>=PromiseSettledResult<T>;
+  // Apply each independent canonical read as it settles. A public catalog
+  // outage or a slow report must not hold private author/learner history.
+  const read=async<T,>(promise:Promise<T>,apply:(result:Result<T>)=>void):Promise<Result<T>>=>{
+   const result:Result<T>=await promise.then(value=>({status:"fulfilled" as const,value}),
+    reason=>({status:"rejected" as const,reason}));
+   if(epoch===refreshEpoch.current)apply(result);
+   return result;
+  };
+  const publicCourses=read(api<{courses:Course[]}>("/v1/academy/courses"),result=>{
+   setCatalog(result.status==="fulfilled"?result.value.courses:[]);
+   setCatalogError(result.status==="rejected"?result.reason instanceof Error?result.reason.message:"Ошибка загрузки каталога":"");
+  });
+  const owned=read(api<{courses:Course[]}>("/v1/academy/my-courses"),result=>{
+   if(result.status==="fulfilled"){
+    setMine(result.value.courses);setOwnedCoursesError("");setAuthorSessionMissing(false);
+   }else{
+    setMine([]);setOwnedCoursesError(result.reason instanceof Error?result.reason.message:"Не удалось проверить авторскую сессию");
+    setAuthorSessionMissing((result.reason as {code?:string})?.code==="CLIENT_SESSION_REQUIRED");
+   }
+   const selected=projection.current;
+   if(selected?.kind==="author"&&(result.status==="rejected"||!result.value.courses.some(c=>c.id===selected.id&&c.version_id===selected.version)))invalidateProjection();
+   setOwnedCoursesLoaded(true);
+  });
+  const learning=read(api<{enrollments:Enrollment[]}>("/v1/academy/my-enrollments"),result=>{
+   setEnrollments(result.status==="fulfilled"?result.value.enrollments:[]);
+   const selected=projection.current;
+   if(selected?.kind==="learner"&&(result.status==="rejected"||!result.value.enrollments.some(e=>e.id===selected.id&&e.version_id===selected.version&&e.access_state==="ACTIVE")))invalidateProjection();
+   setLearningError(result.status==="rejected"?result.reason instanceof Error?result.reason.message:"Не удалось проверить зачисления":"");
+  });
+  const defaultView=Promise.all([owned,learning]).then(([o,l])=>{
+   if(epoch!==refreshEpoch.current)return;
+   if(o.status==="rejected"&&l.status==="rejected")setView(current=>current==="home"?"catalog":current);
+   if(o.status==="fulfilled"&&o.value.courses.length===0&&l.status==="fulfilled"&&l.value.enrollments.length>0)setView(current=>current==="home"?"learning":current);
+  });
+  await Promise.all([publicCourses,defaultView,
+   read(api<{attempts:ReviewAttempt[]}>("/v1/academy/review/attempts"),r=>{
+    setPendingReviews(r.status==="fulfilled"?r.value.attempts:[]);
+    setReviewError(r.status==="rejected"?r.reason instanceof Error?r.reason.message:"Не удалось проверить работы":"");
+   }),
+   read(api<AuthorReport>("/v1/academy/author/report"),r=>setAuthorReport(r.status==="fulfilled"?r.value:null)),
+   read(api<{cohorts:Cohort[]}>("/v1/academy/author/cohorts"),r=>setAuthorCohorts(r.status==="fulfilled"?r.value.cohorts:[])),
+   read(api<{course_ids:string[]}>("/v1/academy/me/course-access"),r=>setVerifiedCourseIDs(r.status==="fulfilled"?r.value.course_ids:[])),
+   read(api<{certificates:LearnerCertificate[]}>("/v1/academy/me/certificates"),r=>{
+    setCertificates(r.status==="fulfilled"?r.value.certificates:[]);setCertificatesUnavailable(r.status!=="fulfilled");
+   })
+  ]);
+ },[invalidateProjection]);
  useEffect(()=>{void refresh().catch(error=>setNotice(String(error)))},[refresh]);
  async function buyCourse(c:Course,readOnly=false){
   if(checkoutLock.current.has(c.id))return;
@@ -240,34 +250,42 @@ export default function AcademyPage(){
   if(tab==="courses"){setView("courses");if(params.get("create")==="1")setShowCreate(true);}
  },[]);
 
- async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<void>|void){
+ async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<unknown>|unknown){
+  const navigation=navigationEpoch.current;
   setBusy(true);setNotice("");
-  try{const result=await work();await after(result);await refresh()}
-  catch(error){setNotice(error instanceof Error?error.message:"Операция не выполнена")}
+  try{const result=await work();if(navigation===navigationEpoch.current)await after(result);await refresh()}
+  catch(error){if(navigation===navigationEpoch.current)setNotice(error instanceof Error?error.message:"Операция не выполнена")}
   finally{setBusy(false)}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
+  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};
   setPublishError("");setRightsFeedback("");setOfferFeedback(null);setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
   setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);
   const d=await api<{state:string;modules:Module[];lessons:Lesson[]}>(
-   `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/outline`);
+   `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/outline`).catch(error=>{
+    if(epoch!==projectionEpoch.current)return null;
+    invalidateProjection();throw error;
+   });
+  if(!d||epoch!==projectionEpoch.current)return false;
   setModules(d.modules);setLessons(d.lessons);setModuleID(d.modules[0]?.id||"");
   if(selected.state==="DRAFT"){
    try{
     const rights=await api<{confirmed:boolean;provenance_ref:string}>(
      `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/rights/original`);
+    if(epoch!==projectionEpoch.current)return false;
     if(rights.confirmed){
      setRightsRecorded(true);setRightsSource(rights.provenance_ref);setRightsAgreed(true);
      setRightsFeedback("Права уже подтверждены для этой версии.");
     }
    }catch{
+    if(epoch!==projectionEpoch.current)return false;
     setRightsFeedback("Не удалось проверить сохранённые права. Можно подтвердить их заново.");
    }
   }
-  setStructureAction("overview");
- },[]);
+  setStructureAction("overview");return true;
+ },[invalidateProjection]);
  // Open a specific course from the specialist workspace without creating a duplicate.
  // The canonical my-courses response is the only source of selectable identities.
  useEffect(()=>{
@@ -305,8 +323,8 @@ export default function AcademyPage(){
    return;
   }
   let cancelled=false;
-  void loadOutline(selected).then(()=>{
-   if(cancelled)return;
+  void loadOutline(selected).then(opened=>{
+   if(cancelled||!opened)return;
    setEditorStep("media");setNotice(errorNotice||"Яндекс Диск подключён. Открываем ваши видео...");
    window.requestAnimationFrame(()=>{
     document.getElementById("academy-media-editor")?.scrollIntoView({behavior:"smooth",block:"start"});
@@ -317,7 +335,9 @@ export default function AcademyPage(){
   return ()=>{cancelled=true};
  },[mine,loadOutline,ownedCoursesLoaded,ownedCoursesError]);
  async function loadLearning(item:Enrollment){
-  const [d,historyResult,cohortResult,appealList]=await Promise.all([
+  const epoch=++projectionEpoch.current;projection.current={kind:"learner",id:item.id,version:item.version_id};
+  setActiveEnrollment(null);setLessons([]);setCertificate(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
+  const result=await Promise.all([
    api<{lessons:Lesson[]}>(`/v1/academy/enrollments/${item.id}/learn`),
    api<{attempts:LearnerAttempt[]}>(`/v1/academy/enrollments/${item.id}/attempts`)
     .then(value=>({ok:true,items:value.attempts})).catch(()=>({ok:false,items:[] as LearnerAttempt[]})),
@@ -329,8 +349,8 @@ export default function AcademyPage(){
    // A rejected canonical /learn entitlement readback invalidates the
    // previously opened learner projection. Never keep old lesson bytes in
    // the React tree after a denied or unavailable protected read.
-   setActiveEnrollment(null);
-   setLessons([]);
+   if(epoch!==projectionEpoch.current)return null;
+   invalidateProjection();
    setLearnerAttempts([]);
    setLearnerAppeals([]);
    setCohorts([]);
@@ -339,10 +359,12 @@ export default function AcademyPage(){
    setAppealError(false);
    throw error;
   });
+  if(!result||epoch!==projectionEpoch.current)return false;
+  const [d,historyResult,cohortResult,appealList]=result;
   setView("learning");setActiveEnrollment(item);setCourse(null);setCertificate(null);
   setLessons(d.lessons);setLearnerAttempts(historyResult.items);setAttemptHistoryError(!historyResult.ok);
   setLearnerAppeals(appealList.items);setModules([]);
-  setCohorts(cohortResult.items);setCohortError(!cohortResult.ok);setAppealError(!appealList.ok);
+  setCohorts(cohortResult.items);setCohortError(!cohortResult.ok);setAppealError(!appealList.ok);return true;
  }
  type DraftAttempt={title:string;description:string;requestID:string};
  async function openAcknowledgedDraft(created:Course,attempt:DraftAttempt,message:string){
@@ -354,7 +376,7 @@ export default function AcademyPage(){
   setPendingDraft(null);setConfirmedDraft(created);
   try{
    setEditorStep("structure");
-   await loadOutline(created);
+   if(!await loadOutline(created))return;
    await refresh();
    // refresh() isolates failures rather than throwing. Never discard the
    // acknowledged ID unless the signed owner's list confirms it.
@@ -437,7 +459,7 @@ export default function AcademyPage(){
    `/v1/academy/courses/${course.id}/versions/${course.version_id}/modules`,
    {title:moduleTitle,ordinal:modules.length+1}),async created=>{
     setModuleTitle("");
-    await loadOutline(course);
+    if(!await loadOutline(course))return;
     if(created.id)setModuleID(created.id);
     setStructureAction("lesson");
     setNotice("Модуль добавлен. Теперь создайте в нём первый урок.");
@@ -456,7 +478,7 @@ export default function AcademyPage(){
     rubric_version:lessonKind==="ASSESSMENT"?"human-review-v1":""}),
    async created=>{
     setLessonTitle("");setLessonBody("");
-    await loadOutline(course);setModuleID(moduleID);setStructureAction("overview");
+    if(!await loadOutline(course))return;setModuleID(moduleID);setStructureAction("overview");
     if(created.kind==="VIDEO"&&created.id){
      setEditorStep("media");
      setFocusedVideoLessonID(created.id);
@@ -464,10 +486,11 @@ export default function AcademyPage(){
     }
    });
  }
+ function navigate(next:typeof view){navigationEpoch.current++;invalidateProjection();setView(next);}
  async function openAuthorPreview(selected:Course,lessonID?:string){
   setBusy(true);setNotice("");setEditorStep("structure");
   try{
-   await loadOutline(selected);
+   if(!await loadOutline(selected))return;
    setPreviewLessonID(lessonID||"");
    setEditorStep("preview");
   }catch(error){
@@ -479,7 +502,7 @@ export default function AcademyPage(){
    <a className="academy-logo" href="/"><span className="academy-logo-mark">A</span><span>APGIC<small>Академия</small></span></a>
    <nav aria-label="Разделы кабинета">
     {([["home","Главная","⌂"],["courses","Мои курсы","▤"],["learning","Моё обучение","▷"],["catalog","Каталог","◈"],["reviews","Проверка работ","✓"],["reports","Ученики и продажи","▥"]] as const).map(([key,label,icon])=>
-     <button type="button" key={key} aria-current={view===key?"page":undefined} className={view===key?"academy-nav-current":""} onClick={()=>{setView(key);if(key==="courses")setCourse(null)}}>
+     <button type="button" key={key} aria-current={view===key?"page":undefined} className={view===key?"academy-nav-current":""} onClick={()=>navigate(key)}>
       <span aria-hidden="true">{icon}</span>{label}</button>)}
     <a href="/account">⚙　Мой аккаунт</a><a href="/organization">◇　Организация</a><a href="/specialist">○　Специалист</a>
    </nav>
@@ -487,7 +510,7 @@ export default function AcademyPage(){
   <div className="academy-main">
    <header className="academy-header">
     <div><p>APGIC / Академия</p><strong>{view==="home"?"Кабинет автора":view==="courses"?"Мои курсы":view==="learning"?"Моё обучение":view==="catalog"?"Каталог":view==="reviews"?"Проверка работ":"Ученики и продажи"}</strong></div>
-    <button className="academy-blue-button" type="button" onClick={()=>{setView("courses");setCourse(null);setShowCreate(true)}}>＋ Создать курс</button>
+    <button className="academy-blue-button" type="button" onClick={()=>{navigate("courses");setShowCreate(true)}}>＋ Создать курс</button>
    </header>
    {notice&&<p role="status" aria-live="polite" className="academy-notice">{notice}</p>}
    {view==="home"&&<div className="academy-home">
@@ -497,11 +520,11 @@ export default function AcademyPage(){
      <div><p className="academy-overline">ПРОДОЛЖИТЬ РАБОТУ</p>
       <h2>{mine.find(c=>c.state==="DRAFT")?.title||mine[0]?.title||"Создайте первый курс"}</h2>
       <p>{mine.some(c=>c.state==="DRAFT")?"Продолжите работу с сохранённым черновиком.":mine.length?"Все курсы опубликованы. Откройте существующий курс для просмотра или создайте новый черновик.":"Сначала название, затем уроки и видео. Всё по шагам."}</p>
-      <button type="button" disabled={busy||Boolean(ownedCoursesError)} className="academy-blue-button" onClick={()=>{const draft=mine.find(c=>c.state==="DRAFT");if(draft){setEditorStep("structure");void act(()=>Promise.resolve(draft),loadOutline)}else{setView("courses");setCourse(null);setShowCreate(true)}}}>{mine.some(c=>c.state==="DRAFT")?"Продолжить редактирование":"Создать новый курс"} →</button>
+      <button type="button" disabled={busy||Boolean(ownedCoursesError)} className="academy-blue-button" onClick={()=>{const draft=mine.find(c=>c.state==="DRAFT");if(draft){setEditorStep("structure");void act(()=>Promise.resolve(draft),loadOutline)}else{navigate("courses");setShowCreate(true)}}}>{mine.some(c=>c.state==="DRAFT")?"Продолжить редактирование":"Создать новый курс"} →</button>
      </div>
     </section>
     <div className="academy-home-grid">
-     <section className="academy-home-card"><header><h2>Мои курсы</h2><button type="button" onClick={()=>{setView("courses");setCourse(null)}}>Все курсы →</button></header>
+     <section className="academy-home-card"><header><h2>Мои курсы</h2><button type="button" onClick={()=>navigate("courses")}>Все курсы →</button></header>
       {ownedCoursesError?<p role="alert">{ownedCoursesError}</p>:mine.length===0?<p>Курсов пока нет. Создайте первый курс.</p>:
        <ul>{mine.slice(0,3).map(c=><li key={c.id}><span><strong>{c.title}</strong><small>{c.state==="PUBLISHED"?"Опубликован":"Черновик"} · версия {c.version_no}</small></span>
         <button type="button" disabled={busy} onClick={()=>{setEditorStep("structure");void act(()=>Promise.resolve(c),loadOutline)}}>Открыть →</button>
@@ -509,13 +532,13 @@ export default function AcademyPage(){
      </section>
      <section className="academy-home-card"><header><h2>Быстрые действия</h2></header>
       <div className="academy-quick-grid">
-       <button type="button" onClick={()=>{setView("courses");setCourse(null)}}>▤ К списку курсов</button>
+       <button type="button" onClick={()=>navigate("courses")}>▤ К списку курсов</button>
        <button type="button" disabled={busy||!mine.some(x=>x.state==="DRAFT")}
         title={mine.some(x=>x.state==="DRAFT")?"Открыть видеоуроки черновика":"Видео добавляется только в черновик. Для опубликованного курса сначала создайте новую версию."}
-        onClick={()=>{const draft=mine.find(x=>x.state==="DRAFT");if(draft){void act(()=>Promise.resolve(draft),async()=>{await loadOutline(draft);setEditorStep("media")})}}}>
+        onClick={()=>{const draft=mine.find(x=>x.state==="DRAFT");if(draft){void act(()=>Promise.resolve(draft),async()=>{if(await loadOutline(draft))setEditorStep("media")})}}}>
         {mine.some(x=>x.state==="DRAFT")?"▷ Добавить видео":"▷ Видео: нужен черновик"}</button>
-       <button type="button" onClick={()=>setView("reviews")}>✓ Проверить работы</button>
-       <button type="button" onClick={()=>setView("reports")}>▥ Результаты курсов</button>
+       <button type="button" onClick={()=>navigate("reviews")}>✓ Проверить работы</button>
+       <button type="button" onClick={()=>navigate("reports")}>▥ Результаты курсов</button>
        <button type="button" disabled={busy||authorSessionMissing} onClick={()=>{
         if(!window.confirm("Отключить Яндекс Диск? Все ранее подтверждённые видео станут недоступны ученикам до повторной проверки после подключения."))return;
         void act(()=>api<{disconnected:boolean}>("/v1/academy/author/cloud/yandex/disconnect",{confirm:"DISCONNECT_YANDEX_DISK"}),()=>{
@@ -526,8 +549,8 @@ export default function AcademyPage(){
      </section>
     </div>
     <div className="academy-home-grid">
-     <button type="button" className="academy-metric" onClick={()=>setView("reports")}><strong>{authorReport?.courses.reduce((sum,c)=>sum+c.enrollments,0)??"—"}</strong><span>Зачислений на курсы</span><small>По данным Academy →</small></button>
-     <button type="button" className="academy-metric" onClick={()=>setView("reviews")}><strong>{pendingReviews.length}</strong><span>Работ на проверку</span><small>Открыть работы →</small></button>
+     <button type="button" className="academy-metric" onClick={()=>navigate("reports")}><strong>{authorReport?.courses.reduce((sum,c)=>sum+c.enrollments,0)??"—"}</strong><span>Зачислений на курсы</span><small>По данным Academy →</small></button>
+     <button type="button" className="academy-metric" onClick={()=>navigate("reviews")}><strong>{pendingReviews.length}</strong><span>Работ на проверку</span><small>Открыть работы →</small></button>
     </div>
    </div>}
   {(view==="catalog"||view==="learning"||(view==="courses"&&!course))&&<section className="how-section academy-main-section">
@@ -546,7 +569,7 @@ export default function AcademyPage(){
          ()=>api<Enrollment>(`/v1/academy/courses/${c.id}/enroll`,{}),
          async e=>{
           try {
-           await loadLearning(e);
+           if(!await loadLearning(e))return;
            setNotice("Право на обучение подтверждено.");
           } catch {
            // Enrollment POST succeeded: a separate lesson read outage must
@@ -623,7 +646,7 @@ export default function AcademyPage(){
        <strong>«{confirmedDraft.title}» создан.</strong>
        <p>Повторно создавать курс не нужно — достаточно открыть существующий черновик.</p>
        <button className="academy-draft-check" type="button" disabled={busy} onClick={()=>void act(
-        ()=>Promise.resolve(confirmedDraft),async selected=>{await loadOutline(selected);setConfirmedDraft(null)})}>Открыть созданный курс</button>
+        ()=>Promise.resolve(confirmedDraft),async selected=>{if(await loadOutline(selected))setConfirmedDraft(null)})}>Открыть созданный курс</button>
       </div>}
     </form>}
    </div>
@@ -647,7 +670,7 @@ export default function AcademyPage(){
    </div>
   </section>}
   {view==="courses"&&course&&<section className="how-section academy-course-editor">
-   <button type="button" className="academy-return" onClick={()=>setCourse(null)}>← Все курсы</button>
+   <button type="button" className="academy-return" onClick={()=>navigate("courses")}>← Все курсы</button>
    <p className="academy-overline">Версия {course.version_no} · {course.state==="DRAFT"?"Черновик":"Опубликован"}</p>
    <h1>{course.title}</h1>
    <div className="academy-action-buttons"><button type="button" className="academy-blue-button" disabled={busy} onClick={()=>void openAuthorPreview(course)}>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>{editorStep==="preview"&&<button type="button" onClick={()=>setEditorStep("structure")}>Вернуться к редактированию</button>}</div>
@@ -990,7 +1013,7 @@ export default function AcademyPage(){
       <p>После полного получения всех видео этого урока подтвердите изучение. Перемотка сама по себе не засчитывает недоставленные фрагменты.</p>
       <button disabled={busy} onClick={()=>void act(
        ()=>api(`/v1/academy/enrollments/${activeEnrollment.id}/lessons/${l.id}/complete`,{}),
-       async()=>{await loadLearning(activeEnrollment);setNotice("Изучение видеоматериалов подтверждено.")})}>
+       async()=>{if(await loadLearning(activeEnrollment))setNotice("Изучение видеоматериалов подтверждено.")})}>
        Подтвердить изучение видео
       </button>
      </div>}
@@ -1006,7 +1029,7 @@ export default function AcademyPage(){
          <form onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);
           void act(()=>api<LearnerAppeal>(`/v1/academy/attempts/${a.id}/appeals`,{
            reason:String(form.get("reason")||"")
-          }),async()=>{await loadLearning(activeEnrollment);setNotice("Апелляция подана.")})}}>
+          }),async()=>{if(await loadLearning(activeEnrollment))setNotice("Апелляция подана.")})}}>
           <label>Причина апелляции <textarea name="reason" minLength={10} maxLength={2000} required/></label>
           <button disabled={busy}>Оспорить оценку</button>
          </form>}
@@ -1017,7 +1040,7 @@ export default function AcademyPage(){
         ()=>api<{id:string}>(`/v1/academy/enrollments/${activeEnrollment.id}/assessments/${l.id}/attempts`,
         {response:attemptResponse[l.id]||""}),async a=>{
          setAttemptResponse(previous=>({...previous,[l.id]:""}));
-         await loadLearning(activeEnrollment);
+         if(!await loadLearning(activeEnrollment))return;
          setNotice(`Работа отправлена на проверку. ID: ${a.id}`);
         })}}>
         <label htmlFor={`attempt-${l.id}`}>Ответ</label>

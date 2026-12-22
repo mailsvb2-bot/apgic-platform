@@ -1,0 +1,88 @@
+import {expect,test} from "@playwright/test";
+
+const draft={id:"11111111-1111-4111-8111-111111111111",product_id:"22222222-2222-4222-8222-222222222222",version_id:"33333333-3333-4333-8333-333333333333",version_no:1,title:"Мой личный курс",description:"",state:"DRAFT"};
+const enrollment={id:"44444444-4444-4444-8444-444444444444",version_id:draft.version_id,course_id:draft.id,course_title:"Моё обучение",version_no:1,state:"ACTIVE",access_state:"ACTIVE"};
+const lesson={id:"55555555-5555-4555-8555-555555555555",module_id:"66666666-6666-4666-8666-666666666666",title:"Личный материал",kind:"READING",ordinal:1,body:"Привилегированное содержание",available:true};
+
+test("a slow public catalog cannot block an independently confirmed private author editor",async({page})=>{
+ let releaseCatalog!:()=>void;
+ const catalogGate=new Promise<void>(resolve=>{releaseCatalog=resolve});
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  let data:unknown={};
+  if(path==="/v1/academy/courses"){await catalogGate;data={courses:[]};}
+  else if(path==="/v1/academy/my-courses")data={courses:[draft]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[],lessons:[]};
+  else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
+  else throw Error("unmocked academy path: "+path);
+  await route.fulfill({status:200,json:data});
+ });
+ try{
+  await page.goto("/academy?tab=courses&course_id="+draft.id+"&version_id="+draft.version_id);
+  await expect(page.getByRole("heading",{name:draft.title,exact:true})).toBeVisible({timeout:4000});
+ }finally{releaseCatalog();}
+});
+
+test("successful enrollment list that revokes access removes previously read private lessons",async({page})=>{
+ let revoked=false;
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  let data:unknown={};
+  if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[{...enrollment,access_state:revoked?"REVOKED":"ACTIVE"}]};
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:revoked?[]:[draft.id]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/learn")){data={lessons:[lesson]};revoked=true;}
+  else if(path.endsWith("/attempts"))data={attempts:[]};
+  else if(path.endsWith("/appeals"))data={appeals:[]};
+  else throw Error("unmocked academy path: "+path);
+  await route.fulfill({status:200,json:data});
+ });
+ await page.goto("/academy?tab=learning");
+ await page.getByRole("button",{name:"Продолжить",exact:true}).click();
+ await expect(page.getByText("доступ REVOKED")).toBeVisible();
+ await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
+ await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0);
+});
+
+test("navigation away from a delayed learner read cannot reopen its private content",async({page})=>{
+ let releaseLearn!:()=>void;
+ const gate=new Promise<void>(resolve=>{releaseLearn=resolve});
+ let learnStarted!:()=>void;
+ const started=new Promise<void>(resolve=>{learnStarted=resolve});
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  let data:unknown={};
+  if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[enrollment]};
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/learn")){learnStarted();await gate;data={lessons:[lesson]};}
+  else if(path.endsWith("/attempts"))data={attempts:[]};
+  else if(path.endsWith("/appeals"))data={appeals:[]};
+  else throw Error("unmocked academy path: "+path);
+  await route.fulfill({status:200,json:data});
+ });
+ await page.goto("/academy?tab=learning");
+ await page.getByRole("button",{name:"Продолжить",exact:true}).click();
+ await started;
+ await page.getByRole("button",{name:"Каталог",exact:true}).click();
+ const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/learn"));
+ releaseLearn();await response;
+ await expect(page.getByRole("heading",{name:"Каталог",exact:true})).toBeVisible();
+ await expect(page.getByRole("button",{name:"Каталог",exact:true})).toHaveAttribute("aria-current","page");
+ await page.getByRole("button",{name:"Моё обучение",exact:true}).click();
+ await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
+});
