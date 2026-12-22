@@ -19,6 +19,10 @@ type TBankPayoutState struct {
 	PaymentID string
 	OrderID   string
 	Status    string
+	// Amount is optional in provider readback. The original verified Init
+	// amount remains authoritative; a present contradictory amount is rejected.
+	AmountMinor *int64
+	sandboxInit *sandboxPayoutInitReceipt
 }
 
 // ReadPayoutState uses the existing approved terminal transport and token
@@ -86,15 +90,19 @@ func (a *TBankAcquiring) payoutRequest(ctx context.Context, method, orderID, pay
 	if err != nil || id == 0 || strconv.FormatUint(id, 10) != payment {
 		return TBankPayoutState{}, ErrTBankPayout
 	}
-	if amount > 0 {
+	var observedAmount *int64
+	if rawAmount, present := value["Amount"]; present {
 		var got int64
-		if json.Unmarshal(value["Amount"], &got) != nil || got != amount {
+		if json.Unmarshal(rawAmount, &got) != nil || got <= 0 || (amount > 0 && got != amount) {
 			return TBankPayoutState{}, ErrTBankPayout
 		}
+		observedAmount = &got
+	} else if amount > 0 {
+		return TBankPayoutState{}, ErrTBankPayout
 	}
 	switch status {
 	case "NEW", "CHECKING", "CHECKED", "AUTHORIZING", "AUTHORIZED", "CREDIT_CHECKING", "COMPLETING", "COMPLETED", "REJECTED":
-		return TBankPayoutState{PaymentID: payment, OrderID: order, Status: status}, nil
+		return TBankPayoutState{PaymentID: payment, OrderID: order, Status: status, AmountMinor: observedAmount}, nil
 	default:
 		return TBankPayoutState{}, ErrTBankPayout
 	}
