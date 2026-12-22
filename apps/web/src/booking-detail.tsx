@@ -6,6 +6,7 @@ import ConsultationJourney from "./consultation-journey";
 import ConsultationHistory from "./consultation-history";
 
 import type { BookingStatus, OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
+import {requireOwnedBookingStatus, requireOwnedOrderForBooking} from "../../../packages/contracts/src/booking-status";
 
 type BookingState = BookingStatus["state"];
 
@@ -18,27 +19,6 @@ const labels: Record<BookingState, string> = {
   COMPLETED: "Запись завершена",
   NO_SHOW: "Неявка",
 };
-
-function validBooking(value: unknown, expectedID: string): value is BookingStatus {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<BookingStatus>;
-  return (
-    candidate.booking_id === expectedID &&
-    typeof candidate.state === "string" &&
-    Object.prototype.hasOwnProperty.call(labels, candidate.state) &&
-    typeof candidate.hold_id === "string" && candidate.hold_id.trim().length > 0 &&
-    typeof candidate.hold_expires_at === "string" &&
-    Number.isFinite(Date.parse(candidate.hold_expires_at)) &&
-    (candidate.starts_at === undefined || (
-      typeof candidate.starts_at === "string" && Number.isFinite(Date.parse(candidate.starts_at))
-    )) &&
-    (candidate.ends_at === undefined || (
-      typeof candidate.ends_at === "string" && Number.isFinite(Date.parse(candidate.ends_at))
-    )) &&
-    (!(candidate.state === "CONFIRMED" || candidate.state === "COMPLETED") ||
-      (candidate.starts_at !== undefined && candidate.ends_at !== undefined))
-  );
-}
 
 export default function BookingDetail({ bookingID }: { bookingID: string }) {
   const [retry, setRetry] = useState(0);
@@ -76,49 +56,38 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           setStatus("UNAVAILABLE");
           return;
         }
-        const payload: unknown = await response.json();
+        const payload = requireOwnedBookingStatus(await response.json(), bookingID);
         if (!active) return;
-        if (!validBooking(payload, bookingID)) {
-          setStatus("UNAVAILABLE");
-          return;
-        }
-        const financial = await fetch(`/v1/bookings/${encodeURIComponent(bookingID)}/order`, {
-          method: "GET",
-          credentials: "include",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-        });
-        if (!active) return;
-        if (financial.status === 404) {
-          setOrderStatus("NO_CHECKOUT");
-        } else if (!financial.ok) {
-          setOrderStatus("UNAVAILABLE");
-        } else {
-          const economic: unknown = await financial.json();
-          if (!active) return;
-          if (!economic || typeof economic !== "object") {
-            setOrderStatus("UNAVAILABLE");
-          } else {
-            const record = economic as Partial<OrderStatus>;
-            if (record.booking_id !== bookingID ||
-                typeof record.order_id !== "string" || !record.order_id ||
-                record.booking_state !== payload.state ||
-                !["PENDING_PROVIDER", "CAPTURED"].includes(record.payment_state ?? "") ||
-                typeof record.amount_minor !== "number" || !Number.isSafeInteger(record.amount_minor) || record.amount_minor <= 0 ||
-                typeof record.currency !== "string" || !/^[A-Z]{3}$/.test(record.currency) ||
-                typeof record.provider_id !== "string" || !record.provider_id ||
-                typeof record.payment_method !== "string" || !record.payment_method ||
-                (record.refund_state && record.payment_state !== "CAPTURED")) {
-              setOrderStatus("UNAVAILABLE");
-            } else {
-              setOrder(record as OrderStatus);
-              setOrderStatus("VERIFIED");
-            }
-          }
-        }
+        // A verified appointment is independently useful even when the external
+        // payment projection is slow or unavailable. Never block its history
+        // on that read; a new room grant still requires verified order evidence.
         setView({ id: bookingID, booking: payload });
         setStatus("READY");
+        try {
+          const financial = await fetch(`/v1/bookings/${encodeURIComponent(bookingID)}/order`, {
+            method: "GET", credentials: "include", cache: "no-store",
+            headers: { Accept: "application/json" }, signal: controller.signal,
+          });
+          if (!active) return;
+          if (financial.status === 401 || financial.status === 403) {
+            setView(null); setOrder(null); setStatus("DENIED");
+            return;
+          }
+          if (financial.status === 404) {
+            setOrderStatus("NO_CHECKOUT"); return;
+          }
+          if (!financial.ok) {
+            setOrderStatus("UNAVAILABLE"); return;
+          }
+          const economic = requireOwnedOrderForBooking(await financial.json(), bookingID);
+          if (!active) return;
+          if (economic.booking_state !== payload.state) {
+            setOrderStatus("UNAVAILABLE"); return;
+          }
+          setOrder(economic); setOrderStatus("VERIFIED");
+        } catch {
+          if (active) setOrderStatus("UNAVAILABLE");
+        }
       } catch {
         if (active) setStatus("UNAVAILABLE");
       }

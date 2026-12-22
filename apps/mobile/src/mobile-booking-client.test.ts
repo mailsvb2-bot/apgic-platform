@@ -134,3 +134,12 @@ test("native booking deep-link recovers order after process restart and rejects 
     /ORDER_OWNER_UNAVAILABLE/,
   );
 });
+
+test("shared appointment projection rejects reversed dates and a blank order identity", async () => {
+  await assert.rejects(readOwnedBookingStatus({baseURL: "https://apgic.ru"}, "booking-1", request({
+    ...data, ends_at: "2026-10-15T09:00:00Z",
+  })), /BOOKING_STATUS_INVALID/);
+  await assert.rejects(readOwnedOrderForBooking({baseURL: "https://apgic.ru"}, "booking-1", request({
+    ...order, order_id: " ",
+  })), /ORDER_STATUS_INVALID/);
+});
