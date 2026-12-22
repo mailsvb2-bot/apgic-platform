@@ -80,6 +80,13 @@ type DiscrepancyResolution struct {
 	Replayed            bool      `json:"replayed"`
 }
 
+// DiscrepancyReadback is the exact authoritative state of one discrepancy.
+// Absence from a bounded operational queue is never evidence of resolution.
+type DiscrepancyReadback struct {
+	DiscrepancyID string `json:"discrepancy_id"`
+	State         string `json:"state"`
+}
+
 type OpenDiscrepancy struct {
 	DiscrepancyID           string    `json:"discrepancy_id"`
 	Kind                    string    `json:"kind"`

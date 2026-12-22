@@ -3,7 +3,7 @@
 import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FinanceOpenDiscrepancy, FinanceOpenDiscrepancyList } from "../../../packages/contracts/src/generated/apgic-v1";
+import type { FinanceOpenDiscrepancy, FinanceOpenDiscrepancyList, FinanceDiscrepancyReadback } from "../../../packages/contracts/src/generated/apgic-v1";
 
 type ResolutionKind = "PROVIDER_CORRECTION_CONFIRMED" | "SUPERSEDED_BY_MATCHED_RECONCILIATION" | "OPERATIONAL_EXCEPTION_ACCEPTED";
 const RESOLUTION_LABELS: Record<ResolutionKind, string> = {
@@ -55,6 +55,7 @@ export default function FinanceOperationsQueue() {
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingReadback, setCheckingReadback] = useState(false);
   const [resultMessage, setResultMessage] = useState("");
   const [totp, setTotp] = useState("");
   const [mfaState, setMfaState] = useState<"IDLE" | "LOADING" | "VERIFIED" | "ERROR">("IDLE");
@@ -102,7 +103,7 @@ export default function FinanceOperationsQueue() {
 
   const selected = items.find(item => item.discrepancy_id === selectedID);
   const evidenceRefs = evidenceText.split("\n").map(value => value.trim()).filter(Boolean);
-  const valid = Boolean(selected && reason.trim().length >= 8 && evidenceRefs.length > 0 &&
+  const valid = Boolean(selected && reason.trim().length >= 10 && evidenceRefs.length > 0 &&
     (kind !== "PROVIDER_CORRECTION_CONFIRMED" || providerEvidenceID.trim()) &&
     (kind !== "SUPERSEDED_BY_MATCHED_RECONCILIATION" || supersedingResultID.trim()));
   const invalidateKey = () => { if (!outcomeUnknown) setIdempotencyKey(""); };
@@ -174,6 +175,12 @@ export default function FinanceOperationsQueue() {
           ? "Решение записано сервером; очередь прочитана повторно."
           : "Сервер подтвердил запись решения, но повторная проверка очереди недоступна. Не отправляйте новое решение; обновите очередь позже.");
       } else {
+        if (response.status >= 500) {
+          // A gateway/backend failure can occur after the append committed.
+          setOutcomeUnknown(true);
+          setResultMessage("Сервер не подтвердил результат. Поля решения заблокированы; проверьте точный статус или повторите с тем же ключом.");
+          return;
+        }
         if (response.status === 428) setMfaState("IDLE");
         setResultMessage(response.status === 428
           ? "Для действия требуется свежий второй фактор. Проверьте код TOTP ниже; решение не записано."
@@ -195,18 +202,45 @@ export default function FinanceOperationsQueue() {
   }
 
   async function verifyQueue() {
-    // Save the selected ID before refresh updates React state. A verified
-    // empty list must still be able to resolve an uncertain submit.
+    if (inFlight.current) return;
+    if (!outcomeUnknown) { await refresh(); return; }
+    // Do not infer completion from an absent item in a bounded queue. The
+    // exact discrepancy remains pinned with its original key and fields.
     const pendingID = selectedID;
-    const verifiedItems = await refresh();
-    if (verifiedItems != null && outcomeUnknown && pendingID &&
-        !verifiedItems.some(item => item.discrepancy_id === pendingID)) {
-      // A successful, authorized readback proves this discrepancy is no longer
-      // open; it does not prove which actor resolved it. No new economic write.
-      setOutcomeUnknown(false);
-      setIdempotencyKey("");
-      setSelectedID("");
-      setResultMessage("Сервер подтвердил, что расхождение больше не открыто. Новое финансовое решение по нему не отправлялось.");
+    if (!pendingID) return;
+    inFlight.current = true;
+    setCheckingReadback(true);
+    try {
+      const response = await fetch(`/v1/finance/operations/discrepancies/${encodeURIComponent(pendingID)}`, {
+        method: "GET", credentials: "include", cache: "no-store", headers: { Accept: "application/json" },
+      });
+      if (!mounted.current) return;
+      if (response.status === 401 || response.status === 403) {
+        setState("DENIED");
+        setResultMessage("Доступ к точной проверке запрещён. Результат решения остаётся неизвестным; ключ сохранён.");
+        return;
+      }
+      if (!response.ok) throw new Error("exact status unavailable");
+      const proof: Partial<FinanceDiscrepancyReadback> | null = await response.json();
+      if (!mounted.current) return;
+      if (!proof || proof.discrepancy_id !== pendingID || (proof.state !== "OPEN" && proof.state !== "RESOLVED")) {
+        throw new Error("exact status invalid");
+      }
+      if (proof.state === "OPEN") {
+        setState("READY");
+        setResultMessage("Сервер подтвердил: расхождение ещё открыто. Повторите только исходное решение с тем же ключом.");
+        return;
+      }
+      // The exact canonical row has an append-only resolution. This doesn't
+      // claim that our earlier request (rather than another operator) applied it.
+      select("");
+      await refresh();
+      if (mounted.current) setResultMessage("Сервер подтвердил, что расхождение больше не открыто. Новое финансовое решение по нему не отправлялось.");
+    } catch {
+      if (mounted.current) setResultMessage("Точный статус не подтверждён сервером. Результат решения остаётся неизвестным; ключ и поля сохранены.");
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setCheckingReadback(false);
     }
   }
 
@@ -229,8 +263,8 @@ export default function FinanceOperationsQueue() {
               </section>}
       {state === "READY" && <VariableCostAttribution onStepUpRequired={()=>setMfaState("IDLE")}/>}
       <p>Очередь показывает только расхождения, подтверждённые серверной сверкой с платёжным провайдером. APGIC не хранит и не переводит деньги.</p>
-      <button type="button" onClick={() => void verifyQueue()} disabled={state === "LOADING"}>
-        {state === "LOADING" ? "Обновляем…" : "Обновить очередь"}
+      <button type="button" onClick={() => void verifyQueue()} disabled={state === "LOADING" || checkingReadback || submitting}>
+        {state === "LOADING" || checkingReadback ? "Обновляем…" : "Обновить очередь"}
       </button>
       {state === "DENIED" ? <p role="alert">Доступ запрещён. Нужна действующая сессия финансового оператора с выданным полномочием.</p> : null}
       {state === "ERROR" ? <p role="alert">Не удалось получить очередь с сервера. Данные не считаются актуальными.</p> : null}
@@ -293,7 +327,7 @@ export default function FinanceOperationsQueue() {
                     onChange={event => { setSupersedingResultID(event.target.value); invalidateKey(); }} />
                 </>
               ) : null}
-              <button type="button" disabled={!valid || submitting} onClick={() => void resolve()}>
+              <button type="button" disabled={!valid || submitting || checkingReadback} onClick={() => void resolve()}>
                 {submitting ? "Проверяем решение…" : "Записать решение с серверной проверкой"}
               </button>
             </>

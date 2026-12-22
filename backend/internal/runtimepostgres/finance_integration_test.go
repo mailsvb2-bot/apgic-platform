@@ -1309,6 +1309,12 @@ SELECT d.id::text FROM finance_reconciliation_discrepancies d
 	if open, err := listOpenFinanceDiscrepanciesTx(ctx, tx, 10); err != nil || len(open) != 1 || open[0].DiscrepancyID != discrepancyID || open[0].ProviderFeeMinor != 350 {
 		t.Fatalf("open discrepancy queue wrong: %+v %v", open, err)
 	}
+	if exact, err := readFinanceDiscrepancy(ctx, tx, discrepancyID); err != nil || exact.DiscrepancyID != discrepancyID || exact.State != "OPEN" {
+		t.Fatalf("exact open readback: %+v %v", exact, err)
+	}
+	if _, err := readFinanceDiscrepancy(ctx, tx, "00000000-0000-0000-0000-000000000001"); !errors.Is(err, finance.ErrDiscrepancyNotFound) {
+		t.Fatalf("missing discrepancy was inferred as resolved: %v", err)
+	}
 	const operatorID = "00000000-0000-0000-0000-0000000f4800"
 	resolveAt := now.Add(3 * time.Minute)
 	request := func(key, kind string) FinanceDiscrepancyResolutionRequest {
@@ -1416,6 +1422,10 @@ SELECT d.id::text FROM finance_reconciliation_discrepancies d
 	}
 	if open, err := listOpenFinanceDiscrepanciesTx(ctx, tx, 10); err != nil || len(open) != 0 {
 		t.Fatalf("resolved discrepancy still queued: %+v %v", open, err)
+	}
+
+	if exact, err := readFinanceDiscrepancy(ctx, tx, discrepancyID); err != nil || exact.State != "RESOLVED" {
+		t.Fatalf("exact resolved readback after append: %+v %v", exact, err)
 	}
 
 	// 8. Chargeback is a linked, append-only effect bounded by the settled amount.

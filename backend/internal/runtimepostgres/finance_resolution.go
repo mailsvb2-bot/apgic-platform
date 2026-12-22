@@ -127,6 +127,32 @@ SELECT d.id::text, d.kind, r.settlement_instruction_id::text, run.provider_insta
 	return out, rows.Err()
 }
 
+// ReadFinanceDiscrepancy proves the state of a single immutable discrepancy,
+// including one that moved outside the current bounded work queue. No writes.
+func (c *Checker) ReadFinanceDiscrepancy(ctx context.Context, id string) (finance.DiscrepancyReadback, error) {
+	if c == nil || c.db == nil {
+		return finance.DiscrepancyReadback{}, errors.New("postgres checker is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(ctx, financeTimeout)
+	defer cancel()
+	return readFinanceDiscrepancy(ctx, c.db, id)
+}
+
+func readFinanceDiscrepancy(ctx context.Context, q financeQueryer, id string) (finance.DiscrepancyReadback, error) {
+	var out finance.DiscrepancyReadback
+	if !financeUUIDPattern.MatchString(id) {
+		return out, finance.ErrResolutionInvalid
+	}
+	err := q.QueryRowContext(ctx, `SELECT d.id::text, CASE WHEN EXISTS (
+		SELECT 1 FROM finance_discrepancy_resolutions r WHERE r.discrepancy_id=d.id
+	) THEN 'RESOLVED' ELSE 'OPEN' END
+	FROM finance_reconciliation_discrepancies d WHERE d.id=$1::uuid`, id).Scan(&out.DiscrepancyID, &out.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, finance.ErrDiscrepancyNotFound
+	}
+	return out, err
+}
+
 // ResolveFinanceDiscrepancy appends exactly one typed resolution. Replaying the
 // same idempotency key with the same content returns the original record.
 func (c *Checker) ResolveFinanceDiscrepancy(ctx context.Context, req FinanceDiscrepancyResolutionRequest) (FinanceDiscrepancyResolution, error) {

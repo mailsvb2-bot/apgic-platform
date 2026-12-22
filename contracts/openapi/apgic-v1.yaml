@@ -1967,6 +1967,55 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/operations/discrepancies/{discrepancyID}:
+    get:
+      operationId: readFinanceDiscrepancy
+      summary: Read exact discrepancy status independently of bounded work queue
+      description: Requires an audited active finance operator grant. Absence from a queue page is not evidence that a resolution exists.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: discrepancyID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact no-store state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceDiscrepancyReadback'
+        '400':
+          description: Invalid discrepancy ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted client session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: No active finance operator grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Unknown discrepancy; not evidence of resolution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Status unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/finance/operations/discrepancies/{discrepancyID}/resolutions:
     post:
       operationId: resolveFinanceDiscrepancy
@@ -3503,6 +3552,13 @@ components:
           type: array
           items: { type: string }
         created_at: { type: string, format: date-time }
+    FinanceDiscrepancyReadback:
+      type: object
+      additionalProperties: false
+      required: [discrepancy_id, state]
+      properties:
+        discrepancy_id: { type: string, format: uuid }
+        state: { type: string, enum: [OPEN, RESOLVED] }
     FinanceOpenDiscrepancyList:
       type: object
       additionalProperties: false
