@@ -124,14 +124,17 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 // payoutReviewQueue is a bounded operator read model, not an execution queue.
 // A historical ALLOW without verified outgoing evidence requires inspection,
 // never blind resubmission. Use exactly the specialist's payout status owner.
+// Transport evidence is shown separately and never upgrades the payout status.
 type payoutReviewItem struct {
-	InstructionID  string `json:"instruction_id"`
-	OrderID        string `json:"order_id"`
-	AmountMinor    string `json:"amount_minor"`
-	Currency       string `json:"currency"`
-	Status         string `json:"status"`
-	Reason         string `json:"reason"`
-	Reconciliation string `json:"reconciliation"`
+	InstructionID    string `json:"instruction_id"`
+	OrderID          string `json:"order_id"`
+	AmountMinor      string `json:"amount_minor"`
+	Currency         string `json:"currency"`
+	Status           string `json:"status"`
+	Reason           string `json:"reason"`
+	Reconciliation   string `json:"reconciliation"`
+	DispatchStatus   string `json:"dispatch_status"`
+	DispatchAttempts int    `json:"dispatch_attempts"`
 }
 
 type payoutReviewQueue struct {
@@ -158,9 +161,21 @@ func financePayoutReviewTx(ctx context.Context, tx *sql.Tx, after string) (payou
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.id::text, i.order_id::text, s.specialist_identity_id::text,
-       i.beneficiary_amount_minor::text, i.currency, count(*) OVER()
+       i.beneficiary_amount_minor::text, i.currency, count(*) OVER(),
+       CASE
+         WHEN e.event_id IS NULL THEN 'INSTRUCTION_EVENT_MISSING'
+         WHEN r.event_id IS NOT NULL AND e.delivery_status='DELIVERED' THEN 'GATEWAY_RECEIPT_CONFIRMED'
+         WHEN r.event_id IS NOT NULL THEN 'GATEWAY_RECEIPT_PENDING_ACK'
+         WHEN e.delivery_status='DELIVERED' THEN 'DELIVERY_RECEIPT_MISSING'
+         WHEN e.attempts>0 THEN 'DELIVERY_RETRY_PENDING'
+         ELSE 'DELIVERY_PENDING'
+       END, COALESCE(e.attempts,0)
 FROM finance_settlement_instructions i
 JOIN orders o ON o.id=i.order_id JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+LEFT JOIN outbox_events e ON e.idempotency_key='finance-payout-requested:'||i.id::text
+    AND e.event_type='finance.payout_instruction.requested' AND e.aggregate_ref='settlement/'||i.id::text AND e.producer='finance-r4'
+LEFT JOIN event_gateway_receipts r ON r.event_id=e.event_id AND r.idempotency_key=e.idempotency_key
+    AND r.event_type=e.event_type AND r.aggregate_ref=e.aggregate_ref
 WHERE EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
 AND NOT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence e WHERE e.settlement_instruction_id=i.id)
 AND ($1='' OR (i.created_at,i.id) > (
@@ -176,7 +191,7 @@ ORDER BY i.created_at, i.id LIMIT 21`, after)
 	var candidates []candidate
 	for rows.Next() {
 		var c candidate
-		if err = rows.Scan(&c.item.InstructionID, &c.item.OrderID, &c.identity, &c.item.AmountMinor, &c.item.Currency, &out.ObservedCandidates); err != nil {
+		if err = rows.Scan(&c.item.InstructionID, &c.item.OrderID, &c.identity, &c.item.AmountMinor, &c.item.Currency, &out.ObservedCandidates, &c.item.DispatchStatus, &c.item.DispatchAttempts); err != nil {
 			rows.Close()
 			return out, err
 		}

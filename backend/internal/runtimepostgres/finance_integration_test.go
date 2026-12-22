@@ -551,7 +551,42 @@ INSERT INTO finance_provider_evidence
 		t.Fatalf("second payout instruction issued: %+v %v", d, err)
 	}
 	assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
-	assertFinanceGatewayReceipt(t, tx, "finance-payout-requested:"+instructionID)
+	assertDispatch := func(want string, attempts int) {
+		t.Helper()
+		queue, err := financePayoutReviewTx(ctx, tx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range queue.Items {
+			if item.InstructionID == instructionID {
+				if item.Status != "INSTRUCTED" || item.DispatchStatus != want || item.DispatchAttempts != attempts {
+					t.Fatalf("wrong payout dispatch review: %+v, want %s/%d without bank confirmation", item, want, attempts)
+				}
+				return
+			}
+		}
+		t.Fatal("instructed payout missing from operator queue")
+	}
+	key := "finance-payout-requested:" + instructionID
+	setDispatch := func(statement string) {
+		t.Helper()
+		if _, err := tx.Exec(statement, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertDispatch("DELIVERY_PENDING", 0)
+	withSavepoint(t, tx, func() {
+		setDispatch("UPDATE outbox_events SET attempts=1 WHERE idempotency_key=$1")
+		assertDispatch("DELIVERY_RETRY_PENDING", 1)
+		setDispatch("UPDATE outbox_events SET delivery_status='DELIVERED',delivered_at=now() WHERE idempotency_key=$1")
+		assertDispatch("DELIVERY_RECEIPT_MISSING", 1)
+	})
+	assertFinanceGatewayReceipt(t, tx, key)
+	assertDispatch("GATEWAY_RECEIPT_PENDING_ACK", 0)
+	withSavepoint(t, tx, func() {
+		setDispatch("UPDATE outbox_events SET delivery_status='DELIVERED',delivered_at=now(),attempts=1 WHERE idempotency_key=$1")
+		assertDispatch("GATEWAY_RECEIPT_CONFIRMED", 1)
+	})
 	if awaiting, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID); err != nil ||
 		awaiting == nil || awaiting.PayoutStatus != "INSTRUCTED" ||
 		awaiting.ReconciliationOutcome != "NOT_RECONCILED" {
