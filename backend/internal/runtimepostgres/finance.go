@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -528,15 +527,7 @@ func (c *Checker) ApplyFinanceProviderWebhook(ctx context.Context, envelope conn
 
 func decodeFinanceProviderPayload(raw json.RawMessage) (FinanceEvidencePayload, error) {
 	var payload FinanceEvidencePayload
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&payload); err != nil {
-		return FinanceEvidencePayload{}, ErrFinanceEvidenceInvalid
-	}
-	// JSON may be signed but still contain additional unaccounted instructions.
-	// Reject both multiple objects and trailing garbage at the storage boundary.
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
+	if err := connector.DecodeWebhookObject(raw, &payload); err != nil {
 		return FinanceEvidencePayload{}, ErrFinanceEvidenceInvalid
 	}
 	// A signed null or empty object must never become a financial event.

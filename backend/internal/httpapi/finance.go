@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -27,15 +26,8 @@ func registerFinance(mux *http.ServeMux, store FinanceStore, keys connector.Webh
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		var event connector.WebhookEnvelope
-		decoder := json.NewDecoder(r.Body)
-		if err := decoder.Decode(&event); err != nil {
-			writeDemandError(w, r, http.StatusUnauthorized, "FINANCE_PROVIDER_EVIDENCE_UNVERIFIED", "Подпись провайдера не подтверждена.", false, nil)
-			return
-		}
-		// Reject multiple JSON documents and trailing garbage. Otherwise the
-		// signed first envelope could conceal a second, unaudited event.
-		var trailing json.RawMessage
-		if err := decoder.Decode(&trailing); err != io.EOF {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || connector.DecodeWebhookObject(raw, &event) != nil {
 			writeDemandError(w, r, http.StatusUnauthorized, "FINANCE_PROVIDER_EVIDENCE_UNVERIFIED", "Подпись провайдера не подтверждена.", false, nil)
 			return
 		}
