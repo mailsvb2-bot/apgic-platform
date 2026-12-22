@@ -5,6 +5,7 @@ import {
   extractCanonicalDeepLinkToken,
   extractAccountEmailLink,
   resolveCanonicalUniversalLink,
+  observeNativeLinks,
 } from "./mobile-deep-link-client.ts";
 
 const token = "v1.c2VhbGVkLWFlYWQtYmxvYg";
@@ -202,4 +203,43 @@ test("account email links accept only exact canonical origin, path and proof", (
     "https://apgic.ru/account#login=" + proof,
     "https://apgic.ru/other#verify=" + proof,
   ]) assert.equal(extractAccountEmailLink(url), null);
+});
+
+test("rapid finance links only open the latest order, not a delayed launch link or response", async () => {
+  const finance = (id: string) => "/orders/00000000-0000-4000-8000-00000000000" + id + "/finance";
+  const urls = ["launch", "old", "new", "dispose"].map(key => "https://apgic.ru/l/v1." + key);
+  let launch!: (url: string) => void, emit!: (url: string) => void;
+  let unsubscribed = false;
+  const releases = new Map<string, () => void>();
+  const opened: string[] = [];
+  const received: string[] = [];
+  const answers = new Map(urls.slice(1).map((url, i) => [url, finance(String(i + 1))]));
+  const stop = observeNativeLinks({
+    readInitial: () => new Promise(resolve => { launch = resolve; }),
+    subscribe: receive => { emit = receive; return () => { unsubscribed = true; }; },
+    handle: async (url, current) => {
+      received.push(url);
+      const result = await resolveCanonicalUniversalLink(url, {
+        request: () => new Promise(resolve => releases.set(url, () => resolve({
+          status: 200,
+          async json() {
+            const target = answers.get(url);
+            return {decision:"ALLOW", reason_code:"DEEPLINK_ALLOWED", canonical_path:target,
+              canonical_web_fallback:"https://apgic.ru" + target, expires_at:"2090-10-01T12:15:00Z"};
+          },
+        }))),
+      });
+      if (current() && result.action === "OPEN_APP_PATH") opened.push(result.target);
+    },
+  });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  emit(urls[1]); emit(urls[2]);
+  launch(urls[0]);
+  releases.get(urls[2])!(); await flush();
+  releases.get(urls[1])!(); await flush();
+  emit(urls[3]); stop();
+  releases.get(urls[3])!(); await flush();
+  assert.equal(unsubscribed, true);
+  assert.deepEqual(received, urls.slice(1));
+  assert.deepEqual(opened, [finance("2")]);
 });

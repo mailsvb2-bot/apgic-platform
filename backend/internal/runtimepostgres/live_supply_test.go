@@ -213,6 +213,80 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err != nil || len(views) != 1 || len(views[0].Candidates) != 1 || views[0].Candidates[0].Slot.ID != slot.ID || views[0].Candidates[0].PriceMinor != offer.PriceMinor {
 		t.Fatalf("waitlist canonical candidates: %#v, %v", views, err)
 	}
+	// Exercise actual candidate selection → durable notification intent before the
+	// slot is held, using the same real PostgreSQL and demand owner. A failure
+	// for an earlier candidate must not starve the next applicant.
+	if !t.Run("waitlist_notice_isolation_and_retry", func(t *testing.T) {
+		ctx := context.Background()
+		other, err := persistentid.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherIntent, err := service.CreateIntentForIdentity(other, "мне тревожно")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = service.ConfirmIntent(otherIntent.ID, []string{"anxiety"}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		blocked, err := service.JoinWaitlist(ctx, other, demand.WaitRequest{IntentID: otherIntent.ID,
+			Mode: demand.WaitSpecific, SpecialistID: created.ID, Before: end.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := service.LeaveWaitlist(ctx, other, blocked.ID); err != nil {
+				t.Error(err)
+			}
+		}()
+		// Negative fixture scoped to a single generated UUID, only on the explicit
+		// integration database. It cannot affect another waitlist or real delivery.
+		var quoted string
+		if err = store.db.QueryRowContext(ctx, "SELECT quote_literal($1::uuid)", blocked.ID).Scan(&quoted); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = store.db.ExecContext(ctx, `ALTER TABLE notification_intents ADD CONSTRAINT ci_waitlist_block_one_candidate
+			CHECK (waitlist_id IS DISTINCT FROM `+quoted+`::uuid) NOT VALID`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := store.db.ExecContext(ctx, "ALTER TABLE notification_intents DROP CONSTRAINT IF EXISTS ci_waitlist_block_one_candidate"); err != nil {
+				t.Error(err)
+			}
+		}()
+		if _, err = store.db.ExecContext(ctx, `UPDATE client_waitlist SET availability_checked_at=CASE WHEN id=$1::uuid THEN '2000-01-01'::timestamptz ELSE '2000-01-02'::timestamptz END
+			WHERE id IN ($1::uuid,$2::uuid)`, blocked.ID, wait.ID); err != nil {
+			t.Fatal(err)
+		}
+		if count, err := store.QueueWaitlistAvailability(ctx, 1000); err == nil || count < 1 {
+			t.Fatalf("one candidate error must not prevent next notice: count=%d err=%v", count, err)
+		}
+		check := func(id string, want int, marked bool) {
+			t.Helper()
+			var count int
+			var actual bool
+			if err := store.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM notification_intents WHERE waitlist_id=$1::uuid AND purpose='WAITLIST_AVAILABLE'), availability_notified_at IS NOT NULL FROM client_waitlist WHERE id=$1::uuid`, id).Scan(&count, &actual); err != nil || count != want || actual != marked {
+				t.Fatalf("notice/marker mismatch: count=%d marked=%v err=%v", count, actual, err)
+			}
+		}
+		check(blocked.ID, 0, false)
+		check(wait.ID, 1, true)
+		if _, err := store.db.ExecContext(ctx, "ALTER TABLE notification_intents DROP CONSTRAINT ci_waitlist_block_one_candidate"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.QueueWaitlistAvailability(ctx, 1000); err != nil {
+			t.Fatal(err)
+		}
+		check(blocked.ID, 1, true)
+		check(wait.ID, 1, true)
+		if _, err := store.QueueWaitlistAvailability(ctx, 1000); err != nil {
+			t.Fatal(err)
+		}
+		check(blocked.ID, 1, true)
+		check(wait.ID, 1, true)
+	}) {
+		t.FailNow()
+	}
 	if _, err := service.AcceptWaitlist(context.Background(), specialistIdentityID, wait.ID, slot.ID); !errors.Is(err, demand.ErrWaitlistNotFound) {
 		t.Fatalf("foreign waitlist accepted: %v", err)
 	}

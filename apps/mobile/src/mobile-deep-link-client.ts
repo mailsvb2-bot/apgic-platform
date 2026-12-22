@@ -161,3 +161,23 @@ export function extractAccountEmailLink(raw: string): {purpose:"verify"|"registe
   if (!match) return null;
   return {purpose:match[1] as "verify"|"register"|"reset",token:match[2]};
 }
+
+// A live URL supersedes the launch URL and any older in-flight response.
+export function observeNativeLinks(options: {
+  readInitial: () => Promise<string | null | undefined>;
+  subscribe: (receive: (url: string) => void) => () => void;
+  handle: (url: string, isCurrent: () => boolean) => Promise<void>;
+}): () => void {
+  let active = true;
+  let generation = 0;
+  const receive = (url: string | null | undefined) => {
+    if (!active || !url) return;
+    const current = ++generation;
+    void options.handle(url, () => active && generation === current);
+  };
+  const unsubscribe = options.subscribe(receive);
+  void options.readInitial().then(url => {
+    if (generation === 0) receive(url);
+  }, () => {});
+  return () => { active = false; unsubscribe(); };
+}
