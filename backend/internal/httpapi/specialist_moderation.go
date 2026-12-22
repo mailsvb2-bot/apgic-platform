@@ -588,13 +588,18 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		owner, supported := store.(interface {
-			PlatformAdminOperations(context.Context, string) (json.RawMessage, error)
+			PlatformAdminOperations(context.Context, string, string) (json.RawMessage, error)
 		})
 		if !supported {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Мониторинг недоступен.")
 			return
 		}
-		result, err := owner.PlatformAdminOperations(r.Context(), actor)
+		after := r.URL.Query().Get("payout_after")
+		if after != "" && !academyUUID(after) {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Недопустимый указатель страницы.")
+			return
+		}
+		result, err := owner.PlatformAdminOperations(r.Context(), actor, after)
 		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
 			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
 			return

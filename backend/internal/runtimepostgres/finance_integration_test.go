@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -344,7 +345,7 @@ WHERE s.id=$1::uuid
 
 	assertPayoutReview := func(wantStatus, wantReason string) {
 		t.Helper()
-		queue, err := financePayoutReviewTx(ctx, tx)
+		queue, err := financePayoutReviewTx(ctx, tx, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -557,6 +558,70 @@ INSERT INTO finance_provider_evidence
 		t.Fatalf("payout instruction presented as completed payout: %+v %v", awaiting, err)
 	}
 	assertPayoutReview("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
+	// A stable cursor never repeats an instruction; invalid or missing
+	// cursors must not masquerade as an empty successful review.
+	assertAfterInstruction := func() {
+		t.Helper()
+		page, err := financePayoutReviewTx(ctx, tx, instructionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page.Items {
+			if row.InstructionID == instructionID {
+				t.Fatal("payout cursor repeated the boundary")
+			}
+		}
+	}
+	assertAfterInstruction()
+	// Prove the actual SQL page boundary with 21 independent paid and
+	// fulfilled consultations, not mock rows from a second financial model.
+	withSavepoint(t, tx, func() {
+		for i := 1; i <= 20; i++ {
+			prefix := fmt.Sprintf("00000%03x", 0x900+i)
+			copyFixture := strings.ReplaceAll(string(fixture), "0000000f", prefix)
+			copyFixture = strings.Replace(copyFixture, "interval '1 hour'", fmt.Sprintf("interval '%d hours'", 1+3*i), 1)
+			copyFixture = strings.Replace(copyFixture, "interval '2 hours'", fmt.Sprintf("interval '%d hours'", 2+3*i), 1)
+			for _, ref := range []string{"pay-attempt-r4", "ci-b/attempt-r4", "ci-b-r4-captured", "provider-event-r4-captured",
+				"ci-r4-capture", "corr-r4-finance-ci", "room/r4-ci", "provider-evidence/r4-", "r4-fact-"} {
+				copyFixture = strings.ReplaceAll(copyFixture, ref, fmt.Sprintf("%s-%d", ref, i))
+			}
+			mustExec(t, tx, copyFixture)
+			order := strings.ReplaceAll(financeTestOrderID, "0000000f", prefix)
+			settle, err := settleOrderTx(ctx, tx, order, now)
+			if err != nil || settle.Status != "INSTRUCTED" {
+				t.Fatalf("page fixture settlement %d: %+v %v", i, settle, err)
+			}
+			p := FinanceEvidencePayload{EvidenceKind: "SETTLEMENT_EXECUTED", SettlementInstructionID: settle.SettlementInstructionID,
+				ProviderReference: fmt.Sprintf("ci-page-%d-settled", i), GrossAmountMinor: 20000, ProviderFeeMinor: 300, Currency: "RUB"}
+			if _, err := record(financeTestProviderB, p.ProviderReference, fmt.Sprintf("sha256:%064x", 1000+i), p); err != nil {
+				t.Fatal(err)
+			}
+			p = FinanceEvidencePayload{EvidenceKind: "PAYOUT_ELIGIBILITY", SettlementInstructionID: settle.SettlementInstructionID,
+				ProviderReference: fmt.Sprintf("ci-page-%d-eligible", i), PayoutEligible: &eligible,
+				ComplianceEvidenceRef: fmt.Sprintf("ci-page-%d-kyc", i), Currency: "RUB"}
+			if d, err := record(financeTestProviderB, p.ProviderReference, fmt.Sprintf("sha256:%064x", 2000+i), p); err != nil || d.ReasonCode != "PAYOUT_INSTRUCTION_READY" {
+				t.Fatalf("page fixture payout %d: %+v %v", i, d, err)
+			}
+		}
+		first, err := financePayoutReviewTx(ctx, tx, "")
+		if err != nil || first.ObservedCandidates != 21 || len(first.Items) != 20 || first.NextCursor == "" {
+			t.Fatalf("first payout page: %+v %v", first, err)
+		}
+		second, err := financePayoutReviewTx(ctx, tx, first.NextCursor)
+		if err != nil || second.ObservedCandidates != 1 || len(second.Items) != 1 || second.NextCursor != "" {
+			t.Fatalf("second payout page: %+v %v", second, err)
+		}
+		for _, row := range first.Items {
+			if row.InstructionID == second.Items[0].InstructionID {
+				t.Fatal("payout review repeated a row across pages")
+			}
+		}
+	})
+	for _, bad := range []string{"not-a-cursor", "00000000-0000-0000-0000-00000000ffff"} {
+		if _, err := financePayoutReviewTx(ctx, tx, bad); err == nil {
+			t.Fatal("invalid payout cursor returned a successful review")
+		}
+	}
 	if _, err := record(financeTestProviderB, "b-wrong-paid", digest("e"), ev("PAYOUT_EXECUTED", 17999, 0)); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 		t.Fatalf("mismatched external payout amount accepted: %v", err)
 	}
@@ -768,6 +833,7 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 	}
 
 	assertPayoutReview("", "")
+	assertAfterInstruction() // a now-confirmed row is still a valid cursor
 
 	// 6. Missing evidence survives a retry of the same durable run.
 	start, end := now.Add(-time.Hour), now.Add(time.Hour)

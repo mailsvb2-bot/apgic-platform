@@ -137,10 +137,25 @@ type payoutReviewItem struct {
 type payoutReviewQueue struct {
 	ObservedCandidates int64              `json:"observed_candidates"`
 	Items              []payoutReviewItem `json:"items"`
+	NextCursor         string             `json:"next_cursor"`
 }
 
-func financePayoutReviewTx(ctx context.Context, tx *sql.Tx) (payoutReviewQueue, error) {
+func financePayoutReviewTx(ctx context.Context, tx *sql.Tx, after string) (payoutReviewQueue, error) {
 	out := payoutReviewQueue{Items: []payoutReviewItem{}}
+	if after != "" {
+		if !financeUUIDPattern.MatchString(after) {
+			return out, errors.New("invalid payout review cursor")
+		}
+		// The cursor names an immutable instruction, not a mutable queue
+		// index. A payout confirmed since page one remains a valid boundary.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM finance_settlement_instructions WHERE id=$1::uuid)`, after).Scan(&exists); err != nil {
+			return out, err
+		}
+		if !exists {
+			return out, errors.New("unknown payout review cursor")
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.id::text, i.order_id::text, s.specialist_identity_id::text,
        i.beneficiary_amount_minor::text, i.currency, count(*) OVER()
@@ -148,7 +163,9 @@ FROM finance_settlement_instructions i
 JOIN orders o ON o.id=i.order_id JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
 WHERE EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
 AND NOT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence e WHERE e.settlement_instruction_id=i.id)
-ORDER BY i.created_at, i.id LIMIT 20`)
+AND ($1='' OR (i.created_at,i.id) > (
+    SELECT cursor.created_at,cursor.id FROM finance_settlement_instructions cursor WHERE cursor.id=NULLIF($1,'')::uuid))
+ORDER BY i.created_at, i.id LIMIT 21`, after)
 	if err != nil {
 		return out, err
 	}
@@ -169,6 +186,10 @@ ORDER BY i.created_at, i.id LIMIT 20`)
 	rows.Close()
 	if err != nil {
 		return out, err
+	}
+	if len(candidates) > 20 {
+		out.NextCursor = candidates[19].item.InstructionID
+		candidates = candidates[:20]
 	}
 	for _, c := range candidates {
 		status, err := readFinanceOrderStatusTx(ctx, tx, c.item.OrderID, c.identity)

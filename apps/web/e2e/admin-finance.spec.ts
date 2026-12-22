@@ -58,3 +58,25 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  await expect(page.getByRole("alert").filter({hasText:"Нет полномочий."})).toBeVisible();
  await expect(queue).toHaveCount(0);
 });
+
+test("operator can review later payouts without resubmitting them",async({page})=>{
+ await page.route("**/v1/admin/overview",route=>route.fulfill({json:{users:2}}));
+ await page.route("**/v1/admin/records/**",route=>route.fulfill({json:{items:[],next_cursor:""}}));
+ const cursor="00000000-0000-0000-0000-00000000f001";
+ await page.route("**/v1/admin/operations**",route=>{
+  const after=new URL(route.request().url()).searchParams.get("payout_after");
+  const items=after?[{instruction_id:"later",order_id:"later-order",amount_minor:"9000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_PROVIDER_REJECTED",reconciliation:"NOT_RECONCILED"}]:[{instruction_id:cursor,order_id:"first-order",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_INSTRUCTION_READY",reconciliation:"NOT_RECONCILED"}];
+  return route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:after?1:21,items,next_cursor:after?"":cursor}}});
+ });
+ await page.goto("/admin");
+ await page.getByRole("button",{name:"Мониторинг",exact:true}).click();
+ const queue=page.getByRole("region",{name:"Выплаты, требующие сверки"});
+ await expect(queue.getByText("first-order",{exact:true})).toBeVisible();
+ await queue.getByRole("button",{name:"Следующая страница выплат"}).click();
+ await expect(queue.getByText("later-order",{exact:true})).toBeVisible();
+ await expect(queue.getByText("first-order",{exact:true})).toHaveCount(0);
+ await expect(queue.getByRole("button",{name:"Следующая страница выплат"})).toHaveCount(0);
+ await queue.getByRole("button",{name:"Предыдущая страница выплат"}).click();
+ await expect(queue.getByText("first-order",{exact:true})).toBeVisible();
+ await expect(queue.getByRole("button",{name:"Предыдущая страница выплат"})).toHaveCount(0);
+});

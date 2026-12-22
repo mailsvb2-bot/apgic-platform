@@ -9,7 +9,7 @@ type AcademyVersion={version_id:string;title:string;version_no:number;mappings:{
 type CostPermission={provider_id:string;settlement_id:string;category:string;approved_at:string;revoked_at:string|null};
 type Contribution={order_id:string;currency:string;status:string;contribution_minor:string|null;contribution_percent:string|null};
 type NoShowReview={booking_id:string;booking_state:string;source_hash:string;ends_at:string;responsibility:string;basis:string;revision:number;source_set:Record<string,unknown>};
-type PayoutReview={observed_candidates:number;items:{instruction_id:string;order_id:string;amount_minor:string;currency:string;status:string;reason:string;reconciliation:string}[]};
+type PayoutReview={observed_candidates:number;next_cursor?:string;items:{instruction_id:string;order_id:string;amount_minor:string;currency:string;status:string;reason:string;reconciliation:string}[]};
 type Snapshot={payout_review_queue?:PayoutReview;refund_recovery_queue?:{refund_id:string;order_id:string;state:string;updated_at:string;policy_version:string;bank_refunded_at?:string|null}[];no_show_reviews?:NoShowReview[];professional_trust?:{specialist_id:string;topic_id:string;accepted_documents:number;completed_versions:number}[];booking_coverage_queue?:{booking_id:string;updated_at:string}[];finance_contributions?:Contribution[];finance_cost_permissions?:CostPermission[];academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
 const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-payout-recovery":"Восстановление решений о выплатах","finance-refunds":"Банковские возвраты","finance-refund-recovery":"Восстановление подтверждений возврата","finance-refund-readback":"Независимая сверка возвратов","waitlist-email":"Email листа ожидания","finance-capture-recovery":"Восстановление подтверждений оплаты","finance-bank-reference-recovery":"Восстановление банковских идентификаторов","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий","market-liquidity":"Сбор ликвидности рынка"};
 const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
@@ -19,6 +19,9 @@ export function OperationsPanel(){
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
  const [error,setError]=useState("");
  const [revision,setRevision]=useState(0);
+ const [payoutPages,setPayoutPages]=useState<string[]>([""]);
+ const payoutAfter=payoutPages[payoutPages.length-1];
+ function movePayoutPage(pages:string[]){setSnapshot(null);setError("");setPayoutPages(pages);}
  useEffect(()=>{
   const controller=new AbortController();
   let active=false;
@@ -26,7 +29,7 @@ export function OperationsPanel(){
    if(active||controller.signal.aborted)return;
    active=true;
    try{
-    const response=await fetch("/v1/admin/operations",{credentials:"include",cache:"no-store",signal:controller.signal});
+    const response=await fetch("/v1/admin/operations"+(payoutAfter?"?payout_after="+encodeURIComponent(payoutAfter):""),{credentials:"include",cache:"no-store",signal:controller.signal});
     if(!response.ok)throw new Error(response.status===403?"Нет полномочий.":"Мониторинг недоступен; состояние платформы неизвестно.");
     const result=await response.json() as Snapshot;
     if(!controller.signal.aborted){setSnapshot(result);setError("");}
@@ -35,7 +38,7 @@ export function OperationsPanel(){
   }
   void load();const timer=setInterval(()=>{if(document.visibilityState==="visible")void load();},60000);
   return ()=>{clearInterval(timer);controller.abort();};
- },[revision]);
+ },[revision,payoutAfter]);
  return <section aria-label="Мониторинг и аварийные операции"><h2>Мониторинг и аварийные операции</h2>
  <button onClick={()=>setRevision(n=>n+1)}>Обновить мониторинг</button>
  {error&&<p role="alert">{error}</p>}
@@ -46,8 +49,11 @@ export function OperationsPanel(){
  <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
  <section aria-label="Выплаты, требующие сверки"><h3>Выплаты, требующие сверки</h3>
  <p>Есть решение о выплате, но нет проверенного банковского подтверждения. Не отправляйте выплату повторно: сверяйте её с провайдером.</p>
- {snapshot.payout_review_queue?<><p>Кандидатов при чтении: {snapshot.payout_review_queue.observed_candidates}. Показано: {snapshot.payout_review_queue.items.length} (до 20 старейших).</p>
- {snapshot.payout_review_queue.items.length?<div style={{overflowX:"auto"}}><table><thead><tr><th>Расчёт</th><th>Заказ</th><th>Сумма в минорных единицах</th><th>Состояние выплаты</th><th>Причина</th><th>Сверка</th></tr></thead><tbody>{snapshot.payout_review_queue.items.map(p=><tr key={p.instruction_id}><td>{p.instruction_id}</td><td>{p.order_id}</td><td>{p.amount_minor} {p.currency}</td><td>{p.status==="INSTRUCTED"?"Ожидает подтверждения провайдера":p.status==="BLOCKED"?"Заблокирована / требует проверки":p.status}</td><td>{p.reason||"Нет подтверждённой причины"}</td><td>{p.reconciliation}</td></tr>)}</tbody></table></div>:<p>Нет записей для показа. Это не подтверждает полноту банковских данных.</p>}</>:<p>Нет данных об очереди.</p>}</section>
+ {snapshot.payout_review_queue?<><p>Кандидатов на этой и следующих страницах: {snapshot.payout_review_queue.observed_candidates}. Показано: {snapshot.payout_review_queue.items.length} (до 20).</p>
+ {snapshot.payout_review_queue.items.length?<div style={{overflowX:"auto"}}><table><thead><tr><th>Расчёт</th><th>Заказ</th><th>Сумма в минорных единицах</th><th>Состояние выплаты</th><th>Причина</th><th>Сверка</th></tr></thead><tbody>{snapshot.payout_review_queue.items.map(p=><tr key={p.instruction_id}><td>{p.instruction_id}</td><td>{p.order_id}</td><td>{p.amount_minor} {p.currency}</td><td>{p.status==="INSTRUCTED"?"Ожидает подтверждения провайдера":p.status==="BLOCKED"?"Заблокирована / требует проверки":p.status}</td><td>{p.reason||"Нет подтверждённой причины"}</td><td>{p.reconciliation}</td></tr>)}</tbody></table></div>:<p>Нет записей для показа. Это не подтверждает полноту банковских данных.</p>}
+ {payoutPages.length>1&&<button onClick={()=>movePayoutPage(payoutPages.slice(0,-1))}>Предыдущая страница выплат</button>}
+ {snapshot.payout_review_queue.next_cursor&&<button onClick={()=>movePayoutPage([...payoutPages,snapshot.payout_review_queue!.next_cursor!])}>Следующая страница выплат</button>}
+ </>:<p>Нет данных об очереди.</p>}</section>
  <section><h3>Возвраты, требующие сверки</h3><p>Запись в этой очереди не разрешает повторную отправку Cancel.</p>{snapshot.refund_recovery_queue?.length?<table><thead><tr><th>Возврат</th><th>Заказ</th><th>Состояние</th><th>Обновлено</th><th>Политика</th><th>GetState REFUNDED</th></tr></thead><tbody>{snapshot.refund_recovery_queue.map(r=><tr key={r.refund_id}><td>{r.refund_id}</td><td>{r.order_id}</td><td>{r.state}</td><td>{new Date(r.updated_at).toLocaleString("ru-RU")}</td><td>{r.policy_version}</td><td>{r.bank_refunded_at?new Date(r.bank_refunded_at).toLocaleString("ru-RU"):"Нет подтверждения"}</td></tr>)}</tbody></table>:<p>{snapshot.refund_recovery_queue?"Нет записей в очереди.":"Нет данных об очереди."}</p>}</section>
  <section><h3>Профессиональная компетентность</h3>{snapshot.professional_trust?.length?<table><thead><tr><th>Специалист</th><th>Направление</th><th>Проверенные документы</th><th>Курсы Academy</th></tr></thead><tbody>{snapshot.professional_trust.map(t=><tr key={t.specialist_id+":"+t.topic_id}><td>{t.specialist_id}</td><td>{t.topic_id}</td><td>{t.accepted_documents}</td><td>{t.completed_versions}</td></tr>)}</tbody></table>:<p>Нет доступных подтверждённых данных.</p>}</section>
  <NoShowReviewPanel items={snapshot.no_show_reviews??[]} onDone={()=>setRevision(n=>n+1)}/>

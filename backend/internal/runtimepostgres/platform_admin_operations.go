@@ -24,7 +24,7 @@ func (c *Checker) RecordWorkerObservation(parent context.Context, component, sta
 	return err
 }
 
-func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (json.RawMessage, error) {
+func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfter string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -136,7 +136,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
-	review, err := financePayoutReviewTx(ctx, tx)
+	review, err := financePayoutReviewTx(ctx, tx, payoutAfter)
 	if err != nil {
 		return nil, err
 	}

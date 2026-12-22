@@ -52,7 +52,7 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	}
 	readEmail := func() emailObservation {
 		t.Helper()
-		raw, err := db.PlatformAdminOperations(ctx, actor)
+		raw, err := db.PlatformAdminOperations(ctx, actor, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if count, err := db.CollectMarketLiquidity(ctx); err != nil || count != 0 {
 		t.Fatalf("duplicate hourly collection: %d %v", count, err)
 	}
-	rawLiquidity, err := db.PlatformAdminOperations(ctx, actor)
+	rawLiquidity, err := db.PlatformAdminOperations(ctx, actor, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +130,11 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if unchanged := readEmail(); unchanged.Accepted != after.Accepted || unchanged.Failed != after.Failed {
 		t.Fatal("invalid purpose affected statistics")
 	}
-	if _, err := db.PlatformAdminOperations(ctx, other); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
-		t.Fatalf("unauthorized operations: %v", err)
+	// Page navigation is the same protected API, not an alternate data path.
+	for _, cursor := range []string{"", "00000000-0000-0000-0000-00000000ffff"} {
+		if _, err := db.PlatformAdminOperations(ctx, other, cursor); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+			t.Fatalf("unauthorized operations: %v", err)
+		}
 	}
 	for _, days := range []int{7, 30, 90} {
 		raw, err := db.PlatformAdminFinance(ctx, actor, days)
