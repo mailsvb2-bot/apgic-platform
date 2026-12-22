@@ -75,11 +75,15 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 		t.Fatal(err)
 	}
 	var liquidity struct {
-		Market  marketcell.LiquiditySnapshot   `json:"market_liquidity"`
-		History []marketcell.LiquiditySnapshot `json:"market_liquidity_history"`
+		Market       marketcell.LiquiditySnapshot   `json:"market_liquidity"`
+		History      []marketcell.LiquiditySnapshot `json:"market_liquidity_history"`
+		PayoutReview *payoutReviewQueue             `json:"payout_review_queue"`
 	}
 	if err = json.Unmarshal(rawLiquidity, &liquidity); err != nil || len(liquidity.Market.Items) != 4 || len(liquidity.History) == 0 || liquidity.Market.ObservedAt.IsZero() {
 		t.Fatalf("invalid liquidity snapshot: %s %v", rawLiquidity, err)
+	}
+	if liquidity.PayoutReview == nil || liquidity.PayoutReview.Items == nil {
+		t.Fatalf("operator payout review missing from the authorized API: %s", rawLiquidity)
 	}
 	for _, item := range liquidity.Market.Items {
 		if item.AttestedContributionCohortOrders == nil || item.AttestedContributionReviewedOrders == nil {

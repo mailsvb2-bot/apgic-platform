@@ -120,3 +120,69 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		'mismatch_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MISMATCH'),
 		'needs_recheck',(SELECT pending FROM reconciliation_recheck),
 		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`
+
+// payoutReviewQueue is a bounded operator read model, not an execution queue.
+// A historical ALLOW without verified outgoing evidence requires inspection,
+// never blind resubmission. Use exactly the specialist's payout status owner.
+type payoutReviewItem struct {
+	InstructionID  string `json:"instruction_id"`
+	OrderID        string `json:"order_id"`
+	AmountMinor    string `json:"amount_minor"`
+	Currency       string `json:"currency"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason"`
+	Reconciliation string `json:"reconciliation"`
+}
+
+type payoutReviewQueue struct {
+	ObservedCandidates int64              `json:"observed_candidates"`
+	Items              []payoutReviewItem `json:"items"`
+}
+
+func financePayoutReviewTx(ctx context.Context, tx *sql.Tx) (payoutReviewQueue, error) {
+	out := payoutReviewQueue{Items: []payoutReviewItem{}}
+	rows, err := tx.QueryContext(ctx, `
+SELECT i.id::text, i.order_id::text, s.specialist_identity_id::text,
+       i.beneficiary_amount_minor::text, i.currency, count(*) OVER()
+FROM finance_settlement_instructions i
+JOIN orders o ON o.id=i.order_id JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+WHERE EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
+AND NOT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence e WHERE e.settlement_instruction_id=i.id)
+ORDER BY i.created_at, i.id LIMIT 20`)
+	if err != nil {
+		return out, err
+	}
+	type candidate struct {
+		item     payoutReviewItem
+		identity string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err = rows.Scan(&c.item.InstructionID, &c.item.OrderID, &c.identity, &c.item.AmountMinor, &c.item.Currency, &out.ObservedCandidates); err != nil {
+			rows.Close()
+			return out, err
+		}
+		candidates = append(candidates, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return out, err
+	}
+	for _, c := range candidates {
+		status, err := readFinanceOrderStatusTx(ctx, tx, c.item.OrderID, c.identity)
+		if err != nil {
+			return out, err
+		}
+		if status == nil {
+			return out, errors.New("payout review order disappeared")
+		}
+		if status.PayoutStatus == "PROVIDER_PAID_OUT" {
+			continue // authentic proof arrived between candidate selection and readback
+		}
+		c.item.Status, c.item.Reason, c.item.Reconciliation = status.PayoutStatus, status.PayoutReasonCode, status.ReconciliationOutcome
+		out.Items = append(out.Items, c.item)
+	}
+	return out, nil
+}

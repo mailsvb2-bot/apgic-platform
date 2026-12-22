@@ -342,6 +342,26 @@ WHERE s.id=$1::uuid
 		return err
 	})
 
+	assertPayoutReview := func(wantStatus, wantReason string) {
+		t.Helper()
+		queue, err := financePayoutReviewTx(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range queue.Items {
+			if item.InstructionID != instructionID {
+				continue
+			}
+			if wantStatus == "" || item.OrderID != financeTestOrderID || item.Status != wantStatus || item.Reason != wantReason || item.AmountMinor != "18000" || item.Currency != "RUB" {
+				t.Fatalf("wrong payout review item: %+v, want %s/%s", item, wantStatus, wantReason)
+			}
+			return
+		}
+		if wantStatus != "" {
+			t.Fatalf("payout missing from operator review: %+v", queue)
+		}
+	}
+	assertPayoutReview("", "")
 	// Settlement is the prerequisite to revealing or authorizing a payout.
 	withSavepoint(t, tx, func() {
 		eligible := true
@@ -477,6 +497,7 @@ INSERT INTO finance_provider_evidence
 				status.PayoutReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" || status.ReconciliationOutcome != "NOT_RECONCILED" {
 				t.Fatalf("historic authorization without its own verified settlement was still effective: %+v %v", status, err)
 			}
+			assertPayoutReview("BLOCKED", "PAYOUT_SETTLEMENT_EVIDENCE_MISSING")
 		}
 		check()
 		if _, err := record(financeTestProviderB, "verified-after-legacy", digest("c"), ev("SETTLEMENT_EXECUTED", 20000, 300)); err != nil {
@@ -535,6 +556,7 @@ INSERT INTO finance_provider_evidence
 		awaiting.ReconciliationOutcome != "NOT_RECONCILED" {
 		t.Fatalf("payout instruction presented as completed payout: %+v %v", awaiting, err)
 	}
+	assertPayoutReview("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
 	if _, err := record(financeTestProviderB, "b-wrong-paid", digest("e"), ev("PAYOUT_EXECUTED", 17999, 0)); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 		t.Fatalf("mismatched external payout amount accepted: %v", err)
 	}
@@ -682,6 +704,7 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		if err != nil || status == nil || status.PayoutStatus != "BLOCKED" || status.PayoutReasonCode != "PAYOUT_PROVIDER_REJECTED" {
 			t.Fatalf("specialist did not see the provider rejection: %+v %v", status, err)
 		}
+		assertPayoutReview("BLOCKED", "PAYOUT_PROVIDER_REJECTED")
 	})
 	withSavepoint(t, tx, func() {
 		audit := func(wantStatus, wantReason string) {
@@ -691,6 +714,11 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 				t.Fatalf("latest eligibility/payout projection: want %s/%s; got %+v (%v)", wantStatus, wantReason, view, err)
 			}
 			assertOutbox(t, tx, "finance-payout-requested:"+instructionID)
+			if wantStatus == "PROVIDER_PAID_OUT" {
+				assertPayoutReview("", "")
+			} else {
+				assertPayoutReview(wantStatus, wantReason)
+			}
 		}
 		if _, err := recordFinanceEvidenceTx(ctx, tx, financeTestProviderB, "b-delayed-old-ineligible", digest("f"),
 			blocked, now, time.Now().UTC()); err != nil {
@@ -738,6 +766,8 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		paid.ReconciliationOutcome != "NOT_RECONCILED" {
 		t.Fatalf("payout status did not preserve missing statement boundary: %+v %v", paid, err)
 	}
+
+	assertPayoutReview("", "")
 
 	// 6. Missing evidence survives a retry of the same durable run.
 	start, end := now.Add(-time.Hour), now.Add(time.Hour)

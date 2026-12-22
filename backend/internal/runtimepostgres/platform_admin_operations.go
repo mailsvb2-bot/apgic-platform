@@ -136,6 +136,14 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	if err != nil {
 		return nil, err
 	}
+	review, err := financePayoutReviewTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot["payout_review_queue"], err = json.Marshal(review)
+	if err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}

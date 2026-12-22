@@ -29,3 +29,32 @@ test("admin financial history uses owner API and separates currencies",async({pa
  // A mixed rollout with an older backend does not claim zero outstanding cases.
  await expect(recheck).toHaveText("—");
 });
+
+test("operator sees unconfirmed payout reasons, no resubmission, and loses access on revocation",async({page})=>{
+ await page.route("**/v1/admin/overview",route=>route.fulfill({json:{users:2}}));
+ await page.route("**/v1/admin/records/**",route=>route.fulfill({json:{items:[],next_cursor:""}}));
+ let mode:"pending"|"empty"|"forbidden"="pending";
+ await page.route("**/v1/admin/operations",route=>{
+  if(mode==="forbidden")return route.fulfill({status:403,json:{}});
+  const items=mode==="empty"?[]:[
+   {instruction_id:"i-await",order_id:"o-await",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_INSTRUCTION_READY",reconciliation:"NOT_RECONCILED"},
+   {instruction_id:"i-block",order_id:"o-block",amount_minor:"9000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_PROVIDER_ELIGIBILITY_REVOKED",reconciliation:"NOT_RECONCILED"},
+  ];
+  return route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:items.length,items}}});
+ });
+ await page.goto("/admin");
+ await page.getByRole("button",{name:"Мониторинг",exact:true}).click();
+ const queue=page.getByRole("region",{name:"Выплаты, требующие сверки"});
+ await expect(queue.getByText("Ожидает подтверждения провайдера")).toBeVisible();
+ await expect(queue.getByText("PAYOUT_PROVIDER_ELIGIBILITY_REVOKED")).toBeVisible();
+ await expect(queue.getByText("18000 RUB")).toBeVisible();
+ await expect(queue.getByRole("button")).toHaveCount(0);
+ mode="empty";
+ await page.getByRole("button",{name:"Обновить мониторинг"}).click();
+ await expect(queue.getByText("Нет записей для показа.",{exact:false})).toBeVisible();
+ await expect(queue.getByText("i-await")).toHaveCount(0);
+ mode="forbidden";
+ await page.getByRole("button",{name:"Обновить мониторинг"}).click();
+ await expect(page.getByRole("alert").filter({hasText:"Нет полномочий."})).toBeVisible();
+ await expect(queue).toHaveCount(0);
+});
