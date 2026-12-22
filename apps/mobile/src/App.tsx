@@ -36,6 +36,7 @@ import {
 import {
   canonicalAPGICOrigin,
   resolveCanonicalUniversalLink,
+  observeNativeLinks,
   extractAccountEmailLink,
 } from "./mobile-deep-link-client.ts";
 import {
@@ -303,7 +304,6 @@ function AppRuntime({
     | {status: "FAIL"; reason: string}
   >({status: "IDLE"});
 
-  const [financeDeepLinkOrderID, setFinanceDeepLinkOrderID] = useState("");
   const [deepLinkState, setDeepLinkState] = useState<
     | {status: "IDLE" | "RESOLVING"}
     | {status: "OPEN"; target: string}
@@ -311,6 +311,10 @@ function AppRuntime({
     | {status: "BLOCKED"}
     | {status: "FAIL"; reason: string}
   >({status: "IDLE"});
+
+  const financeDeepLinkOrderID = deepLinkState.status === "OPEN"
+    ? /^\/orders\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/finance$/.exec(deepLinkState.target)?.[1] ?? ""
+    : "";
 
   const [notificationE2E, setNotificationE2E] = useState<
     | {status: "IDLE" | "RUNNING"}
@@ -491,8 +495,9 @@ function AppRuntime({
   }, [compatibilityAllowsRuntime, demandAPIBaseURL, demandE2ESessionCookie, demandIntent, demandTopics]);
 
   const handleDeepLink = useCallback(
-    async (url: string) => {
+    async (url: string, isCurrent: () => boolean) => {
       if(extractAccountEmailLink(url)){
+        setDeepLinkState({status: "IDLE"});
         if(lastAccountLink.current===url)return;
         lastAccountLink.current=url;setAccountLink(url);setPersonalPanelOpen(true);return;
       }
@@ -502,9 +507,8 @@ function AppRuntime({
           apiOrigin: deepLinkAPIBaseURL,
           sessionCookie: deepLinkE2ESessionCookie,
         });
+        if (!isCurrent()) return;
         if (action.action === "OPEN_APP_PATH") {
-          const financeOrder = /^\/orders\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/finance$/.exec(action.target);
-          setFinanceDeepLinkOrderID(financeOrder?.[1] ?? "");
           setDeepLinkState({status: "OPEN", target: action.target});
           return;
         }
@@ -515,6 +519,7 @@ function AppRuntime({
         }
         setDeepLinkState({status: "BLOCKED"});
       } catch (error: unknown) {
+        if (!isCurrent()) return;
         setDeepLinkState({
           status: "FAIL",
           reason: error instanceof Error ? error.message : "DEEPLINK_RESOLUTION_FAILED",
@@ -598,24 +603,14 @@ function AppRuntime({
     remoteConfigTrustedPublicKeyBase64,
   ]);
 
-  useEffect(() => {
-    let active = true;
-    const receive = (url: string | null | undefined) => {
-      if (active && url) {
-        void handleDeepLink(url);
-      }
-    };
-    if (deepLinkE2EURL) {
-      receive(deepLinkE2EURL);
-    } else {
-      void Linking.getInitialURL().then(receive);
-    }
-    const subscription = Linking.addEventListener("url", ({url}) => receive(url));
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, [deepLinkE2EURL, handleDeepLink]);
+  useEffect(() => observeNativeLinks({
+    readInitial: () => deepLinkE2EURL ? Promise.resolve(deepLinkE2EURL) : Linking.getInitialURL(),
+    subscribe: receive => {
+      const subscription = Linking.addEventListener("url", ({url}) => receive(url));
+      return () => subscription.remove();
+    },
+    handle: handleDeepLink,
+  }), [deepLinkE2EURL, handleDeepLink]);
 
   useEffect(() => {
     if (
