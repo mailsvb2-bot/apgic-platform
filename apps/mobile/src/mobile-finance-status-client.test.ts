@@ -176,6 +176,7 @@ test("an explicit provider rejection is distinct from an unspecified block", asy
 test("the specialist sees which party can clear a blocked payout", async () => {
   const cases = [
     ["PAYOUT_PROVIDER_ELIGIBILITY_REVOKED", "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет."],
+    ["PAYOUT_INCOMING_REFERENCE_REUSED", "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения."],
     ["PAYOUT_RECEIPT_REFERENCE_CONFLICT", "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения."],
     ["PAYOUT_ZERO_BENEFICIARY", "По этому расчёту нет суммы к выплате."],
     ["PAYOUT_REFUND_BLOCKED", "Выплата приостановлена: по заказу есть возврат."],

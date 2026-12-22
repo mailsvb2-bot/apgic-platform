@@ -711,8 +711,13 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.ConstraintName == "finance_payout_receipt_affinity" {
-			return FinanceEvidenceDecision{}, ErrFinanceEvidenceConflict
+		if errors.As(err, &pgErr) {
+			switch pgErr.ConstraintName {
+			case "finance_payout_receipt_affinity":
+				return FinanceEvidenceDecision{}, ErrFinanceEvidenceConflict
+			case "finance_payout_incoming_reference":
+				return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+			}
 		}
 		return FinanceEvidenceDecision{}, fmt.Errorf("persist finance evidence: %w", err)
 	}
@@ -1436,12 +1441,16 @@ SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.pay
 	}
 
 	if !paid && status.PayoutStatus == "INSTRUCTED" {
-		var conflict bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM finance_conflicted_payout_receipts WHERE settlement_instruction_id=$1::uuid)`,
-			instructionID).Scan(&conflict); err != nil {
+		var conflict, incoming bool
+		if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM finance_conflicted_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_incoming_payout_receipts WHERE settlement_instruction_id=$1::uuid)`,
+			instructionID).Scan(&conflict, &incoming); err != nil {
 			return nil, err
 		}
-		if conflict {
+		if incoming {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_INCOMING_REFERENCE_REUSED"
+		} else if conflict {
 			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_RECEIPT_REFERENCE_CONFLICT"
 		}
 	}

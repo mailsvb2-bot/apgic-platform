@@ -52,6 +52,11 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByText("Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения.")).toBeVisible();
  await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
  await expect(page.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
+ blockReason = "PAYOUT_INCOMING_REFERENCE_REUSED";
+ await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+ await expect(page.getByText("Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения.",{exact:true})).toBeVisible();
+ await expect(page.getByText("Провайдер подтвердил выплату",{exact:true})).toHaveCount(0);
+ await expect(page.getByText("Рассчитанная доля специалиста",{exact:true})).toBeVisible();
  blockReason = "PAYOUT_PROVIDER_REJECTED";
  await page.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
  await expect(page.getByText("Провайдер сообщил об отказе в выплате")).toBeVisible();

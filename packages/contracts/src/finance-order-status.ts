@@ -48,6 +48,7 @@ export const payoutLabels: Record<FinanceOrderStatus["payout_status"], string> =
 export function describePayout(status: Pick<FinanceOrderStatus, "payout_status" | "payout_reason_code">): string {
   if (status.payout_status === "BLOCKED") {
     switch (status.payout_reason_code) {
+      case "PAYOUT_INCOMING_REFERENCE_REUSED": return "Получено подтверждение входящего платежа вместо выплаты. Финансовая служба должна проверить сведения.";
       case "PAYOUT_RECEIPT_REFERENCE_CONFLICT": return "Подтверждение выплаты относится к нескольким расчётам. Финансовая служба должна проверить сведения.";
       case "PAYOUT_PROVIDER_REJECTED": return "Провайдер сообщил об отказе в выплате";
       case "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED": return "Провайдер отозвал подтверждение условий выплаты. Сведений об исполнении пока нет.";
@@ -83,6 +84,7 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
     ? isMinor(fee) && isMinor(beneficiary) && fee + beneficiary === data.total_amount_minor
     : fee === undefined && beneficiary === undefined;
   const providerPayoutBlock = data.payout_reason_code === "PAYOUT_RECEIPT_REFERENCE_CONFLICT" ||
+    data.payout_reason_code === "PAYOUT_INCOMING_REFERENCE_REUSED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_REJECTED" ||
     data.payout_reason_code === "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED";
   const needsVerifiedSettlement = providerPayoutBlock || data.payout_status === "INSTRUCTED" ||

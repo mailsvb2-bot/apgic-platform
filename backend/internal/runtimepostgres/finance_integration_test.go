@@ -65,6 +65,25 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 	defer tx.Rollback()
 	now := time.Now().UTC()
 
+	// A test-only TBank connector with the canonical incoming reference format.
+	// A raw numeric PaymentId alias still identifies the acquisition, while a
+	// different outgoing ID is not rejected by this particular guard.
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, strings.ReplaceAll(string(fixture), "ci-b/attempt-r4", "tbank/CI-terminal/000123"))
+		mustExec(t, tx, financeTestCommissionRule)
+		mustExec(t, tx, financeTestProviderProfile)
+		mustExec(t, tx, "UPDATE connector_instances SET provider_kind='TBANK' WHERE id='"+financeTestProviderB+"'::uuid")
+		result, err := settleOrderTx(ctx, tx, financeTestOrderID, now)
+		if err != nil || result.Status != "INSTRUCTED" {
+			t.Fatalf("test bank settlement: %+v %v", result, err)
+		}
+		for ref, expected := range map[string]bool{"tbank/CI-terminal/000123": true, "123": true, "0000123": true, "124": false, "tbank/CI-terminal/124": false} {
+			var actual bool
+			if err := tx.QueryRowContext(ctx, `SELECT apgic_finance_is_incoming_payout_reference($1::uuid,$2)`, result.SettlementInstructionID, ref).Scan(&actual); err != nil || actual != expected {
+				t.Fatalf("bank reference %q: incoming=%v want %v (%v)", ref, actual, expected, err)
+			}
+		}
+	})
 	// A zero beneficiary share is a complete settlement, not a failed
 	// receipt or an instruction waiting to be sent to a bank.
 	withSavepoint(t, tx, func() {
@@ -683,6 +702,34 @@ INSERT INTO finance_provider_evidence
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finance_authorized_payout_evidence WHERE settlement_instruction_id=$1::uuid`, other.InstructionID).Scan(&confirmed); err != nil || confirmed != 1 {
 			t.Fatalf("genuine other payout not recognized: %d %v", confirmed, err)
+		}
+	})
+	// An authentic incoming payment identifier is not an outgoing payout receipt.
+	// The signed provider ingestion path and direct SQL constraint both fail closed.
+	incoming := ev("PAYOUT_EXECUTED", 18000, 0)
+	incoming.ProviderReference = " ci-b/attempt-r4 "
+	withSavepointExpectError(t, tx, func() error {
+		_, err := record(financeTestProviderB, "capture-is-not-payout", digest("f"), incoming)
+		if !errors.Is(err, ErrFinanceEvidenceInvalid) {
+			t.Fatalf("incoming capture accepted as a payout: %v", err)
+		}
+		return err
+	})
+	withSavepoint(t, tx, func() {
+		// Simulate data from before migration 178 in this rolled-back fixture.
+		// No existing production evidence is edited or deleted by the migration.
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence DISABLE TRIGGER finance_payout_incoming_reference")
+		if _, err := record(financeTestProviderB, "historical-capture-is-not-payout", digest("f"), incoming); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, tx, "ALTER TABLE finance_provider_evidence ENABLE TRIGGER finance_payout_incoming_reference")
+		status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestSpecialistID)
+		if err != nil || status == nil || status.PayoutStatus != "BLOCKED" || status.PayoutReasonCode != "PAYOUT_INCOMING_REFERENCE_REUSED" {
+			t.Fatalf("historical incoming reference shown as paid: %+v %v", status, err)
+		}
+		var confirmed int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finance_authorized_payout_evidence WHERE settlement_instruction_id=$1::uuid`, instructionID).Scan(&confirmed); err != nil || confirmed != 0 {
+			t.Fatalf("incoming proof remained in reconciliation evidence: %d %v", confirmed, err)
 		}
 	})
 	for _, bad := range []string{"not-a-cursor", "00000000-0000-0000-0000-00000000ffff"} {
