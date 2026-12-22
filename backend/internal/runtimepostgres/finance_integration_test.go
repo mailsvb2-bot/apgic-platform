@@ -139,6 +139,10 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 			t.Fatalf("outbox bank identity %s/%s: %v", orderID, dealID, err)
 		}
 		progress("INSTRUCTED", "PAYOUT_INSTRUCTION_READY")
+		beforeAcceptance, err := financePayoutReviewTx(ctx, tx, "")
+		if err != nil || len(beforeAcceptance.Items) != 1 || beforeAcceptance.Items[0].BankObservation != nil {
+			t.Fatalf("operator must not see an invented bank payout ID: %+v %v", beforeAcceptance, err)
+		}
 		reject := func(event string, ev FinanceEvidencePayload) {
 			withSavepointExpectError(t, tx, func() error {
 				_, err := record(event, ev)
@@ -169,6 +173,11 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		review, err := financePayoutReviewTx(ctx, tx, "")
 		if err != nil || len(review.Items) != 1 || review.Items[0].InstructionID != instructionID || review.Items[0].Reason != "PAYOUT_BANK_READBACK_PENDING" {
 			t.Fatalf("admin cannot distinguish bank acceptance from payment: %+v %v", review, err)
+		}
+		bank := review.Items[0].BankObservation
+		if bank == nil || bank.PaymentID != "789" || bank.OrderID != decisionID || bank.DealID != "456" ||
+			bank.InitStatus != "CHECKED" || bank.InitReportedAt.IsZero() || bank.CompletedReportedAt != nil || bank.RejectedReportedAt != nil {
+			t.Fatalf("verified outgoing reference is missing or falsely final: %+v", bank)
 		}
 		wrong = accepted
 		wrong.BankPaymentID, wrong.ProviderReference = "790", "790"
@@ -240,6 +249,10 @@ func TestR4RevenueConvergenceIsNonCustodialIdempotentAndReconciled(t *testing.T)
 		review, err = financePayoutReviewTx(ctx, tx, "")
 		if err != nil || len(review.Items) != 1 || review.Items[0].Reason != "PAYOUT_BANK_FINAL_STATUS_CONFLICT" {
 			t.Fatalf("conflicting payout not returned for operator review: %+v %v", review, err)
+		}
+		bank = review.Items[0].BankObservation
+		if bank == nil || bank.PaymentID != "789" || bank.OrderID != decisionID || bank.CompletedReportedAt == nil || bank.RejectedReportedAt == nil {
+			t.Fatalf("operator cannot reconcile the two final reports on the same payment: %+v", bank)
 		}
 		if _, err := record("bank-final-third", final); err != nil {
 			t.Fatal(err)

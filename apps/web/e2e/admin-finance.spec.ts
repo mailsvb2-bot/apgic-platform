@@ -37,9 +37,9 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  await page.route("**/v1/admin/operations",route=>{
   if(mode==="forbidden")return route.fulfill({status:403,json:{}});
   const items=mode==="empty"?[]:[
-   {instruction_id:"i-await",order_id:"o-await",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_INSTRUCTION_READY",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1},
+   {instruction_id:"i-await",order_id:"o-await",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_BANK_READBACK_PENDING",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1,bank_observation:{payment_id:"789111",order_id:"outgoing-order-1",deal_id:"456111",init_status:"CHECKED",init_reported_at:"2026-12-01T10:00:00Z"}},
    {instruction_id:"i-block",order_id:"o-block",amount_minor:"9000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_PROVIDER_ELIGIBILITY_REVOKED",reconciliation:"NOT_RECONCILED",dispatch_status:"DELIVERY_RECEIPT_MISSING",dispatch_attempts:2},
-   {instruction_id:"i-conflict",order_id:"o-conflict",amount_minor:"7000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_BANK_FINAL_STATUS_CONFLICT",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1},
+   {instruction_id:"i-conflict",order_id:"o-conflict",amount_minor:"7000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_BANK_FINAL_STATUS_CONFLICT",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1,bank_observation:{payment_id:"789222",order_id:"outgoing-order-2",deal_id:"456222",init_status:"CHECKED",init_reported_at:"2026-12-01T10:00:00Z",completed_reported_at:"2026-12-01T10:02:00Z",rejected_reported_at:"2026-12-01T10:04:00Z"}},
   ];
   return route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:items.length,items}}});
  });
@@ -52,8 +52,15 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  await expect(conflict.getByText("Противоречивые финальные статусы банка; проверить исходные банковские сведения")).toBeVisible();
  await expect(conflict.getByText("NOT_RECONCILED",{exact:true})).toBeVisible();
  await expect(conflict.getByText("Квитанция внутреннего шлюза подтверждена")).toBeVisible();
+ await expect(conflict.getByText("789222",{exact:true})).toBeVisible();
+ await expect(conflict.getByText("Наблюдение GetState: COMPLETED",{exact:false})).toBeVisible();
+ await expect(conflict.getByText("Наблюдение GetState: REJECTED",{exact:false})).toBeVisible();
+ await expect(conflict.getByText("Два противоречивых наблюдения; выплата не подтверждена")).toBeVisible();
  const pending=queue.getByRole("row").filter({hasText:"i-await"});
  await expect(pending.getByText("18000 RUB")).toBeVisible();
+ await expect(pending.getByText("789111",{exact:true})).toBeVisible();
+ await expect(pending.getByText("Финальный GetState ещё не получен")).toBeVisible();
+ await expect(queue.getByRole("row").filter({hasText:"i-block"}).getByText("Исходящий PaymentID не подтверждён")).toBeVisible();
  await expect(pending.getByText("Квитанция внутреннего шлюза подтверждена")).toBeVisible();
  await expect(queue.getByText("Доставка отмечена, но квитанция отсутствует")).toBeVisible();
  await expect(queue.getByText("Попыток: 2")).toBeVisible();
@@ -63,6 +70,7 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  await page.getByRole("button",{name:"Обновить мониторинг"}).click();
  await expect(queue.getByText("Нет записей для показа.",{exact:false})).toBeVisible();
  await expect(queue.getByText("i-await")).toHaveCount(0);
+ await expect(queue.getByText("789111",{exact:true})).toHaveCount(0);
  mode="forbidden";
  await page.getByRole("button",{name:"Обновить мониторинг"}).click();
  await expect(page.getByRole("alert").filter({hasText:"Нет полномочий."})).toBeVisible();

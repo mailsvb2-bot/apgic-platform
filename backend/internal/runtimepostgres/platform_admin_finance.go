@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -125,16 +126,65 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 // A historical ALLOW without verified outgoing evidence requires inspection,
 // never blind resubmission. Use exactly the specialist's payout status owner.
 // Transport evidence is shown separately and never upgrades the payout status.
+// BankPayoutObservation is limited to already-bound provider evidence. No
+// credentials, card data, request payload or new bank request are exposed.
+type bankPayoutObservation struct {
+	PaymentID           string     `json:"payment_id"`
+	OrderID             string     `json:"order_id"`
+	DealID              string     `json:"deal_id"`
+	InitStatus          string     `json:"init_status"`
+	InitReportedAt      time.Time  `json:"init_reported_at"`
+	CompletedReportedAt *time.Time `json:"completed_reported_at,omitempty"`
+	RejectedReportedAt  *time.Time `json:"rejected_reported_at,omitempty"`
+}
+
+func bankPayoutObservationTx(ctx context.Context, tx *sql.Tx, instructionID string) (*bankPayoutObservation, error) {
+	var observation bankPayoutObservation
+	var completed, rejected sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+WITH initiation AS (
+ SELECT e.* FROM finance_provider_evidence e
+ JOIN finance_payout_receipt_bindings b ON b.provider_instance_id=e.provider_instance_id
+  AND b.receipt_reference=e.bank_payment_id AND b.settlement_instruction_id=e.settlement_instruction_id
+ WHERE e.settlement_instruction_id=$1::uuid AND e.evidence_kind='PAYOUT_ACCEPTED' AND e.bank_observation_source='INIT'
+ ORDER BY e.occurred_at DESC,e.received_at DESC,e.id DESC LIMIT 1
+)
+SELECT a.bank_payment_id,a.bank_order_id,a.bank_deal_id,a.bank_status,a.occurred_at,
+ MAX(e.occurred_at) FILTER(WHERE e.evidence_kind='PAYOUT_EXECUTED' AND e.bank_status='COMPLETED'),
+ MAX(e.occurred_at) FILTER(WHERE e.evidence_kind='PAYOUT_FAILED' AND e.bank_status='REJECTED')
+FROM initiation a
+LEFT JOIN finance_provider_evidence e ON e.settlement_instruction_id=a.settlement_instruction_id
+ AND e.provider_instance_id=a.provider_instance_id AND e.bank_payout_decision_id=a.bank_payout_decision_id
+ AND e.bank_payment_id=a.bank_payment_id AND e.bank_order_id=a.bank_order_id AND e.bank_deal_id=a.bank_deal_id
+ AND e.bank_observation_source='GET_STATE'
+GROUP BY a.bank_payment_id,a.bank_order_id,a.bank_deal_id,a.bank_status,a.occurred_at`, instructionID).
+		Scan(&observation.PaymentID, &observation.OrderID, &observation.DealID, &observation.InitStatus, &observation.InitReportedAt, &completed, &rejected)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if completed.Valid {
+		observation.CompletedReportedAt = &completed.Time
+	}
+	if rejected.Valid {
+		observation.RejectedReportedAt = &rejected.Time
+	}
+	return &observation, nil
+}
+
 type payoutReviewItem struct {
-	InstructionID    string `json:"instruction_id"`
-	OrderID          string `json:"order_id"`
-	AmountMinor      string `json:"amount_minor"`
-	Currency         string `json:"currency"`
-	Status           string `json:"status"`
-	Reason           string `json:"reason"`
-	Reconciliation   string `json:"reconciliation"`
-	DispatchStatus   string `json:"dispatch_status"`
-	DispatchAttempts int    `json:"dispatch_attempts"`
+	InstructionID    string                 `json:"instruction_id"`
+	OrderID          string                 `json:"order_id"`
+	AmountMinor      string                 `json:"amount_minor"`
+	Currency         string                 `json:"currency"`
+	Status           string                 `json:"status"`
+	Reason           string                 `json:"reason"`
+	Reconciliation   string                 `json:"reconciliation"`
+	DispatchStatus   string                 `json:"dispatch_status"`
+	DispatchAttempts int                    `json:"dispatch_attempts"`
+	BankObservation  *bankPayoutObservation `json:"bank_observation,omitempty"`
 }
 
 type payoutReviewQueue struct {
@@ -207,6 +257,13 @@ ORDER BY i.created_at, i.id LIMIT 21`, after)
 		candidates = candidates[:20]
 	}
 	for _, c := range candidates {
+		// Observations are append-only. Read them first so the shared status
+		// owner sees at least these reports under READ COMMITTED. Do not
+		// change admin authorization's lock/snapshot contract.
+		c.item.BankObservation, err = bankPayoutObservationTx(ctx, tx, c.item.InstructionID)
+		if err != nil {
+			return out, err
+		}
 		status, err := readFinanceOrderStatusTx(ctx, tx, c.item.OrderID, c.identity)
 		if err != nil {
 			return out, err
@@ -218,6 +275,14 @@ ORDER BY i.created_at, i.id LIMIT 21`, after)
 			continue // authentic proof arrived between candidate selection and readback
 		}
 		c.item.Status, c.item.Reason, c.item.Reconciliation = status.PayoutStatus, status.PayoutReasonCode, status.ReconciliationOutcome
+		if status.PayoutReasonCode == "PAYOUT_BANK_FINAL_STATUS_CONFLICT" &&
+			(c.item.BankObservation == nil || c.item.BankObservation.CompletedReportedAt == nil || c.item.BankObservation.RejectedReportedAt == nil) {
+			// A second signed result can arrive during status projection.
+			c.item.BankObservation, err = bankPayoutObservationTx(ctx, tx, c.item.InstructionID)
+			if err != nil {
+				return out, err
+			}
+		}
 		out.Items = append(out.Items, c.item)
 	}
 	return out, nil
