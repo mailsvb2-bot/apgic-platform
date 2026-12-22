@@ -185,9 +185,9 @@ func TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres(t *testing.T) {
 }
 
 func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
-	url := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	url := os.Getenv("APGIC_MARKET_CELL_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("no isolated specialist PostgreSQL integration database")
+		t.Skip("no dedicated market-cell PostgreSQL integration database")
 	}
 	ctx := context.Background()
 	db, err := Open(ctx, url)
@@ -195,6 +195,10 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	var database string
+	if err = db.db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || database != "apgic_marketcell_ci" {
+		t.Fatalf("refusing committed fixture outside dedicated market-cell database: %v", err)
+	}
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -310,14 +314,45 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 			ev.PlatformPaidFeeMinor = &fee
 		}
 		at := now.Add(time.Duration(i-4) * time.Minute)
+		// Once the canonical owner authorizes payout, its decision is
+		// timestamped by the database clock, not the historical fixture time.
+		// Record downstream bank evidence only after that real decision.
+		if kind == "PAYOUT_EXECUTED" || kind == "STATEMENT_LINE" {
+			if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := recordFinanceEvidenceTx(ctx, tx, providerID, "marketcell-"+kind,
 			"sha256:"+strings.Repeat("a", 64), ev, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	report, err := reconcileProviderTx(ctx, tx, providerID, now.Add(-2*time.Hour), now, now)
+	var confirmedPayout bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence
+		WHERE settlement_instruction_id=$1::uuid)`, settlement.SettlementInstructionID).Scan(&confirmedPayout); err != nil || !confirmedPayout {
+		t.Fatalf("canonical payout evidence must follow authorization: %v %v", confirmedPayout, err)
+	}
+	var asOf time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&asOf); err != nil {
+		t.Fatal(err)
+	}
+	report, err := reconcileProviderTx(ctx, tx, providerID, now.Add(-2*time.Hour), asOf, asOf)
 	if err != nil || report.Matched != 1 {
 		t.Fatalf("canonical reconciliation: %+v %v", report, err)
+	}
+	// Publish only to the dedicated disposable CI database. A new
+	// transaction observes the committed bank evidence and reconciliation,
+	// as the real administrator does; now() remains the transaction clock.
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, "SELECT now()").Scan(&asOf); err != nil {
+		t.Fatal(err)
 	}
 	// Independent documentary closures bind actual current source sets.
 	exec(`INSERT INTO audit_records(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version)
@@ -345,13 +380,13 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	if err = recordMarketCellSourcesTx(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
-	got, err := paidGrowthAdmissionTx(ctx, tx, cell, now)
+	got, err := paidGrowthAdmissionTx(ctx, tx, cell, asOf)
 	if err != nil || !got.Eligible || got.ReasonCode != marketcell.ReasonScaleReady || len(got.SourceMeasurements) != 16 {
 		t.Fatalf("real source admission failed: %+v %v", got, err)
 	}
 	exec(`INSERT INTO booking_service_reports(id,booking_id,kind)
 		VALUES('00000000-0000-0000-0000-00000000a983',$1::uuid,'SAFETY_REPORT')`, bookingID)
-	got, err = paidGrowthAdmissionTx(ctx, tx, cell, now)
+	got, err = paidGrowthAdmissionTx(ctx, tx, cell, asOf)
 	if !errors.Is(err, growth.ErrPaidScaleDenied) || got.Eligible {
 		t.Fatalf("new safety report did not invalidate admission: %+v %v", got, err)
 	}
