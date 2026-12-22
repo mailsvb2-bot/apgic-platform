@@ -14,3 +14,63 @@ test("non-auth optional Academy metadata errors preserve normal fallback",async(
  assert.deepEqual(await academyOptional(Promise.reject(new Error("offline")),value),value);
  assert.deepEqual(await academyOptional(Promise.resolve({items:["cohort"]}),value),{items:["cohort"]});
 });
+
+import {academyReadWithDeadline} from "./mobile-academy-session.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive} from "../../../packages/contracts/src/academy-access.ts";
+
+test("free catalog courses permit the canonical enroll request, paid courses require verified access",()=>{
+ assert.equal(academyCanRequestEnrollment({id:"free",access_mode:"FREE"},[]),true);
+ assert.equal(academyCanRequestEnrollment({id:"paid",access_mode:"PAID"},[]),false);
+ assert.equal(academyCanRequestEnrollment({id:"paid",access_mode:"PAID"},["paid"]),true);
+ assert.equal(academyCanRequestEnrollment({id:"unknown"},[]),false);
+});
+
+test("successful enrollment readback revoking or replacing the exact version closes the lesson projection",()=>{
+ const active={id:"e1",version_id:"v1",state:"ACTIVE",access_state:"ACTIVE"};
+ assert.equal(academyEnrollmentStillActive(active,[active]),true);
+ assert.equal(academyEnrollmentStillActive(active,[{...active,state:"COMPLETED"}]),true);
+ assert.equal(academyEnrollmentStillActive(active,[{...active,access_state:"REVOKED"}]),false);
+ assert.equal(academyEnrollmentStillActive(active,[{...active,version_id:"v2"}]),false);
+ assert.equal(academyEnrollmentStillActive(active,[]),false);
+ assert.equal(academyEnrollmentIsActive({...active,state:"REVOKED"}),false);
+});
+
+test("optional native course metadata cannot hide an enrollment authority denial",async()=>{
+ const denied=new AcademyAccessError(403,"revoked");
+ await assert.rejects(academyOptional(Promise.reject(denied),{items:[]},true),error=>error===denied);
+ assert.deepEqual(await academyOptional(Promise.reject(new Error("temporary")), {items:[]},true),{items:[]});
+});
+
+test("slow native Academy metadata deadlines abort the exact request and allow fallback",async()=>{
+ let signal:AbortSignal|undefined;
+ const result=await academyOptional(academyReadWithDeadline(s=>{
+  signal=s;return new Promise<never>(()=>{});
+ },20),{items:[]},true);
+ assert.equal(signal?.aborted,true);
+ assert.deepEqual(result,{items:[]});
+});
+
+import {readAcademyLearning} from "../../../packages/contracts/src/academy-access.ts";
+
+test("shared learner read retains lessons during ordinary history outage but denies revoked enrollment",async()=>{
+ const paths:string[]=[];
+ const fake=async<T,>(path:string,essential:boolean):Promise<T>=>{
+  paths.push(path+":"+essential);
+  if(path.endsWith("/learn"))return {lessons:[{id:"lesson"}]} as T;
+  if(path.endsWith("/attempts"))throw new Error("service unavailable");
+  if(path.endsWith("/cohorts"))return {cohorts:[]} as T;
+  return {appeals:[]} as T;
+ };
+ const result=await readAcademyLearning<{id:string},unknown,unknown,unknown>("e1",fake);
+ assert.deepEqual(result.lessons,[{id:"lesson"}]);assert.equal(result.history.ok,false);
+ assert.equal(result.groups.ok,true);
+ assert.ok(paths.includes("/v1/academy/enrollments/e1/learn:true"));
+ assert.ok(paths.includes("/v1/academy/enrollments/e1/attempts:false"));
+ for(const status of [401,403,404]){
+  const rejected=async<T,>(path:string,essential:boolean):Promise<T>=>{
+   if(path.endsWith("/attempts"))throw new AcademyAccessError(status,"access denied");
+   return fake<T>(path,essential);
+  };
+  await assert.rejects(readAcademyLearning("e1",rejected),error=>error instanceof AcademyAccessError&&error.status===status);
+ }
+});

@@ -86,3 +86,28 @@ test("navigation away from a delayed learner read cannot reopen its private cont
  await page.getByRole("button",{name:"Моё обучение",exact:true}).click();
  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
 });
+
+test("an identity denial from ancillary learning history never exposes the returned lesson",async({page})=>{
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  let data:unknown={};
+  if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[enrollment]};
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/learn"))data={lessons:[lesson]};
+  else if(path.endsWith("/attempts"))return route.fulfill({status:401,json:{code:"CLIENT_SESSION_REQUIRED"}});
+  else if(path.endsWith("/appeals"))data={appeals:[]};
+  else throw Error("unmocked academy path: "+path);
+  await route.fulfill({status:200,json:data});
+ });
+ await page.goto("/academy?tab=learning");
+ await page.getByRole("button",{name:"Продолжить",exact:true}).click();
+ await expect(page.getByRole("status").filter({hasText:"CLIENT_SESSION_REQUIRED"})).toBeVisible({timeout:4000});
+ await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
+ await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0);
+ await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toHaveCount(0);
+});
