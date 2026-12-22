@@ -571,6 +571,12 @@ WHERE s.id=$1::uuid
 		if d, err := record(financeTestProviderB, "proof-eligibility", digest("a"), readiness); err != nil || d.ReasonCode != "PAYOUT_SETTLEMENT_EVIDENCE_MISSING" {
 			t.Fatalf("eligibility without settlement: %+v %v", d, err)
 		}
+		assertPayoutReview("BLOCKED", "PAYOUT_SETTLEMENT_EVIDENCE_MISSING")
+		queue, err := financePayoutReviewTx(ctx, tx, "")
+		if err != nil || len(queue.Items) != 1 || queue.Items[0].DispatchStatus != "AUTHORIZATION_BLOCKED" ||
+			queue.Items[0].DispatchAttempts != 0 || queue.Items[0].BankObservation != nil {
+			t.Fatalf("blocked payout must be visible before any instruction or outgoing identity: %+v %v", queue, err)
+		}
 		if _, err := record(financeTestProviderB, "wrong-settlement-total", digest("b"), ev("SETTLEMENT_EXECUTED", 19999, 300)); !errors.Is(err, ErrFinanceEvidenceInvalid) {
 			t.Fatalf("wrong settlement total accepted: %v", err)
 		}
@@ -741,6 +747,11 @@ INSERT INTO finance_provider_evidence
 	blocked.PayoutEligible = &notEligible
 	if d, err := record(financeTestProviderB, "b-elig-1", digest("3"), blocked); err != nil || d.ReasonCode != "PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED" {
 		t.Fatalf("payout must stay blocked: %+v %v", d, err)
+	}
+	assertPayoutReview("BLOCKED", "PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED")
+	blockedQueue, err := financePayoutReviewTx(ctx, tx, "")
+	if err != nil || len(blockedQueue.Items) != 1 || blockedQueue.Items[0].DispatchStatus != "AUTHORIZATION_BLOCKED" || blockedQueue.Items[0].DispatchAttempts != 0 {
+		t.Fatalf("operator did not receive preauthorization blocker: %+v %v", blockedQueue, err)
 	}
 	allowed := ev("PAYOUT_ELIGIBILITY", 0, 0)
 	allowed.PayoutEligible, allowed.ComplianceEvidenceRef = &eligible, "provider-kyc/ci-b/specialist-r4"

@@ -123,8 +123,9 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`
 
 // payoutReviewQueue is a bounded operator read model, not an execution queue.
-// A historical ALLOW without verified outgoing evidence requires inspection,
-// never blind resubmission. Use exactly the specialist's payout status owner.
+// A blocked decision before dispatch, or a historical ALLOW without verified
+// outgoing evidence, requires inspection, never blind resubmission. Use
+// exactly the specialist's payout status owner.
 // Transport evidence is shown separately and never upgrades the payout status.
 // BankPayoutObservation is limited to already-bound provider evidence. No
 // credentials, card data, request payload or new bank request are exposed.
@@ -213,20 +214,23 @@ func financePayoutReviewTx(ctx context.Context, tx *sql.Tx, after string) (payou
 SELECT i.id::text, i.order_id::text, s.specialist_identity_id::text,
        i.beneficiary_amount_minor::text, i.currency, count(*) OVER(),
        CASE
+         WHEN NOT authorization_state.allowed THEN 'AUTHORIZATION_BLOCKED'
          WHEN e.event_id IS NULL THEN 'INSTRUCTION_EVENT_MISSING'
          WHEN r.event_id IS NOT NULL AND e.delivery_status='DELIVERED' THEN 'GATEWAY_RECEIPT_CONFIRMED'
          WHEN r.event_id IS NOT NULL THEN 'GATEWAY_RECEIPT_PENDING_ACK'
          WHEN e.delivery_status='DELIVERED' THEN 'DELIVERY_RECEIPT_MISSING'
          WHEN e.attempts>0 THEN 'DELIVERY_RETRY_PENDING'
          ELSE 'DELIVERY_PENDING'
-       END, COALESCE(e.attempts,0)
+       END, CASE WHEN authorization_state.allowed THEN COALESCE(e.attempts,0) ELSE 0 END
 FROM finance_settlement_instructions i
 JOIN orders o ON o.id=i.order_id JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+JOIN LATERAL (SELECT count(*) AS decision_count, COALESCE(bool_or(d.decision='ALLOW'),FALSE) AS allowed
+ FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id) authorization_state ON true
 LEFT JOIN outbox_events e ON e.idempotency_key='finance-payout-requested:'||i.id::text
     AND e.event_type='finance.payout_instruction.requested' AND e.aggregate_ref='settlement/'||i.id::text AND e.producer='finance-r4'
 LEFT JOIN event_gateway_receipts r ON r.event_id=e.event_id AND r.idempotency_key=e.idempotency_key
     AND r.event_type=e.event_type AND r.aggregate_ref=e.aggregate_ref
-WHERE EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
+WHERE i.beneficiary_amount_minor>0 AND authorization_state.decision_count>0
 AND NOT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence e WHERE e.settlement_instruction_id=i.id)
 AND ($1='' OR (i.created_at,i.id) > (
     SELECT cursor.created_at,cursor.id FROM finance_settlement_instructions cursor WHERE cursor.id=NULLIF($1,'')::uuid))
@@ -275,6 +279,12 @@ ORDER BY i.created_at, i.id LIMIT 21`, after)
 			continue // authentic proof arrived between candidate selection and readback
 		}
 		c.item.Status, c.item.Reason, c.item.Reconciliation = status.PayoutStatus, status.PayoutReasonCode, status.ReconciliationOutcome
+		if c.item.DispatchStatus == "AUTHORIZATION_BLOCKED" && (status.PayoutStatus == "INSTRUCTED" || c.item.BankObservation != nil) {
+			// The worker may authorize the payout between the queue query and
+			// readback. Do not mix the former block with a current instruction
+			// or bank identity. The next refresh reads current transport state.
+			c.item.DispatchStatus = "AUTHORIZATION_CHANGED_REFRESH"
+		}
 		if status.PayoutReasonCode == "PAYOUT_BANK_FINAL_STATUS_CONFLICT" &&
 			(c.item.BankObservation == nil || c.item.BankObservation.CompletedReportedAt == nil || c.item.BankObservation.RejectedReportedAt == nil) {
 			// A second signed result can arrive during status projection.

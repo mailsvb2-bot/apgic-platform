@@ -39,6 +39,7 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
   const items=mode==="empty"?[]:[
    {instruction_id:"i-await",order_id:"o-await",amount_minor:"18000",currency:"RUB",status:"INSTRUCTED",reason:"PAYOUT_BANK_READBACK_PENDING",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1,bank_observation:{payment_id:"789111",order_id:"outgoing-order-1",deal_id:"456111",init_status:"CHECKED",init_reported_at:"2026-12-01T10:00:00Z"}},
    {instruction_id:"i-block",order_id:"o-block",amount_minor:"9000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_PROVIDER_ELIGIBILITY_REVOKED",reconciliation:"NOT_RECONCILED",dispatch_status:"DELIVERY_RECEIPT_MISSING",dispatch_attempts:2},
+   {instruction_id:"i-preauth",order_id:"o-preauth",amount_minor:"4500",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_SETTLEMENT_EVIDENCE_MISSING",reconciliation:"NOT_RECONCILED",dispatch_status:"AUTHORIZATION_BLOCKED",dispatch_attempts:0},
    {instruction_id:"i-conflict",order_id:"o-conflict",amount_minor:"7000",currency:"RUB",status:"BLOCKED",reason:"PAYOUT_BANK_FINAL_STATUS_CONFLICT",reconciliation:"NOT_RECONCILED",dispatch_status:"GATEWAY_RECEIPT_CONFIRMED",dispatch_attempts:1,bank_observation:{payment_id:"789222",order_id:"outgoing-order-2",deal_id:"456222",init_status:"CHECKED",init_reported_at:"2026-12-01T10:00:00Z",completed_reported_at:"2026-12-01T10:02:00Z",rejected_reported_at:"2026-12-01T10:04:00Z"}},
   ];
   return route.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{},payout_review_queue:{observed_candidates:items.length,items}}});
@@ -48,6 +49,11 @@ test("operator sees unconfirmed payout reasons, no resubmission, and loses acces
  const queue=page.getByRole("region",{name:"Выплаты, требующие сверки"});
  await expect(queue.getByText("Ожидает подтверждения провайдера")).toBeVisible();
  await expect(queue.getByText("PAYOUT_PROVIDER_ELIGIBILITY_REVOKED")).toBeVisible();
+ const preauth=queue.getByRole("row").filter({hasText:"i-preauth"});
+ await expect(preauth.getByText("Выплата не разрешена: поручение не отправлено")).toBeVisible();
+ await expect(preauth.getByText("Нет подтверждения расчёта от провайдера")).toBeVisible();
+ await expect(preauth.getByText("Попыток: 0")).toBeVisible();
+ await expect(preauth.getByText("Исходящий PaymentID не подтверждён")).toBeVisible();
  const conflict=queue.getByRole("row").filter({hasText:"i-conflict"});
  await expect(conflict.getByText("Противоречивые финальные статусы банка; проверить исходные банковские сведения")).toBeVisible();
  await expect(conflict.getByText("NOT_RECONCILED",{exact:true})).toBeVisible();
