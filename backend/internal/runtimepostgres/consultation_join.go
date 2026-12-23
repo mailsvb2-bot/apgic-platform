@@ -24,19 +24,22 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	var starts, ends time.Time
 	var earlySeconds, lateSeconds, ttlSeconds int
 	err := c.db.QueryRowContext(ctx, `SELECT b.state,b.client_identity_id::text,bs.specialist_identity_id::text,
-        bs.tenant_scope,b.starts_at,b.ends_at,ci.status,ci.provider_kind,ci.config_ref,
-        p.join_early_seconds,p.join_late_seconds,p.max_credential_ttl_seconds
+        bs.tenant_scope,b.starts_at,b.ends_at,COALESCE(ci.status,''),COALESCE(ci.provider_kind,''),COALESCE(ci.config_ref,''),
+        COALESCE(p.join_early_seconds,0),COALESCE(p.join_late_seconds,0),COALESCE(p.max_credential_ttl_seconds,0)
         FROM bookings b JOIN booking_slots bs ON bs.id=b.slot_id
-        JOIN connector_instances ci ON ci.id=$3::uuid AND ci.capability_class='COMMUNICATION_PROVIDER'
-        JOIN communication_access_policy_versions p ON p.version=$4
-        WHERE b.id=$1::uuid`, bookingID, identityID, providerID, policyVersion).
+        LEFT JOIN connector_instances ci ON ci.id=$3::uuid AND ci.capability_class='COMMUNICATION_PROVIDER'
+        LEFT JOIN communication_access_policy_versions p ON p.version=$4
+        WHERE b.id=$1::uuid AND (b.client_identity_id=$2::uuid OR bs.specialist_identity_id=$2::uuid)`, bookingID, identityID, providerID, policyVersion).
 		Scan(&state, &clientID, &specialistID, &slotScope, &starts, &ends, &providerStatus, &providerKind, &providerConfig,
 			&earlySeconds, &lateSeconds, &ttlSeconds)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, communication.ErrRoomIssuerUnavailable
+		return nil, nil // missing and foreign bookings share the same hidden response
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load communication join policy: %w", err)
+	}
+	if providerStatus == "" || ttlSeconds <= 0 {
+		return nil, communication.ErrRoomIssuerUnavailable
 	}
 	role := communication.RoleClient
 	switch identityID {

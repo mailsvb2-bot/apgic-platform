@@ -514,21 +514,21 @@ func (c *Checker) issueCapturedBookingMediaEntitlementsTx(ctx context.Context, t
 		 (id,booking_id,identity_id,role,state,basis_ref,policy_version,
 		  supersedes_id,effective_from,expires_at,created_at)
 		SELECT assigned.id,b.id,assigned.identity_id,assigned.role,'ACTIVE',
-		 'ledger/' || $3, 'signed-psp-capture-r3-v1', NULL,$4,b.ends_at,$4
+		 'ledger/' || $2, 'signed-psp-capture-r3-v1', NULL,$3,b.ends_at,$3
 		FROM bookings b JOIN booking_slots slot ON slot.id=b.slot_id
 		CROSS JOIN LATERAL (
-		 VALUES ($5::uuid,b.client_identity_id,'CLIENT'::text),
-		        ($6::uuid,slot.specialist_identity_id,'SPECIALIST'::text)
+		 VALUES ($4::uuid,b.client_identity_id,'CLIENT'::text),
+		        ($5::uuid,slot.specialist_identity_id,'SPECIALIST'::text)
 		) assigned(id,identity_id,role)
 		WHERE b.id=$1::uuid AND slot.tenant_scope='specialist/live'
-		 AND b.state='CONFIRMED' AND b.ends_at>$4
+		 AND b.state='CONFIRMED' AND b.ends_at>$3
 		 AND NOT EXISTS (
 		   SELECT 1 FROM booking_access_entitlement_versions existing
 		   WHERE existing.booking_id=b.id AND existing.identity_id=assigned.identity_id
 		     AND existing.role=assigned.role
 		 )
 		ON CONFLICT (id) DO NOTHING
-	`, booked.ID, entry.EconomicEventRef, entry.ID, entry.OccurredAt,
+	`, booked.ID, entry.ID, entry.OccurredAt,
 		clientVersionID, specialistVersionID)
 	if err != nil {
 		return fmt.Errorf("issue durable signed payment media entitlement: %w", err)

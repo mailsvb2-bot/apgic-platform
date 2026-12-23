@@ -33,3 +33,36 @@ The latest communication join preparation additionally requires **both** saved p
 The specialist's separate `/specialist/consultations/{id}` page reuses the canonical participant-authenticated readiness, join, result and timeline. No separate specialist lifecycle brain is introduced.
 
 **Open real-world acceptance gap:** signing/writing tests plus simulated LiveKit events do not establish a two-human production call. A live SFU test with audio/video both ways, restart of API process and connector outbox, network drop/recovery, entitlement revocation, signed completion, cancellation/reschedule/refund by canonical owners and mobile interruption remain mandatory. No production launch or 100% coverage should be claimed until such evidence is stored.
+
+## Direct consultation handoff and current authority
+
+The native personal cabinet opens a server-owned confirmed booking directly, without copying a UUID. The existing native consultation surface still handles readiness, provider handoff and signed completion. Web and native validate the same readiness/grant shape; stale view responses and expired grants cannot open a room. Web keeps the credential out of the DOM and replays its exact idempotency key at handoff; revoked access never navigates to the media provider. A specialist cannot submit the client's private outcome.
+
+The PostgreSQL join query now binds the actual participant in the query, making missing and foreign bookings indistinguishable and distinguishing valid participants from an unavailable provider. The API reauthenticates and re-reads the canonical entitlement after an external issuer returns, before recording a grant using the completion time. The isolated CI test uses the real signed HTTP handler, PostgreSQL join owner, an idempotent synthetic issuer, a revoked entitlement and a persisted authorization count (one valid, zero revoked). This is not a real media call or provider certification.
+
+### Live specialist booking and earlier appointment recovery
+
+The native personal workspace now carries the same authenticated session
+to the waitlist and existing checkout owner. An earlier appointment transfer
+reads the original confirmed booking and captured order, submits the existing
+waitlist reschedule command once, and reads both canonical projections again.
+It opens the newly scheduled booking in the native consultation view only
+when the server confirms the same booking and unchanged order. Changing
+identity/session or receiving uncertain evidence invalidates the response.
+The hold, consultation, order and notification owners are unchanged.
+
+The actual live slot owns a priced specialist offer; it does not duplicate the
+product ID. Migration 000162 aligns the existing order guard with that offer
+and hold provenance, immutable price, currency and published product, while
+preserving the legacy booking and direct Academy rules. The capture-to-
+consultation entitlement insert also binds only its actual SQL parameters.
+No historical booking, order or price is rewritten by the migration.
+
+The PostgreSQL integration test provisions a reviewed specialist, real
+published consultation offer, two eligible time slots and signed client
+sessions. A synthetic bank transport, never a real payment, confirms the
+existing API's capture boundary. It then tests earlier-time selection,
+foreign-client and later-slot rejection, exact transfer replay, unchanged
+booking/order, one capture, both entitlement revisions, and one notification
+per participant. This is a platform appointment lifecycle, not bank
+execution or a claim that a real provider or production deployment is ready.

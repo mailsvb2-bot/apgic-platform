@@ -246,6 +246,28 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	fixture := strings.ReplaceAll(string(financeFixture), financeTestSpecialistID, specialistID)
 	fixture = strings.ReplaceAll(fixture, financeTestClientID, clientID)
 	fixture = strings.ReplaceAll(fixture, "tenant/r4-finance-ci", "specialist/live")
+	// The shared R4 finance fixture is deliberately productless and uses
+	// legacy placeholder references. This live market-cell proof must bind
+	// the historical capture to the real published R6 product and priced
+	// offer; changing only tenant_scope would create an impossible order.
+	const productID = "00000000-0000-0000-0000-00000000a913"
+	const directionID = "00000000-0000-0000-0000-00000000a912"
+	const organizationRef = "organization/00000000-0000-0000-0000-00000000a911"
+	specialistRef := "identity/" + specialistID
+	fixture = strings.ReplaceAll(fixture, "identity/specialist-r4", specialistRef)
+	fixture = strings.Replace(fixture,
+		"'"+specialistRef+"','"+specialistRef+"','"+specialistRef+"',",
+		"'"+specialistRef+"','"+organizationRef+"','"+specialistRef+"',", 1)
+	fixture = strings.Replace(fixture,
+		"'offer/r4-ci','price/r4-ci'",
+		"'offer/"+offerID+"','specialist/bookable-offer/"+offerID+"'", 1)
+	fixture = strings.Replace(fixture, "captured_at, product_owner_ref, author_refs",
+		"captured_at, product_owner_ref, author_refs, product_id, organization_direction_id", 1)
+	fixture = strings.Replace(fixture, "'00000000-0000-0000-0000-0000000f4440','"+specialistRef+"','"+specialistRef+"'",
+		"'00000000-0000-0000-0000-0000000f4440','"+specialistRef+"','"+organizationRef+"'", 1)
+	fixture = strings.Replace(fixture, "'"+specialistRef+"', ARRAY['"+specialistRef+"']);",
+		"'"+organizationRef+"', ARRAY['"+specialistRef+"'], '"+productID+"', '"+directionID+"');", 1)
+
 	fixture = strings.Replace(fixture, "tenant_scope, starts_at", "tenant_scope, specialist_offer_id, starts_at", 1)
 	fixture = strings.Replace(fixture, "'specialist/live', now()", "'specialist/live', '"+offerID+"', now()", 1)
 	// Keep the entire canonical event sequence in one logical historical

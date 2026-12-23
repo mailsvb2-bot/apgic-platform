@@ -1283,7 +1283,7 @@ function AppRuntime({
                 ) : null}
                 {demandStatus === "CONFIRMED" ? <Pressable accessibilityRole="button" accessibilityLabel="Консультация сейчас после подтверждения запроса" style={styles.demandAction} onPress={() => setInstantPanelMode("client")}><Text>Поговорить со специалистом сейчас</Text></Pressable> : null}
                 {demandStatus === "CONFIRMED" && demandTopics.length>0 ? (
-                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topic={demandTopics[0]} intentID={demandIntent.id} sessionCookie={demandE2ESessionCookie} />
+                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topic={demandTopics[0]} intentID={demandIntent.id} clientIdentityID={demandIntent.client_identity_id} sessionCookie={demandE2ESessionCookie} />
                 ) : null}
               </View>
             ) : null}
@@ -1295,7 +1295,7 @@ function AppRuntime({
           </View>
         ) : null}
 
-        {!infrastructureE2EActive && !demandReviewPending ? (
+        {!infrastructureE2EActive && !demandReviewPending && !personalPanelOpen ? (
           <NativeConsultationAccess
             baseURL={demandAPIBaseURL}
             sessionCookie={demandE2ESessionCookie}
@@ -1330,7 +1330,7 @@ function AppRuntime({
               <Text>{personalPanelOpen?"Закрыть личный кабинет":accountStatus?.authenticated?"● Мой профиль · "+accountStatus.email:accountStatus?.legacy_session?"Личный кабинет":accountStatus?"Вход и регистрация":"Личный кабинет"}</Text>
             </Pressable>
             {accountNotice?<Text accessibilityLiveRegion="polite">{accountNotice}</Text>:null}
-            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel baseURL={demandAPIBaseURL} /></View> : null}
+            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel baseURL={demandAPIBaseURL} sessionCookie={demandE2ESessionCookie} consultationEnabled={compatibilityAllowsRuntime && remoteConfigAllowsRealtime} onMediaObservation={setMediaObservation} /></View> : null}
           </View>
         ) : null}
 

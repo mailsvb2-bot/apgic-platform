@@ -112,3 +112,54 @@ export async function readOwnedOrderForBooking(
   if (response.status !== 200) throw new Error("ORDER_OWNER_UNAVAILABLE");
   return requireOwnedOrderForBooking(await response.json(), bookingID);
 }
+
+// Waitlist operations stay on the same owner-scoped booking API. A native
+// transfer must not infer success from the request or create another order.
+export async function confirmWaitlistTransfer(
+  config: BookingClientConfig, waitID: string, slotID: string, bookingID: string, startsAt: string,
+  request: (url: string, init?: RequestInit) => Promise<{status: number; json(): Promise<unknown>}> = (url, init) => fetch(url, init),
+  current: () => boolean = () => true,
+): Promise<BookingStatus> {
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  // Live slots expose the canonical public reference, not the database UUID.
+  const slot = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-slot-\d{8}T\d{4}Z$/i;
+  if (![waitID, bookingID].every(id => uuid.test(id)) || !slot.test(slotID) || !Number.isFinite(Date.parse(startsAt))) {
+    throw new Error("WAITLIST_TRANSFER_INVALID");
+  }
+  // Existing booking and order authority is re-read, never supplied by a
+  // stale UI card. The parent booking owner keeps the original paid order.
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  const before = await readOwnedBookingStatus(config, bookingID, request);
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  const oldOrder = await readOwnedOrderForBooking(config, bookingID, request);
+  if (before.state !== "CONFIRMED" || oldOrder.booking_state !== "CONFIRMED" ||
+      oldOrder.payment_state !== "CAPTURED" || oldOrder.refund_state ||
+      Date.parse(startsAt) > Date.parse(before.starts_at!)) {
+    throw new Error("WAITLIST_TRANSFER_UNAVAILABLE");
+  }
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  const response = await request(new URL("/v1/client/waitlist/" + encodeURIComponent(waitID) + "/reschedule", config.baseURL).toString(), {
+    method: "POST", credentials: "include", cache: "no-store",
+    headers: {"Content-Type": "application/json", ...(config.sessionCookie ? {Cookie: config.sessionCookie} : {})},
+    body: JSON.stringify({slot_id: slotID}),
+  });
+  if (response.status === 401 || response.status === 403) throw new Error("BOOKING_SESSION_REQUIRED");
+  if (response.status !== 200) throw new Error("WAITLIST_TRANSFER_UNCONFIRMED");
+  const changed = requireOwnedBookingStatus(await response.json(), bookingID);
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  const fresh = await readOwnedBookingStatus(config, bookingID, request);
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  const order = await readOwnedOrderForBooking(config, bookingID, request);
+  if (!current()) throw new Error("WAITLIST_TRANSFER_CONTEXT_CHANGED");
+  if (changed.state !== "CONFIRMED" || fresh.state !== "CONFIRMED" ||
+      Date.parse(changed.starts_at!) !== Date.parse(startsAt) ||
+      Date.parse(fresh.starts_at!) !== Date.parse(startsAt) ||
+      Date.parse(fresh.ends_at!) !== Date.parse(changed.ends_at!) ||
+      fresh.hold_id !== changed.hold_id || order.order_id !== oldOrder.order_id ||
+      order.amount_minor !== oldOrder.amount_minor || order.currency !== oldOrder.currency ||
+      order.provider_id !== oldOrder.provider_id || order.payment_method !== oldOrder.payment_method ||
+      order.booking_state !== "CONFIRMED" || order.payment_state !== "CAPTURED" || order.refund_state) {
+    throw new Error("WAITLIST_TRANSFER_UNCONFIRMED");
+  }
+  return fresh;
+}

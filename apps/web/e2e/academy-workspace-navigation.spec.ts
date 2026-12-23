@@ -25,7 +25,7 @@ test("author workspace routes every primary navigation and editor step to canoni
    else if(pathname==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(pathname==="/v1/academy/me/certificates")data={certificates:[]};
    else if(pathname==="/v1/academy/courses/"+courseId+"/versions/"+versionId+"/outline")
-    data={state:"DRAFT",modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Введение"}],
+    data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Введение"}],
      lessons:[{id:lessonId,module_id:moduleId,title:"Введение",kind:"VIDEO",ordinal:1}]};
    else if(pathname==="/v1/academy/author/cloud-media")data={media:[]};
    else if(pathname==="/v1/academy/author/courses/"+courseId+"/versions/"+versionId+"/media")data={assignments:[]};
@@ -88,7 +88,7 @@ test("create course button writes through the existing Academy drafts endpoint o
    else if(path==="/v1/academy/author/eligible-products")response={products:[]};
    else if(path==="/v1/academy/me/course-access")response={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")response={certificates:[]};
-   else if(path==="/v1/academy/courses/"+courseId+"/versions/"+versionId+"/outline")response={state:"DRAFT",modules:[],lessons:[]};
+   else if(path==="/v1/academy/courses/"+courseId+"/versions/"+versionId+"/outline")response={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
    else{status=501;response={code:"UNMOCKED",path};}
   }else{status=501;response={code:"UNMOCKED_MUTATION",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(response)});
@@ -144,7 +144,7 @@ test("public catalog outage does not block author drafts or learner navigation",
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-  else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[],lessons:[]};
+  else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else {status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
  });
@@ -314,7 +314,7 @@ test("R8 editor cannot remain open after canonical author ownership readback fai
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-  else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[],lessons:[]};
+  else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else return route.fulfill({status:501,json:{code:"UNMOCKED",path}});
   return route.fulfill({status:200,json:data});
  });
@@ -389,7 +389,7 @@ test("missing author session offers explicit onboarding before creating exactly 
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-  else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[],lessons:[]};
+  else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
   else{status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});

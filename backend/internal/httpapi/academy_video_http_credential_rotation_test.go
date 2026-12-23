@@ -13,6 +13,25 @@ import (
 	"time"
 )
 
+// The watcher test must interrupt a stalled upstream Read, not race the
+// copy loop's equally valid post-flush revocation check.
+type academyVideoReadBarrier struct {
+	io.Reader
+	delivered int
+	threshold int
+	blocked   chan struct{}
+	once      sync.Once
+}
+
+func (r *academyVideoReadBarrier) Read(p []byte) (int, error) {
+	if r.delivered >= r.threshold {
+		r.once.Do(func() { close(r.blocked) })
+	}
+	n, err := r.Reader.Read(p)
+	r.delivered += n
+	return n, err
+}
+
 // Prove an OAuth reconnect interrupts bytes already flowing over real HTTP
 // sockets, not merely a helper's boolean result. No provider secrets are
 // sent to the browser. This is not the live Yandex/PSP acceptance gate.
@@ -36,6 +55,7 @@ func TestAcademyVideoHTTPReconnectStopsInFlightAndSeek(t *testing.T) {
 	var credential atomic.Value
 	credential.Store("original")
 	observed := make(chan struct{}, 1)
+	blocked := make(chan struct{})
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if credential.Load().(string) != "original" {
 			http.Error(w, "access denied", http.StatusForbidden)
@@ -75,7 +95,7 @@ func TestAcademyVideoHTTPReconnectStopsInFlightAndSeek(t *testing.T) {
 		defer func() { cancel(); <-done }()
 		// Match production: the synchronous per-write check can win the
 		// race against the periodic watcher after the first flush.
-		if academyCopyVideoAuthorized(&academyVideoLearnerWriter{w: w, deadline: deadline}, upstream.Body, authorized) == errAcademyVideoRevoked {
+		if academyCopyVideoAuthorized(&academyVideoLearnerWriter{w: w, deadline: deadline}, &academyVideoReadBarrier{Reader: upstream.Body, threshold: chunk, blocked: blocked}, authorized) == errAcademyVideoRevoked {
 			revoke()
 		}
 	}))
@@ -96,6 +116,11 @@ func TestAcademyVideoHTTPReconnectStopsInFlightAndSeek(t *testing.T) {
 	}
 	if !bytes.Equal(first, bytes.Repeat([]byte("a"), chunk)) {
 		t.Fatal("wrong authorized bytes")
+	}
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("copy did not enter stalled upstream read")
 	}
 	credential.Store("reconnected")
 	select {

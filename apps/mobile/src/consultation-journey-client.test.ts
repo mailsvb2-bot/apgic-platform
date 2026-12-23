@@ -71,3 +71,29 @@ test("native room authorization uses one booked resource and rejects unsafe serv
   await assert.rejects(requestConsultationJoin(cfg,id,"join-credential-key-00001",
     async()=>({status:503,async json(){return {};}})),/CONSULT_UNAVAILABLE/);
 });
+
+test("native personal booking handoff rejects stale screen, revoked participant and expired credential", async()=>{
+  const {openNativeConsultationRoom}=await import('./consultation-journey-client.ts');
+  const {createConsultationViewAuthority}=await import('../../../packages/contracts/src/consultation-access.ts');
+  const both={...ready,client_ready_at:ready.opens_at,specialist_ready_at:ready.opens_at};
+  const grant={booking_id:id,provider_instance_id:"provider-1",join_uri:"https://media.example/room?token=synthetic",credential_scope:"ROOM_JOIN",credential_expires_at:"2030-10-12T12:00:00Z",reason_code:"COMM_JOIN_ALLOWED"};
+  let opened=0,issued=0;
+  const open=async(url:string)=>{assert.equal(url,grant.join_uri);opened++;};
+  const issuedCallback=()=>{issued++;};
+  const transport=(snapshot:unknown=both,code=200,credential=grant)=>async(url:string)=>({status:url.endsWith('/join')?200:code,async json(){return url.endsWith('/join')?credential:snapshot;}});
+  const policy=createConsultationViewAuthority();
+  const key="native-test-idempotency-0001";
+  assert.equal((await openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport()))?.booking_id,id);
+  assert.equal(opened,1);assert.equal(issued,1);
+  const old=policy.capture();policy.invalidate();
+  assert.equal(await openNativeConsultationRoom(cfg,id,"CLIENT",key,old,open,issuedCallback,transport()),null);
+  const late=policy.capture();
+  assert.equal(await openNativeConsultationRoom(cfg,id,"CLIENT",key,late,open,issuedCallback,async(url)=>{
+    const response=await transport()(url);if(url.endsWith('/join'))policy.invalidate();return response;
+  }),null);
+  await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport({...both,consultation_state:"COMPLETED"})),/CONSULT_ACCESS_CHANGED/);
+  await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport({...both,role:"SPECIALIST"})),/CONSULT_ACCESS_CHANGED/);
+  await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport({},403)),/CONSULT_SESSION_REQUIRED/);
+  await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport(both,200,{...grant,credential_expires_at:"2020-01-01T00:00:00Z"})),/COMM_JOIN_GRANT_INVALID/);
+  assert.equal(opened,1);
+});

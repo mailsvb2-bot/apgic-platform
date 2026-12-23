@@ -1,58 +1,63 @@
-import React,{useEffect,useRef,useState} from "react";
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
+import {readOwnedOrderForBooking} from "./mobile-booking-client.ts";
+import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access.ts";
 import {validHold,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
 
 type Option={resume_created?:boolean;method_code:string;amount_minor:number;currency:string;execution_owner:string;apgic_accepts_funds:boolean};
-export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,onChanged}:{baseURL:string;hold:Hold;sessionCookie?:string;onChanged?:()=>void}){
+export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,onChanged,onConfirmed,onSessionLost}:{baseURL:string;hold:Hold;sessionCookie?:string;onChanged?:()=>void;onConfirmed?:()=>void;onSessionLost?:()=>void}){
  const [option,setOption]=useState<Option|null>(null);
  const [message,setMessage]=useState("");
  const [busy,setBusy]=useState(false);
+ const [confirmed,setConfirmed]=useState(false);
  const lock=useRef(false);
- const scope=useRef("");
- scope.current=JSON.stringify([baseURL,hold.id,sessionCookie]);
+ const authority=useRef(createConsultationViewAuthority()).current;
+ useLayoutEffect(()=>{authority.invalidate();lock.current=false;setBusy(false);setOption(null);setConfirmed(false);setMessage("");return()=>authority.invalidate();},[authority,baseURL,hold.id,hold.booking_id,sessionCookie]);
  async function request(path:string,body?:unknown){
   const res=await fetch(new URL(path,baseURL).toString(),{method:body===undefined?"GET":"POST",cache:"no-store",credentials:"include",headers:{"Content-Type":"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
-  if(!res.ok)throw new Error(res.status===401||res.status===403?"Войдите в аккаунт APGIC.":"Оплата или проверка статуса пока недоступна.");
+  if(res.status===401||res.status===403)throw new Error("BOOKING_SESSION_REQUIRED");
+  if(!res.ok)throw new Error("Оплата или проверка статуса пока недоступна.");
   return res.json();
  }
  async function refresh(){
   if(lock.current)return;
-  lock.current=true;setBusy(true);setOption(null);
-  const key=scope.current;
+  lock.current=true;setBusy(true);setOption(null);setConfirmed(false);
+  const current=authority.capture();
   try{
    const fresh=await request("/v1/slot-holds/"+encodeURIComponent(hold.id));
+   if(!current())return;
    if(!validHold(fresh)||fresh.id!==hold.id||fresh.booking_id!==hold.booking_id)throw new Error("Резерв не подтверждён.");
    if((fresh.booking_state==="HELD"||fresh.booking_state==="PENDING_PAYMENT")&&Date.parse(fresh.expires_at)>Date.now()){
     const data=await request("/v1/slot-holds/"+encodeURIComponent(hold.id)+"/checkout-options");
     const selected=data?.hold_id===hold.id&&Array.isArray(data.options)?data.options.find((o:Option)=>(fresh.booking_state==="HELD"||o.resume_created===true)&&o.method_code==="BANK_CARD"&&o.currency==="RUB"&&Number.isSafeInteger(o.amount_minor)&&o.amount_minor>0&&o.execution_owner==="EXTERNAL_PROVIDER"&&o.apgic_accepts_funds===false):null;
-    if(scope.current===key){setOption(selected??null);setMessage(selected?"":"Нет доступного банковского способа оплаты.");}
+    if(current()){setOption(selected??null);setMessage(selected?"":"Нет доступного банковского способа оплаты.");}
     if(selected||fresh.booking_state==="HELD")return;
    }
    {
-    const status=await request("/v1/bookings/"+encodeURIComponent(hold.booking_id)+"/order");
-    if(status.booking_id!==hold.booking_id)throw new Error("Заказ не подтверждён.");
-    if(scope.current===key)setMessage(status.refund_state?"Возврат: "+status.refund_state:status.payment_state==="CAPTURED"&&status.booking_state==="CONFIRMED"?"Оплата и запись подтверждены.":"Состояние записи: "+status.booking_state+". Оплата проверяется.");
+    const status=await readOwnedOrderForBooking({baseURL,sessionCookie},hold.booking_id);
+    if(current()){setConfirmed(status.payment_state==="CAPTURED"&&status.booking_state==="CONFIRMED"&&!status.refund_state);setMessage(status.refund_state?"Возврат: "+status.refund_state:status.payment_state==="CAPTURED"&&status.booking_state==="CONFIRMED"?"Оплата и запись подтверждены.":"Состояние записи: "+status.booking_state+". Оплата проверяется.");}
    }
-  }catch(e){if(scope.current===key)setMessage(e instanceof Error?e.message:"Не удалось проверить оплату.");}
-  finally{lock.current=false;if(scope.current===key)setBusy(false);}
+  }catch(e){if(current()){if(e instanceof Error&&["BOOKING_SESSION_REQUIRED","ORDER_SESSION_REQUIRED"].includes(e.message)){onSessionLost?.();setMessage("Войдите в аккаунт APGIC.");}else setMessage("Не удалось проверить оплату.");}}
+  finally{if(current()){lock.current=false;setBusy(false);}}
  }
- useEffect(()=>{void refresh();const sub=AppState.addEventListener("change",state=>{if(state==="active")void refresh();});return()=>{sub.remove();scope.current="";};},[baseURL,hold.id,sessionCookie]);
+ useEffect(()=>{void refresh();const sub=AppState.addEventListener("change",state=>{if(state==="active")void refresh();});return()=>sub.remove();},[baseURL,hold.id,hold.booking_id,sessionCookie]);
  async function pay(){
   if(!option||lock.current)return;
-  lock.current=true;setBusy(true);setOption(null);
-  const key=scope.current;
+  lock.current=true;setBusy(true);setOption(null);setConfirmed(false);
+  const current=authority.capture();
   try{
    const result=await request("/v1/checkout-instructions",{hold_id:hold.id,method_code:option.method_code,amount_minor:option.amount_minor,currency:option.currency});
    if(result.hold_id!==hold.id||result.booking_id!==hold.booking_id||result.amount_minor!==option.amount_minor||result.currency!==option.currency||result.apgic_accepts_funds!==false||result.execution_owner!=="EXTERNAL_PROVIDER"||typeof result.payment_url!=="string")throw new Error("Банковская форма не подтверждена.");
    const bank=new URL(result.payment_url);
    if(bank.protocol!=="https:"||bank.username||bank.password||bank.port||bank.hash||!["tbank.ru","tinkoff.ru"].some(domain=>bank.hostname===domain||bank.hostname.endsWith("."+domain)))throw new Error("Недопустимый адрес банка.");
-   if(scope.current===key){setMessage("Ожидаем подтверждения банка. Вернитесь в приложение после оплаты.");await Linking.openURL(bank.href);onChanged?.();}
-  }catch(e){if(scope.current===key)setMessage(e instanceof Error?e.message:"Оплата не начата.");}
-  finally{lock.current=false;if(scope.current===key)setBusy(false);}
+   if(current()){setMessage("Ожидаем подтверждения банка. Вернитесь в приложение после оплаты.");await Linking.openURL(bank.href);if(current())onChanged?.();}
+  }catch(e){if(current()){if(e instanceof Error&&["BOOKING_SESSION_REQUIRED","ORDER_SESSION_REQUIRED"].includes(e.message)){onSessionLost?.();setMessage("Войдите в аккаунт APGIC.");}else setMessage(e instanceof Error?e.message:"Оплата не начата.");}}
+  finally{if(current()){lock.current=false;setBusy(false);}}
  }
  return <View style={{gap:8}}>
   {option?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void pay()}><Text>{option.resume_created?"Продолжить оплату":"Оплатить картой"} · {(option.amount_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>:null}
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refresh()}><Text>{busy?"Проверяем…":"Проверить оплату и запись"}</Text></Pressable>
+  {confirmed&&onConfirmed?<Pressable accessibilityRole="button" disabled={busy} onPress={onConfirmed}><Text>Открыть подтверждённую запись</Text></Pressable>:null}
   {message?<Text accessibilityRole="alert">{message}</Text>:null}
  </View>;
 }
