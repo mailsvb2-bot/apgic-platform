@@ -2,6 +2,7 @@ import React, {useLayoutEffect, useRef, useState} from "react";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {Linking, Pressable, StyleSheet, Text, View} from "react-native";
 import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
+import {PUBLIC_SPECIALIST_MAX_OFFSET,PUBLIC_SPECIALIST_PAGE_SIZE} from "../../../packages/contracts/src/public-marketplace.ts";
 import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access.ts";
 import {readPersonalSessionJSON} from "./client-personal-session.ts";
 import {type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
@@ -21,6 +22,9 @@ const topicNames: Record<string,string> = {
 
 export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentityID,sessionCookie}:{baseURL:string;topic:string;intentID?:string;clientIdentityID?:string;sessionCookie?:string}) {
  const [profiles,setProfiles]=useState<PublicSpecialist[]>([]);
+ const [offset,setOffset]=useState(0);
+ const [refresh,setRefresh]=useState(0);
+ const [hasMore,setHasMore]=useState(false);
  const [selected,setSelected]=useState<PublicSpecialist|null>(null);
  const [offers,setOffers]=useState<PublicBookableOfferList|null>(null);
  const [offersUnavailable,setOffersUnavailable]=useState(false);
@@ -60,16 +64,17 @@ export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentity
   }catch(e){if(current())setNotice(e instanceof Error?e.message:"Лист ожидания недоступен.");}
   finally{if(current()){mutation.current=false;setOperation(null);}}
  }
+ useLayoutEffect(()=>{setOffset(0);},[baseURL,topic,intentID,clientIdentityID,sessionCookie]);
  useLayoutEffect(()=>{
   authority.invalidate();mutation.current=false;setOperation(null);
   let active=true;
   const controller=new AbortController();
-  setProfiles([]);setSelected(null);setOffers(null);setHold(null);setLoading(true);setError("");setNotice("");setOffersUnavailable(false);
-  void fetchNativeSpecialistDirectory(baseURL,topic,controller.signal)
-   .then(payload=>{if(active){setProfiles(payload.profiles.filter(p=>p.published_topics.includes(topic)));setLoading(false);}})
+  setProfiles([]);setHasMore(false);setSelected(null);setOffers(null);setHold(null);setLoading(true);setError("");setNotice("");setOffersUnavailable(false);
+  void fetchNativeSpecialistDirectory(baseURL,topic,controller.signal,offset)
+   .then(payload=>{if(active){setProfiles(payload.profiles);setHasMore(payload.has_more);setLoading(false);}})
    .catch(()=>{if(active){setError("Каталог временно недоступен или тема пока не поддерживается.");setLoading(false);}});
   return ()=>{active=false;controller.abort();authority.invalidate();detailRequest.current?.abort();};
- },[authority,baseURL,topic,intentID,clientIdentityID,sessionCookie]);
+ },[authority,baseURL,topic,intentID,clientIdentityID,sessionCookie,offset,refresh]);
  async function select(p:PublicSpecialist) {
   if(mutation.current||hold)return;
   authority.invalidate();detailRequest.current?.abort();
@@ -82,13 +87,18 @@ export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentity
    if(!fresh||!fresh.published_topics.includes(topic)){setNotice("Анкета больше не опубликована по этой теме. Обновите каталог.");return;}
    setSelected(fresh);
    try{
-    const available=await fetchNativePublicOffers(baseURL,fresh.id,controller.signal);
+    const available=await fetchNativePublicOffers(baseURL,fresh.id,controller.signal,fresh.published_topics);
     if(!current())return;
     if(!available){setSelected(null);setNotice("Публикация отозвана. Обновите каталог.");return;}
     setOffers({...available,offers:available.offers.filter(offer=>offer.topic_id===topic)});
    }catch{if(current())setOffersUnavailable(true);}
   }catch{if(current())setError("Не удалось проверить актуальность анкеты.");}
  }
+ function pageTo(value:number){
+  if(mutation.current||hold||loading||value<0||value>PUBLIC_SPECIALIST_MAX_OFFSET)return;
+  authority.invalidate();detailRequest.current?.abort();setOffset(value);
+ }
+ function reload(){if(!mutation.current&&!hold&&!loading){authority.invalidate();detailRequest.current?.abort();setRefresh(value=>value+1);}}
  function returnToDirectory(){
   if(mutation.current)return;
   authority.invalidate();detailRequest.current?.abort();
@@ -99,8 +109,8 @@ export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentity
   <Text style={styles.title}>Проверенные специалисты</Text>
   <Text style={styles.note}>Направление: {topicNames[topic]??topic}. Отображаются только анкеты с действующей публикацией и допуском.</Text>
   {loading?<Text accessibilityRole="alert">Загружаем специалистов…</Text>:null}
-  {error?<Text accessibilityRole="alert">{error}</Text>:null}
-  {!loading&&!error&&profiles.length===0?<Text>Опубликованных анкет по выбранной теме сейчас нет.</Text>:null}
+  {error?<View><Text accessibilityRole="alert">{error}</Text><Pressable accessibilityRole="button" disabled={!!operation||!!hold} onPress={reload}><Text style={styles.link}>Повторить загрузку</Text></Pressable></View>:null}
+  {!loading&&!error&&profiles.length===0?<Text>{offset===0?"Опубликованных анкет по выбранной теме сейчас нет.":"На этой странице больше нет анкет. Вернитесь назад."}</Text>:null}
   {profiles.map(profile=><Pressable key={profile.id} accessibilityRole="button"
     accessibilityLabel={`Открыть анкету ${profile.display_name}`}
     style={styles.card} disabled={!!operation||!!hold} onPress={()=>void select(profile)}>
@@ -110,6 +120,12 @@ export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentity
    <Text>{profile.published_topics.map(topic=>topicNames[topic]??topic).join(", ")}</Text>
    <Text style={styles.link}>Посмотреть подтверждённую анкету</Text>
   </Pressable>)}
+  {!loading?<View style={styles.pagination} accessibilityLabel="Страницы каталога">
+   <Pressable accessibilityRole="button" disabled={offset===0||!!operation||!!hold} onPress={()=>pageTo(offset-PUBLIC_SPECIALIST_PAGE_SIZE)}><Text style={styles.link}>Назад</Text></Pressable>
+   <Text accessibilityLiveRegion="polite">Страница {Math.floor(offset/PUBLIC_SPECIALIST_PAGE_SIZE)+1}</Text>
+   <Pressable accessibilityRole="button" disabled={!hasMore||offset>=PUBLIC_SPECIALIST_MAX_OFFSET||!!operation||!!hold} onPress={()=>pageTo(offset+PUBLIC_SPECIALIST_PAGE_SIZE)}><Text style={styles.link}>Далее</Text></Pressable>
+  </View>:null}
+  {hasMore&&offset>=PUBLIC_SPECIALIST_MAX_OFFSET?<Text>Достигнут предел списка. Уточните запрос.</Text>:null}
   {notice?<Text accessibilityRole="alert">{notice}</Text>:null}
   {selected?<View style={styles.detail} accessibilityLabel="Выбранная анкета специалиста">
    <Text style={styles.name}>{selected.display_name}</Text>
@@ -143,6 +159,7 @@ export function NativeSpecialistDirectory({baseURL,topic,intentID,clientIdentity
  </View>;
 }
 const styles=StyleSheet.create({
+ pagination:{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:6,flexWrap:"wrap"},
  directory:{padding:12,gap:12,borderWidth:1,borderColor:"#a4c2af",borderRadius:16,marginTop:15,backgroundColor:"#f1f8f2"},
  title:{fontSize:18,fontWeight:"700",color:"#173d2e"},
  note:{fontSize:13,color:"#365c46"},

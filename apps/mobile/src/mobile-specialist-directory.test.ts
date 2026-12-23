@@ -88,3 +88,42 @@ test("late reservation response from an earlier account view is discarded",async
  });
  await assert.rejects(pending,/Сеанс записи изменился/);
 });
+
+test("native can navigate the second verified page and refuses a stale or fabricated page",async()=>{
+ const previous=globalThis.fetch;
+ const second={...profile,id:"sp-11",display_name:"Второй специалист"};
+ const expected={profiles:[second],topic:"anxiety",limit:10,offset:10,has_more:false,policy_version:"qualification-v1",sort:"DISPLAY_NAME_ASC"};
+ let body:unknown=expected;
+ globalThis.fetch=async input=>{
+  assert.match(String(input),/\/v1\/specialists\?limit=10&offset=10&topic=anxiety/);
+  return reply(body);
+ };
+ try{
+  const result=await fetchNativeSpecialistDirectory("https://apgic.ru","anxiety",undefined,10);
+  assert.equal(result.profiles[0].id,"sp-11");
+  for(const incompatible of [{offset:0},{topic:"sleep"},{limit:20},{policy_version:"obsolete"},{has_more:true},
+    {profiles:[{...second,published_topics:["sleep"]}]},{profiles:[second,second]},{profiles:[{...second,identity_id:"private"}]}]){
+   body={...expected,...incompatible};
+   await assert.rejects(fetchNativeSpecialistDirectory("https://apgic.ru","anxiety",undefined,10),/DIRECTORY_INVALID/);
+  }
+  await assert.rejects(fetchNativeSpecialistDirectory("https://apgic.ru","anxiety",undefined,1010),/DIRECTORY_INVALID/);
+ }finally{globalThis.fetch=previous}
+});
+
+test("profile and offers are read only for the selected specialist and confirmed topics",async()=>{
+ const old=globalThis.fetch;
+ let body:unknown={...profile,id:"other"};
+ globalThis.fetch=async()=>reply(body);
+ try{
+  await assert.rejects(fetchNativePublicSpecialist("https://apgic.ru","sp-1"),/PROFILE_INVALID/);
+  body={...profile,trust_passport:{policy_version:"ranking-v2",topics:[{topic_id:"anxiety",documented:true,academy_courses:1}],
+   completed:1,reliability_sample:1,reliability_percent:100}};
+  await assert.rejects(fetchNativePublicSpecialist("https://apgic.ru","sp-1"),/PROFILE_INVALID/);
+  body={...profile,trust_passport:{policy_version:"ranking-v2",topics:[{topic_id:"anxiety",documented:true,academy_courses:1}],completed:5,reliability_sample:5,reliability_percent:100}};
+  assert.equal((await fetchNativePublicSpecialist("https://apgic.ru","sp-1"))?.trust_passport?.completed,5);
+  body={specialist_id:"sp-1",availability_rule:"CURRENT_ELIGIBLE_UNHELD_SLOTS",offers:[{id:"offer",topic_id:"sleep",currency:"RUB",price_minor:250000,slots:[{slot_id:"slot",starts_at:"2026-12-24T11:00:00Z",ends_at:"2026-12-24T12:00:00Z"}]}]};
+  await assert.rejects(fetchNativePublicOffers("https://apgic.ru","sp-1",undefined,["anxiety"]),/OFFERS_INVALID/);
+  globalThis.fetch=async()=>reply({code:"SPECIALIST_NOT_PUBLIC"},404);
+  assert.equal(await fetchNativePublicOffers("https://apgic.ru","sp-1"),null);
+ }finally{globalThis.fetch=old}
+});

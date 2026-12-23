@@ -1,6 +1,7 @@
 "use client";
 
-import {useEffect,useState} from "react";
+import {useLayoutEffect,useState} from "react";
+import {decodePublicSpecialist,decodePublicBookableOffers} from "../../../../../packages/contracts/src/public-marketplace";
 
 import type {PublicBookableOfferList,PublicSpecialist as Profile} from "../../../../../packages/contracts/src/generated/apgic-v1";
 
@@ -11,27 +12,28 @@ export function PublicSpecialistProfile({id}:{id:string}){
  const [bookable,setBookable]=useState<PublicBookableOfferList|null>(null);
  const [bookableError,setBookableError]=useState(false);
  const [state,setState]=useState<"LOADING"|"NOT_PUBLIC"|"ERROR"|"READY">("LOADING");
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const ctrl=new AbortController();
-  setState("LOADING");setProfile(null);
+  setState("LOADING");setProfile(null);setBookable(null);setBookableError(false);
   void fetch(`/v1/specialists/${encodeURIComponent(id)}`,{cache:"no-store",signal:ctrl.signal})
    .then(async response=>{
     if(response.status===404){if(!ctrl.signal.aborted)setState("NOT_PUBLIC");return null;}
     if(!response.ok)throw new Error("Unavailable");
-    return await response.json() as Profile;
+    return decodePublicSpecialist(await response.json(),id);
    })
    .then(data=>{if(data&&!ctrl.signal.aborted){setProfile(data);setState("READY");}})
    .catch(()=>{if(!ctrl.signal.aborted)setState("ERROR");});
   return ()=>ctrl.abort();
  },[id]);
- useEffect(()=>{
+ useLayoutEffect(()=>{
   if(!profile){setBookable(null);setBookableError(false);return;}
   const ctrl=new AbortController();
   setBookable(null);setBookableError(false);
   void fetch(`/v1/specialists/${encodeURIComponent(profile.id)}/offers`,{cache:"no-store",signal:ctrl.signal})
    .then(async res=>{
+    if(res.status===404){if(!ctrl.signal.aborted){setProfile(null);setBookable(null);setState("NOT_PUBLIC");}return null;}
     if(!res.ok)throw new Error("Bookable supply unavailable");
-    return await res.json() as PublicBookableOfferList;
+    return decodePublicBookableOffers(await res.json(),profile.id,profile.published_topics);
    }).then(data=>{if(!ctrl.signal.aborted)setBookable(data);})
    .catch(()=>{if(!ctrl.signal.aborted)setBookableError(true);});
   return ()=>ctrl.abort();

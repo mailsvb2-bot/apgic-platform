@@ -1,6 +1,7 @@
 "use client";
 
-import {useEffect,useState} from "react";
+import {useLayoutEffect,useState} from "react";
+import {decodePublicSpecialistPage,PUBLIC_SPECIALIST_PAGE_SIZE,PUBLIC_SPECIALIST_MAX_OFFSET} from "../../../../packages/contracts/src/public-marketplace";
 
 import type {
  PublicSpecialist as Profile,
@@ -16,16 +17,17 @@ function initials(name:string){return name.split(/\s+/).slice(0,2).map(p=>p[0]??
 export function SpecialistDirectory(){
  const [topic,setTopic]=useState("");
  const [offset,setOffset]=useState(0);
+ const [refresh,setRefresh]=useState(0);
  const [data,setData]=useState<Directory|null>(null);
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState("");
  const [registered,setRegistered]=useState<RegisteredProfile[]>([]);
  const [registeredError,setRegisteredError]=useState(false);
  const [selectedRegistration,setSelectedRegistration]=useState<string|null>(null);
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const controller=new AbortController();
   setLoading(true);setError("");setData(null);setRegistered([]);setRegisteredError(false);setSelectedRegistration(null);
-  const params=new URLSearchParams({limit:"10",offset:String(offset)});
+  const params=new URLSearchParams({limit:String(PUBLIC_SPECIALIST_PAGE_SIZE),offset:String(offset)});
   if(topic)params.set("topic",topic);
   const registrationParams=new URLSearchParams();
   if(topic)registrationParams.set("topic",topic);
@@ -37,14 +39,14 @@ export function SpecialistDirectory(){
   void fetch(`/v1/specialists?${params}`,{cache:"no-store",signal:controller.signal})
    .then(async res=>{
     if(!res.ok)throw new Error(res.status===503?"Каталог временно недоступен. Попробуйте повторить запрос.":"Не удалось загрузить каталог.");
-    return await res.json() as Directory;
+    return decodePublicSpecialistPage(await res.json(),topic,offset);
    }).then(result=>{
     if(!controller.signal.aborted){setData(result);setLoading(false);}
    }).catch(()=>{
     if(!controller.signal.aborted){setError("Не удалось получить проверенные анкеты. Попробуйте ещё раз.");setLoading(false);}
    });
   return ()=>controller.abort();
- },[topic,offset]);
+ },[topic,offset,refresh]);
  return <section className="marketplace-directory" aria-labelledby="directory-title">
   <div className="marketplace-filter">
    <div>
@@ -59,8 +61,8 @@ export function SpecialistDirectory(){
    </label>
   </div>
   {loading?<p role="status">Загружаем актуальные анкеты…</p>:null}
-  {error?<p role="alert">{error}</p>:null}
-  {data && data.profiles.length===0&&registered.length===0?<div className="panel"><p>Сейчас нет опубликованных проверенных анкет по этому направлению.</p><a href="/#start">Описать запрос и найти альтернативу</a></div>:null}
+  {error?<div><p role="alert">{error}</p><button type="button" onClick={()=>setRefresh(value=>value+1)}>Повторить загрузку</button></div>:null}
+  {data && data.profiles.length===0&&registered.length===0?<div className="panel"><p>{offset===0?"Сейчас нет опубликованных проверенных анкет по этому направлению.":"На этой странице больше нет проверенных анкет. Вернитесь назад."}</p><a href="/#start">Описать запрос и найти альтернативу</a></div>:null}
   {data && data.profiles.length>0?<ul className="marketplace-grid">
    {data.profiles.map(p=><li className="panel marketplace-profile-card" key={p.id}>
     <div className="marketplace-avatar" aria-hidden="true">{initials(p.display_name)}</div>
@@ -100,10 +102,11 @@ export function SpecialistDirectory(){
    </li>)}</ul>
   </section>:null}
   {registeredError?<p role="status">Сведения о новых регистрациях временно недоступны. Проверенные анкеты показаны отдельно.</p>:null}
-  {data?<div className="marketplace-pagination">
-   <button type="button" disabled={offset===0||loading} onClick={()=>setOffset(Math.max(0,offset-10))}>Назад</button>
-   <span aria-live="polite">Страница {Math.floor(offset/10)+1}</span>
-   <button type="button" disabled={!data.has_more||loading} onClick={()=>setOffset(offset+10)}>Далее</button>
+  {!loading?<div className="marketplace-pagination">
+   <button type="button" disabled={offset===0||loading} onClick={()=>setOffset(Math.max(0,offset-PUBLIC_SPECIALIST_PAGE_SIZE))}>Назад</button>
+   <span aria-live="polite">Страница {Math.floor(offset/PUBLIC_SPECIALIST_PAGE_SIZE)+1}</span>
+   <button type="button" disabled={!data?.has_more||offset>=PUBLIC_SPECIALIST_MAX_OFFSET||loading} onClick={()=>setOffset(offset+PUBLIC_SPECIALIST_PAGE_SIZE)}>Далее</button>
   </div>:null}
+ {data?.has_more&&offset>=PUBLIC_SPECIALIST_MAX_OFFSET?<p>Достигнут предел списка. Уточните направление.</p>:null}
  </section>;
 }
