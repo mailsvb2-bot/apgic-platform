@@ -348,7 +348,11 @@ issue_deep_link() {
     python3 - "$output" <<'PY'
 import json
 import sys
+from datetime import datetime, timezone
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
+expiry = datetime.fromisoformat(payload["expires_at"].replace("Z", "+00:00"))
+if (expiry - datetime.now(timezone.utc)).total_seconds() <= 60:
+    raise SystemExit("fresh deep-link fixture has insufficient remaining lifetime")
 url = payload.get("universal_url", "")
 if not url.startswith("https://apgic.ru/l/v1."):
     raise SystemExit(f"unexpected universal_url: {url!r}")
@@ -471,7 +475,6 @@ start_installation_server
 bootstrap_installation_session
 # Reserve the checkout hold only when the offline mutation test starts:
 # the preceding native capability checks can exceed the hold TTL.
-issue_deep_link
 
 "$ADB" reverse tcp:8081 tcp:8081
 "$ADB" reverse tcp:43113 tcp:43113
@@ -650,6 +653,11 @@ PY
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/android-deeplink-e2e.xml"
   local expected_target="/specialists/e2e-specialist"
+
+  # The canonical link expires after 15 minutes; previous simulator
+  # capability checks may already consume that window. Issue a new link
+  # immediately before this installed-app journey, never relax the TTL.
+  issue_deep_link
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W     -a android.intent.action.VIEW     -c android.intent.category.BROWSABLE     -d "$DEEP_LINK_URL"     -p com.apgic.ci     --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"     --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"     --es APGIC_E2E_DEEP_LINK_BASE_URL http://127.0.0.1:43113     >/dev/null

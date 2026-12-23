@@ -156,7 +156,11 @@ issue_deep_link() {
     python3 - "$output" <<'PY'
 import json
 import sys
+from datetime import datetime, timezone
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
+expiry = datetime.fromisoformat(payload["expires_at"].replace("Z", "+00:00"))
+if (expiry - datetime.now(timezone.utc)).total_seconds() <= 60:
+    raise SystemExit("fresh deep-link fixture has insufficient remaining lifetime")
 url = payload.get("universal_url", "")
 if not url.startswith("https://apgic.ru/l/v1."):
     raise SystemExit(f"unexpected universal_url: {url!r}")
@@ -314,7 +318,6 @@ start_installation_server
 bootstrap_installation_session
 # Do not reserve the offline checkout hold before the long iOS simulator
 # capability suite: it can expire before the checkout/replay proof runs.
-issue_deep_link
 
 export SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113
 export SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.10.0-r0-remote-config
@@ -766,6 +769,11 @@ assert_workspace_switch() {
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/ios-deeplink-e2e.json"
   local expected_target="/specialists/e2e-specialist"
+
+  # The canonical link expires after 15 minutes; previous simulator
+  # capability checks may already consume that window. Issue a new link
+  # immediately before this installed-app journey, never relax the TTL.
+  issue_deep_link
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     launch_registered_app "$UDID" com.apgic.ci >/dev/null

@@ -27,6 +27,20 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         for surface in ("ios", "android"):
             self.assertIn(f"bash tools/mobile_native_postgres_e2e.sh {surface}", workflow)
 
+    def test_deep_link_fixture_is_issued_only_at_its_own_native_journey(self) -> None:
+        for surface in ("ios", "android"):
+            with self.subTest(surface=surface):
+                script = self._read(f"mobile_{surface}_capability_e2e.sh")
+                before, body = script.split("assert_deep_link_runtime() {", 1)
+                launch, after = body.split("\n}\n", 1)
+                self.assertNotIn("\nissue_deep_link\n", before)
+                self.assertIn("\n  issue_deep_link\n", launch)
+                self.assertLess(launch.index("issue_deep_link"), launch.index("$DEEP_LINK_URL"))
+                self.assertIn("\nassert_tenant_isolation\nassert_deep_link_runtime\n", after)
+                issuer = before.split("issue_deep_link() {", 1)[1].split("\n}\n", 1)[0]
+                self.assertIn('payload["expires_at"]', issuer)
+                self.assertIn("insufficient remaining lifetime", issuer)
+
     def test_native_compatibility_probe_requires_actual_contract_and_root_gate(self) -> None:
         app = (ROOT / "apps/mobile/src/App.tsx").read_text(encoding="utf-8")
         swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")

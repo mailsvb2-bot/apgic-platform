@@ -433,3 +433,48 @@ func TestFinanceOrderDeepLinkHTTPRequiresCurrentOwnerAndResolvesCanonicalPath(t 
 		t.Fatalf("finance deep-link resolution=%d %#v body=%s", resolved.Code, payload, resolved.Body.String())
 	}
 }
+
+func TestMobileDeepLinkPublicJourneyAfterLongDeviceSetup(t *testing.T) {
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	store := deepLinkTestStore{resources: map[string]mobile.DeepLinkResource{
+		"SPECIALIST:e2e-specialist": {Kind: mobile.LinkSpecialist, TargetID: "e2e-specialist", AccessClass: mobile.LinkPublicResource},
+	}}
+	handler := New(Options{DeepLinks: store, DeepLinkSigningKey: []byte(strings.Repeat("d", 32)),
+		Now: func() time.Time { return now }})
+	issue := func() issueDeepLinkResponse {
+		t.Helper()
+		body, err := json.Marshal(issueDeepLinkRequest{Kind: mobile.LinkSpecialist, TargetID: "e2e-specialist"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/mobile/deep-links", bytes.NewReader(body)))
+		var value issueDeepLinkResponse
+		if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &value) != nil || value.Token == "" {
+			t.Fatalf("issue status %d: %s", rec.Code, rec.Body.String())
+		}
+		if !value.ExpiresAt.Equal(now.Add(15 * time.Minute)) {
+			t.Fatalf("canonical public link must retain its bounded lifetime: %s", value.ExpiresAt)
+		}
+		return value
+	}
+	resolve := func(token string) deepLinkResolutionResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/mobile/deep-links/resolve?token="+token, nil))
+		var value deepLinkResolutionResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &value) != nil {
+			t.Fatalf("resolve status %d: %s", rec.Code, rec.Body.String())
+		}
+		return value
+	}
+	old := issue()
+	now = now.Add(16 * time.Minute)
+	if got := resolve(old.Token); got.Decision != "DENY" || got.ReasonCode != mobile.ReasonLinkExpired {
+		t.Fatalf("expired setup link must stay blocked: %#v", got)
+	}
+	fresh := issue()
+	if got := resolve(fresh.Token); got.Decision != "ALLOW" || got.CanonicalPath != "/specialists/e2e-specialist" {
+		t.Fatalf("fresh user link must resolve after the device setup: %#v", got)
+	}
+}
