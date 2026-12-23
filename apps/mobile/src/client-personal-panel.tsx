@@ -4,6 +4,7 @@ import NativeConsultationAccess from "./native-consultation-access.tsx";
 import type {MediaObservation} from "./diagnostics-center.ts";
 import {validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
 import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
+import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import {readPersonalSessionJSON} from "./client-personal-session.ts";
 import {
@@ -125,6 +126,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         {x.state==="CONFIRMED"&&validConsultationBookingID(x.booking_id)?
           <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)}
             style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
+        {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} onChanged={()=>void load()} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
       {selectedBooking && view.upcoming.some(x=>x.booking_id===selectedBooking&&x.state==="CONFIRMED") ?
         <NativeConsultationAccess key={view.identity_id+":"+selectedBooking} baseURL={baseURL} sessionCookie={sessionCookie}

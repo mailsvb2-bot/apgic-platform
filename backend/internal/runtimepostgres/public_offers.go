@@ -30,7 +30,7 @@ JOIN booking_slots slot
 WHERE profile.id::text=$1
   AND apgic_live_offer_valid(offer.id)
   AND apgic_schedule_allows(slot.specialist_identity_id,slot.starts_at,slot.ends_at,slot.id)
-  AND slot.exclusive
+  AND NOT slot.retired AND slot.exclusive
   AND slot.starts_at > clock_timestamp() + interval '15 minutes'
   AND NOT EXISTS (
     SELECT 1 FROM booking_holds hold
