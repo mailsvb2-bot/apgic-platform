@@ -1,0 +1,120 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+type participantRescheduler interface {
+	ProposeBookingReschedule(context.Context, string, string, string, time.Time) (specialist.RescheduleRequest, error)
+	ReadBookingRescheduleRequests(context.Context, string, string) ([]specialist.RescheduleRequest, error)
+	DecideBookingReschedule(context.Context, string, string, string, string) (specialist.RescheduleRequest, error)
+}
+
+func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error) {
+	auth := func(w http.ResponseWriter, r *http.Request) (participantRescheduler, string, bool) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		actor, ok := requiredClientSessionIdentity(w, r, sessions, sessionErr)
+		if !ok {
+			return nil, "", false
+		}
+		owner, ok := store.(participantRescheduler)
+		if !ok {
+			writeSpecialistError(w, r, 503, "RESCHEDULE_UNAVAILABLE", "Перенос записи недоступен.")
+			return nil, "", false
+		}
+		return owner, actor, true
+	}
+	decode := func(w http.ResponseWriter, r *http.Request, body any) bool {
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		d.DisallowUnknownFields()
+		if d.Decode(body) != nil || d.Decode(new(any)) != io.EOF {
+			writeSpecialistError(w, r, 400, "RESCHEDULE_INVALID", "Проверьте параметры переноса.")
+			return false
+		}
+		return true
+	}
+	fail := func(w http.ResponseWriter, r *http.Request, err error) {
+		switch {
+		case errors.Is(err, specialist.ErrOfferNotAuthorized):
+			writeSpecialistError(w, r, 404, "RESCHEDULE_NOT_FOUND", "Запись или предложение недоступны.")
+		case errors.Is(err, specialist.ErrSlotInvalid):
+			writeSpecialistError(w, r, 400, "RESCHEDULE_INVALID", "Укажите корректные дату и время.")
+		case errors.Is(err, specialist.ErrSlotConflict):
+			writeSpecialistError(w, r, 409, "RESCHEDULE_CONFLICT", "Время недоступно или запись уже изменилась.")
+		default:
+			writeSpecialistFailure(w, r, err)
+		}
+	}
+	mux.HandleFunc("GET /v1/bookings/{id}/reschedule-requests", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		rows, err := owner.ReadBookingRescheduleRequests(r.Context(), actor, r.PathValue("id"))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"requests": rows})
+	})
+	mux.HandleFunc("GET /v1/bookings/{id}/reschedule-requests/key", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		if _, err := owner.ReadBookingRescheduleRequests(r.Context(), actor, r.PathValue("id")); err != nil {
+			fail(w, r, err)
+			return
+		}
+		id, err := persistentid.New()
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"request_key": id})
+	})
+	mux.HandleFunc("POST /v1/bookings/{id}/reschedule-requests", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			ProposedStart time.Time `json:"proposed_start"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		out, err := owner.ProposeBookingReschedule(r.Context(), actor, r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.ProposedStart)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 201, out)
+	})
+	mux.HandleFunc("POST /v1/bookings/{id}/reschedule-requests/{request}/decision", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Decision string `json:"decision"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		out, err := owner.DecideBookingReschedule(r.Context(), actor, r.PathValue("id"), r.PathValue("request"), body.Decision)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	})
+}

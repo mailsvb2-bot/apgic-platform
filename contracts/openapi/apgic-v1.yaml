@@ -1686,6 +1686,94 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/bookings/{id}/reschedule-requests:
+    get:
+      operationId: listBookingRescheduleRequests
+      summary: Read both participants' private appointment proposals
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Booking-scoped, no-store proposal history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingRescheduleRequests'
+        '401': { description: Signed session required }
+        '404': { description: Unknown or foreign booking }
+        '503': { description: Canonical owner unavailable }
+    post:
+      operationId: proposeBookingReschedule
+      summary: Propose an exact minute in either direction without changing the existing booking
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRescheduleProposal'
+      responses:
+        '201':
+          description: Persisted proposal; booking is not transferred
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingRescheduleRequest'
+        '400': { description: Invalid time or key }
+        '401': { description: Signed session required }
+        '404': { description: Unknown or foreign booking }
+        '409': { description: Stale or conflicting request }
+        '503': { description: Canonical owner unavailable }
+  /v1/bookings/{id}/reschedule-requests/key:
+    get:
+      operationId: getBookingRescheduleRequestKey
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Server-issued operation key for native clients
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingRescheduleRequestKey'
+        '401': { description: Signed session required }
+        '404': { description: Unknown or foreign booking }
+        '503': { description: Canonical owner unavailable }
+  /v1/bookings/{id}/reschedule-requests/{request}/decision:
+    post:
+      operationId: decideBookingRescheduleRequest
+      summary: Counterparty acceptance or rejection, or proposer withdrawal; exact replay is safe
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: request, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRescheduleDecision'
+      responses:
+        '200':
+          description: Committed decision from the existing paid consultation transfer owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingRescheduleRequest'
+        '400': { description: Invalid decision }
+        '401': { description: Signed session required }
+        '404': { description: Unknown or unauthorized proposal }
+        '409': { description: Stale or unavailable target; booking is unchanged }
+        '503': { description: Canonical owner unavailable }
   /v1/bookings/{id}/order:
     get:
       operationId: getOrderForBooking
@@ -3280,6 +3368,41 @@ components:
         apgic_returns_funds: { type: boolean }
         idempotent: { type: boolean }
         notice: { type: string }
+    BookingRescheduleRequest:
+      type: object
+      required: [id, booking_id, proposed_start, original_start, original_end, created_at, state, mine]
+      properties:
+        id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid }
+        proposed_start: { type: string, format: date-time }
+        original_start: { type: string, format: date-time }
+        original_end: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [PENDING, ACCEPTED, DECLINED, CANCELLED, STALE] }
+        mine: { type: boolean }
+    BookingRescheduleRequests:
+      type: object
+      required: [requests]
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/BookingRescheduleRequest'
+    BookingRescheduleProposal:
+      type: object
+      required: [proposed_start]
+      properties:
+        proposed_start: { type: string, format: date-time }
+    BookingRescheduleRequestKey:
+      type: object
+      required: [request_key]
+      properties:
+        request_key: { type: string, format: uuid }
+    BookingRescheduleDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [ACCEPTED, DECLINED, CANCELLED] }
     BookingStatus:
       type: object
       additionalProperties: false

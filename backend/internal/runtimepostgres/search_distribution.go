@@ -22,7 +22,7 @@ func (c *Checker) PublicTopicOffers(topic string) ([]searchdistribution.Offer, e
 		EXISTS(SELECT 1 FROM booking_slots slot
 		  WHERE slot.specialist_offer_id=offer.id
 		    AND slot.tenant_scope='specialist/live'
-		    AND slot.exclusive
+		    AND NOT slot.retired AND slot.exclusive
 		    AND slot.starts_at>clock_timestamp()+interval '15 minutes'
 		    AND NOT EXISTS(SELECT 1 FROM booking_holds hold
 		      WHERE hold.slot_id=slot.id AND hold.state='ACTIVE'
