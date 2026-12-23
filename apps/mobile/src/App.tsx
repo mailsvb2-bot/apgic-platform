@@ -40,7 +40,7 @@ import {
   extractAccountEmailLink,
 } from "./mobile-deep-link-client.ts";
 import {
-  fetchClientCompatibility,
+  fetchClientCompatibility, allowsCompatibleRuntime, type CompatibilityState,
 } from "./mobile-compatibility-client.ts";
 import type {MobilePlatform} from "../../../packages/contracts/src/mobile-policy.ts";
 import {canShowPersonaPreview,resolveRemoteConfig} from "./remote-config-client.ts";
@@ -156,10 +156,107 @@ const actionCopy = {
 export default function App(props: AppProps) {
   const [accountEpoch, setAccountEpoch] = useState(0);
   const [signedIn,setSignedIn]=useState(false);
-  return <AppRuntime key={accountEpoch} {...props} signedIn={signedIn} onAccountChanged={(value=false)=>{setSignedIn(value);setAccountEpoch(epoch=>epoch+1);}} />;
+  const scope = JSON.stringify([props.compatibilityBaseURL, props.compatibilityPlatform,
+    props.appVersion, props.buildNumber, props.compatibilityContractVersion]);
+  return <CompatibilityBoundary key={scope} props={props} renderRuntime={(compatibility) =>
+    <AppRuntime key={accountEpoch} {...props} compatibility={compatibility} signedIn={signedIn}
+      onAccountChanged={(value=false)=>{setSignedIn(value);setAccountEpoch(epoch=>epoch+1);}} />} />;
+}
+
+// Compatibility belongs above every session, protected screen and deep-link
+// effect. An unsupported client must not mount the commercial/user runtime.
+function CompatibilityBoundary({props, renderRuntime}: {
+  props: AppProps; renderRuntime: (state: CompatibilityState) => React.ReactNode;
+}) {
+  const {compatibilityBaseURL = canonicalAPGICOrigin, compatibilityPlatform,
+    appVersion, buildNumber, compatibilityContractVersion = apiContractVersion} = props;
+  const [compatibility, setCompatibility] = useState<CompatibilityState>({status: "IDLE"});
+  const [attempt, retry] = useState(0);
+  const required = Boolean(compatibilityPlatform || appVersion || buildNumber);
+  useEffect(() => {
+    if (!required) return;
+    if (!compatibilityPlatform || !appVersion || !buildNumber) {
+      setCompatibility({status: "FAIL", reason: "CLIENT_COMPATIBILITY_IDENTITY_INCOMPLETE"});
+      return;
+    }
+    let active = true;
+    setCompatibility({status: "RUNNING"});
+    void fetchClientCompatibility({baseURL: compatibilityBaseURL, platform: compatibilityPlatform,
+      appVersion, buildNumber, contractVersion: compatibilityContractVersion}).then(
+      (decision) => {if (active) setCompatibility({status: "PASS", decision});},
+      (error: unknown) => {if (active) setCompatibility({status: "FAIL",
+        reason: error instanceof Error ? error.message : "CLIENT_COMPATIBILITY_CHECK_FAILED"});},
+    );
+    return () => {active = false;};
+  }, [required, compatibilityBaseURL, compatibilityPlatform, appVersion, buildNumber,
+    compatibilityContractVersion, attempt]);
+  if (allowsCompatibleRuntime(required, compatibility)) {
+    return <>{renderRuntime(compatibility)}</>;
+  }
+  return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.card}>
+    <Text style={styles.title}>APGIC</Text>
+    <CompatibilityNotice compatibility={compatibility} />
+    {compatibility.status === "FAIL" ? <Pressable accessibilityRole="button"
+      accessibilityLabel="Повторить проверку совместимости" style={styles.demandAction}
+      onPress={() => retry(value => value + 1)}><Text>Повторить проверку</Text></Pressable> : null}
+  </ScrollView></SafeAreaView>;
+}
+
+function CompatibilityNotice({compatibility}: {compatibility: CompatibilityState}) {
+  return (
+          <View style={styles.capability} accessible={false}>
+            <Text accessibilityLabel={`compatibility-e2e:${compatibility.status}`}>
+              {compatibility.status === "IDLE" || compatibility.status === "RUNNING" ? "Проверяем совместимость приложения…" : compatibility.status === "FAIL" ? "Проверка совместимости недоступна" : "Совместимость приложения проверена"}
+            </Text>
+            {compatibility.status === "PASS" ? (
+              <>
+                <Text accessibilityLabel={`compatibility-status:${compatibility.decision.status}`}>
+                  {compatibility.decision.status === "SUPPORTED"
+                    ? "Версия приложения поддерживается."
+                    : compatibility.decision.status === "DEPRECATED_BUT_SUPPORTED"
+                      ? "Версия приложения пока поддерживается, но доступно обновление."
+                      : "Нужно обновить приложение, чтобы безопасно продолжить. Данные не изменены."}
+                </Text>
+                <Text accessibilityLabel={`compatibility-reason:${compatibility.decision.reason_code}`}>
+                  {compatibility.decision.reason_code}
+                </Text>
+                <Text accessibilityLabel={`compatibility-policy:${compatibility.decision.policy_version}`}>
+                  Policy: {compatibility.decision.policy_version}
+                </Text>
+                <Text accessibilityLabel={`compatibility-contract:${compatibility.decision.contract_version}`}>
+                  Contract: {compatibility.decision.contract_version}
+                </Text>
+                {compatibility.decision.status === "UPDATE_REQUIRED" ? (
+                  <>
+                    <Text accessibilityLabel={`compatibility-update-reason:${compatibility.decision.update_reason}`}>
+                      {compatibility.decision.update_reason}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="compatibility-update-action"
+                      onPress={() => {
+                        if (compatibility.decision.update_url) {
+                          void Linking.openURL(compatibility.decision.update_url);
+                        }
+                      }}
+                    >
+                      <Text>Обновить приложение</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+              </>
+            ) : null}
+            {compatibility.status === "FAIL" ? (
+              <Text accessibilityLabel={`compatibility-error:${compatibility.reason}`}>
+                Не удалось безопасно проверить совместимость. Повторите попытку позже. Данные не изменены.
+              </Text>
+            ) : null}
+          </View>
+  );
 }
 
 function AppRuntime({
+  compatibility,
   onAccountChanged,
   signedIn,
   liveEventsEnabled = false,
@@ -212,20 +309,10 @@ function AppRuntime({
   compatibilityPlatform,
   appVersion,
   buildNumber,
-  compatibilityContractVersion = apiContractVersion,
   accessibilityE2EEnabled = false,
-}: AppProps & {onAccountChanged: (signedIn?:boolean) => void; signedIn:boolean}) {
+}: AppProps & {compatibility: CompatibilityState; onAccountChanged: (signedIn?:boolean) => void; signedIn:boolean}) {
   const [mediaObservation, setMediaObservation] = useState<MediaObservation | null>(null);
   const decision = decideCapability(deviceCapabilityState);
-  const [compatibility, setCompatibility] = useState<
-    | {status: "IDLE" | "RUNNING"}
-    | {
-        status: "PASS";
-        decision: Awaited<ReturnType<typeof fetchClientCompatibility>>;
-      }
-    | {status: "FAIL"; reason: string}
-  >({status: "IDLE"});
-
   const [remoteConfig, setRemoteConfig] = useState<
     | {status: "IDLE" | "RUNNING"}
     | {
@@ -284,6 +371,7 @@ function AppRuntime({
   const [accountStatus,setAccountStatus]=useState<AccountStatus|null>(null);
   const [accountNotice,setAccountNotice]=useState("");
   useEffect(()=>{
+    if (compatibilityBaseURL !== canonicalAPGICOrigin) return;
     let alive=true,sequence=0;
     const refresh=async()=>{
       const id=++sequence;
@@ -294,7 +382,7 @@ function AppRuntime({
     void refresh();const listener=AppState.addEventListener("change",state=>{if(state==="active")void refresh()});
     const timer=setInterval(()=>void refresh(),60000);
     return()=>{alive=false;listener.remove();clearInterval(timer)};
-  },[signedIn]);
+  },[signedIn,compatibilityBaseURL]);
   useEffect(()=>{if(!accountNotice)return;const timer=setTimeout(()=>setAccountNotice(""),6000);return()=>clearTimeout(timer)},[accountNotice]);
   const [accountLink,setAccountLink]=useState("");
   const lastAccountLink=useRef("");
@@ -362,10 +450,7 @@ function AppRuntime({
   const compatibilityRequired = Boolean(
     compatibilityPlatform && appVersion && buildNumber,
   );
-  const compatibilityAllowsRuntime =
-    !compatibilityRequired ||
-    (compatibility.status === "PASS" &&
-      compatibility.decision.status !== "UPDATE_REQUIRED");
+  const compatibilityAllowsRuntime = allowsCompatibleRuntime(compatibilityRequired, compatibility);
   const showCompatibilityNotice =
     compatibility.status !== "IDLE" &&
     (compatibility.status !== "PASS" ||
@@ -528,47 +613,6 @@ function AppRuntime({
     },
     [deepLinkAPIBaseURL, deepLinkE2ESessionCookie],
   );
-
-  useEffect(() => {
-    if (!compatibilityBaseURL || !compatibilityPlatform || !appVersion || !buildNumber) {
-      return;
-    }
-    let active = true;
-    setCompatibility({status: "RUNNING"});
-    void fetchClientCompatibility({
-      baseURL: compatibilityBaseURL,
-      platform: compatibilityPlatform,
-      appVersion,
-      buildNumber,
-      contractVersion: compatibilityContractVersion,
-    }).then(
-      (decision) => {
-        if (active) {
-          setCompatibility({status: "PASS", decision});
-        }
-      },
-      (error: unknown) => {
-        if (active) {
-          setCompatibility({
-            status: "FAIL",
-            reason:
-              error instanceof Error
-                ? error.message
-                : "CLIENT_COMPATIBILITY_CHECK_FAILED",
-          });
-        }
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [
-    compatibilityBaseURL,
-    compatibilityPlatform,
-    appVersion,
-    buildNumber,
-    compatibilityContractVersion,
-  ]);
 
   useEffect(() => {
     if (!remoteConfigBaseURL) {
@@ -1080,56 +1124,7 @@ function AppRuntime({
       >
         <Text style={styles.eyebrow}>R0 · Foundation</Text>
         <Text style={styles.title}>APGIC</Text>
-        {showCompatibilityNotice ? (
-          <View style={styles.capability} accessibilityRole="alert">
-            <Text accessibilityLabel={`compatibility-e2e:${compatibility.status}`}>
-              Совместимость приложения: {compatibility.status}
-            </Text>
-            {compatibility.status === "PASS" ? (
-              <>
-                <Text accessibilityLabel={`compatibility-status:${compatibility.decision.status}`}>
-                  {compatibility.decision.status === "SUPPORTED"
-                    ? "Версия приложения поддерживается."
-                    : compatibility.decision.status === "DEPRECATED_BUT_SUPPORTED"
-                      ? "Версия приложения пока поддерживается, но доступно обновление."
-                      : "Нужно обновить приложение, чтобы безопасно продолжить. Данные не изменены."}
-                </Text>
-                <Text accessibilityLabel={`compatibility-reason:${compatibility.decision.reason_code}`}>
-                  {compatibility.decision.reason_code}
-                </Text>
-                <Text accessibilityLabel={`compatibility-policy:${compatibility.decision.policy_version}`}>
-                  Policy: {compatibility.decision.policy_version}
-                </Text>
-                <Text accessibilityLabel={`compatibility-contract:${compatibility.decision.contract_version}`}>
-                  Contract: {compatibility.decision.contract_version}
-                </Text>
-                {compatibility.decision.status === "UPDATE_REQUIRED" ? (
-                  <>
-                    <Text accessibilityLabel={`compatibility-update-reason:${compatibility.decision.update_reason}`}>
-                      {compatibility.decision.update_reason}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="compatibility-update-action"
-                      onPress={() => {
-                        if (compatibility.decision.update_url) {
-                          void Linking.openURL(compatibility.decision.update_url);
-                        }
-                      }}
-                    >
-                      <Text>Обновить приложение</Text>
-                    </Pressable>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {compatibility.status === "FAIL" ? (
-              <Text accessibilityLabel={`compatibility-error:${compatibility.reason}`}>
-                Не удалось безопасно проверить совместимость. Повторите попытку позже. Данные не изменены.
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
+        {showCompatibilityNotice ? <CompatibilityNotice compatibility={compatibility} /> : null}
 
         <LiveEventsPanel baseURL={demandAPIBaseURL} enabled={liveEventsEnabled} />
         <Text style={styles.body}>
