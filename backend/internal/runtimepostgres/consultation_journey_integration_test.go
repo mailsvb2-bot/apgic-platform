@@ -37,38 +37,29 @@ func TestConsultationJourneyDurableReadAfterStoreRestart(t *testing.T) {
 		readiness.SpecialistReadyAt == nil {
 		t.Fatalf("durable ready check: value=%+v error=%v", readiness, err)
 	}
-	// Exercise the full PostgreSQL join gate with a seeded active connector,
-	// two distinct readiness acknowledgements and actual entitlement versions.
-	// Repeat the same logical grant: the DB must persist one authorization
-	// even when the API response or provider call is retried.
+	// d012 is the SQL fixture for readiness alone: it deliberately has no
+	// signed capture/entitlement. Both ready flags cannot authorize media.
+	// Positive paid room issuance remains covered by the dedicated signed
+	// entitlement-after-provider-delay integration test.
 	grantKey, err := persistentid.New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	grantKey = "r3-ready-join-" + grantKey
-	prepared, err := store.PrepareCommunicationJoin(ctx, readyBooking, clientID,
-		"00000000-0000-0000-0000-00000000c001",
-		"communication-access-r3-ci-v1", grantKey, time.Now().UTC())
-	if err != nil || prepared == nil || prepared.Decision.Decision != communication.Allow ||
-		prepared.Decision.CredentialRequest == nil {
-		t.Fatalf("canonical ready and entitlement did not authorize join: decision=%+v err=%v", prepared, err)
-	}
-	grant := communication.IssuedRoomGrant{
-		ProviderCredentialRef: "provider/ci/" + grantKey,
-		JoinURI:               "https://media.example/room#ephemeral-test-only",
-		ExpiresAt:             prepared.Decision.CredentialRequest.ExpiresAt,
-	}
-	if err := store.RecordCommunicationJoin(ctx, readyBooking, clientID, grantKey, *prepared, grant, time.Now().UTC()); err != nil {
-		t.Fatalf("scoped canonical join not durable: %v", err)
-	}
-	if err := store.RecordCommunicationJoin(ctx, readyBooking, clientID, grantKey, *prepared, grant, time.Now().UTC()); err != nil {
-		t.Fatalf("idempotent join replay not accepted: %v", err)
+	for attempt := 0; attempt < 2; attempt++ {
+		prepared, joinErr := store.PrepareCommunicationJoin(ctx, readyBooking, clientID,
+			"00000000-0000-0000-0000-00000000c001",
+			"communication-access-r3-ci-v1", grantKey, time.Now().UTC())
+		if joinErr != nil || prepared == nil || prepared.Decision.Decision != communication.Deny ||
+			prepared.Decision.ReasonCode != communication.ReasonEntitlementMissing || prepared.Decision.CredentialRequest != nil {
+			t.Fatalf("readiness without a paid entitlement authorized join: decision=%+v err=%v", prepared, joinErr)
+		}
 	}
 	var grants int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM communication_join_authorizations
 		WHERE booking_id=$1::uuid AND identity_id=$2::uuid AND idempotency_key=$3`,
-		readyBooking, clientID, grantKey).Scan(&grants); err != nil || grants != 1 {
-		t.Fatalf("canonical join idempotency broken: count=%d err=%v", grants, err)
+		readyBooking, clientID, grantKey).Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("unentitled join persisted an authorization: count=%d err=%v", grants, err)
 	}
 	if denied, err := store.ConfirmConsultationReady(ctx, readyBooking, otherID, time.Now().UTC()); err != nil || denied != nil {
 		t.Fatalf("foreign principal confirmed readiness: value=%+v error=%v", denied, err)
@@ -93,9 +84,9 @@ func TestConsultationJourneyDurableReadAfterStoreRestart(t *testing.T) {
 		"r3-specialist-forged-key-0001", 2, 4, time.Now().UTC()); err != nil || denied != nil {
 		t.Fatalf("specialist forged client outcome: outcome=%+v error=%v", denied, err)
 	}
-	if _, err := store.RecordConsultationOutcome(ctx, readyBooking, clientID,
-		"r3-premature-outcome-key-0001", 1, 5, time.Now().UTC()); !errors.Is(err, connector.ErrConsultationOutcomeNotReady) {
-		t.Fatalf("unverified session accepted client outcome: %v", err)
+	if premature, err := store.RecordConsultationOutcome(ctx, readyBooking, clientID,
+		"r3-premature-outcome-key-0001", 1, 5, time.Now().UTC()); premature != nil || err != nil {
+		t.Fatalf("ready booking without a provider session must have no outcome: value=%+v err=%v", premature, err)
 	}
 	key, err := persistentid.New()
 	if err != nil {

@@ -39,3 +39,48 @@ export function createConsultationViewAuthority() {
   let revision = 0;
   return { invalidate: () => { revision++; }, capture: () => { const current = revision; return () => revision === current; } };
 }
+
+/** Private, bounded client self-report after the canonical provider completion. */
+export type ConsultationOutcomeDraft = Pick<import('./generated/apgic-v1').ConsultationClientOutcomeRequest,'progress'|'match_satisfaction'|'idempotency_key'>;
+export type ConsultationOutcome = import('./generated/apgic-v1').ConsultationClientOutcome;
+export type ProviderConsultationResult = import('./generated/apgic-v1').ConsultationResult;
+
+export function requireProviderConsultationResult(data:unknown,id:string):ProviderConsultationResult {
+  const r=data as Partial<ProviderConsultationResult>|null;
+  if(!r||r.booking_id!==id||!validConsultationBookingID(id)||!consultationStates.has(r.state??'')||
+    typeof r.provider_instance_id!=='string'||!r.provider_instance_id.trim()||
+    (r.state==='COMPLETED'&&(typeof r.completion_evidence_ref!=='string'||!r.completion_evidence_ref.trim())))throw new Error('CONSULT_RESULT_INVALID');
+  return r as ProviderConsultationResult;
+}
+export function consultationMayReportOutcome(ready:ConsultationReadySnapshot|null,result:ProviderConsultationResult|null,id:string):boolean {
+  return Boolean(ready?.booking_id===id&&ready.role==='CLIENT'&&['CONFIRMED','COMPLETED'].includes(ready.booking_state)&&
+    (!ready.consultation_state||ready.consultation_state==='COMPLETED')&&result?.booking_id===id&&result.state==='COMPLETED'&&result.completion_evidence_ref?.trim());
+}
+export function requireConsultationOutcome(data:unknown,id:string,expected?:Pick<ConsultationOutcomeDraft,'progress'|'match_satisfaction'>):ConsultationOutcome {
+  const r=data as Partial<ConsultationOutcome>|null;
+  if(!r||r.booking_id!==id||!validConsultationBookingID(id)||!Number.isInteger(r.progress)||r.progress! < -2||r.progress! > 2||
+    !Number.isInteger(r.match_satisfaction)||r.match_satisfaction! < 1||r.match_satisfaction! > 5||!timestamp(r.reported_at)||typeof r.idempotent!=='boolean'||
+    (expected&&(r.progress!==expected.progress||r.match_satisfaction!==expected.match_satisfaction)))throw new Error('CONSULT_OUTCOME_INVALID');
+  return r as ConsultationOutcome;
+}
+/** An explicit new report is anchored to the last observed server record.
+ * Same booking + prior report + chosen values replays even across a lost
+ * acknowledgement/restart; a later intentional report has a new anchor.
+ * Never persist private feedback in browser/mobile storage. */
+export function prepareConsultationOutcome(id:string,progress:number,satisfaction:number,previous:ConsultationOutcome|null):ConsultationOutcomeDraft {
+  if(!validConsultationBookingID(id)||!Number.isInteger(progress)||progress < -2||progress > 2||!Number.isInteger(satisfaction)||satisfaction < 1||satisfaction > 5)throw new Error('CONSULT_OUTCOME_INVALID');
+  const anchor=previous?Date.parse(requireConsultationOutcome(previous,id).reported_at):'initial';
+  return {progress,match_satisfaction:satisfaction,idempotency_key:`client-feedback:v1:${id}:${anchor}:${progress}:${satisfaction}`};
+}
+export async function submitVerifiedConsultationOutcome(id:string,draft:ConsultationOutcomeDraft,current:()=>boolean,
+  readReady:()=>Promise<ConsultationReadySnapshot>,readResult:()=>Promise<ProviderConsultationResult>,write:(draft:ConsultationOutcomeDraft)=>Promise<unknown>):Promise<ConsultationOutcome|null>{
+  if(!current())return null;
+  if(!validConsultationBookingID(id)||!Number.isInteger(draft.progress)||draft.progress < -2||draft.progress > 2||
+    !Number.isInteger(draft.match_satisfaction)||draft.match_satisfaction < 1||draft.match_satisfaction > 5||
+    typeof draft.idempotency_key!=="string"||draft.idempotency_key.length<16||draft.idempotency_key.length>128||/\s/.test(draft.idempotency_key))throw new Error('CONSULT_OUTCOME_INVALID');
+  const ready=requireConsultationReadiness(await readReady(),id);if(!current())return null;
+  const result=requireProviderConsultationResult(await readResult(),id);if(!current())return null;
+  if(!consultationMayReportOutcome(ready,result,id))throw new Error('CONSULT_ACCESS_CHANGED');
+  const receipt=requireConsultationOutcome(await write(draft),id,draft);
+  return current()?receipt:null;
+}

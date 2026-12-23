@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -140,17 +141,17 @@ func registerConsultationJourney(mux *http.ServeMux, store ConsultationJourneySt
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 2048)
 		var req struct {
-			Progress          int    `json:"progress"`
-			MatchSatisfaction int    `json:"match_satisfaction"`
+			Progress          *int   `json:"progress"`
+			MatchSatisfaction *int   `json:"match_satisfaction"`
 			IdempotencyKey    string `json:"idempotency_key"`
 		}
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil || strings.TrimSpace(req.IdempotencyKey) == "" {
+		if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || req.Progress == nil || req.MatchSatisfaction == nil || strings.TrimSpace(req.IdempotencyKey) == "" {
 			writeDemandError(w, r, http.StatusBadRequest, "CONSULT_OUTCOME_INVALID", "Некорректный отчёт клиента.", false, nil)
 			return
 		}
-		v, err := store.RecordConsultationOutcome(r.Context(), r.PathValue("bookingID"), identity, req.IdempotencyKey, req.Progress, req.MatchSatisfaction, now().UTC())
+		v, err := store.RecordConsultationOutcome(r.Context(), r.PathValue("bookingID"), identity, req.IdempotencyKey, *req.Progress, *req.MatchSatisfaction, now().UTC())
 		switch {
 		case errors.Is(err, connector.ErrConsultationOutcomeInvalid):
 			writeDemandError(w, r, http.StatusBadRequest, "CONSULT_OUTCOME_INVALID", "Недопустимая оценка результата.", false, nil)

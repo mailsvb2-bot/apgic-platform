@@ -451,7 +451,7 @@ jobs:
         working-directory: backend
         env:
           APGIC_CONNECTOR_DELIVERY_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
-        run: go test ./internal/runtimepostgres -run TestSignedConsultationPersistsAcrossAPIStoreRestart -count=1 -v
+        run: go test ./internal/runtimepostgres -run 'TestSignedConsultationPersistsAcrossAPIStoreRestart|TestConsultationJourneyDurableReadAfterStoreRestart' -count=1 -v
       - name: Prove signed consultation room handoff rechecks entitlement after issuer delay
         working-directory: backend
         env:

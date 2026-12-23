@@ -66,3 +66,21 @@ foreign-client and later-slot rejection, exact transfer replay, unchanged
 booking/order, one capture, both entitlement revisions, and one notification
 per participant. This is a platform appointment lifecycle, not bank
 execution or a claim that a real provider or production deployment is ready.
+
+### Private post-consultation outcome: native and web
+
+A completed visit in the native client's signed personal history opens the
+same consultation owner as an upcoming booking, but in historical read/feedback
+mode. The completed web detail also permits a verified client report even when
+an external payment status is temporarily unavailable; no new room grant can
+be issued in historical mode. Both surfaces use the shared generated outcome
+contract and fail closed on malformed, foreign, unfinished, or role-changed
+records. The client explicitly selects both ratings and submits only after a
+fresh participant and provider-completion read. Failed/unknown responses retain
+the exact request. An identical selection anchored to the last observed report
+has a deterministic idempotency key, while a deliberate new report after the
+prior server receipt has a different anchor. No feedback is stored on the device
+or sent to telemetry. Existing personal check-ins remain a separate longitudinal
+observation, not a medical outcome claim. The HTTP owner rejects omitted/null
+ratings and trailing JSON before recording. This does not certify third-party
+media or production payment operations.

@@ -8,11 +8,12 @@ import {
   readConsultationReadiness,
   readProviderConsultationResult,
   openNativeConsultationRoom,
+  readClientOutcome,recordClientOutcome,
   type ConsultationReadiness,
   type ConsultationResult,
 } from "./consultation-journey-client.ts";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
+import {createConsultationViewAuthority,consultationMayRequestRoom,validConsultationBookingID,consultationMayReportOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access.ts";
 // The idempotency key is a correlation reference, NOT an authorization
 // credential. Permission and expiry are checked on every APGIC request.
 // Use a process-scoped monotonic sequence plus wall-clock label to avoid
@@ -29,6 +30,7 @@ type Props = {
   enabled: boolean;
   onMediaObservation?: (value: MediaObservation | null) => void;
   ownedBookingID?: string;
+  reviewOnly?: boolean;
   onClose?: () => void;
 };
 
@@ -38,21 +40,32 @@ type Props = {
  * LiveKit, SFU/TURN, reconnection and track events are owned by the provider
  * browser session and its signed webhook, not the React Native component.
  */
-export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, onClose}: Props) {
+export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, reviewOnly=false, onClose}: Props) {
   const [inputID, setInputID] = useState("");
-  const [bookingID, setBookingID] = useState(ownedBookingID ?? "");
+  const [manualBookingID, setBookingID] = useState("");
+  const bookingID=ownedBookingID??manualBookingID;
   const [readiness, setReadiness] = useState<ConsultationReadiness | null>(null);
   const [verified, setVerified] = useState<ConsultationResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [outcome,setOutcome]=useState<ConsultationOutcome|null>(null);
+  const [outcomeRead,setOutcomeRead]=useState<"loading"|"ready"|"error">("loading");
+  const [outcomeRevision,setOutcomeRevision]=useState(0);
+  const [outcomeStatus,setOutcomeStatus]=useState("");
+  const [formOpen,setFormOpen]=useState(false);
+  const [progress,setProgress]=useState<number|null>(null);
+  const [satisfaction,setSatisfaction]=useState<number|null>(null);
+  const [outcomePending,setOutcomePending]=useState(false);
+  const pendingFeedback=useRef<ConsultationOutcomeDraft|null>(null);
   const pendingKey = useRef<string | null>(null);
   const authority = useRef(createConsultationViewAuthority()).current;
   const locked = useRef(false);
   useLayoutEffect(() => {
     authority.invalidate(); locked.current = false;
-    setBusy(false);
+    setBusy(false);setReadiness(null);setVerified(null);setOutcome(null);setFormOpen(false);setOutcomeStatus("");
+    pendingFeedback.current=null;setOutcomePending(false);setProgress(null);setSatisfaction(null);setOutcomeRead("loading");
     return () => authority.invalidate();
-  }, [authority, bookingID, baseURL, sessionCookie, enabled]);
+  }, [authority, bookingID, baseURL, sessionCookie, enabled,reviewOnly]);
   const config: BookingClientConfig = {baseURL, sessionCookie};
 
   useEffect(() => {
@@ -100,7 +113,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     return () => {active = false; clearInterval(timer); subscription.remove(); onMediaObservation?.(null);};
     // Cookie config is owned by the caller's canonical logged-in session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookingID, baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID]);
+  }, [bookingID, baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID,reviewOnly]);
 
   function openBooking() {
     const id = inputID.trim();
@@ -113,8 +126,33 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     setBookingID(id);
   }
 
+  const canReport=enabled&&consultationMayReportOutcome(readiness,verified,bookingID);
+  useEffect(()=>{
+    if(!canReport){setOutcome(null);setFormOpen(false);setOutcomeRead("loading");pendingFeedback.current=null;setOutcomePending(false);return;}
+    let active=true;const current=authority.capture();setOutcomeRead("loading");setFormOpen(false);
+    void readClientOutcome(config,bookingID).then(value=>{if(active&&current()){setOutcome(value);setOutcomeRead("ready");setFormOpen(value===null);}})
+      .catch(()=>{if(active&&current()){setOutcome(null);setOutcomeRead("error");}});
+    return()=>{active=false;};
+  },[canReport,bookingID,baseURL,sessionCookie,authority,outcomeRevision]);
+
+  async function reportOutcome(){
+    if(locked.current||!canReport||outcomeRead!=="ready"||!formOpen||progress===null||satisfaction===null)return;
+    authority.invalidate();const current=authority.capture();locked.current=true;setBusy(true);setOutcomeStatus("");
+    try{
+      const draft=pendingFeedback.current??prepareConsultationOutcome(bookingID,progress,satisfaction,outcome);
+      pendingFeedback.current=draft;setOutcomePending(true);
+      const saved=await submitVerifiedConsultationOutcome(bookingID,draft,current,()=>readConsultationReadiness(config,bookingID),()=>readProviderConsultationResult(config,bookingID),
+        value=>recordClientOutcome(config,bookingID,value.progress,value.match_satisfaction,value.idempotency_key));
+      if(!current()||!saved)return;
+      setOutcome(saved);pendingFeedback.current=null;setOutcomePending(false);setFormOpen(false);setProgress(null);setSatisfaction(null);setOutcomeStatus("Ваш отклик сохранён.");
+    }catch(error){if(current()){
+      if(error instanceof Error&&["CONSULT_ACCESS_CHANGED","CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);setVerified(null);setOutcome(null);setStatus("Доступ к завершённой консультации больше не подтверждён.");}
+      setOutcomeStatus("Сохранение не подтверждено. Повторите отправку той же оценки.");
+    }}finally{if(current()){locked.current=false;setBusy(false);}}
+  }
+
   async function becomeReady() {
-    if (!bookingID || !enabled || locked.current) return;
+    if (reviewOnly||!bookingID || !enabled || locked.current) return;
     authority.invalidate();
     const current = authority.capture();
     locked.current = true; setBusy(true); setStatus("");
@@ -131,7 +169,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
   }
 
   async function join() {
-    if (!bookingID || !enabled || locked.current || !consultationMayRequestRoom(readiness) || !readiness ||
+    if (reviewOnly||!bookingID || !enabled || locked.current || !consultationMayRequestRoom(readiness) || !readiness ||
       verified?.state === "COMPLETED" || verified?.state === "TECHNICAL_FAILURE") return;
     authority.invalidate();
     const current = authority.capture();
@@ -187,7 +225,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       {ended ? <Text accessibilityLabel="native-consultation-provider-completed">Медиапровайдер подтвердил завершение. Результат сохранён в APGIC.</Text> : null}
       {verified?.state === "TECHNICAL_FAILURE" ?
         <Text accessibilityRole="alert">Технический сбой подтверждён. Для переноса или возврата используйте владельца записи; повторная оплата автоматически не требуется.</Text> : null}
-      {!terminal && readiness.booking_state === "CONFIRMED" ? <>
+      {!reviewOnly && !terminal && readiness.booking_state === "CONFIRMED" ? <>
         <Pressable accessibilityRole="button" accessibilityLabel="Я готов к консультации"
           disabled={busy} onPress={() => void becomeReady()}
           style={{padding: 12, borderWidth: 1, borderRadius: 8}}>
@@ -201,6 +239,22 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         {!bothReady ? <Text>Система ожидает готовность обеих сторон. Данные обновляются автоматически.</Text> : null}
       </> : null}
     </View> : null}
+    {canReport?<View style={{gap:8}} accessibilityLabel="native-consultation-feedback">
+      <Text style={{fontWeight:"700"}}>Мой отклик после консультации</Text>
+      <Text>Это ваша субъективная оценка, не медицинское подтверждение результата. Аудио и текст беседы не собираются.</Text>
+      {outcome?<Text accessibilityLabel="native-consultation-saved-outcome">Последняя оценка: изменение {outcome.progress}; удовлетворённость подбором {outcome.match_satisfaction} из 5.</Text>:null}
+      {outcomeRead==="loading"?<Text>Проверяем сохранённый отклик…</Text>:null}
+      {outcomeRead==="error"?<><Text accessibilityRole="alert">Не удалось проверить сохранённые оценки.</Text><Pressable accessibilityRole="button" onPress={()=>setOutcomeRevision(v=>v+1)}><Text>Повторить проверку отклика</Text></Pressable></>:null}
+      {outcomeRead==="ready"&&outcome&&!formOpen?<Pressable accessibilityRole="button" onPress={()=>{setProgress(null);setSatisfaction(null);setFormOpen(true);setOutcomeStatus("");}}><Text>Добавить новый отклик</Text></Pressable>:null}
+      {outcomeRead==="ready"&&formOpen?<>
+        <Text>Изменение состояния</Text>
+        {([[-2,"Значительно хуже"],[-1,"Хуже"],[0,"Без изменений"],[1,"Лучше"],[2,"Значительно лучше"]] as const).map(([v,label])=><Pressable key={v} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{checked:progress===v,disabled:busy||outcomePending}} disabled={busy||outcomePending} onPress={()=>setProgress(v)} style={{padding:10,borderWidth:1,borderRadius:6}}><Text>{progress===v?"✓ ":""}{label}</Text></Pressable>)}
+        <Text>Насколько подошёл специалист</Text>
+        {[1,2,3,4,5].map(v=><Pressable key={v} accessibilityRole="radio" accessibilityLabel={`${v} из 5`} accessibilityState={{checked:satisfaction===v,disabled:busy||outcomePending}} disabled={busy||outcomePending} onPress={()=>setSatisfaction(v)} style={{padding:10,borderWidth:1,borderRadius:6}}><Text>{satisfaction===v?"✓ ":""}{v} из 5</Text></Pressable>)}
+        <Pressable accessibilityRole="button" disabled={busy||progress===null||satisfaction===null} onPress={()=>void reportOutcome()} style={{padding:12,borderWidth:1,borderRadius:8}}><Text>{outcomePending?"Повторить отправку отклика":"Сохранить мой отклик"}</Text></Pressable>
+      </>:null}
+      {outcomeStatus?<Text accessibilityRole="alert">{outcomeStatus}</Text>:null}
+    </View>:null}
     {status ? <Text accessibilityRole="alert" accessibilityLabel="native-consultation-status">{status}</Text> : null}
   </View>;
 }

@@ -78,7 +78,7 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
     expect(body.idempotency_key.length).toBeGreaterThanOrEqual(16);
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({
       booking_id:id,progress:body.progress,match_satisfaction:body.match_satisfaction,
-      reported_at:"2026-10-12T11:20:00Z",
+      reported_at:"2026-10-12T11:20:00Z",idempotent:false,
     })});
   });
   await page.goto(`/bookings/${id}`);
@@ -208,4 +208,36 @@ test("prepared consultation grant is revalidated at handoff and revoked access c
  await enter.click();
  await expect(region.getByText(/Вход больше не подтверждён/)).toBeVisible();
  await expect(enter).toHaveCount(0);expect(requests).toBe(2);expect(handoffs).toBe(0);
+});
+
+test("client report requires explicit ratings and fresh completion, reconciles lost acknowledgement and survives reload",async({page})=>{
+ const id="00000000-0000-4000-8000-000000000961";
+ let role="CLIENT",prior:{booking_id:string;progress:number;match_satisfaction:number;reported_at:string;idempotent:boolean}|null=null,postCount=0,key="",denyRead=true;
+ await page.route(`**/v1/bookings/${id}`,r=>r.fulfill({json:{booking_id:id,hold_id:"hold-feedback",state:"COMPLETED",hold_expires_at:"2026-10-12T10:00:00Z",starts_at:"2026-10-12T10:15:00Z",ends_at:"2026-10-12T11:15:00Z"}}));
+ await page.route(`**/v1/bookings/${id}/order`,r=>r.fulfill({status:503,json:{}}));
+ await page.route(`**/v1/consultations/${id}/ready`,r=>r.fulfill({json:{booking_id:id,role,booking_state:"COMPLETED",consultation_state:"COMPLETED",opens_at:"2026-10-12T10:00:00Z",closes_at:"2026-10-12T11:15:00Z"}}));
+ await page.route(`**/v1/consultations/${id}/result`,r=>r.fulfill({json:{booking_id:id,state:"COMPLETED",provider_instance_id:"provider",completion_evidence_ref:"signed-complete"}}));
+ await page.route(`**/v1/consultations/${id}/outcome`,r=>{
+  if(r.request().method()==="GET")return denyRead?r.fulfill({status:503,json:{}}):prior?r.fulfill({json:prior}):r.fulfill({status:404,json:{}});
+  postCount++;const body=r.request().postDataJSON() as {progress:number;match_satisfaction:number;idempotency_key:string};
+  if(postCount===1){key=body.idempotency_key;prior={booking_id:id,progress:body.progress,match_satisfaction:body.match_satisfaction,reported_at:"2026-10-12T11:30:00Z",idempotent:false};return r.fulfill({status:503,json:{}});}
+  expect(body.idempotency_key).toBe(key);expect(body.progress).toBe(1);expect(body.match_satisfaction).toBe(4);
+  return r.fulfill({json:{...prior!,idempotent:true}});
+ });
+ await page.goto(`/bookings/${id}`);
+ const region=page.getByRole("region",{name:"Готовность участников и личный отклик"});
+ const send=region.getByRole("button",{name:"Сохранить мой отклик"});
+ await expect(region.getByRole("button",{name:"Получить вход в консультацию"})).toHaveCount(0);
+ await expect(region.getByText("Не удалось проверить сохранённые оценки.")).toBeVisible();await expect(send).toHaveCount(0);
+ denyRead=false;await region.getByRole("button",{name:"Повторить проверку отклика"}).click();
+ await expect(send).toBeDisabled();await region.getByLabel("Изменение состояния").selectOption("1");await expect(send).toBeDisabled();
+ await region.getByLabel("Насколько подошёл специалист").selectOption("4");await send.click();
+ await expect(region.getByText("Сохранение не подтверждено. Повторите отправку той же оценки.")).toBeVisible();
+ await expect(region.getByLabel("Изменение состояния")).toBeDisabled();await expect(region.getByLabel("Насколько подошёл специалист")).toBeDisabled();
+ await region.getByRole("button",{name:"Повторить отправку отклика"}).click();
+ await expect(region.getByText("Ваш отклик сохранён.")).toBeVisible();expect(postCount).toBe(2);
+ await page.reload();await expect(region.getByText(/Последняя оценка: изменение 1; удовлетворённость подбором 4/)).toBeVisible();await expect(send).toHaveCount(0);
+ await region.getByRole("button",{name:"Добавить новый отклик"}).click();await region.getByLabel("Изменение состояния").selectOption("-1");await region.getByLabel("Насколько подошёл специалист").selectOption("3");
+ role="SPECIALIST";await send.click();await expect(region.getByText("Доступ к завершённой консультации больше не подтверждён.")).toBeVisible();
+ await expect(region.getByRole("heading",{name:"Мой отклик после консультации"})).toHaveCount(0);expect(postCount).toBe(2);
 });
