@@ -29,13 +29,13 @@ test("a slow public catalog cannot block an independently confirmed private auth
  }finally{releaseCatalog();}
 });
 
-test("successful enrollment list that revokes access removes previously read private lessons",async({page})=>{
+for(const change of ["REVOKED","WRONG_VERSION","MISSING_VERSION"] as const) test(`enrollment list ${change} removes previously read private lessons`,async({page})=>{
  let revoked=false;
  await page.route("**/v1/academy/**",async route=>{
   const path=new URL(route.request().url()).pathname;
   let data:unknown={};
   if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
-  else if(path==="/v1/academy/my-enrollments")data={enrollments:[{...enrollment,access_state:revoked?"REVOKED":"ACTIVE"}]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[{...enrollment,access_state:revoked&&change==="REVOKED"?"REVOKED":"ACTIVE",version_id:revoked&&change==="WRONG_VERSION"?"55555555-5555-4555-8555-555555555555":revoked&&change==="MISSING_VERSION"?undefined:enrollment.version_id,version_no:revoked&&change==="WRONG_VERSION"?2:enrollment.version_no}]};
   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
   else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
@@ -49,7 +49,9 @@ test("successful enrollment list that revokes access removes previously read pri
  });
  await page.goto("/academy?tab=learning");
  await page.getByRole("button",{name:"Продолжить",exact:true}).click();
- await expect(page.getByText("доступ REVOKED")).toBeVisible();
+ if(change==="REVOKED")await expect(page.getByText("доступ REVOKED")).toBeVisible();
+ else if(change==="WRONG_VERSION")await expect(page.getByText(/версия 2 · ACTIVE/)).toBeVisible();
+ else await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toBeDisabled();
  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
  await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0);
 });

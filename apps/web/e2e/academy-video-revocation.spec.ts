@@ -5,6 +5,8 @@ import {join} from "node:path";
 // Browser integration with a simulated canonical Academy response. This is
 // deliberately NOT evidence of a live PSP, Yandex OAuth or staging journey.
 const enrollmentID="00000000-0000-4000-8000-000000000801";
+const versionID="00000000-0000-4000-8000-000000000804";
+const courseID="00000000-0000-4000-8000-000000000805";
 const lessonID="00000000-0000-4000-8000-000000000802";
 const mediaID="00000000-0000-4000-8000-000000000803";
 // A tiny actual MP4 keeps Chromium from spontaneously firing media errors
@@ -20,7 +22,7 @@ async function mockAcademyVideo(page:Page){
   let status=200;
   if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
   else if(path==="/v1/academy/my-enrollments")data={enrollments:[{
-   id:enrollmentID,course_title:"Проверочный курс",version_no:1,
+   id:enrollmentID,course_id:courseID,version_id:versionID,course_title:"Проверочный курс",version_no:1,
    state:"ACTIVE",access_state:"ACTIVE"
   }]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
