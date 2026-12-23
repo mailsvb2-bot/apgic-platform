@@ -1008,7 +1008,7 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		}
 		// First create the immutable result as the old worker would have
 		// done, then upgrade and retry the same reconciliation period.
-		migration("000168_finance_payout_occurrence_boundary.sql")
+		migration("000169_finance_payout_occurrence_boundary.sql")
 		baseline, baselineRecheck := adminCounts()
 		start, end := now.Add(-time.Hour), now.Add(time.Hour)
 		oldRun, err := reconcileProviderTx(ctx, tx, financeTestProviderB, start, end, time.Now().UTC())
@@ -1018,7 +1018,7 @@ VALUES ('00000000-0000-0000-0000-0000000f46fe', $1::uuid, 'b-legacy-future-payou
 		if matched, recheck := adminCounts(); matched != baseline+1 || recheck != baselineRecheck {
 			t.Fatalf("historically accepted payout was not visible in admin report: matched=%d recheck=%d", matched, recheck)
 		}
-		migration("000169_finance_payout_receipt_chronology.sql")
+		migration("000170_finance_payout_receipt_chronology.sql")
 		if matched, recheck := adminCounts(); matched != baseline || recheck != baselineRecheck+1 {
 			t.Fatalf("admin report did not move invalid evidence to recheck: matched=%d recheck=%d", matched, recheck)
 		}
