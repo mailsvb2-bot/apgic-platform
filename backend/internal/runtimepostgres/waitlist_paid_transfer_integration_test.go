@@ -121,7 +121,12 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Minute)
+	// Keep the signed, priced appointment fixture inside the explicit daily
+	// UTC schedule policy regardless of runner wall-clock time. At 21:29 UTC
+	// the former +2h conflict slot crossed midnight, so the real schedule
+	// owner correctly hid it before the intended active-hold assertion.
+	day := time.Now().UTC().AddDate(0, 0, 2)
+	start := time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, time.UTC)
 	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(50*time.Minute))
 	if err != nil {
 		t.Fatal(err)

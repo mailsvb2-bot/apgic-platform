@@ -88,6 +88,10 @@ test("WEB organization product lifecycle persists through real API and PostgreSQ
   await page.getByLabel("Авторы").fill(authorRef);
   await page.getByLabel("Получатель выручки").fill(revenueBeneficiaryRef);
   await page.getByRole("button", { name: "Создать черновик продукта" }).click();
+  // Wait for the UI's actual acknowledged server mutation, not merely
+  // dispatch of the click; the subsequent independent API read must still
+  // prove the durable DRAFT and every canonical reference.
+  await expect(page.getByRole("status")).toContainText(`Продукт «${productName}» создан как черновик.`);
 
   const draftProducts = await page.evaluate(async (organizationID) => {
     const response = await fetch(`/v1/organizations/${organizationID}/products`, { cache: "no-store" });

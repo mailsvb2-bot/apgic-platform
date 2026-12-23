@@ -1402,7 +1402,10 @@ function AppRuntime({
         ) : null}
 
         {remoteConfigRequired ? (
-          <View style={styles.capability} accessibilityRole="summary">
+          // Remount the accessible summary when the resolved policy state
+          // changes. Android UI hierarchy snapshots otherwise may retain
+          // the RUNNING label alongside children of the completed result.
+          <View key={`remote-config-summary:${remoteConfig.status}`} style={styles.capability} accessibilityRole="summary">
             <Text accessibilityLabel={`remote-config-e2e:${remoteConfig.status}`}>
               Remote config: {remoteConfig.status}
             </Text>
