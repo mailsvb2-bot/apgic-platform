@@ -153,3 +153,51 @@ test("a hung native write is bounded and reads server truth without submitting t
  assert.equal(signals[0]?.aborted,true);
  assert.equal(readbacks,1);
 });
+
+import {watchAcademyEnrollment} from "../../../packages/contracts/src/academy-access.ts";
+
+test("visible Academy learner continuously rechecks exact entitlement and stops on revoked or replaced version",async()=>{
+ const active={id:"e1",version_id:"v1",state:"ACTIVE",access_state:"ACTIVE"};
+ for(const changed of [{...active,access_state:"REVOKED"},{...active,version_id:"v2"},{...active,version_id:""}]){
+  let reads=0,verified=0;
+  let finish!:(value:unknown)=>void;
+  const denied=new Promise(resolve=>{finish=resolve;});
+  const stop=watchAcademyEnrollment(active,async()=>{
+   reads++;return {enrollments:[reads===1?active:changed]};
+  },()=>true,()=>{verified++;},(error,list)=>finish({error,list}),2,50);
+  const output=await denied as {error:Error;list:unknown[]};
+  assert.equal(output.error.message,"ACADEMY_ENROLLMENT_NOT_CURRENT");
+  assert.deepEqual(output.list,[changed]);
+  assert.equal(verified,1);assert.equal(reads,2);
+  stop();
+ }
+});
+
+test("visible Academy entitlement check fails closed on timeout or session rejection",async()=>{
+ const active={id:"e1",version_id:"v1",state:"ACTIVE",access_state:"ACTIVE"};
+ for(const hang of [false,true]){
+  let signal:AbortSignal|undefined,verified=0,finish!:(value:unknown)=>void;
+  const denied=new Promise(resolve=>{finish=resolve;});
+  const stop=watchAcademyEnrollment(active,async s=>{
+   signal=s;
+   if(hang)return new Promise<never>(()=>{});
+   throw new AcademyAccessError(401,"CLIENT_SESSION_REQUIRED");
+  },()=>true,()=>{verified++;},error=>finish(error),2,10);
+  const error=await denied;
+  assert.equal(verified,0);assert.equal(signal?.aborted,true);
+  assert.equal(hang?(error as Error).message:"401",hang?"ACADEMY_AUTHORITY_TIMEOUT":String((error as AcademyAccessError).status));
+  stop();
+ }
+});
+
+test("a late entitlement read cannot replace another enrollment or a backgrounded screen",async()=>{
+ const active={id:"e1",version_id:"v1",state:"ACTIVE",access_state:"ACTIVE"};
+ let complete!:(value:{enrollments:typeof active[]})=>void;
+ let signal:AbortSignal|undefined,verified=0,lost=0,current=true;
+ const stop=watchAcademyEnrollment(active,s=>{
+  signal=s;return new Promise(resolve=>{complete=resolve;});
+ },()=>current,()=>{verified++},()=>{lost++},2,100);
+ current=false;stop();complete({enrollments:[active]});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(verified,0);assert.equal(lost,0);assert.equal(signal?.aborted,true);
+});

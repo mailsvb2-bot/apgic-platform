@@ -4,7 +4,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import "./academy-workspace.css";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment} from "../../../../packages/contracts/src/academy-access.ts";
 
 type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -28,11 +28,11 @@ function bankPaymentURL(raw:string):string{
  if(url.protocol!=="https:"||url.username||url.password||url.port||url.hash||!/(^|\.)(tbank|tinkoff)\.ru$/i.test(url.hostname))throw new Error("Некорректная банковская ссылка.");
  return url.href;
 }
-async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,string>):Promise<T>{
+async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,string>,readSignal?:AbortSignal):Promise<T>{
  const response=await fetch(path,{method:body===undefined?"GET":"POST",
   headers:{"Content-Type":"application/json",...extraHeaders},
   credentials:"same-origin",cache:"no-store",
-  signal:body===undefined?AbortSignal.timeout(15000):undefined,
+  signal:body===undefined?(readSignal??AbortSignal.timeout(15000)):undefined,
   body:body===undefined?undefined:JSON.stringify(body)});
  const data=await response.json().catch(()=>({}));
  if(!response.ok)throw Object.assign(new Error(data.message_safe||data.code||"Сервис временно недоступен"),{code:data.code,status:response.status});
@@ -215,6 +215,20 @@ export default function AcademyPage(){
   ]);
  },[invalidateProjection,invalidateIdentityViews]);
  useEffect(()=>{void refresh().catch(error=>setNotice(String(error)))},[refresh]);
+ useEffect(()=>{
+  if(view!=="learning"||!activeEnrollment)return;
+  const epoch=projectionEpoch.current;
+  return watchAcademyEnrollment(activeEnrollment,
+   signal=>api<{enrollments:Enrollment[]}>("/v1/academy/my-enrollments",undefined,undefined,signal),
+   ()=>epoch===projectionEpoch.current&&projection.current?.kind==="learner",
+   current=>setEnrollments(current),
+   (error,current)=>{
+    navigationEpoch.current++;refreshEpoch.current++;
+    if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+    invalidateProjection();setEnrollments(current??[]);setCertificates([]);setCertificatesUnavailable(true);setVerifiedCourseIDs([]);
+    setLearningError("Доступ к открытому курсу больше не подтверждён. Обновите список обучений.");
+   });
+ },[activeEnrollment,view,invalidateIdentityViews,invalidateProjection]);
  async function buyCourse(c:Course,readOnly=false){
   if(checkoutLock.current.has(c.id))return;
   checkoutLock.current.add(c.id);setCheckoutBusy(prev=>({...prev,[c.id]:true}));

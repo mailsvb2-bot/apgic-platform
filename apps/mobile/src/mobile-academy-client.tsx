@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning} from "../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -117,6 +117,29 @@ export function AcademySurface(){
   });
   return ()=>subscription.remove();
  },[clearLearning]);
+ const invalidateIdentity=useCallback(()=>{
+  projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
+  setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);
+  clearLearning();setCertificates([]);setNotifications(null);
+  setStatus("Сессия завершилась. Войдите снова.");
+ },[clearLearning]);
+ // A reader may leave this screen open while the server revokes the exact
+ // enrollment from another device. All lesson kinds (including text and
+ // assessment), private progress and buffered video must close together.
+ useEffect(()=>{
+  if(!selected)return;
+  const epoch=projectionEpoch.current;
+  return watchAcademyEnrollment(selected,
+   signal=>academyRequest<{enrollments:NativeAcademyEnrollment[]}>("/v1/academy/my-enrollments","GET",fetch,canonicalAPGICOrigin,undefined,signal),
+   ()=>epoch===projectionEpoch.current&&AppState.currentState==="active",
+   current=>setEnrollments(current),
+   (error,current)=>{
+    if(academySessionRejected(error)){invalidateIdentity();return;}
+    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
+    clearLearning();setEnrollments(current??[]);setCertificates([]);setVerifiedCourseIDs([]);
+    setStatus("Доступ к открытому курсу больше не подтверждён. Обновите список обучений.");
+   });
+ },[selected,clearLearning,invalidateIdentity]);
  const act=useCallback(async(work:(current:()=>boolean)=>Promise<void>)=>{
   if(AppState.currentState!=="active"||actionRunning.current)return;
   actionRunning.current=true;
@@ -129,14 +152,12 @@ export function AcademySurface(){
     // The screen persists across native account/session changes. Never keep
     // previously fetched learner or purchase evidence when the server denies
     // the current signed session.
-    projectionEpoch.current++;setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);setLessons([]);
-    clearLearning();setCertificates([]);setNotifications(null);
-    setStatus("Сессия завершилась. Войдите снова.");
+    invalidateIdentity();
    }else{
     setStatus(error instanceof Error?error.message:"Образовательный сервис недоступен.");
    }
   }finally{if(current()){actionRunning.current=false;setBusy(false)}}
- },[clearLearning]);
+ },[invalidateIdentity]);
  const readLearning=useCallback(async(e:NativeAcademyEnrollment)=>{
   const read=<T,>(path:string,essential:boolean)=>academyReadWithDeadline(
    signal=>academyRequest<T>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),essential?15000:5000);
@@ -218,7 +239,7 @@ export function AcademySurface(){
   </View>}
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async()=>{
-    const epoch=++projectionEpoch.current;setPreview(null);setOwnedCourses([]);
+    const epoch=++projectionEpoch.current;setPreview(null);setOwnedCourses([]);clearLearning();
     const data=await academyRequest<{courses:NativeAuthorCourse[]}>("/v1/academy/my-courses");
     if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
     setOwnedCourses(data.courses);

@@ -14,6 +14,54 @@ export function academyEnrollmentStillActive(selected:Pick<EnrollmentAccess,"id"
   return Boolean(selected.id&&selected.version_id)&&list.some(item=>item.id===selected.id&&item.version_id===selected.version_id&&academyEnrollmentIsActive(item));
 }
 
+/** Revalidate the same visible enrollment, not a local grant or a different version.
+ * The current screen owns invalidation; this helper owns only the bounded read
+ * lifecycle shared by Web, Android and iOS. Never overlap requests, repopulate a
+ * disposed view, or treat a failed transport as evidence of continuing access.
+ */
+export function watchAcademyEnrollment<E extends EnrollmentAccess>(
+  selected:Pick<EnrollmentAccess,"id"|"version_id">,
+  read:(signal:AbortSignal)=>Promise<{enrollments:E[]}>,
+  current:()=>boolean,
+  verified:(enrollments:E[])=>void,
+  lost:(error:unknown,enrollments?:E[])=>void,
+  intervalMs=1000,deadlineMs=2000,
+):()=>void {
+  let stopped=false;
+  let next:ReturnType<typeof setTimeout>|undefined;
+  let controller:AbortController|undefined;
+  const stop=()=>{
+    stopped=true;
+    if(next!==undefined)clearTimeout(next);
+    controller?.abort();
+  };
+  const check=async()=>{
+    if(stopped||!current())return stop();
+    const request=new AbortController();
+    controller=request;
+    let deadline:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const data=await Promise.race([read(request.signal),new Promise<never>((_,reject)=>{
+        deadline=setTimeout(()=>{request.abort();reject(new Error("ACADEMY_AUTHORITY_TIMEOUT"));},deadlineMs);
+      })]);
+      if(stopped||!current())return stop();
+      if(!Array.isArray(data?.enrollments))throw new Error("ACADEMY_INVALID_ENROLLMENTS");
+      if(!academyEnrollmentStillActive(selected,data.enrollments)){
+        stop();lost(new Error("ACADEMY_ENROLLMENT_NOT_CURRENT"),data.enrollments);return;
+      }
+      verified(data.enrollments);
+    }catch(error){
+      if(!stopped&&current()){stop();lost(error);}
+    }finally{
+      if(deadline!==undefined)clearTimeout(deadline);
+      controller=undefined;
+      if(!stopped&&current())next=setTimeout(()=>void check(),intervalMs);
+    }
+  };
+  void check();
+  return stop;
+}
+
 /** 401 invalidates identity; 402/403/404 on a bound enrollment also deny its contents. */
 export function academyAuthorityRejected(error:unknown,enrollmentBound=false):boolean {
   const status=(error as {status?:unknown}|null)?.status;

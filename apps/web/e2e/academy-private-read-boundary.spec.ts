@@ -113,3 +113,36 @@ for(const [status,code] of [[401,"CLIENT_SESSION_REQUIRED"],[402,"ACADEMY_ENTITL
  await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0);
  if(status===401)await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toHaveCount(0);
 });
+
+for(const change of ["REVOKED","WRONG_VERSION","SESSION_EXPIRED","TIMEOUT"] as const) test(`visible private lesson closes automatically after ${change} without a learner action`,async({page})=>{
+ let changed=false,checks=0;
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  let data:unknown={};
+  if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments"){
+   checks++;
+   if(changed&&change==="SESSION_EXPIRED")return route.fulfill({status:401,json:{code:"CLIENT_SESSION_REQUIRED"}});
+   if(changed&&change==="TIMEOUT")return; // Browser request stays pending past the bounded authority deadline.
+   data={enrollments:[{...enrollment,access_state:changed&&change==="REVOKED"?"REVOKED":"ACTIVE",version_id:changed&&change==="WRONG_VERSION"?lesson.id:enrollment.version_id}]};
+  }
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/learn"))data={lessons:[lesson]};
+  else if(path.endsWith("/attempts"))data={attempts:[]};
+  else if(path.endsWith("/appeals"))data={appeals:[]};
+  else throw Error("unmocked academy path: "+path);
+  return route.fulfill({status:200,json:data});
+ });
+ await page.goto("/academy?tab=learning");
+ await page.getByRole("button",{name:"Продолжить",exact:true}).click();
+ await expect(page.getByText(lesson.body,{exact:true})).toBeVisible();
+ await expect.poll(()=>checks).toBeGreaterThanOrEqual(3);
+ changed=true;
+ await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0,{timeout:6000});
+ await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
+ if(change==="SESSION_EXPIRED")await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toHaveCount(0);
+});
