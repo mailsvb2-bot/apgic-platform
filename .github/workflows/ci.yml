@@ -1063,9 +1063,10 @@ jobs:
 
   mobile-ios-build:
     name: iOS native simulator build
-    # Use a distinct, explicit hosted ARM64 image instead of the repeatedly
-    # unassigned macos-latest queue; keep the complete native proof mandatory.
-    runs-on: macos-15
+    # The standard macOS 15 ARM64 queue cancelled repeatedly without
+    # starting a job. The standard macOS 26 ARM64 image includes the same
+    # pinned Xcode 26.3 and iOS 26.2 runtime; no larger runner or skipped proof.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
