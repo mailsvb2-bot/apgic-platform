@@ -195,7 +195,7 @@ test("a late entitlement read cannot replace another enrollment or a backgrounde
  let complete!:(value:{enrollments:typeof active[]})=>void;
  let signal:AbortSignal|undefined,verified=0,lost=0,current=true;
  const stop=watchAcademyEnrollment(active,s=>{
-  signal=s;return new Promise(resolve=>{complete=resolve;});
+  signal=s;return new Promise<{enrollments:typeof active[]}>(resolve=>{complete=resolve;});
  },()=>current,()=>{verified++},()=>{lost++},2,100);
  current=false;stop();complete({enrollments:[active]});
  await new Promise(resolve=>setTimeout(resolve,10));
