@@ -45,3 +45,18 @@ GET succeeds. After creating the first request, the journey emits a
 presentation-only refresh event; the server always remains the sole authority.
 Playwright tests cover anonymous and authenticated cross-page navigation.
 Visual baselines are never weakened, skipped or automatically overwritten.
+
+## Native session transition and one-time factor isolation
+A delayed history-page authorization failure used to call the previous
+account's reload closure after a new account had already opened its personal
+cabinet. Personal history, profile/check-in commands and deletion-factor
+requests now use the same signed HTTP session and reject responses before
+and after decoding if the owning view generation has changed. A replaced
+account cannot reopen the previous cabinet or release the new operation lock.
+The deletion presentation clears prior confirmation, one-time factor secret,
+code and verified state on session changes, and clears them on denied access;
+401 blocks further deletion actions until a fresh session status read.
+The canonical server still owns identity, eligibility and step-up; the client
+never turns a request into an erasure. The regression exercises delayed 401,
+old factor delivery, and new-account access with synthetic transport. Real
+physical device cookie/step-up certification remains separate.
