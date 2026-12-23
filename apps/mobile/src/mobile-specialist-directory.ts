@@ -73,3 +73,25 @@ export function specialistBookingHandoffURL(origin:string,specialistID:string,of
  if(offerID)params.set("offer_id",offerID);
  return `${origin.replace(/\/$/,"")}/?${params.toString()}#start`;
 }
+
+/** Only a fresh server-owned receipt for the exact requested slot can open checkout. */
+export async function reserveNativePublicSlot(
+ session:{baseURL:string;sessionCookie?:string},intentID:string,slotID:string,clientIdentityID:string,current:()=>boolean,send:typeof fetch=fetch,
+):Promise<import("../../../packages/contracts/src/generated/apgic-v1.ts").SlotHold>{
+ if(!current()||!intentID||!slotID||!clientIdentityID)throw new Error("Сеанс записи изменился.");
+ const url=new URL("/v1/slot-holds",session.baseURL);
+ if(url.protocol!=="https:"&&!(url.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(url.hostname)))
+  throw new Error("Недопустимый адрес записи.");
+ const response=await send(url.toString(),{method:"POST",credentials:"include",cache:"no-store",
+  headers:{"Content-Type":"application/json",...(session.sessionCookie?{Cookie:session.sessionCookie}:{})},
+  body:JSON.stringify({help_intent_id:intentID,slot_id:slotID})});
+ if(!current())throw new Error("Сеанс записи изменился.");
+ if(!response.ok)throw new Error(response.status===401||response.status===403?"Войдите в аккаунт APGIC.":"Не удалось удержать время.");
+ const fresh=await response.json();
+ if(!current())throw new Error("Сеанс записи изменился.");
+ if(!fresh||typeof fresh.id!=="string"||!fresh.id||typeof fresh.booking_id!=="string"||!fresh.booking_id||
+    fresh.client_identity_id!==clientIdentityID||fresh.slot_id!==slotID||
+    fresh.state!=="ACTIVE"||fresh.booking_state!=="HELD"||!(Date.parse(fresh.expires_at)>Date.now()))
+  throw new Error("Резерв не подтверждён.");
+ return fresh;
+}

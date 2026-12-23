@@ -1283,7 +1283,7 @@ function AppRuntime({
                 ) : null}
                 {demandStatus === "CONFIRMED" ? <Pressable accessibilityRole="button" accessibilityLabel="Консультация сейчас после подтверждения запроса" style={styles.demandAction} onPress={() => setInstantPanelMode("client")}><Text>Поговорить со специалистом сейчас</Text></Pressable> : null}
                 {demandStatus === "CONFIRMED" && demandTopics.length>0 ? (
-                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topic={demandTopics[0]} intentID={demandIntent.id} sessionCookie={demandE2ESessionCookie} />
+                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topic={demandTopics[0]} intentID={demandIntent.id} clientIdentityID={demandIntent.client_identity_id} sessionCookie={demandE2ESessionCookie} />
                 ) : null}
               </View>
             ) : null}
