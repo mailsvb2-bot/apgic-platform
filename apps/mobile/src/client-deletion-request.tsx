@@ -1,5 +1,6 @@
-import React,{useEffect,useRef,useState} from "react";
+import React,{useLayoutEffect,useRef,useState} from "react";
 import {Linking,Pressable,Text,TextInput,View} from "react-native";
+import {readPersonalSessionJSON} from "./client-personal-session.ts";
 
 type SubscriptionExit={entitlement_id:string;action:string;management_target:string;billing_cancelled_by_apgic:boolean;reason_code:string};
 type Receipt={subscription_exits?:SubscriptionExit[];id:string;state:string;source:string;created_at:string;updated_at:string;notice:string;idempotent:boolean};
@@ -20,7 +21,7 @@ function parseFactor(v:unknown):Factor{
   return v as Factor;
 }
 
-export default function ClientDeletionRequest({baseURL,source}:{baseURL:string;source:"IOS"|"ANDROID"}){
+export default function ClientDeletionRequest({baseURL,source,sessionCookie}:{baseURL:string;source:"IOS"|"ANDROID";sessionCookie?:string}){
   const [state,setState]=useState<Receipt|null>(null);
   const [factor,setFactor]=useState<Factor|null>(null);
   const [secret,setSecret]=useState("");
@@ -29,65 +30,82 @@ export default function ClientDeletionRequest({baseURL,source}:{baseURL:string;s
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const [authRequired,setAuthRequired]=useState(false);
   const epoch=useRef(0);
-  const alive=useRef(true);
+  const alive=useRef(false);
   const busyRef=useRef(false);
-  const address=(suffix="")=>new URL(path+suffix,baseURL).toString();
   const valid=(token:number)=>alive.current&&token===epoch.current;
+  const clearFactor=()=>{setFactor(null);setSecret("");setCode("");setVerified(false);};
+  const request=async(token:number,suffix="",init:RequestInit={})=>{
+    const response=await readPersonalSessionJSON({baseURL,sessionCookie},path+suffix,init,()=>valid(token));
+    if(response.status===401){
+      clearFactor();setState(null);setConfirmed(false);setAuthRequired(true);
+      setMessage("Требуется действующая сессия.");
+      throw Error("DELETION_SESSION_REQUIRED");
+    }
+    // A denied step-up must not leave the old one-time secret or an earlier
+    // verification usable. Wrong-code and other 403 responses stay visible.
+    if(response.status===403){setSecret("");setCode("");setVerified(false);}
+    return response;
+  };
   const act=async(fn:(token:number)=>Promise<void>)=>{
-    if(busyRef.current)return;
+    if(!alive.current||busyRef.current)return;
     busyRef.current=true;setBusy(true);setMessage("");
     const token=++epoch.current;
     try{await fn(token);}
-    catch{if(valid(token))setMessage("Действие не выполнено. Проверьте подключение и повторите попытку.");}
-    finally{busyRef.current=false;if(valid(token))setBusy(false);}
+    catch(error){if(valid(token)&&!(error instanceof Error&&error.message==="DELETION_SESSION_REQUIRED"))setMessage("Действие не выполнено. Проверьте подключение и повторите попытку.");}
+    finally{if(valid(token)){busyRef.current=false;setBusy(false);}}
   };
   const load=()=>act(async token=>{
-    const res=await fetch(address(),{credentials:"include",cache:"no-store"});
+    const res=await request(token);
     if(!valid(token))return;
-    if(res.status===401||res.status===403){setState(null);setMessage("Требуется действующая сессия.");return;}
-    if(res.status===404){setState(null);setFactor(null);setVerified(false);return;}
+    if(res.status===403){clearFactor();setState(null);setConfirmed(false);setAuthRequired(true);setMessage("Требуется действующая сессия.");return;}
+    if(res.status===404){setAuthRequired(false);setState(null);clearFactor();return;}
     if(!res.ok)throw Error("status unavailable");
-    const result=parse(await res.json());
-    if(valid(token)){setState(result);setVerified(false);}
+    const result=parse(res.value);
+    if(valid(token)){setAuthRequired(false);setState(result);clearFactor();}
   });
   // No background factor check: deletion operations cannot invalidate an
   // otherwise valid personal workspace before the user opens this action.
-  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;epoch.current++;};},[baseURL]);
+  useLayoutEffect(()=>{
+    epoch.current++;alive.current=true;busyRef.current=false;
+    setState(null);clearFactor();setConfirmed(false);setBusy(false);setMessage("");setAuthRequired(false);
+    void load();
+    return()=>{alive.current=false;epoch.current++;};
+  },[baseURL,sessionCookie,source]);
   const submit=()=>act(async token=>{
     if(!confirmed||state)return;
-    const res=await fetch(address(),{method:"POST",credentials:"include",cache:"no-store",
+    const res=await request(token,"",{method:"POST",
       headers:{"content-type":"application/json"},body:JSON.stringify({source})});
     if(!valid(token))return;
-    if(res.status===401||res.status===403){setState(null);setMessage("Требуется действующая сессия.");return;}
+    if(res.status===403){clearFactor();setState(null);setConfirmed(false);setAuthRequired(true);setMessage("Требуется действующая сессия.");return;}
     if(!res.ok)throw Error("submit unavailable");
-    const result=parse(await res.json());
+    const result=parse(res.value);
     if(valid(token))setState(result);
   });
   const readFactor=()=>act(async token=>{
-    const res=await fetch(address("/factor"),{credentials:"include",cache:"no-store"});
+    const res=await request(token,"/factor");
     if(!valid(token))return;
-    if(res.status===401){setMessage("Требуется действующая сессия.");return;}
     if(!res.ok)throw Error("factor unavailable");
-    const result=parseFactor(await res.json());
+    const result=parseFactor(res.value);
     if(valid(token))setFactor(result);
   });
   const enroll=()=>act(async token=>{
-    const res=await fetch(address("/factor/enroll"),{
-      method:"POST",credentials:"include",cache:"no-store",
+    const res=await request(token,"/factor/enroll",{
+      method:"POST",
       headers:{"content-type":"application/json","X-APGIC-Deletion-Factor":"enroll-v1"},
       body:JSON.stringify({acknowledge:true}),
     });
     if(!valid(token))return;
     if(!res.ok)throw Error("enrollment unavailable");
-    const result=parseFactor(await res.json());
+    const result=parseFactor(res.value);
     if(!result.enrolled||!result.secret_base32)throw Error("missing enrollment secret");
     if(valid(token)){setFactor(result);setSecret(result.secret_base32);}
   });
   const verify=()=>act(async token=>{
     if(!/^\d{6}$/.test(code))throw Error("invalid code");
-    const res=await fetch(address("/factor/verify"),{
-      method:"POST",credentials:"include",cache:"no-store",
+    const res=await request(token,"/factor/verify",{
+      method:"POST",
       headers:{"content-type":"application/json","X-APGIC-Deletion-Factor":"verify-v1"},
       body:JSON.stringify({code}),
     });
@@ -97,14 +115,14 @@ export default function ClientDeletionRequest({baseURL,source}:{baseURL:string;s
   });
   const reconfirm=()=>act(async token=>{
     if(!verified)return;
-    const res=await fetch(address("/reconfirm"),{
-      method:"POST",credentials:"include",cache:"no-store",
+    const res=await request(token,"/reconfirm",{
+      method:"POST",
       headers:{"content-type":"application/json","X-APGIC-Deletion-Confirmation":"verified-step-up-v1"},
       body:JSON.stringify({confirm:true}),
     });
     if(!valid(token))return;
     if(!res.ok){setMessage("Подтверждение отклонено. Проверьте одноразовый код.");return;}
-    const result=parse(await res.json());
+    const result=parse(res.value);
     if(valid(token)){setState(result);setVerified(false);}
   });
   const action=(label:string,callback:()=>void,disabled=false)=>
@@ -115,7 +133,7 @@ export default function ClientDeletionRequest({baseURL,source}:{baseURL:string;s
   return <View accessibilityLabel="Удаление учётной записи" style={{gap:8,paddingVertical:14}}>
     <Text style={{fontWeight:"700"}}>Удаление учётной записи</Text>
     <Text>Запрос не равен стиранию. До завершения сохраняются обязательные финансовые и юридические доказательства.</Text>
-    {state?<View style={{gap:8}}>
+    {authRequired?null:state?<View style={{gap:8}}>
       <Text>Запрос: {state.id}</Text><Text>Статус: {state.state}</Text><Text>{state.notice}</Text>
       {state.subscription_exits?.length?<View style={{gap:8}}>
         <Text style={{fontWeight:"700"}}>Внешние подписки</Text>
