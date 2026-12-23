@@ -1,0 +1,32 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey} from "./booking-reschedule-client.ts";
+import {localMinuteToISO} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+const booking="123e4567-e89b-42d3-a456-426614174001",id="123e4567-e89b-42d3-a456-426614174002";
+const start="2027-01-02T09:37:00.000Z";
+const row={id,booking_id:booking,proposed_start:start,original_start:"2027-01-02T09:36:00Z",original_end:"2027-01-02T10:36:00Z",created_at:"2026-12-23T12:00:00Z",mine:false,state:"PENDING" as const};
+const session={baseURL:"http://127.0.0.1:8080",sessionCookie:"test-cookie"};
+const response=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
+test("the minute-precise proposal uses the server key and the signed session; same operation may be retried",async()=>{
+ const calls:string[]=[];
+ const send:typeof fetch=async(url,init)=>{calls.push(String(url));assert.equal(new Headers(init?.headers).get("Cookie"),"test-cookie");
+  if(String(url).endsWith("/key"))return response({request_key:id});
+  assert.equal(new Headers(init?.headers).get("Idempotency-Key"),id);
+  assert.deepEqual(JSON.parse(String(init?.body)),{proposed_start:start});return response({...row,mine:true},201);};
+ const key=await rescheduleKey(session,booking,()=>true,send);
+ for(let i=0;i<2;i++)assert.equal((await proposeReschedule(session,booking,key,start,()=>true,send)).state,"PENDING");
+ assert.equal(calls.length,3);
+});
+test("acceptance is only reported for same proposal, same booking and exact time; reject own and stale",async()=>{
+ const accepted=await decideReschedule(session,booking,row,"ACCEPTED",()=>true,async()=>response({...row,state:"ACCEPTED"}));
+ assert.equal(accepted.state,"ACCEPTED");
+ await assert.rejects(decideReschedule(session,booking,row,"ACCEPTED",()=>true,async()=>response({...row,state:"ACCEPTED",proposed_start:"2027-01-03T09:37:00Z"})),/UNCONFIRMED/);
+ await assert.rejects(decideReschedule(session,booking,{...row,mine:true},"ACCEPTED",()=>true,async()=>{throw Error("must not send");}),/INVALID/);
+ let current=true;
+ await assert.rejects(readReschedules(session,booking,()=>current,async()=>{current=false;return response({requests:[row]});}),/CONTEXT_CHANGED/);
+ await assert.rejects(readReschedules({...session,baseURL:"https://not-apgic.example"},booking,()=>true,async()=>{throw Error("must not send");}),/ORIGIN_INVALID/);
+});
+test("invalid calendar minutes cannot silently roll into another day",()=>{
+ assert.ok(Number.isFinite(Date.parse(localMinuteToISO("2027-01-02T09:37"))));
+ assert.throws(()=>localMinuteToISO("2027-02-30T09:37"));assert.throws(()=>localMinuteToISO("2027-01-02T09:37:05"));
+});

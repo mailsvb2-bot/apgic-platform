@@ -1,3 +1,4 @@
+import NativeSpecialistReschedules from "./native-specialist-reschedules.tsx";
 import type {MediaObservation} from "./diagnostics-center.ts";
 import DiagnosticsPanel from "./diagnostics-panel.tsx";
 import ClientPersonalPanel from "./client-personal-panel.tsx";
@@ -1330,6 +1331,7 @@ function AppRuntime({
         ) : null}
 
         {!infrastructureE2EActive ? <View><Pressable accessibilityRole="button" accessibilityLabel="Открыть дежурство специалиста" style={styles.demandAction} onPress={() => setInstantPanelMode(instantPanelMode === "specialist" ? null : "specialist")}><Text>Для специалистов: дежурство</Text></Pressable>{instantPanelMode ? <View><Pressable accessibilityRole="button" onPress={() => setInstantPanelMode(null)}><Text>Закрыть раздел дежурства</Text></Pressable><InstantNowSurface key={instantPanelMode} initialMode={instantPanelMode} intentID={demandStatus === "CONFIRMED" ? demandIntent?.id : undefined} options={{baseURL: demandAPIBaseURL, sessionCookie: demandE2ESessionCookie}} enabled={compatibilityAllowsRuntime} /></View> : null}</View> : null}
+        {!infrastructureE2EActive&&compatibilityAllowsRuntime?<NativeSpecialistReschedules baseURL={demandAPIBaseURL} sessionCookie={demandE2ESessionCookie}/>:null}
         {!infrastructureE2EActive && compatibilityAllowsRuntime && remoteConfigAllowsPersona ? <AvatarCompanion apiOrigin={demandAPIBaseURL} /> : null}
 
         {demandE2E.status !== "IDLE" ? (

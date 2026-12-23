@@ -9,6 +9,7 @@ import {
 import {loadClientPersonal,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
 import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
+import BookingReschedulePanel from "./booking-reschedule-panel";
 
 function formatDate(iso:string,zone:string) {
   try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
@@ -58,7 +59,7 @@ function PersonalCheckIn({booking,onSaved,onSessionLost}:{booking:ClientPersonal
     {error?<p role="alert">{error}</p>:null}
   </form>;
 }
-function BookingList({items,zone,onSaved,onSessionLost}:{items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void}){
+function BookingList({items,zone,onSaved,onSessionLost,onRescheduled}:{items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:()=>void}){
   if(!items.length)return <p className="personal-muted">Здесь пока нет записей.</p>;
   return <ul className="personal-booking-list">{items.map(item=>
     <li className="personal-booking" key={item.booking_id}>
@@ -70,6 +71,7 @@ function BookingList({items,zone,onSaved,onSessionLost}:{items:ClientPersonalBoo
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
+      {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} onChanged={onRescheduled} onSessionLost={onSessionLost}/>:null}
       {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
     </li>)}</ul>;
 }
@@ -165,7 +167,7 @@ export default function ClientPersonalView(){
       <div className="personal-grid">
         <section className="personal-section" aria-labelledby="personal-upcoming">
           <h2 id="personal-upcoming">Предстоящие записи</h2>
-          <BookingList items={data.upcoming} zone={data.preferences.time_zone}/>
+          <BookingList items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={()=>void reload()} onSessionLost={revokeSession}/>
           <a href="/#start">Найти специалиста</a>
         </section>
         <section className="personal-section" aria-labelledby="personal-requests">
