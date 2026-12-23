@@ -84,7 +84,8 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 		if current == nil || current.Decision.Decision != communication.Allow || current.Decision.CredentialRequest == nil ||
 			current.Role != decision.Role || current.EntitlementVersionID != decision.EntitlementVersionID ||
 			current.Decision.ProviderInstanceID != decision.Decision.ProviderInstanceID || current.Decision.PolicyVersion != decision.Decision.PolicyVersion ||
-			!grant.ExpiresAt.After(completedAt) || grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
+			!grant.ExpiresAt.After(completedAt) || grant.ExpiresAt.After(decision.Decision.CredentialRequest.ExpiresAt) ||
+			grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
 			writeDemandError(w, r, http.StatusForbidden, "COMM_JOIN_AUTHORITY_CHANGED", "Доступ к консультации изменился. Проверьте запись и повторите вход.", false, nil)
 			return
 		}

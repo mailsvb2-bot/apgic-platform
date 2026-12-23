@@ -16,15 +16,16 @@ import (
 )
 
 type durableConsultationIssuer struct {
-	grants map[string]communication.IssuedRoomGrant
-	after  func()
+	grants   map[string]communication.IssuedRoomGrant
+	after    func()
+	extraTTL time.Duration
 }
 
 func (i *durableConsultationIssuer) IssueRoomJoin(_ context.Context, req communication.CredentialRequest) (communication.IssuedRoomGrant, error) {
 	if grant, ok := i.grants[req.IdempotencyKey]; ok {
 		return grant, nil
 	}
-	grant := communication.IssuedRoomGrant{ProviderCredentialRef: "synthetic/" + req.IdempotencyKey, JoinURI: "https://media.example/synthetic-room", ExpiresAt: req.ExpiresAt}
+	grant := communication.IssuedRoomGrant{ProviderCredentialRef: "synthetic/" + req.IdempotencyKey, JoinURI: "https://media.example/synthetic-room", ExpiresAt: req.ExpiresAt.Add(i.extraTTL)}
 	i.grants[req.IdempotencyKey] = grant
 	if i.after != nil {
 		i.after()
@@ -114,6 +115,15 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 			t.Fatalf("valid participant grant (replay=%d) failed status=%d body=%s", n, w.Code, w.Body.String())
 		}
 	}
+	// A provider cannot extend the original authorized TTL merely because the
+	// subsequent authority check takes place later.
+	issuer.extraTTL = time.Millisecond
+	issuer.after = func() { time.Sleep(5 * time.Millisecond) }
+	overlongKey := "overlong-" + id()
+	if response := request(overlongKey); response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "https://media.example") {
+		t.Fatalf("overlong issuer grant escaped original TTL: %d %s", response.Code, response.Body.String())
+	}
+	issuer.extraTTL = 0
 	issuer.after = func() {
 		exec(`INSERT INTO booking_access_entitlement_versions(id,booking_id,identity_id,role,state,basis_ref,policy_version,supersedes_id,effective_from,expires_at,created_at) VALUES($1,$2,$3,'CLIENT','REVOKED','ci-revocation',$4,$5,clock_timestamp(),$6,clock_timestamp())`, id(), booking, client, policy, entitlement, stamp.Add(time.Hour))
 	}
@@ -123,7 +133,7 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		t.Fatalf("revocation during issuer was not enforced status=%d body=%s", w.Code, w.Body.String())
 	}
 	var authorized, revoked int
-	if e := db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE idempotency_key=$2),count(*) FILTER(WHERE idempotency_key=$3) FROM communication_join_authorizations WHERE booking_id=$1`, booking, authorizedKey, revokedKey).Scan(&authorized, &revoked); e != nil || authorized != 1 || revoked != 0 {
+	if e := db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE idempotency_key=$2),count(*) FILTER(WHERE idempotency_key IN ($3,$4)) FROM communication_join_authorizations WHERE booking_id=$1`, booking, authorizedKey, revokedKey, overlongKey).Scan(&authorized, &revoked); e != nil || authorized != 1 || revoked != 0 {
 		t.Fatalf("durable issued/revoked grants=%d/%d err=%v", authorized, revoked, e)
 	}
 }
