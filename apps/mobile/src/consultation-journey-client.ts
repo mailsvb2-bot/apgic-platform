@@ -1,5 +1,6 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
+import {requireConsultationReadiness,requireConsultationRoomGrant,consultationMayRequestRoom} from "../../../packages/contracts/src/consultation-access.ts";
 import type { ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
 export type ConsultationReadiness = ConsultationReadySnapshot;
@@ -52,20 +53,12 @@ async function execute(config: BookingClientConfig, bookingID: string,
 export async function readConsultationReadiness(config: BookingClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
   const v = await execute(config, bookingID, "ready", "GET", request);
-  const r = v as Partial<ConsultationReadiness> | null;
-  if (!r || r.booking_id !== bookingID || (r.role !== "CLIENT" && r.role !== "SPECIALIST") ||
-      !r.opens_at || !Number.isFinite(Date.parse(r.opens_at)) ||
-      !r.closes_at || !Number.isFinite(Date.parse(r.closes_at))) throw new Error("CONSULT_READINESS_INVALID");
-  return r as ConsultationReadiness;
+  return requireConsultationReadiness(v, bookingID);
 }
 export async function confirmConsultationReadiness(config: BookingClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
   const v = await execute(config, bookingID, "ready", "POST", request);
-  const r = v as Partial<ConsultationReadiness> | null;
-  if (!r || r.booking_id !== bookingID || (r.role !== "CLIENT" && r.role !== "SPECIALIST")) {
-    throw new Error("CONSULT_READINESS_INVALID");
-  }
-  return r as ConsultationReadiness;
+  return requireConsultationReadiness(v, bookingID);
 }
 export async function readProviderConsultationResult(config: BookingClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationResult> {
@@ -109,15 +102,22 @@ export async function requestConsultationJoin(config: BookingClientConfig, booki
   });
   readOrThrow(response.status);
   const v: unknown = await response.json();
-  const g = v as Partial<CommunicationJoinGrant> | null;
-  if (!g || g.booking_id!==bookingID || g.credential_scope!=="ROOM_JOIN" ||
-      !g.provider_instance_id || !g.join_uri || !g.join_uri.startsWith("https://") ||
-      !g.credential_expires_at || !Number.isFinite(Date.parse(g.credential_expires_at))) {
-    throw new Error("COMM_JOIN_GRANT_INVALID");
-  }
-  const parsed = new URL(g.join_uri);
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname) {
-    throw new Error("COMM_JOIN_GRANT_INVALID");
-  }
-  return g as CommunicationJoinGrant;
+  return requireConsultationRoomGrant(v, bookingID);
+}
+
+/** Execute the native handoff inside the current screen/identity lifetime.
+ * It returns the confirmed readiness only after the external handoff; the
+ * provider remains responsible for actual attendance and completion. */
+export async function openNativeConsultationRoom(config: BookingClientConfig, bookingID: string,
+  role: ConsultationReadiness["role"], key:string,current:()=>boolean,
+  open:(uri:string)=>Promise<unknown>, issued:()=>void,request?:Transport):Promise<ConsultationReadiness|null>{
+  if(!current())return null;
+  const fresh=await readConsultationReadiness(config,bookingID,request);
+  if(!current())return null;
+  if(!consultationMayRequestRoom(fresh)||fresh.role!==role)throw new Error("CONSULT_ACCESS_CHANGED");
+  const grant=await requestConsultationJoin(config,bookingID,key,request);
+  if(!current())return null;
+  issued();
+  await open(requireConsultationRoomGrant(grant,bookingID).join_uri);
+  return current()?fresh:null;
 }

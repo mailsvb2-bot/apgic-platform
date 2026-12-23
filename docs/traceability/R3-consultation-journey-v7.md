@@ -33,3 +33,9 @@ The latest communication join preparation additionally requires **both** saved p
 The specialist's separate `/specialist/consultations/{id}` page reuses the canonical participant-authenticated readiness, join, result and timeline. No separate specialist lifecycle brain is introduced.
 
 **Open real-world acceptance gap:** signing/writing tests plus simulated LiveKit events do not establish a two-human production call. A live SFU test with audio/video both ways, restart of API process and connector outbox, network drop/recovery, entitlement revocation, signed completion, cancellation/reschedule/refund by canonical owners and mobile interruption remain mandatory. No production launch or 100% coverage should be claimed until such evidence is stored.
+
+## Direct consultation handoff and current authority
+
+The native personal cabinet opens a server-owned confirmed booking directly, without copying a UUID. The existing native consultation surface still handles readiness, provider handoff and signed completion. Web and native validate the same readiness/grant shape; stale view responses and expired grants cannot open a room. Web keeps the credential out of the DOM and replays its exact idempotency key at handoff; revoked access never navigates to the media provider. A specialist cannot submit the client's private outcome.
+
+The PostgreSQL join query now binds the actual participant in the query, making missing and foreign bookings indistinguishable and distinguishing valid participants from an unavailable provider. The API reauthenticates and re-reads the canonical entitlement after an external issuer returns, before recording a grant using the completion time. The isolated CI test uses the real signed HTTP handler, PostgreSQL join owner, an idempotent synthetic issuer, a revoked entitlement and a persisted authorization count (one valid, zero revoked). This is not a real media call or provider certification.

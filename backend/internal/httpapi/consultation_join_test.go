@@ -33,10 +33,16 @@ func (f *roomJoinStoreStub) RecordCommunicationJoin(_ context.Context, b, i, k s
 	return nil
 }
 
-type roomJoinIssuerStub struct{ calls int }
+type roomJoinIssuerStub struct {
+	calls      int
+	afterIssue func()
+}
 
 func (i *roomJoinIssuerStub) IssueRoomJoin(_ context.Context, request communication.CredentialRequest) (communication.IssuedRoomGrant, error) {
 	i.calls++
+	if i.afterIssue != nil {
+		i.afterIssue()
+	}
 	return communication.IssuedRoomGrant{ProviderCredentialRef: "provider/ref-1", JoinURI: "https://media.example/room/one", ExpiresAt: request.ExpiresAt}, nil
 }
 func TestConsultationJoinRequiresTrustedPrincipalPolicyAndDurableDecision(t *testing.T) {
@@ -63,7 +69,8 @@ func TestConsultationJoinRequiresTrustedPrincipalPolicyAndDurableDecision(t *tes
 			}},
 	}}
 	issuer := &roomJoinIssuerStub{}
-	h := New(Options{ClientSessionKey: key, ConsultationJoin: ConsultationJoinOptions{
+	clock := time.Now
+	h := New(Options{ClientSessionKey: key, Now: func() time.Time { return clock() }, ConsultationJoin: ConsultationJoinOptions{
 		Store: store, Issuer: issuer,
 		ProviderInstanceID: "00000000-0000-4000-8000-000000000003", PolicyVersion: "join-v1",
 	}})
@@ -98,6 +105,24 @@ func TestConsultationJoinRequiresTrustedPrincipalPolicyAndDurableDecision(t *tes
 			t.Fatalf("invalid room grant: %#v", grant)
 		}
 	}
+	// The provider can return after the captured entitlement is revoked. No
+	// credential or authorization record may be returned from the stale check.
+	original := store.produced
+	issuer.afterIssue = func() {
+		store.produced = &communication.JoinPreparation{Role: communication.RoleClient,
+			Decision: communication.JoinDecision{Decision: communication.Deny, ReasonCode: communication.ReasonEntitlementMissing}}
+	}
+	if resp := request(true, true); resp.Code != http.StatusForbidden || store.writes != 1 || strings.Contains(resp.Body.String(), "https://media.example") {
+		t.Fatalf("room grant leaked after in-flight entitlement revocation: %d writes=%d %s", resp.Code, store.writes, resp.Body.String())
+	}
+	issuer.afterIssue = nil
+	store.produced = original
+	issuer.afterIssue = func() { clock = func() time.Time { return time.Now().Add(clientSessionTTL + time.Hour) } }
+	if resp := request(true, true); resp.Code != http.StatusUnauthorized || store.writes != 1 || strings.Contains(resp.Body.String(), "https://media.example") {
+		t.Fatalf("room grant leaked after in-flight session expiry: %d writes=%d %s", resp.Code, store.writes, resp.Body.String())
+	}
+	clock = time.Now
+	issuer.afterIssue = nil
 	store.failWrite = true
 	if resp := request(true, true); resp.Code != http.StatusConflict {
 		t.Fatalf("room grant leaked despite failed canonical decision: %d", resp.Code)
