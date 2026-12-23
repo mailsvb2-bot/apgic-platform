@@ -1,26 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ConsultationReadySnapshot as Readiness,
   ConsultationClientOutcome as Outcome,
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-function validReady(payload: unknown, id: string): payload is Readiness {
-  if (typeof payload !== "object" || !payload) return false;
-  const x = payload as Partial<Readiness>;
-  return x.booking_id === id && (x.role === "CLIENT" || x.role === "SPECIALIST") &&
-    typeof x.booking_state === "string" && typeof x.opens_at === "string" &&
-    typeof x.closes_at === "string" &&
-    Number.isFinite(Date.parse(x.opens_at)) && Number.isFinite(Date.parse(x.closes_at));
-}
+import {createConsultationViewAuthority,consultationMayRequestRoom,requireConsultationReadiness,requireConsultationRoomGrant} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationJourney({ bookingID }: { bookingID: string }) {
   const [ready, setReady] = useState<Readiness | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const [joinLink, setJoinLink] = useState("");
+  const [joinGrant, setJoinGrant] = useState<ConsultationJoinGrant | null>(null);
+  const authority = useRef(createConsultationViewAuthority()).current;
+  const locked = useRef(false);
+  useLayoutEffect(() => { authority.invalidate(); locked.current = false; setBusy(false); return () => authority.invalidate(); }, [authority, bookingID]);
+  const [providerTerminal,setProviderTerminal]=useState(false);
   const [verifiedCompletion, setVerifiedCompletion] = useState(false);
   const pendingFeedback = useRef<{ key: string; fingerprint: string } | null>(null);
   const pendingJoinKey = useRef<string | null>(null);
@@ -30,100 +27,133 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
   const [outcomeStatus, setOutcomeStatus] = useState("");
   useEffect(() => {
     let active = true;
-    setReady(null); setOutcome(null); setStatus(""); setOutcomeStatus(""); setVerifiedCompletion(false);
-    setJoinLink("");
+    setReady(null); setOutcome(null); setStatus(""); setOutcomeStatus(""); setVerifiedCompletion(false);setProviderTerminal(false);
+    setJoinGrant(null);
     pendingFeedback.current = null;
     pendingJoinKey.current = null;
     // The specialist may confirm after the client. Reconcile both readiness
     // acknowledgments from PostgreSQL while the booking is open; no reload or
     // browser-local presence inference is required.
-    let initialRead = true;
+    let reading = false;
     async function refreshReadiness() {
+      if (!active || locked.current || reading) return;
+      const current = authority.capture();
+      reading = true;
       try {
         const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`, {
           credentials: "include", cache: "no-store",
         });
         if (!response.ok) throw new Error("UNAVAILABLE");
-        const payload: unknown = await response.json();
-        if (active && validReady(payload, bookingID)) setReady(payload);
+        const payload = requireConsultationReadiness(await response.json(), bookingID);
+        if (!active || !current()) return;
+        setReady(payload);
+        if (!consultationMayRequestRoom(payload)) setJoinGrant(null);
+        const result = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`, {credentials:"include",cache:"no-store"});
+        if (!active || !current()) return;
+        if (result.status === 401 || result.status === 403) throw new Error("UNAVAILABLE");
+        if (!result.ok) {setVerifiedCompletion(false);setOutcome(null);return;}
+        const data = await result.json() as {booking_id?:string;state?:string;completion_evidence_ref?:string};
+        if (!active || !current()) return;
+        if (data.booking_id !== bookingID) throw new Error("UNAVAILABLE");
+        const ended = data.state === "COMPLETED" && Boolean(data.completion_evidence_ref?.trim());
+        const terminal=ended||data.state==="TECHNICAL_FAILURE";
+        setProviderTerminal(terminal);
+        if(terminal)setJoinGrant(null);
+        setVerifiedCompletion(ended && payload.role === "CLIENT");
+        if (!ended) setOutcome(null);
       } catch {
-        if (active && initialRead) setStatus("Готовность пока нельзя проверить.");
-      } finally { initialRead = false; }
+        if (active && current()) {
+          setReady(null);setJoinGrant(null);setVerifiedCompletion(false);setOutcome(null);
+          setStatus("Готовность пока нельзя проверить.");
+        }
+      } finally { reading = false; }
     }
     void refreshReadiness();
-    const readinessRefresh = setInterval(() => { void refreshReadiness(); }, 12_000);
-    async function refreshVerifiedState() {
-      try {
-        const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`, {
-          credentials: "include", cache: "no-store",
-        });
-        if (!response.ok) return;
-        const data: unknown = await response.json();
-        if (!active || !data || typeof data !== "object") return;
-        const result = data as { booking_id?: string; state?: string; completion_evidence_ref?: string };
-        if (result.booking_id !== bookingID || result.state !== "COMPLETED" ||
-            typeof result.completion_evidence_ref !== "string" || !result.completion_evidence_ref.trim()) return;
-        setVerifiedCompletion(true);
-      } catch { /* never infer completion from a failed provider read */ }
-    }
-    void refreshVerifiedState();
-    const refresh = setInterval(() => { void refreshVerifiedState(); }, 20_000);
-    return () => { active = false; clearInterval(refresh); clearInterval(readinessRefresh); };
-  }, [bookingID]);
+    const timer=setInterval(()=>void refreshReadiness(),12_000);
+    const foreground=()=>{if(document.visibilityState==="visible")void refreshReadiness();};
+    document.addEventListener("visibilitychange",foreground);
+    return () => {active=false;clearInterval(timer);document.removeEventListener("visibilitychange",foreground);};
+  }, [bookingID, authority]);
+  useEffect(()=>{
+    if(!joinGrant)return;
+    // Browser timers clamp long intervals; never accidentally retain an
+    // expired grant on a backgrounded tab or after an earlier booking opens.
+    const timer=setTimeout(()=>{if(Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;setJoinGrant(null);},Math.min(2147483647,Math.max(0,Date.parse(joinGrant.credential_expires_at)-Date.now())));
+    return()=>clearTimeout(timer);
+  },[joinGrant]);
+
   useEffect(() => {
     if (!verifiedCompletion) return;
     let active = true;
+    const current=authority.capture();
     void fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`, { credentials: "include", cache: "no-store" })
       .then(async (r) => r.ok ? r.json() as Promise<Outcome> : null)
-      .then((payload) => { if (active && payload?.booking_id === bookingID) setOutcome(payload); })
+      .then((payload) => { if (active && current() && payload?.booking_id === bookingID) setOutcome(payload); })
       .catch(() => {});
     return () => { active = false; };
-  }, [bookingID, verifiedCompletion]);
+  }, [bookingID, verifiedCompletion, authority]);
 
   async function confirmReady() {
-    setBusy(true); setStatus("");
+    if(locked.current || !ready)return;
+    authority.invalidate();const current=authority.capture();locked.current=true;
+    setBusy(true);setStatus("");
     try {
-      const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`, {
-        method: "POST", credentials: "include", cache: "no-store", headers: { "X-APGIC-Request": "consultation-v1" },
+      const response=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`,{
+        method:"POST",credentials:"include",cache:"no-store",headers:{"X-APGIC-Request":"consultation-v1"},
       });
-      const payload: unknown = await response.json();
-      if (!response.ok || !validReady(payload, bookingID)) throw new Error("CLOSED");
-      setReady(payload);
-      setStatus("Ваша готовность сохранена в APGIC.");
-    } catch { setStatus("Не удалось подтвердить готовность. Проверьте, что запись подтверждена и до начала осталось не более 15 минут."); }
-    finally { setBusy(false); }
+      if(!response.ok)throw Error("CLOSED");
+      const payload=requireConsultationReadiness(await response.json(),bookingID);
+      if(current()){setReady(payload);setStatus("Ваша готовность сохранена в APGIC.");}
+    } catch {if(current()){setReady(null);setJoinGrant(null);setStatus("Не удалось подтвердить готовность. Проверьте, что запись подтверждена и до начала осталось не более 15 минут.");}}
+    finally {if(current()){locked.current=false;setBusy(false);}}
   }
-
+  async function requestGrant(key:string) {
+    const response=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/join`,{
+      method:"POST",credentials:"include",cache:"no-store",
+      headers:{"X-APGIC-Request":"consultation-v1","Idempotency-Key":key},
+    });
+    if(!response.ok)throw Error("NO_VALID_GRANT");
+    return requireConsultationRoomGrant(await response.json(),bookingID);
+  }
   async function startJoin() {
-    setBusy(true); setJoinLink(""); setStatus("");
+    if(locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
+    authority.invalidate();const current=authority.capture();locked.current=true;
+    setBusy(true);setJoinGrant(null);setStatus("");
     try {
-      // Keep the same issuer idempotency key after network uncertainty;
-      // reissuing with a fresh key could create another provider grant.
-      const key = pendingJoinKey.current ?? `consultation-join:${crypto.randomUUID()}`;
-      pendingJoinKey.current = key;
-      const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/join`, {
-        method: "POST", credentials: "include", cache: "no-store",
-        headers: { "X-APGIC-Request": "consultation-v1", "Idempotency-Key": key },
-      });
-      const data: unknown = await response.json();
-      const candidate = data as Partial<ConsultationJoinGrant>;
-      if (!response.ok || candidate.booking_id !== bookingID ||
-          candidate.credential_scope !== "ROOM_JOIN" ||
-          typeof candidate.join_uri !== "string" || !candidate.join_uri.startsWith("https://")) {
-        throw new Error("NO_VALID_GRANT");
-      }
-      const validated = new URL(candidate.join_uri);
-      if (validated.protocol !== "https:" || validated.username || validated.password || !validated.hostname) {
-        throw new Error("UNSAFE_JOIN_URI");
-      }
-      setJoinLink(candidate.join_uri);
-      pendingJoinKey.current = null;
-      setStatus("Доступ к комнате выдан внешним сервисом связи.");
-    } catch { setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна."); }
-    finally { setBusy(false); }
+      const key=pendingJoinKey.current??`consultation-join:${crypto.randomUUID()}`;
+      pendingJoinKey.current=key;
+      const grant=await requestGrant(key);
+      if(current()){setJoinGrant(grant);setStatus("Доступ к комнате выдан внешним сервисом связи.");}
+    }catch{if(current())setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна.");}
+    finally{if(current()){locked.current=false;setBusy(false);}}
+  }
+  async function openRoom(){
+    if(locked.current||providerTerminal||!joinGrant||!consultationMayRequestRoom(ready)||!pendingJoinKey.current)return;
+    // Revalidate the canonical entitlement at the point of use; do not expose
+    // a reusable bearer URL in the DOM. Replay the already-issued grant key.
+    const popup=window.open("about:blank","_blank");
+    if(!popup){setStatus("Разрешите открытие новой вкладки и повторите вход.");return;}
+    popup.opener=null;
+    authority.invalidate();const current=authority.capture();locked.current=true;
+    setBusy(true);setStatus("");
+    try{
+      requireConsultationRoomGrant(joinGrant,bookingID);
+      const grant=await requestGrant(pendingJoinKey.current);
+      if(!current()){popup.close();return;}
+      // Same idempotency key is committed by the owner; do not create a new
+      // provider grant merely because the user clicked the handoff button.
+      const handoff=popup.document.createElement("a");
+      handoff.href=grant.join_uri;handoff.referrerPolicy="no-referrer";handoff.rel="noreferrer noopener";
+      popup.document.body.append(handoff);handoff.click();
+      setJoinGrant(null);pendingJoinKey.current=null;
+      setStatus("Комната открыта. Подключение подтверждает медиапровайдер.");
+    }catch{popup.close();if(current()){if(Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;setJoinGrant(null);setStatus("Вход больше не подтверждён. Проверьте доступ и повторите попытку.");}}
+    finally{if(current()){locked.current=false;setBusy(false);}}
   }
 
   async function reportOutcome() {
+    if(locked.current||!verifiedCompletion||ready?.role!=="CLIENT")return;
+    authority.invalidate();const current=authority.capture();locked.current=true;
     setBusy(true); setOutcomeStatus("");
     try {
       const fingerprint = `${bookingID}:${progress}:${satisfaction}`;
@@ -140,11 +170,12 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
       const data = payload as Partial<Outcome>;
       if (!response.ok || data?.booking_id !== bookingID || typeof data.progress !== "number" ||
           typeof data.match_satisfaction !== "number") throw new Error("NOT_SAVED");
+      if(!current())return;
       setOutcome(data as Outcome);
       pendingFeedback.current = null;
       setOutcomeStatus("Ваш отклик сохранён.");
-    } catch { setOutcomeStatus("Не удалось сохранить отклик. Завершение консультации должно быть подтверждено внешним провайдером."); }
-    finally { setBusy(false); }
+    } catch { if(current())setOutcomeStatus("Не удалось сохранить отклик. Завершение консультации должно быть подтверждено внешним провайдером."); }
+    finally { if(current()){locked.current=false;setBusy(false);} }
   }
 
   return (
@@ -162,7 +193,7 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
             <p role="alert">Медиасервис подтвердил технический сбой. Повторная выдача токена заблокирована. Возврат или перенос оформляется через владельца бронирования.</p> : null}
           {ready.consultation_state === "COMPLETED" ?
             <p role="status">Медиасервис подтвердил завершение консультации.</p> : null}
-          {ready.booking_state === "CONFIRMED" &&
+          {!providerTerminal && ready.booking_state === "CONFIRMED" &&
             ready.consultation_state !== "COMPLETED" &&
             ready.consultation_state !== "TECHNICAL_FAILURE" ? (
             <>
@@ -172,7 +203,7 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
                 ready.client_ready_at && ready.specialist_ready_at ? (
                 <button type="button" disabled={busy} onClick={() => void startJoin()}>Получить вход в консультацию</button>
               ) : null}
-              {joinLink ? <p><a href={joinLink} target="_blank" rel="noopener noreferrer">Открыть защищённую комнату</a></p> : null}
+              {joinGrant ? <p><button type="button" disabled={busy} onClick={()=>void openRoom()}>Открыть защищённую комнату</button></p> : null}
             </>
           ) : null}
         </div>

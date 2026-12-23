@@ -1,5 +1,8 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {Platform,Pressable,Text,TextInput,View} from "react-native";
+import NativeConsultationAccess from "./native-consultation-access.tsx";
+import type {MediaObservation} from "./diagnostics-center.ts";
+import {validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
 import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import {
@@ -9,7 +12,8 @@ import {
 } from "../../../packages/contracts/src/client-personal.ts";
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
-export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
+export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
+  const [selectedBooking,setSelectedBooking]=useState<string|null>(null);
   const [view,setView]=useState<ClientPersonalView|null>(null);
   const [status,setStatus]=useState<"loading"|"ready"|"auth"|"error">("loading");
   const [message,setMessage]=useState("");
@@ -24,10 +28,10 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
     pagingInFlight.current=false;
     mutationInFlight.current=false;
     setPaging(false);setBusy(false);
-    setStatus("loading");setView(null);setEditing(null);setMessage("");
+    setStatus("loading");setSelectedBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await fetch(new URL("/v1/client/personal",baseURL).toString(),{
-        credentials:"include",headers:{Accept:"application/json"},cache:"no-store",
+        credentials:"include",headers:{Accept:"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},cache:"no-store",
       });
       if(generation!==epoch.current)return;
       if(response.status===401||response.status===403){setStatus("auth");return;}
@@ -39,7 +43,7 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
       if(generation!==epoch.current)return;
       setMessage("Не получилось получить историю с сервера.");setStatus("error");
     }
-  },[baseURL]);
+  },[baseURL,sessionCookie]);
   useEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
   const loadMore=async()=>{
     if(status!=="ready"||busy||paging||pagingInFlight.current||!view?.next_history_cursor)return;
@@ -52,7 +56,7 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
       const url=new URL("/v1/client/personal",baseURL);
       url.searchParams.set("history_cursor",cursor);
       const response=await fetch(url.toString(),{
-        credentials:"include",headers:{Accept:"application/json"},cache:"no-store",
+        credentials:"include",headers:{Accept:"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},cache:"no-store",
       });
       if(response.status===401||response.status===403){
         await load();return;
@@ -82,7 +86,7 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
     setBusy(true);setMessage("");
     try{
       const res=await fetch(new URL("/v1/client/personal/preferences",baseURL).toString(),{
-        method:"PUT",credentials:"include",headers:{"content-type":"application/json"},
+        method:"PUT",credentials:"include",headers:{"content-type":"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},
         body:JSON.stringify({display_name:editing.display_name,locale:editing.locale,time_zone:editing.time_zone}),
       });
       if(generation!==epoch.current)return;
@@ -99,7 +103,7 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
     setBusy(true);setMessage("");
     try{
       const res=await fetch(new URL("/v1/client/personal/check-ins",baseURL).toString(),{
-        method:"POST",credentials:"include",headers:{"content-type":"application/json"},
+        method:"POST",credentials:"include",headers:{"content-type":"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},
         body:JSON.stringify({booking_id:bookingID,progress_code:progress}),
       });
       if(generation!==epoch.current)return;
@@ -118,8 +122,15 @@ export default function ClientPersonalPanel({baseURL}:{baseURL:string}) {
       {view.upcoming.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name}</Text><Text>{new Date(x.starts_at).toLocaleString("ru-RU")}</Text>
         <Text>{personalBookingLabel[x.state]}</Text>
+        {x.state==="CONFIRMED"&&validConsultationBookingID(x.booking_id)?
+          <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)}
+            style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
       </View>)}
-      <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setView(null);setEditing(null);setStatus("auth");}} onChanged={()=>void load()}/>
+      {selectedBooking && view.upcoming.some(x=>x.booking_id===selectedBooking&&x.state==="CONFIRMED") ?
+        <NativeConsultationAccess key={view.identity_id+":"+selectedBooking} baseURL={baseURL} sessionCookie={sessionCookie}
+          enabled={consultationEnabled} ownedBookingID={selectedBooking} onClose={()=>setSelectedBooking(null)}
+          onMediaObservation={onMediaObservation}/> : null}
+      <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={()=>void load()}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>

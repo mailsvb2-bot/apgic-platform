@@ -9,7 +9,7 @@ test.beforeEach(async({page})=>{
 
 // Browser proof is a simulated API contract. Real provider media and PostgreSQL
 // ownership are separately verified by R3 domain and integration tests.
-test("confirmed booking enables readiness, fail-closed room entry and verified personal outcome", async ({ page }) => {
+test("confirmed booking enables readiness, fail-closed room entry and verified personal outcome", async ({ page, context }) => {
   const id = "00000000-0000-4000-8000-000000000901";
   let ready = false;
   let providerConfigured = false;
@@ -90,13 +90,24 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
   await expect(region.getByRole("button",{name:"Получить вход в консультацию"})).toBeVisible();
   await region.getByRole("button",{name:"Получить вход в консультацию"}).click();
   await expect(region.getByText(/Вход пока не подтверждён/)).toBeVisible();
-  await expect(region.getByRole("link",{name:"Открыть защищённую комнату"})).toHaveCount(0);
+  await expect(region.getByRole("button",{name:"Открыть защищённую комнату"})).toHaveCount(0);
   providerConfigured = true;
   await region.getByRole("button",{name:"Получить вход в консультацию"}).click();
   expect(joinRequests).toBe(2);
-  const link = region.getByRole("link",{name:"Открыть защищённую комнату"});
-  await expect(link).toHaveAttribute("href",/https:\/\/media\.example\/room\/one/);
-  await expect(link).toHaveAttribute("rel",/noreferrer/);
+  const enter = region.getByRole("button",{name:"Открыть защищённую комнату"});
+  await expect(enter).toBeVisible();
+  await expect(region.locator('a[href*="token=ephemeral"]')).toHaveCount(0);
+  let handoffs=0;
+  await context.route("https://media.example/room/one?token=ephemeral",route=>{
+    handoffs++;expect(route.request().headers().referer).toBeUndefined();
+    return route.fulfill({status:200,contentType:"text/html",body:"<html>Isolated media provider</html>"});
+  });
+  const popupPromise=page.waitForEvent('popup');
+  await enter.click();
+  const popup=await popupPromise;
+  await popup.waitForURL(/media\.example\/room\/one/);
+  expect(joinRequests).toBe(3);expect(handoffs).toBe(1);
+  await popup.close();
   expect(outcomeCount).toBe(0);
   completed = true;
   await page.reload();
@@ -173,4 +184,28 @@ test("verified historical completion remains reachable when active payment entit
   await result.getByRole("link", { name: "Посмотреть консультацию в истории личного кабинета" }).click();
   await expect(page).toHaveURL(new RegExp("/personal#personal-history$"));
   await expect(page.getByText("Проверенный специалист")).toBeVisible();
+});
+
+
+test("prepared consultation grant is revalidated at handoff and revoked access cannot open the media room",async({page,context})=>{
+ const id="00000000-0000-4000-8000-000000000921";
+ let denied=false,requests=0,handoffs=0,key="";
+ await page.route(`**/v1/bookings/${id}`,r=>r.fulfill({json:{booking_id:id,hold_id:"hold-revoked",state:"CONFIRMED",hold_expires_at:"2026-10-12T10:00:00Z",starts_at:"2026-10-12T10:15:00Z",ends_at:"2026-10-12T11:15:00Z"}}));
+ await page.route(`**/v1/bookings/${id}/order`,r=>r.fulfill({json:{order_id:"order-revoked",booking_id:id,booking_state:"CONFIRMED",payment_state:"CAPTURED",amount_minor:150000,currency:"RUB",provider_id:"test-provider",payment_method:"SBP"}}));
+ await page.route(`**/v1/consultations/${id}/ready`,r=>r.fulfill({json:{booking_id:id,role:"CLIENT",booking_state:"CONFIRMED",opens_at:"2026-10-12T10:00:00Z",closes_at:"2026-10-12T11:15:00Z",client_ready_at:"2026-10-12T10:00:00Z",specialist_ready_at:"2026-10-12T10:00:00Z"}}));
+ await page.route(`**/v1/consultations/${id}/result`,r=>r.fulfill({status:404,json:{}}));
+ await page.route(`**/v1/consultations/${id}/join`,r=>{
+  const candidate=r.request().headers()["idempotency-key"];requests++;
+  if(key)expect(candidate).toBe(key);else key=candidate;
+  return denied?r.fulfill({status:403,json:{}}):r.fulfill({json:{booking_id:id,provider_instance_id:"provider",join_uri:"https://media.example/revoked?token=synthetic",credential_scope:"ROOM_JOIN",credential_expires_at:"2030-10-12T11:15:00Z",reason_code:"COMM_JOIN_ALLOWED"}});
+ });
+ await context.route("https://media.example/**",r=>{handoffs++;return r.fulfill({body:"must not open"});});
+ await page.goto(`/bookings/${id}`);
+ const region=page.getByRole("region",{name:"Готовность участников и личный отклик"});
+ await region.getByRole("button",{name:"Получить вход в консультацию"}).click();
+ const enter=region.getByRole("button",{name:"Открыть защищённую комнату"});
+ await expect(enter).toBeVisible();denied=true;
+ await enter.click();
+ await expect(region.getByText(/Вход больше не подтверждён/)).toBeVisible();
+ await expect(enter).toHaveCount(0);expect(requests).toBe(2);expect(handoffs).toBe(0);
 });

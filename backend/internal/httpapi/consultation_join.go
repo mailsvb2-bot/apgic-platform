@@ -67,8 +67,32 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 			writeDemandError(w, r, http.StatusServiceUnavailable, "COMM_ISSUER_FAILED", "Комната связи временно недоступна. Повторная оплата не нужна.", true, nil)
 			return
 		}
-		if err := config.Store.RecordCommunicationJoin(r.Context(), r.PathValue("bookingID"), identity, key, *decision, grant, stamp); err != nil {
+		// Issuing a credential crosses an external boundary. The session, booking,
+		// participant and entitlement may have changed during that call. Reuse
+		// the canonical decision owner at the *completion* time before making a
+		// grant visible or recording its authorization.
+		if _, ok := trustedClientIdentity(w, r, sessions, sessionErr, identity); !ok {
+			return
+		}
+		completedAt := now().UTC()
+		current, err := config.Store.PrepareCommunicationJoin(r.Context(), r.PathValue("bookingID"), identity,
+			config.ProviderInstanceID, config.PolicyVersion, key, completedAt)
+		if err != nil {
+			writeDemandError(w, r, http.StatusServiceUnavailable, "COMM_JOIN_UNAVAILABLE", "Проверка входа временно недоступна.", true, nil)
+			return
+		}
+		if current == nil || current.Decision.Decision != communication.Allow || current.Decision.CredentialRequest == nil ||
+			current.Role != decision.Role || current.EntitlementVersionID != decision.EntitlementVersionID ||
+			current.Decision.ProviderInstanceID != decision.Decision.ProviderInstanceID || current.Decision.PolicyVersion != decision.Decision.PolicyVersion ||
+			!grant.ExpiresAt.After(completedAt) || grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
+			writeDemandError(w, r, http.StatusForbidden, "COMM_JOIN_AUTHORITY_CHANGED", "Доступ к консультации изменился. Проверьте запись и повторите вход.", false, nil)
+			return
+		}
+		if err := config.Store.RecordCommunicationJoin(r.Context(), r.PathValue("bookingID"), identity, key, *current, grant, completedAt); err != nil {
 			writeDemandError(w, r, http.StatusConflict, "COMM_JOIN_NOT_COMMITTED", "Подключение не подтверждено APGIC. Попробуйте ещё раз.", true, nil)
+			return
+		}
+		if _, ok := trustedClientIdentity(w, r, sessions, sessionErr, identity); !ok {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
