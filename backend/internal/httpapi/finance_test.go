@@ -77,11 +77,14 @@ func TestFinanceWebhookRequiresSignatureAndStatusIsOwnerScoped(t *testing.T) {
 		string(validBody) + `{"external_event_id":"hidden"}`,
 		string(validBody) + " trailing-garbage",
 		string(validBody) + strings.Repeat(" ", 2) + "null",
+		strings.Replace(string(validBody), `"sequence":1`, `"sequence":2,"sequence":1`, 1),
+		strings.Replace(string(validBody), `"external_event_id":"settled-1"`, `"EXTERNAL_EVENT_ID":"unrelated","external_event_id":"settled-1"`, 1),
+		strings.Replace(string(validBody), `"key_id":"key-1"`, `"key_\u0069d":"other","key_id":"key-1"`, 1),
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/finance-provider-webhooks", strings.NewReader(malformed)))
 		if rec.Code != http.StatusUnauthorized || store.applied != 1 {
-			t.Fatalf("multi-document finance webhook accepted: status=%d applied=%d", rec.Code, store.applied)
+			t.Fatalf("ambiguous finance webhook accepted: status=%d applied=%d", rec.Code, store.applied)
 		}
 	}
 

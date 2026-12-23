@@ -24,7 +24,7 @@ func (c *Checker) RecordWorkerObservation(parent context.Context, component, sta
 	return err
 }
 
-func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (json.RawMessage, error) {
+func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfter string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -37,7 +37,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 	}
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `WITH components(name,stale_seconds) AS (VALUES
-		('outbox',120),('calendar',120),('finance-settlement',600),('finance-refunds',600),
+		('outbox',120),('calendar',120),('finance-settlement',600),('finance-payout-recovery',600),('finance-refunds',600),
 		('finance-refund-recovery',600),('finance-refund-readback',600),('finance-capture-recovery',600),('finance-bank-reference-recovery',600),('finance-reconciliation',90000),('live-reminders',120),('market-liquidity',180),('waitlist-availability',180),('waitlist-email',180))
 		SELECT jsonb_build_object('observed_at',clock_timestamp(),'database','RESPONDING',
 		'workers',(SELECT jsonb_agg(jsonb_build_object('name',c.name,'last_seen',w.observed_at,
@@ -86,6 +86,9 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		WHERE r.state='AMBIGUOUS' OR (r.state IN ('SENT','PENDING','REQUESTED') AND (r.updated_at<now()-interval '15 minutes' OR q.confirmed_at IS NOT NULL))
 		ORDER BY (q.confirmed_at IS NOT NULL) DESC,r.updated_at,r.id LIMIT 100) q),
 		'counts',jsonb_build_object(
+		'finance_bank_deal_settlements',(SELECT count(*) FROM finance_settlement_instructions i JOIN bank_deal_bindings d ON d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id),
+		'finance_bank_deal_payout_unconfirmed',(SELECT count(*) FROM finance_settlement_instructions i JOIN bank_deal_bindings d ON d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id WHERE NOT EXISTS(SELECT 1 FROM finance_authorized_payout_evidence e WHERE e.settlement_instruction_id=i.id) AND NOT EXISTS(SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state='SUCCEEDED')),
+		'finance_payout_refund_blocked',(SELECT count(*) FROM finance_settlement_instructions i WHERE EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.reason_code='PAYOUT_REFUND_BLOCKED') AND NOT EXISTS(SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW') AND EXISTS(SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')),
 		'finance_settlement_held',(SELECT count(DISTINCT h.order_id) FROM finance_settlement_holds h WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=h.order_id)),
 		'finance_settlement_retry_pending',(SELECT count(*) FROM finance_settlement_retry_schedule r WHERE NOT EXISTS(SELECT 1 FROM finance_settlement_instructions i WHERE i.order_id=r.order_id) AND NOT EXISTS(SELECT 1 FROM finance_settlement_holds h WHERE h.order_id=r.order_id AND h.reason_code='REFUNDED_BEFORE_SETTLEMENT')),
 		'finance_cost_unattributed',(SELECT count(*) FROM ledger_entries l WHERE l.debit_account_ref LIKE 'platform/variable-cost/%' AND NOT EXISTS(SELECT 1 FROM finance_variable_cost_attributions a WHERE a.ledger_entry_id=l.id)),
@@ -130,6 +133,14 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor string) (js
 		return nil, err
 	}
 	snapshot["market_liquidity_history"], err = marketLiquidityHistoryTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	review, err := financePayoutReviewTx(ctx, tx, payoutAfter)
+	if err != nil {
+		return nil, err
+	}
+	snapshot["payout_review_queue"], err = json.Marshal(review)
 	if err != nil {
 		return nil, err
 	}

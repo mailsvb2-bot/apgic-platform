@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import {describePayout,describeSettlement,reconciliationLabels,requireFinanceOrderStatus} from "../../../../packages/contracts/src/finance-order-status";
+import type {FinanceOrderStatus} from "../../../../packages/contracts/src/generated/apgic-v1";
 
 type Liquidity={observed_at:string;window_days:number;horizon_days:number;scope:string;items:{topic:string;source_measurements?:Record<string,number>;observed_mature_intent_fulfilled_percent?:number|null;observed_mature_intent_unfulfilled_percent?:number|null;confirmed_intents:number;booked_intents:number;eligible_specialists:number;bookable_specialists:number;free_slots:number;duty_specialists:number;gap_code:string;scale_eligible:boolean;scale_reason:string;missing_evidence:string[];observed_booking_share_percent?:number|null;observed_bookable_specialist_share_percent?:number|null;observed_unbooked_intent_share_percent?:number|null;observed_recently_completed_specialists?:number|null;observed_next_slot_median_minutes?:number|null;observed_next_slot_p95_minutes?:number|null;observed_response_p95_minutes?:number|null;observed_acceptance_p95_minutes?:number|null;observed_no_show_share_percent?:number|null;observed_cancellation_share_percent?:number|null;observed_captured_rub_minor?:string|null;observed_refunded_rub_minor?:string|null;observed_confirmed_complaints?:number|null;observed_confirmed_safety_incidents?:number|null;observed_pending_service_reports?:number|null;observed_matched_settlements?:number|null;observed_mismatched_settlements?:number|null;observed_reconciled_provider_fees_rub_minor?:string|null;observed_pending_settlements?:number|null;observed_attributed_variable_costs_rub_minor?:string|null;observed_orders_with_attributed_costs?:number|null;observed_unresolved_cost_entries?:number|null;observed_unresolved_cost_rub_minor?:string|null;attested_contribution_cohort_orders?:number|null;attested_contribution_reviewed_orders?:number|null;attested_contribution_rub_minor?:string|null;attested_contribution_percent?:number|null;observed_contribution_cohort_orders?:number|null;observed_contribution_measured_orders?:number|null;observed_contribution_residual_rub_minor?:string|null;observed_matched_platform_allocation_rub_minor?:string|null;observed_chargebacks_rub_minor?:string|null;observed_dispute_refunds_rub_minor?:string|null;observed_dispute_reversals_rub_minor?:string|null}[]};
 type ScaleDecision={MarketCellID:string;PolicyVersion:string;EvidenceID:string;Eligible:boolean;ReasonCode:string;MissingSourceMetrics?:string[];SourceObservedAt?:string;SourceMeasurements?:Record<string,number>};
@@ -9,15 +11,96 @@ type AcademyVersion={version_id:string;title:string;version_no:number;mappings:{
 type CostPermission={provider_id:string;settlement_id:string;category:string;approved_at:string;revoked_at:string|null};
 type Contribution={order_id:string;currency:string;status:string;contribution_minor:string|null;contribution_percent:string|null};
 type NoShowReview={booking_id:string;booking_state:string;source_hash:string;ends_at:string;responsibility:string;basis:string;revision:number;source_set:Record<string,unknown>};
-type Snapshot={refund_recovery_queue?:{refund_id:string;order_id:string;state:string;updated_at:string;policy_version:string;bank_refunded_at?:string|null}[];no_show_reviews?:NoShowReview[];professional_trust?:{specialist_id:string;topic_id:string;accepted_documents:number;completed_versions:number}[];booking_coverage_queue?:{booking_id:string;updated_at:string}[];finance_contributions?:Contribution[];finance_cost_permissions?:CostPermission[];academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
-const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-refunds":"Банковские возвраты","finance-refund-recovery":"Восстановление подтверждений возврата","finance-refund-readback":"Независимая сверка возвратов","waitlist-email":"Email листа ожидания","finance-capture-recovery":"Восстановление подтверждений оплаты","finance-bank-reference-recovery":"Восстановление банковских идентификаторов","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий","market-liquidity":"Сбор ликвидности рынка"};
+type BankPayoutObservation={payment_id:string;order_id:string;deal_id:string;init_status:string;init_reported_at:string;completed_reported_at?:string;rejected_reported_at?:string};
+type PayoutReview={observed_candidates:number;next_cursor?:string;items:{instruction_id:string;order_id:string;amount_minor:string;currency:string;status:string;reason:string;reconciliation:string;dispatch_status?:string;dispatch_attempts?:number;bank_observation?:BankPayoutObservation}[]};
+type Snapshot={payout_review_queue?:PayoutReview;refund_recovery_queue?:{refund_id:string;order_id:string;state:string;updated_at:string;policy_version:string;bank_refunded_at?:string|null}[];no_show_reviews?:NoShowReview[];professional_trust?:{specialist_id:string;topic_id:string;accepted_documents:number;completed_versions:number}[];booking_coverage_queue?:{booking_id:string;updated_at:string}[];finance_contributions?:Contribution[];finance_cost_permissions?:CostPermission[];academy_market_versions?:AcademyVersion[];booking_report_queue?:BookingReport[];market_scale_decisions?:ScaleDecision[];market_liquidity?:Liquidity;market_liquidity_history?:Liquidity[];observed_at:string;database:string;workers:{name:string;status:string;last_seen:string|null;processed:number|null}[];counts:Record<string,number>;account_email_delivery?:{window_hours:number;last_attempt_at:string|null;accepted:number;failed:number}};
+const names:Record<string,string>={"outbox":"Доставка событий","calendar":"Календарь","finance-settlement":"Финансовые расчёты","finance-payout-recovery":"Восстановление решений о выплатах","finance-refunds":"Банковские возвраты","finance-refund-recovery":"Восстановление подтверждений возврата","finance-refund-readback":"Независимая сверка возвратов","waitlist-email":"Email листа ожидания","finance-capture-recovery":"Восстановление подтверждений оплаты","finance-bank-reference-recovery":"Восстановление банковских идентификаторов","finance-reconciliation":"Сверка финансов","live-reminders":"Напоминания мероприятий","market-liquidity":"Сбор ликвидности рынка"};
+const payoutDispatch:Record<string,string>={AUTHORIZATION_BLOCKED:"Выплата не разрешена: поручение не отправлено",AUTHORIZATION_CHANGED_REFRESH:"Решение изменилось при чтении; обновите мониторинг",INSTRUCTION_EVENT_MISSING:"Событие поручения не найдено",DELIVERY_PENDING:"Поручение ожидает доставки",DELIVERY_RETRY_PENDING:"Доставка не завершена, ожидается повторная попытка",DELIVERY_RECEIPT_MISSING:"Доставка отмечена, но квитанция отсутствует",GATEWAY_RECEIPT_PENDING_ACK:"Шлюз принял поручение, отметка доставки ожидается",GATEWAY_RECEIPT_CONFIRMED:"Квитанция внутреннего шлюза подтверждена"};
+const payoutBlockedBeforeDispatch:Record<string,string>={PAYOUT_SETTLEMENT_EVIDENCE_MISSING:"Нет подтверждения расчёта от провайдера",PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED:"Провайдер не подтвердил условия выплаты",PAYOUT_PROVIDER_CAPABILITY_MISSING:"У провайдера нет возможности выплаты",PAYOUT_REFUND_BLOCKED:"Выплата приостановлена из-за возврата"};
 const states:Record<string,string>={OK:"Цикл завершён",ERROR:"Ошибка цикла",DISABLED:"Отключено",STALE:"Нет свежих данных",UNKNOWN:"Нет наблюдений"};
-const counts:Record<string,string>={refund_bank_confirmed_webhook_missing:"Банк подтвердил возврат, требуется подписанное уведомление",waitlist_email_uncertain:"Email с неопределённым результатом отправки",refund_proof_recovery_pending:"Возвраты с сохранённым банковским доказательством",capture_proof_recovery_pending:"Платежи с сохранённым банковским доказательством",bank_reference_recovery_pending:"Платежи без банковского идентификатора",finance_settlement_held:"Расчёты с блокировками",finance_settlement_retry_pending:"Расчёты в очереди повторной проверки",finance_open_discrepancies:"Открытые финансовые расхождения",refund_requested_old:"Неотправленные возвраты старше 15 минут",booking_confirmed_safety_incidents:"Подтверждённые инциденты безопасности",booking_complaints:"Полученные жалобы",booking_safety_reports:"Сообщения о безопасности (не подтверждённые инциденты)",outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
+const counts:Record<string,string>={refund_bank_confirmed_webhook_missing:"Банк подтвердил возврат, требуется подписанное уведомление",waitlist_email_uncertain:"Email с неопределённым результатом отправки",refund_proof_recovery_pending:"Возвраты с сохранённым банковским доказательством",capture_proof_recovery_pending:"Платежи с сохранённым банковским доказательством",bank_reference_recovery_pending:"Платежи без банковского идентификатора",finance_settlement_held:"Расчёты с блокировками",finance_payout_refund_blocked:"Выплаты, заблокированные возвратами",finance_bank_deal_settlements:"Расчёты с банковской сделкой",finance_bank_deal_payout_unconfirmed:"Банковские сделки без подтверждённой выплаты",finance_settlement_retry_pending:"Расчёты в очереди повторной проверки",finance_open_discrepancies:"Открытые финансовые расхождения",refund_requested_old:"Неотправленные возвраты старше 15 минут",booking_confirmed_safety_incidents:"Подтверждённые инциденты безопасности",booking_complaints:"Полученные жалобы",booking_safety_reports:"Сообщения о безопасности (не подтверждённые инциденты)",outbox_pending:"Ожидающие события",outbox_failed:"События с попытками",outbox_old:"События старше 5 минут",calendar_failed:"Ошибки календаря",notification_unconfirmed:"Неподтверждённые уведомления",payment_uncertain:"Платежи на сверку",refund_uncertain:"Возвраты на сверку",connector_degraded:"Деградация интеграций",consultation_recovering:"Восстанавливаемые консультации",deletion_delayed:"Задержанные удаления"};
+
+function BankPayoutEvidence({observation}:{observation?:BankPayoutObservation}){
+ if(!observation)return <span>Исходящий PaymentID не подтверждён</span>;
+ return <><p>Исходящий PaymentID: <code>{observation.payment_id}</code></p>
+ <p>OrderID: <code>{observation.order_id}</code> · Сделка: <code>{observation.deal_id}</code></p>
+ <p>Подписанное наблюдение INIT: {observation.init_status} · {observation.init_reported_at}</p>
+ {observation.completed_reported_at&&<p>Наблюдение GetState: COMPLETED · {observation.completed_reported_at}</p>}
+ {observation.rejected_reported_at&&<p>Наблюдение GetState: REJECTED · {observation.rejected_reported_at}</p>}
+ {!observation.completed_reported_at&&!observation.rejected_reported_at&&<p>Финальный GetState ещё не получен</p>}
+ {observation.completed_reported_at&&observation.rejected_reported_at&&<p role="status">Два противоречивых наблюдения; выплата не подтверждена</p>}
+ <small>Это сохранённые сведения провайдера, не новый запрос в банк. Сверяйте по исходящему PaymentID, не отправляйте выплату повторно.</small></>;
+}
+
+type PayoutReadback={instruction_id:string;order_id:string;observed_at:string;status:FinanceOrderStatus;bank_observation?:BankPayoutObservation};
+const payoutUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function ExactPayoutReadback(){
+ const [instruction,setInstruction]=useState("");
+ const [result,setResult]=useState<PayoutReadback|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const request=useRef<AbortController|null>(null);
+ const expiry=useRef<number|null>(null);
+ function reset(){
+  request.current?.abort();request.current=null;
+  if(expiry.current!==null)window.clearTimeout(expiry.current);expiry.current=null;
+  setResult(null);setBusy(false);setError("");
+ }
+ useEffect(()=>{
+  const clear=()=>{if(document.visibilityState!=="visible")reset();};
+  document.addEventListener("visibilitychange",clear);
+  return ()=>{request.current?.abort();request.current=null;document.removeEventListener("visibilitychange",clear);if(expiry.current!==null)window.clearTimeout(expiry.current);};
+ },[]);
+ async function read(){
+  const id=instruction.trim().toLowerCase();
+  if(!payoutUUID.test(id))return;
+  reset();
+  const controller=new AbortController();request.current=controller;setBusy(true);
+  const timeout=window.setTimeout(()=>controller.abort(),8000);
+  try{
+   const response=await fetch("/v1/admin/finance/payouts/"+encodeURIComponent(id),{credentials:"include",cache:"no-store",signal:controller.signal});
+   if(!response.ok)throw new Error(response.status===403||response.status===401?"Нет полномочий.":response.status===404?"Расчёт не найден. Это не подтверждает выплату.":"Статус выплаты недоступен.");
+   const data=await response.json() as PayoutReadback;
+   if(data.instruction_id!==id||!payoutUUID.test(data.order_id)||!Number.isFinite(Date.parse(data.observed_at)))throw new Error("Сервер не подтвердил точный расчёт.");
+   const status=requireFinanceOrderStatus(data.status,data.order_id);
+   const bank=data.bank_observation;
+   if(bank&&(!/^[1-9]\d*$/.test(bank.payment_id)||typeof bank.order_id!=="string"||!bank.order_id||
+    typeof bank.deal_id!=="string"||!bank.deal_id||typeof bank.init_status!=="string"||!bank.init_status||
+    !Number.isFinite(Date.parse(bank.init_reported_at))||
+    (bank.completed_reported_at!==undefined&&!Number.isFinite(Date.parse(bank.completed_reported_at)))||
+    (bank.rejected_reported_at!==undefined&&!Number.isFinite(Date.parse(bank.rejected_reported_at)))))throw new Error("Банковские сведения не подтверждены.");
+   if(status.payout_status==="PROVIDER_PAID_OUT"&&bank&&(!bank.completed_reported_at||bank.rejected_reported_at))throw new Error("Получены противоречивые сведения о выплате.");
+   if(request.current===controller&&!controller.signal.aborted){
+    setResult({...data,status});
+    // Expire based on received time, not the browser's wall-clock offset.
+    expiry.current=window.setTimeout(()=>{setResult(null);expiry.current=null;setError("Проверка устарела. Обновите статус.");},60000);
+   }
+  }catch(e){if(request.current===controller)setError(controller.signal.aborted?"Не удалось подтвердить статус вовремя.":e instanceof Error?e.message:"Не удалось подтвердить статус.");}
+  finally{window.clearTimeout(timeout);if(request.current===controller){request.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Точный статус выплаты">
+  <h3>Проверить конкретную выплату</h3><p>Даже если расчёт исчез из очереди, запрашивайте его по идентификатору. Это чтение сохранённых подтверждений, не отправка денег и не новый запрос в банк.</p>
+  <form onSubmit={e=>{e.preventDefault();void read();}}>
+   <label>Идентификатор расчёта <input value={instruction} onChange={e=>{reset();setInstruction(e.target.value);}} autoComplete="off" /></label>
+   <button type="submit" disabled={busy||!payoutUUID.test(instruction.trim())}>{busy?"Проверяем…":"Проверить выплату"}</button>
+  </form>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<div role="status"><p>Расчёт: <code>{result.instruction_id}</code> · заказ: <code>{result.order_id}</code></p>
+   <p>Проверено в APGIC: {new Date(result.observed_at).toLocaleString("ru-RU")}</p>
+   <p>{describeSettlement(result.status)}</p><p>{describePayout(result.status)}</p><p>{reconciliationLabels[result.status.reconciliation_outcome]}</p>
+   <BankPayoutEvidence observation={result.bank_observation}/>
+  </div>}
+ </section>;
+}
 
 export function OperationsPanel(){
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
  const [error,setError]=useState("");
  const [revision,setRevision]=useState(0);
+ const [payoutPages,setPayoutPages]=useState<string[]>([""]);
+ const payoutAfter=payoutPages[payoutPages.length-1];
+ function movePayoutPage(pages:string[]){setSnapshot(null);setError("");setPayoutPages(pages);}
  useEffect(()=>{
   const controller=new AbortController();
   let active=false;
@@ -25,7 +108,7 @@ export function OperationsPanel(){
    if(active||controller.signal.aborted)return;
    active=true;
    try{
-    const response=await fetch("/v1/admin/operations",{credentials:"include",cache:"no-store",signal:controller.signal});
+    const response=await fetch("/v1/admin/operations"+(payoutAfter?"?payout_after="+encodeURIComponent(payoutAfter):""),{credentials:"include",cache:"no-store",signal:controller.signal});
     if(!response.ok)throw new Error(response.status===403?"Нет полномочий.":"Мониторинг недоступен; состояние платформы неизвестно.");
     const result=await response.json() as Snapshot;
     if(!controller.signal.aborted){setSnapshot(result);setError("");}
@@ -34,7 +117,7 @@ export function OperationsPanel(){
   }
   void load();const timer=setInterval(()=>{if(document.visibilityState==="visible")void load();},60000);
   return ()=>{clearInterval(timer);controller.abort();};
- },[revision]);
+ },[revision,payoutAfter]);
  return <section aria-label="Мониторинг и аварийные операции"><h2>Мониторинг и аварийные операции</h2>
  <button onClick={()=>setRevision(n=>n+1)}>Обновить мониторинг</button>
  {error&&<p role="alert">{error}</p>}
@@ -43,6 +126,14 @@ export function OperationsPanel(){
  <div style={{overflowX:"auto"}}><table><thead><tr><th>Исполнитель</th><th>Состояние</th><th>Последнее наблюдение</th><th>Обработано за цикл</th></tr></thead><tbody>
  {snapshot.workers.map(w=><tr key={w.name}><td>{names[w.name]??w.name}</td><td>{states[w.status]??w.status}</td><td>{w.last_seen?new Date(w.last_seen).toLocaleString("ru-RU"):"—"}</td><td>{w.processed??"—"}</td></tr>)}</tbody></table></div>
  <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:"16px"}}>{Object.entries(counts).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{snapshot.counts[k]??"—"}</dd></div>)}</dl>
+ <section aria-label="Выплаты, требующие сверки"><h3>Выплаты, требующие сверки</h3>
+ <p>Здесь видны неразрешённые выплаты и отправленные поручения без проверенного банковского подтверждения. Не отправляйте выплату повторно: сверяйте её с провайдером. Квитанция внутреннего шлюза не подтверждает выплату банком.</p>
+ {snapshot.payout_review_queue?<><p>Кандидатов на этой и следующих страницах: {snapshot.payout_review_queue.observed_candidates}. Показано: {snapshot.payout_review_queue.items.length} (до 20).</p>
+ {snapshot.payout_review_queue.items.length?<div style={{overflowX:"auto"}}><table><thead><tr><th>Расчёт</th><th>Заказ</th><th>Сумма в минорных единицах</th><th>Состояние выплаты</th><th>Доставка поручения</th><th>Банковские сведения для сверки</th><th>Причина</th><th>Сверка</th></tr></thead><tbody>{snapshot.payout_review_queue.items.map(p=><tr key={p.instruction_id}><td>{p.instruction_id}</td><td>{p.order_id}</td><td>{p.amount_minor} {p.currency}</td><td>{p.status==="INSTRUCTED"?"Ожидает подтверждения провайдера":p.status==="BLOCKED"?"Заблокирована / требует проверки":p.status}</td><td>{payoutDispatch[p.dispatch_status??""]??"Нет подтверждённых данных о доставке"}{typeof p.dispatch_attempts==="number"&&<><br/>Попыток: {p.dispatch_attempts}</>}</td><td><BankPayoutEvidence observation={p.bank_observation}/></td><td>{p.reason==="PAYOUT_BANK_FINAL_STATUS_CONFLICT"?"Противоречивые финальные статусы банка; проверить исходные банковские сведения":payoutBlockedBeforeDispatch[p.reason]?<>{payoutBlockedBeforeDispatch[p.reason]}<br/><small>{p.reason}</small></>:p.reason||"Нет подтверждённой причины"}</td><td>{p.reconciliation}</td></tr>)}</tbody></table></div>:<p>Нет записей для показа. Это не подтверждает полноту банковских данных.</p>}
+ {payoutPages.length>1&&<button onClick={()=>movePayoutPage(payoutPages.slice(0,-1))}>Предыдущая страница выплат</button>}
+ {snapshot.payout_review_queue.next_cursor&&<button onClick={()=>movePayoutPage([...payoutPages,snapshot.payout_review_queue!.next_cursor!])}>Следующая страница выплат</button>}
+ </>:<p>Нет данных об очереди.</p>}</section>
+ <ExactPayoutReadback/>
  <section><h3>Возвраты, требующие сверки</h3><p>Запись в этой очереди не разрешает повторную отправку Cancel.</p>{snapshot.refund_recovery_queue?.length?<table><thead><tr><th>Возврат</th><th>Заказ</th><th>Состояние</th><th>Обновлено</th><th>Политика</th><th>GetState REFUNDED</th></tr></thead><tbody>{snapshot.refund_recovery_queue.map(r=><tr key={r.refund_id}><td>{r.refund_id}</td><td>{r.order_id}</td><td>{r.state}</td><td>{new Date(r.updated_at).toLocaleString("ru-RU")}</td><td>{r.policy_version}</td><td>{r.bank_refunded_at?new Date(r.bank_refunded_at).toLocaleString("ru-RU"):"Нет подтверждения"}</td></tr>)}</tbody></table>:<p>{snapshot.refund_recovery_queue?"Нет записей в очереди.":"Нет данных об очереди."}</p>}</section>
  <section><h3>Профессиональная компетентность</h3>{snapshot.professional_trust?.length?<table><thead><tr><th>Специалист</th><th>Направление</th><th>Проверенные документы</th><th>Курсы Academy</th></tr></thead><tbody>{snapshot.professional_trust.map(t=><tr key={t.specialist_id+":"+t.topic_id}><td>{t.specialist_id}</td><td>{t.topic_id}</td><td>{t.accepted_documents}</td><td>{t.completed_versions}</td></tr>)}</tbody></table>:<p>Нет доступных подтверждённых данных.</p>}</section>
  <NoShowReviewPanel items={snapshot.no_show_reviews??[]} onDone={()=>setRevision(n=>n+1)}/>

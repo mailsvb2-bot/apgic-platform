@@ -59,6 +59,7 @@ var requiredTables = []string{
 	"bank_refund_readback_schedule",
 	"bank_capture_notification_recovery",
 	"bank_reference_recovery",
+	"bank_deal_bindings",
 	"finance_settlement_instructions",
 	"finance_provider_evidence",
 	"finance_payout_decisions",

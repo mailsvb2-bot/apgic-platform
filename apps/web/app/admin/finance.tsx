@@ -1,19 +1,12 @@
 "use client";
 
 import {useEffect,useState} from "react";
+import {formatFinanceMinor as money} from "../../../../packages/contracts/src/finance-money";
 
 type Day={day:string;captured_minor:string;refunded_minor:string;instructed_fee_minor:string};
 type Currency={currency:string;captured_minor:string;refunded_minor:string;net_capture_minor:string;instructed_fee_minor:string;captures:number;refunds:number;pending_payments:number;ambiguous_payments:number;pending_payment_minor:string;pending_refunds:number;ambiguous_refunds:number;pending_refund_minor:string;series:Day[]};
-type Report={no_show_financial_review?:{booking_id:string;order_id:string;responsibility:string;basis:string;amount_minor:string;currency:string;revision:number;refund_eligible:boolean;refund_state:string|null}[];observed_at:string;days:number;timezone:string;currencies:Currency[];reconciliation:{runs:number;matched_results:number;mismatch_results:number;open_discrepancies:number}};
+type Report={no_show_financial_review?:{booking_id:string;order_id:string;responsibility:string;basis:string;amount_minor:string;currency:string;revision:number;refund_eligible:boolean;refund_state:string|null}[];observed_at:string;days:number;timezone:string;currencies:Currency[];reconciliation:{runs:number;matched_results:number;mismatch_results:number;needs_recheck?:number;open_discrepancies:number}};
 
-function money(raw:string,currency:string){
- const n=BigInt(raw);
- const negative=n<0n;
- const abs=negative?-n:n;
- const digits=new Intl.NumberFormat("ru-RU",{style:"currency",currency}).resolvedOptions().maximumFractionDigits??2;
- const scale=10n**BigInt(digits);
- return (negative?"−":"")+(abs/scale).toLocaleString("ru-RU")+(digits?","+String(abs%scale).padStart(digits,"0"):"")+" "+currency;
-}
 function chartWidth(value:string,max:bigint){return max===0n?0:Number(BigInt(value)*10000n/max)/100;}
 export function FinancePanel(){
  const [days,setDays]=useState(30);
@@ -41,7 +34,7 @@ export function FinancePanel(){
  <button onClick={()=>setRevision(n=>n+1)}>Обновить финансы</button>
  {error&&<p role="alert">{error}</p>}{!data&&!error&&<p role="status">Загрузка финансовой сводки…</p>}
  {data&&<><p>Данные на {new Date(data.observed_at).toLocaleString("ru-RU")}. Группировка по UTC. Суммы в минорных единицах каждой валюты отдельно; конвертации нет.</p>
- <dl className="admin-finance-cards"><div><dt>Запуски сверки</dt><dd>{data.reconciliation.runs}</dd></div><div><dt>Совпадения сверки</dt><dd>{data.reconciliation.matched_results}</dd></div><div><dt>Расхождения за период</dt><dd>{data.reconciliation.mismatch_results}</dd></div><div><dt>Открытые расхождения сейчас</dt><dd>{data.reconciliation.open_discrepancies}</dd></div></dl>
+ <dl className="admin-finance-cards"><div><dt>Запуски сверки</dt><dd>{data.reconciliation.runs}</dd></div><div><dt>Актуальные совпадения за период</dt><dd>{data.reconciliation.matched_results}</dd></div><div><dt>Актуальные расхождения за период</dt><dd>{data.reconciliation.mismatch_results}</dd></div><div><dt>Выплаты на перепроверку</dt><dd>{data.reconciliation.needs_recheck??"—"}</dd></div><div><dt>Открытые расхождения сейчас</dt><dd>{data.reconciliation.open_discrepancies}</dd></div></dl>
  <section><h3>Неявки: финансовая проверка</h3><p>Основания для рассмотрения возврата, не разрешения на списание.</p>{data.no_show_financial_review?.length?<table><thead><tr><th>Заказ</th><th>Ответственность</th><th>Основание</th><th>Сумма заказа</th><th>Возврат</th></tr></thead><tbody>{data.no_show_financial_review.map(i=><tr key={i.order_id}><td>{i.order_id}</td><td>{i.responsibility}</td><td>{i.basis}</td><td>{money(i.amount_minor,i.currency)}</td><td>{i.refund_state??(i.refund_eligible?<NoShowRefundApproval key={i.revision} booking={i.booking_id} revision={i.revision} onDone={()=>setRevision(n=>n+1)}/>:"Возврат недоступен")}</td></tr>)}</tbody></table>:<p>Нет доступных случаев.</p>}</section>
  {!selected?<p>Нет подтверждённых финансовых событий за период и незавершённых операций.</p>:<>
  <label>Валюта <select value={currency} onChange={e=>setCurrency(e.target.value)}>{data.currencies.map(c=><option key={c.currency}>{c.currency}</option>)}</select></label>

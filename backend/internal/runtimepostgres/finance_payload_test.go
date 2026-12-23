@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,9 @@ func TestFinanceProviderPayloadMustBeOneCompleteSignedEconomicEvent(t *testing.T
 		{"incomplete", `{"evidence_kind":"PAYOUT_EXECUTED"`, false},
 		{"array instead of record", `[{"evidence_kind":"PAYOUT_EXECUTED"}]`, false},
 		{"null", "null", false},
+		{"duplicate receipt", strings.Replace(valid, `"provider_reference":"bank/receipt/1"`, `"provider_reference":"bank/other","provider_reference":"bank/receipt/1"`, 1), false},
+		{"escaped duplicate amount", strings.Replace(valid, `"gross_amount_minor":18000`, `"gross_amount_minor":7,"gross_amount_min\u006fr":18000`, 1), false},
+		{"case alias for kind", strings.Replace(valid, `"evidence_kind":"PAYOUT_EXECUTED"`, `"EVIDENCE_KIND":"PAYOUT_FAILED","evidence_kind":"PAYOUT_EXECUTED"`, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := decodeFinanceProviderPayload(json.RawMessage(tc.raw))

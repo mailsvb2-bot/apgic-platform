@@ -646,7 +646,16 @@ jobs:
         working-directory: backend
         env:
           APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
-        run: go test ./internal/runtimepostgres -run 'TestSpecialistSupplyPersistsEvidenceReviewAndPublishGate|TestPublicSpecialistFullPublicationReviewAndRemoval|TestSpecialistModeratorDecisionAndRevocation|TestMarketCellSourceScopeAndRevocationPostgres|TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres|TestMarketCellPrimarySourcesPositiveAdmissionPostgres' -count=1
+        run: go test ./internal/runtimepostgres -run 'TestSpecialistSupplyPersistsEvidenceReviewAndPublishGate|TestPublicSpecialistFullPublicationReviewAndRemoval|TestSpecialistModeratorDecisionAndRevocation|TestMarketCellSourceScopeAndRevocationPostgres|TestMarketCellVerifiedPersistenceAndLiveAdmissionPostgres' -count=1
+      - name: Prove committed finance evidence to specialist market admission
+        shell: bash
+        env:
+          APGIC_MARKET_CELL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_marketcell_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_marketcell_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_marketcell_ci'" EXIT
+          (cd backend && go test ./internal/runtimepostgres -run '^TestMarketCellPrimarySourcesPositiveAdmissionPostgres$' -count=1)
       - name: Prove real priced specialist offer to exclusive durable booking hold
         working-directory: backend
         env:
@@ -1054,9 +1063,10 @@ jobs:
 
   mobile-ios-build:
     name: iOS native simulator build
-    # Use a distinct, explicit hosted ARM64 image instead of the repeatedly
-    # unassigned macos-latest queue; keep the complete native proof mandatory.
-    runs-on: macos-15
+    # The standard macOS 15 ARM64 queue cancelled repeatedly without
+    # starting a job. The standard macOS 26 ARM64 image includes the same
+    # pinned Xcode 26.3 and iOS 26.2 runtime; no larger runner or skipped proof.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7

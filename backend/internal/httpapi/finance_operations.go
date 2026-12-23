@@ -23,6 +23,7 @@ type FinanceOperationsStore interface {
 	audit.Appender
 	ActiveFinanceOperatorGrant(context.Context, string, time.Time) (string, bool, error)
 	ListOpenFinanceDiscrepancies(context.Context, int) ([]finance.OpenDiscrepancy, error)
+	ReadFinanceDiscrepancy(context.Context, string) (finance.DiscrepancyReadback, error)
 	ResolveFinanceDiscrepancy(context.Context, finance.DiscrepancyResolutionRequest) (finance.DiscrepancyResolution, error)
 }
 
@@ -234,6 +235,28 @@ func registerFinanceOperations(
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	})
+
+	// Exact readback is independent of queue pagination, but keeps the same
+	// session, active operator grant and authorization audit as queue reads.
+	mux.HandleFunc("GET /v1/finance/operations/discrepancies/{discrepancyID}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("discrepancyID")
+		if _, ok := authorizeFinanceOperator(w, r, store, sessions, stepUp, sessionConfigErr, now,
+			financeOpsActionList, authz.RiskNormal, "discrepancy/"+id); !ok {
+			return
+		}
+		result, err := store.ReadFinanceDiscrepancy(r.Context(), id)
+		w.Header().Set("Cache-Control", "no-store")
+		switch {
+		case errors.Is(err, finance.ErrResolutionInvalid):
+			writeDemandError(w, r, http.StatusBadRequest, "FINANCE_DISCREPANCY_ID_INVALID", "Некорректный идентификатор расхождения.", false, nil)
+		case errors.Is(err, finance.ErrDiscrepancyNotFound):
+			writeDemandError(w, r, http.StatusNotFound, "FINANCE_DISCREPANCY_NOT_FOUND", "Расхождение не найдено.", false, nil)
+		case err != nil || result.DiscrepancyID != id || (result.State != "OPEN" && result.State != "RESOLVED"):
+			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_DISCREPANCIES_UNAVAILABLE", "Статус расхождения временно недоступен.", true, nil)
+		default:
+			writeJSON(w, http.StatusOK, result)
+		}
 	})
 
 	mux.HandleFunc("POST /v1/finance/operations/discrepancies/{discrepancyID}/resolutions", func(w http.ResponseWriter, r *http.Request) {

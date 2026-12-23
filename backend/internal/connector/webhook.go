@@ -1,10 +1,12 @@
 package connector
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -24,6 +26,54 @@ type WebhookEnvelope struct {
 	OccurredAt          time.Time       `json:"occurred_at"`
 	Payload             json.RawMessage `json:"payload"`
 	Signature           string          `json:"signature"`
+}
+
+// DecodeWebhookObject parses a single canonical signed JSON object without
+// last-key-wins or Go's case-insensitive field aliases. The signed payload
+// must remain byte-for-byte unchanged for downstream verification and replay
+// digests; do not reconstruct it by marshaling a decoded map.
+func DecodeWebhookObject(raw []byte, target any) error {
+	scan := json.NewDecoder(bytes.NewReader(raw))
+	start, err := scan.Token()
+	if err != nil || start != json.Delim('{') {
+		return ErrInvalidWebhook
+	}
+	seen := make(map[string]struct{})
+	for scan.More() {
+		token, err := scan.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || key == "" {
+			return ErrInvalidWebhook
+		}
+		// The envelope and economic fact use lower snake_case JSON tags.
+		// Reject non-ASCII and case aliases before typed decoding.
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+				return ErrInvalidWebhook
+			}
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return ErrInvalidWebhook
+		}
+		seen[key] = struct{}{}
+		var value json.RawMessage
+		if err := scan.Decode(&value); err != nil {
+			return ErrInvalidWebhook
+		}
+	}
+	end, err := scan.Token()
+	if err != nil || end != json.Delim('}') {
+		return ErrInvalidWebhook
+	}
+	if _, err := scan.Token(); err != io.EOF {
+		return ErrInvalidWebhook
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return ErrInvalidWebhook
+	}
+	return nil
 }
 
 type webhookSigningPayload struct {

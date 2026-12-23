@@ -1,8 +1,10 @@
 package connector
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -57,6 +59,29 @@ func TestWebhookSignatureBindsDeliveryIdentitySequenceAndPayload(t *testing.T) {
 	tampered.Payload = []byte(`{"booking_id":"1","state":"cancelled"}`)
 	if err := VerifyWebhook(tampered, resolver); !errors.Is(err, ErrWebhookSignatureInvalid) {
 		t.Fatalf("tampered payload must fail signature, got %v", err)
+	}
+}
+
+func TestStrictWebhookObjectPreservesSignedPayloadBytes(t *testing.T) {
+	original, publicKey := signedWebhook(t)
+	keys := webhookKeyMap{"connector-1/provider-key-v1": publicKey}
+	raw, err := json.MarshalIndent(original, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded WebhookEnvelope
+	if err := DecodeWebhookObject(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var plain WebhookEnvelope
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded.Payload, plain.Payload) {
+		t.Fatal("strict decoding rewrote the raw signed payload")
+	}
+	if err := VerifyWebhook(decoded, keys); err != nil {
+		t.Fatal(err)
 	}
 }
 

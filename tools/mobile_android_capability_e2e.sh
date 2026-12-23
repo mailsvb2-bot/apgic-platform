@@ -1465,8 +1465,10 @@ assert_tenant_isolation() {
 assert_organization_product_lifecycle() {
   local headers
   local org_product_base_url="${APGIC_NATIVE_ORG_PRODUCT_BASE_URL:-}"
-  [[ "$org_product_base_url" == "http://127.0.0.1:43114" ]] || fail "canonical isolated Organization/Product API required"
-  "$ADB" reverse tcp:43114 tcp:43114
+  [[ "$org_product_base_url" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && (( BASH_REMATCH[1] <= 65535 )) \
+    || fail "canonical isolated Organization/Product API required"
+  local org_product_port="${BASH_REMATCH[1]}"
+  "$ADB" reverse "tcp:$org_product_port" "tcp:$org_product_port"
   local org_product_session_cookie
   local output="$EVIDENCE_DIR/android-org-product-e2e.xml"
   headers="$(mktemp)"

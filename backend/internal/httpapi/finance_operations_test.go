@@ -39,6 +39,17 @@ func (s *testFinanceOpsStore) ListOpenFinanceDiscrepancies(context.Context, int)
 	return []finance.OpenDiscrepancy{{DiscrepancyID: "00000000-0000-4000-8000-0000000000d1", Kind: "PROVIDER_LEDGER_MISMATCH", Currency: "RUB"}}, nil
 }
 
+func (s *testFinanceOpsStore) ReadFinanceDiscrepancy(_ context.Context, id string) (finance.DiscrepancyReadback, error) {
+	if id != "00000000-0000-4000-8000-0000000000d1" {
+		return finance.DiscrepancyReadback{}, finance.ErrDiscrepancyNotFound
+	}
+	state := "OPEN"
+	if len(s.resolved) > 0 {
+		state = "RESOLVED"
+	}
+	return finance.DiscrepancyReadback{DiscrepancyID: id, State: state}, nil
+}
+
 func (s *testFinanceOpsStore) ResolveFinanceDiscrepancy(_ context.Context, req finance.DiscrepancyResolutionRequest) (finance.DiscrepancyResolution, error) {
 	if len(s.resolved) > 0 {
 		return finance.DiscrepancyResolution{}, finance.ErrDiscrepancyAlreadyResolved
@@ -85,7 +96,8 @@ func TestFinanceDiscrepancyResolutionRequiresGrantStepUpAndAudit(t *testing.T) {
 		return rec
 	}
 	const list = "/v1/finance/operations/discrepancies"
-	const resolve = "/v1/finance/operations/discrepancies/00000000-0000-4000-8000-0000000000d1/resolutions"
+	const readback = list + "/00000000-0000-4000-8000-0000000000d1"
+	const resolve = readback + "/resolutions"
 	body := `{"idempotency_key":"k1","kind":"OPERATIONAL_EXCEPTION_ACCEPTED","reason":"accepted by finance ops","evidence_refs":["ticket/1"]}`
 
 	if rec := do(http.MethodGet, list, ""); rec.Code != http.StatusUnauthorized {
@@ -113,6 +125,18 @@ func TestFinanceDiscrepancyResolutionRequiresGrantStepUpAndAudit(t *testing.T) {
 		if rec := do(http.MethodGet, list+validLimit, "", operatorCookie); rec.Code != http.StatusOK {
 			t.Fatalf("valid finance queue limit %q rejected: %d %s", validLimit, rec.Code, rec.Body.String())
 		}
+	}
+	if rec := do(http.MethodGet, readback, "", strangerCookie); rec.Code != http.StatusForbidden {
+		t.Fatalf("ungranted readback: %d", rec.Code)
+	}
+	if rec := do(http.MethodGet, readback, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous readback: %d", rec.Code)
+	}
+	if rec := do(http.MethodGet, readback, "", operatorCookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"OPEN"`) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("exact open readback: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, list+"/00000000-0000-4000-8000-0000000000d2", "", operatorCookie); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing discrepancy inferred as resolved: %d", rec.Code)
 	}
 	if rec := do(http.MethodPost, resolve, body, operatorCookie); rec.Code != http.StatusPreconditionRequired || len(store.resolved) != 0 {
 		t.Fatalf("resolution without step-up: %d", rec.Code)
@@ -144,6 +168,9 @@ func TestFinanceDiscrepancyResolutionRequiresGrantStepUpAndAudit(t *testing.T) {
 	rec := do(http.MethodPost, resolve, body, operatorCookie, freshStepUp)
 	if rec.Code != http.StatusCreated || len(store.resolved) != 1 {
 		t.Fatalf("granted resolution: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, readback, "", operatorCookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"RESOLVED"`) {
+		t.Fatalf("exact resolved readback: %d %s", rec.Code, rec.Body.String())
 	}
 	got := store.resolved[0]
 	if got.OperatorID != operator || got.StepUpSessionRef != operatorRef || !strings.HasPrefix(got.AuditRef, "audit/") || !got.ResolvedAt.Equal(now) {

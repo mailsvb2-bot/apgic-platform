@@ -17,11 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/eventspine"
@@ -39,6 +40,7 @@ const (
 	financeConsultationProduct = "consultation_booking"
 )
 
+var financeBankDealPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
 var financeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var (
@@ -70,6 +72,12 @@ type FinanceEvidencePayload struct {
 	ComplianceEvidenceRef   string `json:"compliance_evidence_ref,omitempty"`
 	CostCategory            string `json:"cost_category,omitempty"`
 	PlatformPaidFeeMinor    *int64 `json:"platform_paid_fee_minor,omitempty"`
+	BankPayoutDecisionID    string `json:"bank_payout_decision_id,omitempty"`
+	BankDealID              string `json:"bank_deal_id,omitempty"`
+	BankOrderID             string `json:"bank_order_id,omitempty"`
+	BankPaymentID           string `json:"bank_payment_id,omitempty"`
+	BankStatus              string `json:"bank_status,omitempty"`
+	BankObservationSource   string `json:"bank_observation_source,omitempty"`
 }
 
 type FinanceEvidenceDecision = finance.EvidenceDecision
@@ -288,12 +296,20 @@ VALUES ($1::uuid, $2::uuid, $3, $4) ON CONFLICT (order_id, reason_code) DO NOTHI
 		return outcome, nil
 	}
 
-	var refunded bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refund_requests WHERE order_id = $1::uuid AND state = 'SUCCEEDED')`, orderID).Scan(&refunded); err != nil {
+	// Serialize with refund admission, which locks the original payment attempt.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM payment_attempts WHERE id=$1::uuid FOR UPDATE`, facts.AttemptID); err != nil {
+		return outcome, err
+	}
+	var refunded, refundPending bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refund_requests WHERE order_id = $1::uuid AND state = 'SUCCEEDED'),
+		EXISTS (SELECT 1 FROM refund_requests WHERE order_id=$1::uuid AND state IN ('REQUESTED','SENT','PENDING','AMBIGUOUS'))`, orderID).Scan(&refunded, &refundPending); err != nil {
 		return outcome, fmt.Errorf("read refund state: %w", err)
 	}
 	if refunded {
 		return hold("REFUNDED_BEFORE_SETTLEMENT")
+	}
+	if refundPending {
+		return hold("REFUND_PENDING")
 	}
 
 	demandSource := ""
@@ -520,15 +536,7 @@ func (c *Checker) ApplyFinanceProviderWebhook(ctx context.Context, envelope conn
 
 func decodeFinanceProviderPayload(raw json.RawMessage) (FinanceEvidencePayload, error) {
 	var payload FinanceEvidencePayload
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&payload); err != nil {
-		return FinanceEvidencePayload{}, ErrFinanceEvidenceInvalid
-	}
-	// JSON may be signed but still contain additional unaccounted instructions.
-	// Reject both multiple objects and trailing garbage at the storage boundary.
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
+	if err := connector.DecodeWebhookObject(raw, &payload); err != nil {
 		return FinanceEvidencePayload{}, ErrFinanceEvidenceInvalid
 	}
 	// A signed null or empty object must never become a financial event.
@@ -539,7 +547,7 @@ func decodeFinanceProviderPayload(raw json.RawMessage) (FinanceEvidencePayload, 
 }
 
 var financeEvidenceKinds = map[string]bool{
-	"SETTLEMENT_EXECUTED": true, "PAYOUT_ELIGIBILITY": true, "PAYOUT_EXECUTED": true,
+	"SETTLEMENT_EXECUTED": true, "PAYOUT_ELIGIBILITY": true, "PAYOUT_ACCEPTED": true, "PAYOUT_EXECUTED": true,
 	"PAYOUT_FAILED": true, "STATEMENT_LINE": true,
 	"DISPUTE_CHARGEBACK": true, "DISPUTE_REFUND": true, "DISPUTE_REVERSAL": true,
 	"VARIABLE_COST": true,
@@ -644,24 +652,54 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	} else if payload.CostCategory != "" {
 		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 	}
-	// An unsolicited "paid out" notice must not advance the customer-facing
-	// financial status before our authorized provider payout instruction exists.
-	// The bank executes the payment; APGIC only validates the evidence chain.
-	if payload.EvidenceKind == "PAYOUT_EXECUTED" {
+	if payload.BankPayoutDecisionID != "" || payload.BankDealID != "" || payload.BankOrderID != "" ||
+		payload.BankPaymentID != "" || payload.BankStatus != "" || payload.BankObservationSource != "" || payload.EvidenceKind == "PAYOUT_ACCEPTED" {
+		id, err := strconv.ParseUint(payload.BankPaymentID, 10, 64)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != payload.BankPaymentID ||
+			!financeUUIDPattern.MatchString(payload.BankPayoutDecisionID) || payload.BankOrderID != payload.BankPayoutDecisionID ||
+			!financeBankDealPattern.MatchString(payload.BankDealID) || payload.ProviderReference != payload.BankPaymentID ||
+			payload.BankStatus == "" || payload.BankObservationSource == "" ||
+			(payload.EvidenceKind != "PAYOUT_ACCEPTED" && payload.EvidenceKind != "PAYOUT_EXECUTED" && payload.EvidenceKind != "PAYOUT_FAILED") {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+	}
+	// Serialize evidence before inserting FK-backed rows: concurrent streams
+	// must not upgrade shared row locks after both have inserted evidence.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR NO KEY UPDATE`, payload.SettlementInstructionID); err != nil {
+		return FinanceEvidenceDecision{}, err
+	}
+	if (payload.EvidenceKind == "PAYOUT_ELIGIBILITY" || payload.EvidenceKind == "STATEMENT_LINE") && occurredAt.After(now) {
+		return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+	}
+	// Settlement is a proof of the captured gross, not the net payout,
+	// and cannot have occurred after the provider receipt.
+	if payload.EvidenceKind == "SETTLEMENT_EXECUTED" {
 		instruction, err := loadInstructionTx(ctx, tx, payload.SettlementInstructionID)
 		if err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
-		if instruction.ProviderInstanceID != providerInstanceID ||
-			instruction.Currency != payload.Currency ||
-			instruction.BeneficiaryMinor != payload.GrossAmountMinor {
+		if occurredAt.After(now) || instruction.ProviderInstanceID != providerInstanceID ||
+			instruction.Currency != payload.Currency || instruction.TotalMinor != payload.GrossAmountMinor {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+	}
+	// An unsolicited "paid out" notice must not advance the customer-facing
+	// financial status before our authorized provider payout instruction exists.
+	// The bank executes the payment; APGIC only validates the evidence chain.
+	if payload.EvidenceKind == "PAYOUT_EXECUTED" || payload.EvidenceKind == "PAYOUT_ACCEPTED" {
+		if occurredAt.After(now) {
+			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+		}
+		instruction, err := loadInstructionTx(ctx, tx, payload.SettlementInstructionID)
+		if err != nil {
+			return FinanceEvidenceDecision{}, err
+		}
+		if instruction.ProviderInstanceID != providerInstanceID || instruction.Currency != payload.Currency {
 			return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
 		}
 		var authorized bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM finance_payout_decisions
-			WHERE settlement_instruction_id = $1::uuid AND decision = 'ALLOW'
-		)`, instruction.ID).Scan(&authorized); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT apgic_finance_payout_confirmation_allowed($1::uuid, $2::bigint)`,
+			instruction.ID, payload.GrossAmountMinor).Scan(&authorized); err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
 		if !authorized {
@@ -683,13 +721,25 @@ func recordFinanceEvidenceInStreamTx(ctx context.Context, tx *sql.Tx, providerIn
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO finance_provider_evidence (id, provider_instance_id, external_event_id, stream_id, stream_sequence, payload_sha256,
   evidence_kind, settlement_instruction_id, provider_reference, gross_amount_minor, provider_fee_minor,
-  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor)
-VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18)
+  currency, payout_eligible, compliance_evidence_ref, occurred_at, received_at, cost_category, platform_paid_fee_minor,
+  bank_payout_decision_id,bank_deal_id,bank_order_id,bank_payment_id,bank_status,bank_observation_source)
+VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18,
+        NULLIF($19,'')::uuid,NULLIF($20,''),NULLIF($21,''),NULLIF($22,''),NULLIF($23,''),NULLIF($24,''))
 ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 		evidenceID, providerInstanceID, externalEventID, streamID, int64(sequence), digest, payload.EvidenceKind,
 		payload.SettlementInstructionID, payload.ProviderReference, payload.GrossAmountMinor,
-		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor)
+		payload.ProviderFeeMinor, payload.Currency, eligible, compliance, occurredAt, now, payload.CostCategory, payload.PlatformPaidFeeMinor,
+		payload.BankPayoutDecisionID, payload.BankDealID, payload.BankOrderID, payload.BankPaymentID, payload.BankStatus, payload.BankObservationSource)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.ConstraintName {
+			case "finance_payout_receipt_affinity":
+				return FinanceEvidenceDecision{}, ErrFinanceEvidenceConflict
+			case "finance_payout_incoming_reference", "finance_bank_payout_observation":
+				return FinanceEvidenceDecision{}, ErrFinanceEvidenceInvalid
+			}
+		}
 		return FinanceEvidenceDecision{}, fmt.Errorf("persist finance evidence: %w", err)
 	}
 	affected, err := result.RowsAffected()
@@ -713,17 +763,32 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 
 	decision := FinanceEvidenceDecision{EvidenceID: evidenceID, Accepted: true, ReasonCode: "FINANCE_EVIDENCE_ACCEPTED"}
 	switch payload.EvidenceKind {
+	case "PAYOUT_EXECUTED", "PAYOUT_FAILED":
+		if payload.BankObservationSource == "GET_STATE" {
+			var conflict bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finance_conflicted_bank_payout_observations WHERE settlement_instruction_id=$1::uuid)`,
+				payload.SettlementInstructionID).Scan(&conflict); err != nil {
+				return FinanceEvidenceDecision{}, err
+			}
+			if conflict {
+				// Record both contradictory signed results and advance the
+				// provider stream; do not imply that either is confirmed.
+				decision.ReasonCode = "PAYOUT_BANK_FINAL_STATUS_CONFLICT"
+			}
+		}
 	case "VARIABLE_COST":
 		if err := recordProviderVariableCostTx(ctx, tx, evidenceID, providerInstanceID, payload, occurredAt); err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
 		decision.ReasonCode = "FINANCE_VARIABLE_COST_RECORDED"
-	case "PAYOUT_ELIGIBILITY":
-		reason, err := decidePayoutTx(ctx, tx, evidenceID, payload, now)
+	case "SETTLEMENT_EXECUTED", "PAYOUT_ELIGIBILITY":
+		reason, err := reevaluatePayoutTx(ctx, tx, payload.SettlementInstructionID, now)
 		if err != nil {
 			return FinanceEvidenceDecision{}, err
 		}
-		decision.ReasonCode = reason
+		if reason != "" && payload.EvidenceKind == "PAYOUT_ELIGIBILITY" {
+			decision.ReasonCode = reason
+		}
 	case "DISPUTE_CHARGEBACK", "DISPUTE_REFUND", "DISPUTE_REVERSAL":
 		if err := recordDisputeTx(ctx, tx, evidenceID, providerInstanceID, payload, occurredAt); err != nil {
 			return FinanceEvidenceDecision{}, err
@@ -736,6 +801,7 @@ ON CONFLICT (provider_instance_id, external_event_id) DO NOTHING`,
 type financeInstruction struct {
 	ID, OrderID, ProviderConfigID, ProviderInstanceID, Currency, BeneficiaryRef, ProfileID, CaptureLedgerEntryID string
 	TotalMinor, BeneficiaryMinor                                                                                 int64
+	BankDealID                                                                                                   string
 }
 
 func loadInstructionTx(ctx context.Context, tx *sql.Tx, id string) (financeInstruction, error) {
@@ -743,11 +809,12 @@ func loadInstructionTx(ctx context.Context, tx *sql.Tx, id string) (financeInstr
 	err := tx.QueryRowContext(ctx, `
 SELECT i.id::text, i.order_id::text, i.provider_config_id::text, p.provider_instance_id::text, i.currency,
        i.beneficiary_ref, i.provider_profile_id::text, i.capture_ledger_entry_id::text,
-       i.total_amount_minor, i.beneficiary_amount_minor
+       i.total_amount_minor, i.beneficiary_amount_minor, COALESCE(d.deal_id,'')
   FROM finance_settlement_instructions i
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
+  LEFT JOIN bank_deal_bindings d ON d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id
  WHERE i.id = $1::uuid`, id).Scan(&i.ID, &i.OrderID, &i.ProviderConfigID, &i.ProviderInstanceID, &i.Currency,
-		&i.BeneficiaryRef, &i.ProfileID, &i.CaptureLedgerEntryID, &i.TotalMinor, &i.BeneficiaryMinor)
+		&i.BeneficiaryRef, &i.ProfileID, &i.CaptureLedgerEntryID, &i.TotalMinor, &i.BeneficiaryMinor, &i.BankDealID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return i, ErrFinanceNotFound
 	}
@@ -757,8 +824,11 @@ SELECT i.id::text, i.order_id::text, i.provider_config_id::text, p.provider_inst
 func latestEvidenceTx(ctx context.Context, tx *sql.Tx, instructionID, kind string) (id, ref string, gross, fee int64, found bool, err error) {
 	err = tx.QueryRowContext(ctx, `
 SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
-  FROM finance_provider_evidence
+  FROM finance_provider_evidence e
  WHERE settlement_instruction_id = $1::uuid AND evidence_kind = $2
+   AND ($2 <> 'PAYOUT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_authorized_payout_evidence p WHERE p.id=e.id))
+   AND ($2 <> 'SETTLEMENT_EXECUTED' OR EXISTS (SELECT 1 FROM finance_verified_settlement_evidence s WHERE s.id=e.id))
+   AND ($2 <> 'STATEMENT_LINE' OR EXISTS (SELECT 1 FROM finance_verified_statement_evidence s WHERE s.id=e.id))
  ORDER BY occurred_at DESC, received_at DESC, id DESC LIMIT 1`, instructionID, kind).Scan(&id, &ref, &gross, &fee)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", 0, 0, false, nil
@@ -767,6 +837,99 @@ SELECT id::text, provider_reference, gross_amount_minor, provider_fee_minor
 		return "", "", 0, 0, false, fmt.Errorf("read finance evidence: %w", err)
 	}
 	return id, ref, gross, fee, true, nil
+}
+
+// RecoverFinancePayouts resumes previously blocked decisions from durable
+// evidence. It does not send money or create a second execution path.
+func (c *Checker) RecoverFinancePayouts(ctx context.Context, limit int) (int, error) {
+	if c == nil || c.db == nil || ctx == nil || limit < 1 || limit > 1000 {
+		return 0, errors.New("invalid finance payout recovery batch")
+	}
+	cycle, stop := context.WithTimeout(ctx, 2*time.Minute)
+	defer stop()
+	rows, err := c.db.QueryContext(cycle, financePayoutRecoverySQL, limit)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	var cycleErr error
+	for _, id := range ids {
+		if cycle.Err() != nil {
+			return count, errors.Join(cycleErr, cycle.Err())
+		}
+		attempt, cancel := context.WithTimeout(cycle, financeTimeout)
+		reason, err := c.recoverFinancePayout(attempt, id)
+		cancel()
+		if err != nil {
+			cycleErr = errors.Join(cycleErr, err)
+			continue
+		}
+		if reason == "PAYOUT_INSTRUCTION_READY" {
+			count++
+		}
+	}
+	return count, cycleErr
+}
+
+const financePayoutRecoverySQL = `SELECT i.id::text FROM finance_settlement_instructions i
+ JOIN LATERAL (SELECT id,payout_eligible,compliance_evidence_ref FROM finance_verified_payout_eligibility
+ WHERE settlement_instruction_id=i.id
+ ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1) e ON true
+ WHERE e.payout_eligible IS TRUE AND e.compliance_evidence_ref IS NOT NULL
+ AND i.beneficiary_amount_minor>0
+ AND EXISTS (SELECT 1 FROM finance_provider_execution_profiles p WHERE p.id=i.provider_profile_id AND p.capabilities @> ARRAY['PAYOUT_EXECUTION']::text[])
+ AND EXISTS (SELECT 1 FROM finance_verified_settlement_evidence s WHERE s.settlement_instruction_id=i.id)
+ AND NOT EXISTS (SELECT 1 FROM finance_payout_decisions d WHERE d.settlement_instruction_id=i.id AND d.decision='ALLOW')
+ AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=i.order_id AND r.state<>'FAILED_TERMINAL')
+ ORDER BY i.created_at,i.id LIMIT $1`
+
+func (c *Checker) recoverFinancePayout(ctx context.Context, id string) (string, error) {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	reason, err := reevaluatePayoutTx(ctx, tx, id, time.Now().UTC())
+	if err != nil {
+		return "", err
+	}
+	return reason, tx.Commit()
+}
+
+// Reevaluate from the latest persisted eligibility, not arrival order.
+func reevaluatePayoutTx(ctx context.Context, tx *sql.Tx, instructionID string, now time.Time) (string, error) {
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM finance_settlement_instructions WHERE id=$1::uuid FOR UPDATE`, instructionID); err != nil {
+		return "", err
+	}
+	var id string
+	var eligible bool
+	var compliance string
+	err := tx.QueryRowContext(ctx, `SELECT id::text,payout_eligible,COALESCE(compliance_evidence_ref,'')
+		FROM finance_verified_payout_eligibility WHERE settlement_instruction_id=$1::uuid
+		ORDER BY occurred_at DESC,received_at DESC,id DESC LIMIT 1`, instructionID).Scan(&id, &eligible, &compliance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return decidePayoutTx(ctx, tx, id, FinanceEvidencePayload{
+		SettlementInstructionID: instructionID, PayoutEligible: &eligible, ComplianceEvidenceRef: compliance,
+	}, now)
 }
 
 func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, payload FinanceEvidencePayload, now time.Time) (string, error) {
@@ -793,13 +956,31 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 		ProviderID: instruction.ProviderConfigID, ExecutionOwner: finance.ExternalExecutionOwner,
 		Capabilities: strings.Split(capabilities, ","),
 	}
-	decisionID, err := persistentid.FromRef("finance-payout-decision", eligibilityID)
+	var refundBlocked bool
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM payment_attempts WHERE id=(SELECT payment_attempt_id FROM finance_settlement_instructions WHERE id=$1::uuid) FOR UPDATE`, instruction.ID); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM refund_requests WHERE order_id=$1::uuid AND state<>'FAILED_TERMINAL')`, instruction.OrderID).Scan(&refundBlocked); err != nil {
+		return "", err
+	}
+	reasonKey := eligibilityID
+	if settled {
+		reasonKey += "/" + settlementID
+	}
+	if refundBlocked {
+		reasonKey += "/refund-blocked"
+	}
+	decisionID, err := persistentid.FromRef("finance-payout-decision", reasonKey)
 	if err != nil {
 		return "", err
 	}
 	reason := "PAYOUT_INSTRUCTION_READY"
 	var payout finance.PayoutInstruction
-	if !settled {
+	if instruction.BeneficiaryMinor == 0 {
+		reason = "PAYOUT_ZERO_BENEFICIARY"
+	} else if refundBlocked {
+		reason = "PAYOUT_REFUND_BLOCKED"
+	} else if !settled {
 		reason = "PAYOUT_SETTLEMENT_EVIDENCE_MISSING"
 	} else {
 		payout, err = finance.BuildPayoutInstruction(finance.PayoutEligibility{
@@ -833,34 +1014,38 @@ func decidePayoutTx(ctx context.Context, tx *sql.Tx, eligibilityID string, paylo
 	if settled {
 		settlementEvidence = settlementID
 	}
-	idempotency := "payout-decision:" + eligibilityID
+	idempotency := "payout-decision:" + reasonKey
 	if reason == "PAYOUT_INSTRUCTION_READY" {
 		decision = "ALLOW"
 		idempotency = payout.IdempotencyKey
+		// The worker's timestamp can precede evidence received while it was
+		// waiting for locks. Timestamp authorization at the actual DB decision.
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return "", fmt.Errorf("read payout authorization time: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO finance_payout_decisions (id, idempotency_key, settlement_instruction_id, eligibility_evidence_id,
   settlement_evidence_id, decision, reason_code, execution_owner, beneficiary_ref, amount_minor, currency, decided_at)
-VALUES ($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,'EXTERNAL_PROVIDER',$8,$9,$10,$11)`,
+VALUES ($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,'EXTERNAL_PROVIDER',$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
 		decisionID, idempotency, instruction.ID, eligibilityID, settlementEvidence, decision, reason,
 		instruction.BeneficiaryRef, instruction.BeneficiaryMinor, instruction.Currency, now); err != nil {
 		return "", fmt.Errorf("persist payout decision: %w", err)
 	}
 	if decision == "ALLOW" {
+		body := map[string]any{
+			"payout_decision_id": decisionID, "settlement_instruction_id": instruction.ID,
+			"idempotency_key": payout.IdempotencyKey, "provider_instance_id": instruction.ProviderInstanceID,
+			"execution_owner": payout.ExecutionOwner, "beneficiary_ref": payout.BeneficiaryRef,
+			"amount_minor": payout.AmountMinor, "currency": payout.Currency,
+			"compliance_evidence_ref": payout.ComplianceEvidenceRef,
+		}
+		if instruction.BankDealID != "" {
+			body["bank_deal_id"], body["bank_order_id"] = instruction.BankDealID, decisionID
+		}
 		if err := ensureOutboxEventTx(ctx, tx, financeOutboxEvent(
 			"finance-payout-requested", instruction.ID, "finance.payout_instruction.requested",
-			"settlement/"+instruction.ID, "finance-evidence/"+eligibilityID, now,
-			map[string]any{
-				"payout_decision_id":        decisionID,
-				"settlement_instruction_id": instruction.ID,
-				"idempotency_key":           payout.IdempotencyKey,
-				"provider_instance_id":      instruction.ProviderInstanceID,
-				"execution_owner":           payout.ExecutionOwner,
-				"beneficiary_ref":           payout.BeneficiaryRef,
-				"amount_minor":              payout.AmountMinor,
-				"currency":                  payout.Currency,
-				"compliance_evidence_ref":   payout.ComplianceEvidenceRef,
-			})); err != nil {
+			"settlement/"+instruction.ID, "finance-evidence/"+eligibilityID, now, body)); err != nil {
 			return "", err
 		}
 	}
@@ -972,21 +1157,34 @@ VALUES ($1::uuid,$2::uuid,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, runID, provide
 	if err != nil {
 		return report, fmt.Errorf("persist reconciliation run: %w", err)
 	}
-	// Preserve finalized results, but resume instructions whose provider
-	// evidence had not arrived on the previous pass.
+	// Historical results are immutable. If the referenced payout no longer
+	// proves settlement, leave this period pending; a later period can
+	// reconcile the instruction with valid evidence.
 	if err := tx.QueryRowContext(ctx, `
-SELECT count(*) FILTER (WHERE outcome = 'MATCHED'), count(*) FILTER (WHERE outcome = 'MISMATCH')
-  FROM finance_reconciliation_results WHERE run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched); err != nil {
+SELECT count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND stmt.id IS NOT NULL AND r.outcome = 'MATCHED'),
+       count(*) FILTER (WHERE proof.id IS NOT NULL AND settled.id IS NOT NULL AND stmt.id IS NOT NULL AND r.outcome = 'MISMATCH'),
+       count(*) FILTER (WHERE proof.id IS NULL OR settled.id IS NULL OR stmt.id IS NULL)
+  FROM finance_reconciliation_results r
+  LEFT JOIN finance_authorized_payout_evidence proof
+    ON proof.id=r.payout_evidence_id AND proof.settlement_instruction_id=r.settlement_instruction_id
+  LEFT JOIN finance_verified_settlement_evidence settled ON settled.id=r.settlement_evidence_id
+  LEFT JOIN finance_verified_statement_evidence stmt
+    ON stmt.id=r.statement_evidence_id AND stmt.settlement_instruction_id=r.settlement_instruction_id
+ WHERE r.run_id = $1::uuid`, runID).Scan(&report.Matched, &report.Mismatched, &report.Pending); err != nil {
 		return report, err
 	}
 
+	// The same projection shown to the specialist owns currentness. Receipt
+	// time alone misses a committed statement that was invisible to an earlier
+	// read, and a previously recorded payout can change its eligibility.
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.id::text
   FROM finance_settlement_instructions i
   JOIN payment_provider_config_versions p ON p.id = i.provider_config_id
  WHERE p.provider_instance_id = $1::uuid AND i.created_at < $3
    AND (i.created_at >= $2 OR NOT EXISTS (
-     SELECT 1 FROM finance_reconciliation_results prior WHERE prior.settlement_instruction_id = i.id))
+     SELECT 1 FROM finance_current_settlement_reconciliation current_result
+     WHERE current_result.settlement_id = i.id AND current_result.reconciliation_id IS NOT NULL))
    AND NOT EXISTS (
      SELECT 1 FROM finance_reconciliation_results done
       WHERE done.run_id = $4::uuid AND done.settlement_instruction_id = i.id)
@@ -1140,7 +1338,9 @@ func (c *Checker) ReadFinanceOrderStatus(ctx context.Context, orderID, identityI
 	}
 	txCtx, cancel := context.WithTimeout(ctx, financeTimeout)
 	defer cancel()
-	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	// Settlement, payout and reconciliation are separate reads. A worker
+	// committing between them must not produce a contradictory response.
+	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1219,54 +1419,142 @@ SELECT i.id::text, i.completion_evidence_ref, c.policy_version, c.id::text, i.pl
 	revenue.CommissionEvidenceRef = "commission/" + snapshotID
 
 	status.SettlementStatus = "INSTRUCTED"
-	if id, _, _, _, ok, err := latestEvidenceTx(ctx, tx, instructionID, "SETTLEMENT_EXECUTED"); err != nil {
+	settlementEvidenceID, _, _, _, settled, err := latestEvidenceTx(ctx, tx, instructionID, "SETTLEMENT_EXECUTED")
+	if err != nil {
 		return nil, err
-	} else if ok {
+	}
+	if settled {
 		status.SettlementStatus = "PROVIDER_SETTLED"
-		revenue.SettlementEvidenceRef = "finance-evidence/" + id
+		revenue.SettlementEvidenceRef = "finance-evidence/" + settlementEvidenceID
 	}
 
 	status.PayoutStatus = "AWAITING_PROVIDER_ELIGIBILITY"
 	var decision, reason string
+	var verifiedAuthorization, pinnedSettlement, eligibilityRevoked bool
 	err = tx.QueryRowContext(ctx, `
-SELECT decision, reason_code FROM finance_payout_decisions
- WHERE settlement_instruction_id = $1::uuid ORDER BY (decision = 'ALLOW') DESC, decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason)
+SELECT d.decision,d.reason_code,v.id IS NOT NULL,proof.id IS NOT NULL,latest.payout_eligible IS FALSE
+ FROM finance_payout_decisions d
+ LEFT JOIN finance_verified_payout_authorizations v ON v.id=d.id
+ LEFT JOIN finance_verified_settlement_evidence proof ON proof.id=d.settlement_evidence_id
+   AND proof.settlement_instruction_id=d.settlement_instruction_id
+ LEFT JOIN LATERAL (
+   SELECT e.payout_eligible FROM finance_verified_payout_eligibility e
+    WHERE e.settlement_instruction_id=d.settlement_instruction_id
+    ORDER BY e.occurred_at DESC,e.received_at DESC,e.id DESC LIMIT 1
+ ) latest ON true
+ WHERE d.settlement_instruction_id = $1::uuid
+ ORDER BY (d.decision = 'ALLOW') DESC, d.decided_at DESC LIMIT 1`, instructionID).Scan(&decision, &reason, &verifiedAuthorization, &pinnedSettlement, &eligibilityRevoked)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {
 		status.PayoutReasonCode = reason
-		if decision == "ALLOW" {
+		switch {
+		case verifiedAuthorization:
 			status.PayoutStatus = "INSTRUCTED"
-		} else {
+		case decision == "ALLOW":
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_SETTLEMENT_EVIDENCE_MISSING"
+			if pinnedSettlement {
+				status.PayoutReasonCode = "PAYOUT_PROVIDER_ELIGIBILITY_NOT_CONFIRMED"
+			}
+		default:
 			status.PayoutStatus = "BLOCKED"
 		}
 	}
-	if id, _, _, _, ok, err := latestEvidenceTx(ctx, tx, instructionID, "PAYOUT_EXECUTED"); err != nil {
+	if beneficiary == 0 {
+		status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_ZERO_BENEFICIARY"
+	}
+	payoutEvidenceID, _, _, _, paid, err := latestEvidenceTx(ctx, tx, instructionID, "PAYOUT_EXECUTED")
+	if err != nil {
 		return nil, err
-	} else if ok {
+	}
+	var bankFinalConflict bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finance_conflicted_bank_payout_observations WHERE settlement_instruction_id=$1::uuid)`,
+		instructionID).Scan(&bankFinalConflict); err != nil {
+		return nil, err
+	}
+	if bankFinalConflict {
+		// Check after the paid lookup as well: under READ COMMITTED a
+		// contradictory signed observation may have arrived in between.
+		status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_BANK_FINAL_STATUS_CONFLICT"
+	} else if paid {
 		status.PayoutStatus = "PROVIDER_PAID_OUT"
-		revenue.PayoutEvidenceRef = "finance-evidence/" + id
+		revenue.PayoutEvidenceRef = "finance-evidence/" + payoutEvidenceID
+	}
+
+	if !paid && status.PayoutStatus == "INSTRUCTED" {
+		var conflict, incoming, unverified, bankAccepted bool
+		if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM finance_conflicted_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_incoming_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_unverified_bank_payout_receipts WHERE settlement_instruction_id=$1::uuid),
+       EXISTS (SELECT 1 FROM finance_provider_evidence WHERE settlement_instruction_id=$1::uuid AND evidence_kind='PAYOUT_ACCEPTED')`,
+			instructionID).Scan(&conflict, &incoming, &unverified, &bankAccepted); err != nil {
+			return nil, err
+		}
+		if incoming {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_INCOMING_REFERENCE_REUSED"
+		} else if conflict {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_RECEIPT_REFERENCE_CONFLICT"
+		} else if unverified {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_BANK_READBACK_UNVERIFIED"
+		} else if bankAccepted {
+			status.PayoutReasonCode = "PAYOUT_BANK_READBACK_PENDING"
+		}
+	}
+
+	// Only scoped, post-authorization rejection can replace the pending state.
+	// A rejection never revokes already accepted proof of execution.
+	if status.PayoutStatus == "INSTRUCTED" {
+		var rejected bool
+		err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM finance_provider_evidence e
+  JOIN finance_settlement_instructions s ON s.id=e.settlement_instruction_id
+  JOIN payment_provider_config_versions p ON p.id=s.provider_config_id
+  JOIN finance_payout_decisions d ON d.settlement_instruction_id=s.id AND d.decision='ALLOW'
+  WHERE s.id=$1::uuid AND e.evidence_kind='PAYOUT_FAILED'
+    AND e.provider_instance_id=p.provider_instance_id AND e.currency=s.currency
+    AND e.gross_amount_minor=s.beneficiary_amount_minor
+    AND d.decided_at<=e.occurred_at AND e.occurred_at<=e.received_at
+    AND e.received_at<=clock_timestamp()
+    AND (NOT EXISTS(SELECT 1 FROM bank_deal_bindings b WHERE b.payment_attempt_id=s.payment_attempt_id AND b.provider_config_id=s.provider_config_id)
+         OR EXISTS(SELECT 1 FROM finance_verified_bank_payout_observations v WHERE v.id=e.id))
+)`, instructionID).Scan(&rejected)
+		if err != nil {
+			return nil, err
+		}
+		if rejected {
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_PROVIDER_REJECTED"
+		} else if eligibilityRevoked {
+			// A current eligibility revocation is not a rejection of the
+			// already-instructed payout. Keep the historical authorization
+			// intact so it can still be matched to an authentic receipt.
+			status.PayoutStatus, status.PayoutReasonCode = "BLOCKED", "PAYOUT_PROVIDER_ELIGIBILITY_REVOKED"
+		}
 	}
 
 	status.ReconciliationOutcome = "NOT_RECONCILED"
+	// The shared projection only returns a result covering the current inputs.
 	var outcome string
 	var discrepancyID sql.NullString
 	err = tx.QueryRowContext(ctx, `
-SELECT r.outcome, d.id::text
-  FROM finance_current_settlement_reconciliation r
-  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id = r.reconciliation_id
- WHERE r.settlement_id = $1::uuid AND r.reconciliation_id IS NOT NULL`, instructionID).Scan(&outcome, &discrepancyID)
+SELECT projection.outcome, d.id::text
+  FROM finance_current_settlement_reconciliation projection
+  LEFT JOIN finance_reconciliation_discrepancies d ON d.result_id=projection.reconciliation_id
+ WHERE projection.settlement_id = $1::uuid AND projection.reconciliation_id IS NOT NULL`, instructionID).
+		Scan(&outcome, &discrepancyID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if err == nil {
+	if err == nil && !bankFinalConflict {
 		status.ReconciliationOutcome = outcome
 		revenue.ReconciliationOutcome = finance.ReconciliationOutcome(outcome)
 		if discrepancyID.Valid {
 			revenue.DiscrepancyEvidenceRef = "discrepancy/" + discrepancyID.String
 		}
 	}
+
 	if status.DiscrepancyStatus, status.DiscrepancyResolution, err = financeDiscrepancyStatusTx(ctx, tx, instructionID); err != nil {
 		return nil, err
 	}
