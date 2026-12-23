@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment} from "../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -62,30 +62,6 @@ export function AcademySurface(){
  const actionEpoch=useRef(0);
  const actionRunning=useRef(false);
  useEffect(()=>()=>{projectionEpoch.current++;actionEpoch.current++;},[]);
- // Revalidate the exact author outline while it is visible, including non-video lessons.
- useEffect(()=>{
-  if(!preview)return;
-  let disposed=false,checking=false;
-  let controller:AbortController|null=null;
-  const verify=async()=>{
-   if(disposed||checking)return;
-   checking=true;
-   const request=new AbortController();controller=request;
-   let timer:ReturnType<typeof setTimeout>|undefined;
-   try{
-    const outline=await Promise.race([
-     academyRequest<NativeAuthorOutline>(`/v1/academy/courses/${encodeURIComponent(preview.course.id)}/versions/${encodeURIComponent(preview.course.version_id)}/outline`,"GET",fetch,canonicalAPGICOrigin,undefined,request.signal),
-     new Promise<never>((_,reject)=>{timer=setTimeout(()=>{request.abort();reject(new Error("AUTHOR_PREVIEW_TIMEOUT"));},2000);})
-    ]);
-    if(disposed)return;
-    if(outline.version_id!==preview.course.version_id||JSON.stringify(outline)!==JSON.stringify(preview.outline))throw new Error("AUTHOR_PREVIEW_CHANGED");
-   }catch{
-    if(!disposed){projectionEpoch.current++;setPreview(null);setOwnedCourses([]);setStatus("Предпросмотр закрыт: доступ или версия курса изменились. Откройте курс повторно.");}
-   }finally{if(timer!==undefined)clearTimeout(timer);checking=false;controller=null;}
-  };
-  const interval=setInterval(()=>void verify(),1000);
-  return ()=>{disposed=true;clearInterval(interval);controller?.abort();};
- },[preview]);
  const [verifiedCourseIDs,setVerifiedCourseIDs]=useState<string[]>([]);
  const [enrollments,setEnrollments]=useState<NativeAcademyEnrollment[]>([]);
  const [lessons,setLessons]=useState<NativeAcademyLesson[]>([]);
@@ -123,6 +99,20 @@ export function AcademySurface(){
   clearLearning();setCertificates([]);setNotifications(null);
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning]);
+ // The same bounded authority lifecycle protects both author and learner views.
+ useEffect(()=>{
+  if(!preview)return;
+  const epoch=projectionEpoch.current;
+  return watchAcademyAuthorOutline(preview.outline,
+   signal=>academyRequest<NativeAuthorOutline>(`/v1/academy/courses/${encodeURIComponent(preview.course.id)}/versions/${encodeURIComponent(preview.course.version_id)}/outline`,"GET",fetch,canonicalAPGICOrigin,undefined,signal),
+   ()=>epoch===projectionEpoch.current&&AppState.currentState==="active",
+   error=>{
+    if(academySessionRejected(error)){invalidateIdentity();return;}
+    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
+    setPreview(null);setOwnedCourses([]);
+    setStatus("Предпросмотр закрыт: доступ или версия курса изменились. Откройте курс повторно.");
+   });
+ },[preview,invalidateIdentity]);
  // A reader may leave this screen open while the server revokes the exact
  // enrollment from another device. All lesson kinds (including text and
  // assessment), private progress and buffered video must close together.
@@ -253,7 +243,7 @@ export function AcademySurface(){
     onPress={()=>void act(async()=>{
      const epoch=++projectionEpoch.current;setPreview(null);clearLearning();
      const outline=await academyRequest<NativeAuthorOutline>(`/v1/academy/courses/${encodeURIComponent(course.id)}/versions/${encodeURIComponent(course.version_id)}/outline`);
-     if(outline.version_id!==course.version_id||!["DRAFT","PUBLISHED"].includes(outline.state)||!Array.isArray(outline.modules)||!Array.isArray(outline.lessons))throw new Error("Не удалось подтвердить версию курса.");
+     if(!academyAuthorOutlineIsValid(course.version_id,outline))throw new Error("Не удалось подтвердить версию курса.");
      if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
      setPreviewIndex(0);setPreview({course,outline});setStatus("Предпросмотр автора. Учебный прогресс не записывается.");
     })}><Text>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</Text></Pressable>

@@ -32,7 +32,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/outline`)
-    data={state:"DRAFT",modules,lessons};
+    data={state:"DRAFT",version_id:versionId,modules,lessons};
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`)
     data={confirmed:rightsConfirmed,provenance_ref:rightsConfirmed?"author-original-materials-reference":""};
    else if(path==="/v1/academy/author/cloud-media")data={media:[]};
@@ -150,7 +150,7 @@ test("publishing accepts short rights source and saves explicit consent through 
    else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-   else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Основы"}],lessons:[lesson]};
+   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Основы"}],lessons:[lesson]};
    else if(path.endsWith("/rights/original"))data={confirmed:stored,provenance_ref:stored?"№1":""};
    else{status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){
@@ -196,7 +196,7 @@ test("reconfirming an already signed source uses immutable server evidence and p
    else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-   else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[{id:moduleId,version_id:versionId,title:"Первый модуль",ordinal:1}],lessons:[lesson]};
+   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,title:"Первый модуль",ordinal:1}],lessons:[lesson]};
    else if(path.endsWith("/rights/original"))data={confirmed:true,provenance_ref:immutableSource};
    else {status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){

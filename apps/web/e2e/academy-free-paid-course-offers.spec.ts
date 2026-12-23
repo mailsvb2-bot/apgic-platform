@@ -22,7 +22,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
    else if(path==="/v1/academy/review/attempts")data={attempts:[]};
    else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
    else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
-   else if(path===`/v1/academy/courses/${courseID}/versions/${versionID}/outline`)data={state:"PUBLISHED",modules:[],lessons:[]};
+   else if(path===`/v1/academy/courses/${courseID}/versions/${versionID}/outline`)data={state:"PUBLISHED",version_id:versionID,modules:[],lessons:[]};
    else if(path===`/v1/academy/courses/${courseID}/versions/${versionID}/rights/original`)
     data={confirmed:false,provenance_ref:""};
    else data={cohorts:[],lessons:[],attempts:[]};

@@ -14,18 +14,17 @@ export function academyEnrollmentStillActive(selected:Pick<EnrollmentAccess,"id"
   return Boolean(selected.id&&selected.version_id)&&list.some(item=>item.id===selected.id&&item.version_id===selected.version_id&&academyEnrollmentIsActive(item));
 }
 
-/** Revalidate the same visible enrollment, not a local grant or a different version.
- * The current screen owns invalidation; this helper owns only the bounded read
- * lifecycle shared by Web, Android and iOS. Never overlap requests, repopulate a
- * disposed view, or treat a failed transport as evidence of continuing access.
+/** One bounded read lifecycle for every visible private Academy projection.
+ * The view owns invalidation. Never overlap reads, repopulate a disposed view,
+ * or treat a failed transport as evidence of continuing access.
  */
-export function watchAcademyEnrollment<E extends EnrollmentAccess>(
-  selected:Pick<EnrollmentAccess,"id"|"version_id">,
-  read:(signal:AbortSignal)=>Promise<{enrollments:E[]}>,
+function watchAcademyAuthority<D>(
+  read:(signal:AbortSignal)=>Promise<D>,
   current:()=>boolean,
-  verified:(enrollments:E[])=>void,
-  lost:(error:unknown,enrollments?:E[])=>void,
-  intervalMs=1000,deadlineMs=2000,
+  check:(data:D)=>Error|undefined,
+  verified:(data:D)=>void,
+  lost:(error:unknown,data?:D)=>void,
+  intervalMs:number,deadlineMs:number,
 ):()=>void {
   let stopped=false;
   let next:ReturnType<typeof setTimeout>|undefined;
@@ -35,7 +34,7 @@ export function watchAcademyEnrollment<E extends EnrollmentAccess>(
     if(next!==undefined)clearTimeout(next);
     controller?.abort();
   };
-  const check=async()=>{
+  const verify=async()=>{
     if(stopped||!current())return stop();
     const request=new AbortController();
     controller=request;
@@ -45,21 +44,57 @@ export function watchAcademyEnrollment<E extends EnrollmentAccess>(
         deadline=setTimeout(()=>{request.abort();reject(new Error("ACADEMY_AUTHORITY_TIMEOUT"));},deadlineMs);
       })]);
       if(stopped||!current())return stop();
-      if(!Array.isArray(data?.enrollments))throw new Error("ACADEMY_INVALID_ENROLLMENTS");
-      if(!academyEnrollmentStillActive(selected,data.enrollments)){
-        stop();lost(new Error("ACADEMY_ENROLLMENT_NOT_CURRENT"),data.enrollments);return;
-      }
-      verified(data.enrollments);
+      const reason=check(data);
+      if(reason){stop();lost(reason,data);return;}
+      verified(data);
     }catch(error){
       if(!stopped&&current()){stop();lost(error);}
     }finally{
       if(deadline!==undefined)clearTimeout(deadline);
       controller=undefined;
-      if(!stopped&&current())next=setTimeout(()=>void check(),intervalMs);
+      if(!stopped&&current())next=setTimeout(()=>void verify(),intervalMs);
     }
   };
-  void check();
+  void verify();
   return stop;
+}
+
+export function watchAcademyEnrollment<E extends EnrollmentAccess>(
+  selected:Pick<EnrollmentAccess,"id"|"version_id">,
+  read:(signal:AbortSignal)=>Promise<{enrollments:E[]}>,
+  current:()=>boolean,
+  verified:(enrollments:E[])=>void,
+  lost:(error:unknown,enrollments?:E[])=>void,
+  intervalMs=1000,deadlineMs=2000,
+):()=>void {
+  return watchAcademyAuthority(read,current,data=>{
+    if(!Array.isArray(data?.enrollments))throw new Error("ACADEMY_INVALID_ENROLLMENTS");
+    if(!academyEnrollmentStillActive(selected,data.enrollments))return new Error("ACADEMY_ENROLLMENT_NOT_CURRENT");
+  },data=>verified(data.enrollments),(error,data)=>lost(error,data?.enrollments),intervalMs,deadlineMs);
+}
+
+type AuthorOutline={version_id:string;state:string;modules:unknown[];lessons:unknown[]};
+
+export function academyAuthorOutlineIsValid(versionID:string,outline:AuthorOutline):boolean {
+  return Boolean(versionID)&&outline?.version_id===versionID&&
+    ["DRAFT","PUBLISHED"].includes(outline.state)&&Array.isArray(outline.modules)&&Array.isArray(outline.lessons);
+}
+
+/** Author preview is a snapshot, not an enrollment. A changed lesson, state,
+ * or version requires reopening; the watcher never replaces private content.
+ */
+export function watchAcademyAuthorOutline<O extends AuthorOutline>(
+  selected:O,
+  read:(signal:AbortSignal)=>Promise<O>,
+  current:()=>boolean,
+  lost:(error:unknown)=>void,
+  intervalMs=1000,deadlineMs=2000,
+):()=>void {
+  const snapshot=JSON.stringify(selected);
+  return watchAcademyAuthority(read,current,data=>{
+    if(!academyAuthorOutlineIsValid(selected.version_id,data)||JSON.stringify(data)!==snapshot)
+      return new Error("ACADEMY_AUTHOR_PREVIEW_CHANGED");
+  },()=>{},lost,intervalMs,deadlineMs);
 }
 
 /** 401 invalidates identity; 402/403/404 on a bound enrollment also deny its contents. */
