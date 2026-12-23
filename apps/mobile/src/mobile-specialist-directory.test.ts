@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {fetchNativePublicOffers,fetchNativePublicSpecialist,fetchNativeSpecialistDirectory,specialistBookingHandoffURL} from "./mobile-specialist-directory.ts";
+import {reserveNativePublicSlot,fetchNativePublicOffers,fetchNativePublicSpecialist,fetchNativeSpecialistDirectory,specialistBookingHandoffURL} from "./mobile-specialist-directory.ts";
 const profile={id:"sp-1",display_name:"Анна",profession_code:"PSYCHOLOGIST",headline:"",
  about:"",experience_years:0,languages:["ru"],limitations:[],published_topics:["anxiety"],verified_review_count:0};
 function reply(body:unknown,status=200){return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}})}
@@ -59,4 +59,32 @@ test("native hands off the exact priced offer without granting booking entitleme
   `https://apgic.ru/?specialist_id=${specialist}#start`);
  assert.throws(()=>specialistBookingHandoffURL("https://apgic.ru",specialist,"javascript:alert(1)"),
   /SPECIALIST_HANDOFF_INVALID/);
+});
+
+test("native checkout opens only for an active unexpired receipt of the selected slot",async()=>{
+ const session={baseURL:"https://apgic.ru",sessionCookie:"synthetic"};
+ const receipt={id:"hold",booking_id:"booking",client_identity_id:"owner",slot_id:"slot-1",state:"ACTIVE",
+  booking_state:"HELD",expires_at:new Date(Date.now()+60000).toISOString(),reason_code:""};
+ let calls=0;
+ const send:typeof fetch=async (input,init)=>{
+  calls++;
+  assert.equal(String(input),"https://apgic.ru/v1/slot-holds");
+  assert.deepEqual(JSON.parse(String(init?.body)),{help_intent_id:"intent",slot_id:"slot-1"});
+  assert.equal(new Headers(init?.headers).get("Cookie"),"synthetic");
+  return reply(receipt);
+ };
+ assert.deepEqual(await reserveNativePublicSlot(session,"intent","slot-1","owner",()=>true,send),receipt);
+ for(const wrong of [{slot_id:"slot-2"},{state:"EXPIRED"},{booking_state:"CONFIRMED"},{expires_at:"2000-01-01"},{client_identity_id:""},{client_identity_id:"different-owner"}]){
+  await assert.rejects(reserveNativePublicSlot(session,"intent","slot-1","owner",()=>true,async()=>reply({...receipt,...wrong})),/Резерв не подтверждён/);
+ }
+ await assert.rejects(reserveNativePublicSlot(session,"intent","slot-1","owner",()=>false,send),/Сеанс записи изменился/);
+ assert.equal(calls,1);
+});
+test("late reservation response from an earlier account view is discarded",async()=>{
+ let active=true;
+ const pending=reserveNativePublicSlot({baseURL:"https://apgic.ru"},"intent","slot-1","owner",()=>active,async()=>{
+  active=false;
+  return reply({id:"old"});
+ });
+ await assert.rejects(pending,/Сеанс записи изменился/);
 });
