@@ -461,6 +461,26 @@ func (w *helpIntentOutcomeWriter) Write(body []byte) (int, error) {
 func withHelpIntentOutcomeEvidence(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind := ""
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/compatibility" {
+			// Fixture-only classified evidence; never print raw query values or credentials.
+			platform, contract := r.URL.Query().Get("platform"), r.URL.Query().Get("contract_version")
+			if platform != "IOS" && platform != "ANDROID" {
+				platform = "OTHER"
+			}
+			switch contract {
+			case "0.8.0-r2-offline-sync", "0.9.0-r0-mobile-compatibility", "0.10.0-r0-remote-config", "0.7.0-unsupported":
+			default:
+				contract = "OTHER"
+			}
+			outcome := &helpIntentOutcomeWriter{ResponseWriter: w}
+			next.ServeHTTP(outcome, r)
+			status := outcome.code
+			if status == 0 {
+				status = http.StatusOK
+			}
+			log.Printf("APGIC native UI Compatibility HTTP platform=%s contract=%s status=%d", platform, contract, status)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/help-intents" {
 			kind = "CREATE"
 		} else if r.Method == http.MethodPost &&

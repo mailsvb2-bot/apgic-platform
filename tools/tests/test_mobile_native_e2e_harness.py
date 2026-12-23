@@ -10,6 +10,21 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
     def _read(self, name: str) -> str:
         return (ROOT / "tools" / name).read_text(encoding="utf-8")
 
+    def test_ios_compatibility_requires_fresh_contract_request_and_native_ui(self) -> None:
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
+        for version, marker, proof in (("0.8.0-r2-offline-sync", "supported_marker", "installation-e2e-generation:2"),
+                                        ("0.7.0-unsupported", "unsupported_marker", "compatibility-update-action")):
+            self.assertIn(f"--apgic-e2e-contract={version}", block)
+            self.assertIn(f'contract={version} status=200', block)
+            self.assertIn(f'compatibility_before=$(grep -Fc "${marker}" "$SERVER_LOG" || true)', block)
+            self.assertIn(f'[[ $(grep -Fc "${marker}" "$SERVER_LOG" || true) -gt "$compatibility_before" ]]', block)
+            self.assertIn(proof, block)
+        swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
+        debug = swift.split("#if DEBUG", 1)[1].split("#endif", 1)[0]
+        self.assertIn('let contractArgument = "--apgic-e2e-contract="', debug)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = contract', debug)
+
     def test_org_product_uses_candidate_postgres_not_public_endpoint(self) -> None:
         helper = self._read("mobile_native_postgres_e2e.sh")
         self.assertIn("go build", helper)

@@ -14,6 +14,8 @@ func registerMobileCompatibility(
 	policies map[clientcompat.Platform]clientcompat.Policy,
 ) {
 	mux.HandleFunc("GET /v1/mobile/compatibility", func(w http.ResponseWriter, r *http.Request) {
+		// A previous supported response must never mask a new critical update policy.
+		w.Header().Set("Cache-Control", "no-store")
 		platform := clientcompat.Platform(strings.TrimSpace(r.URL.Query().Get("platform")))
 		if platform != clientcompat.IOS && platform != clientcompat.Android {
 			writeDemandError(w, r, http.StatusBadRequest, "CLIENT_PLATFORM_INVALID", "Платформа приложения указана некорректно.", false, nil)

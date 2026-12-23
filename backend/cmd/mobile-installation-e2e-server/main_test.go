@@ -42,3 +42,35 @@ func TestHelpIntentOutcomeDiagnosticDoesNotExposeSession(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatibilityOutcomeEvidenceClassifiesContractAndPreservesResponse(t *testing.T) {
+	var out bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(original)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"UPDATE_REQUIRED"}`))
+	})
+	for _, query := range []string{"platform=IOS&contract_version=0.7.0-unsupported", "platform=secret-platform&contract_version=secret-version"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/mobile/compatibility?"+query, nil)
+		req.Header.Set("Cookie", "secret-cookie")
+		rec := httptest.NewRecorder()
+		withHelpIntentOutcomeEvidence(next).ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != `{"status":"UPDATE_REQUIRED"}` || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("diagnostic modified response: %#v", rec)
+		}
+	}
+	logged := out.String()
+	for _, marker := range []string{"platform=IOS contract=0.7.0-unsupported status=200", "platform=OTHER contract=OTHER status=200"} {
+		if !strings.Contains(logged, marker) {
+			t.Fatalf("missing marker %s", marker)
+		}
+	}
+	for _, secret := range []string{"secret-platform", "secret-version", "secret-cookie"} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("unexpected sensitive input in log")
+		}
+	}
+}

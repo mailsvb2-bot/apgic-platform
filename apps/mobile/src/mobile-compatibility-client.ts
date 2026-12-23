@@ -42,7 +42,7 @@ export async function fetchClientCompatibility(
 
   const response = await fetch(`${baseURL}/v1/mobile/compatibility?${query}`, {
     method: "GET",
-    headers: {accept: "application/json"},
+    headers: {accept: "application/json", "cache-control": "no-cache"},
   });
   if (!response.ok) {
     throw new Error(`CLIENT_COMPATIBILITY_HTTP_${response.status}`);

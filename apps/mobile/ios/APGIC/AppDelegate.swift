@@ -113,6 +113,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         initialProperties[propertyKey] = value
       }
     }
+    // simctl launch arguments belong to this particular freshly installed app.
+    // Do not let a retained SIMCTL_CHILD default from the previous probe mask
+    // the deliberately unsupported contract. This is debug-only test input.
+    let contractArgument = "--apgic-e2e-contract="
+    if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(contractArgument) }) {
+      let contract = String(argument.dropFirst(contractArgument.count))
+      if ["0.8.0-r2-offline-sync", "0.7.0-unsupported"].contains(contract) {
+        initialProperties["compatibilityContractVersion"] = contract
+      }
+    }
     if environment["APGIC_E2E_ACCESSIBILITY"] == "true" {
       initialProperties["accessibilityE2EEnabled"] = true
     }
