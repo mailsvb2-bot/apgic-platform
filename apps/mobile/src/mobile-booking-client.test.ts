@@ -143,3 +143,35 @@ test("shared appointment projection rejects reversed dates and a blank order ide
     ...order, order_id: " ",
   })), /ORDER_STATUS_INVALID/);
 });
+
+test("native waitlist transfer confirms the same paid consultation through owner readback", async () => {
+  const {confirmWaitlistTransfer}=await import("./mobile-booking-client.ts");
+  const booking="123e4567-e89b-42d3-a456-426614174001", wait="123e4567-e89b-42d3-a456-426614174002", slot="123e4567-e89b-42d3-a456-426614174003-slot-20261014T1000Z";
+  const before={...data, booking_id:booking};
+  const moved={...before,hold_id:"new-hold",starts_at:"2026-10-14T10:00:00Z",ends_at:"2026-10-14T11:00:00Z"};
+  const paid={...order,booking_id:booking,booking_state:"CONFIRMED",payment_state:"CAPTURED"};
+  for(const mode of ["success","foreign-before","unpaid","foreign-response","wrong-time","changed-order","changed-amount","refund","denied","stale-before","stale-after"]){
+    let step=0,live=true,mutations=0;
+    const call=async(url:string,init?:RequestInit)=>{
+      step++;
+      assert.equal(new URL(url).origin,"https://apgic.ru");
+      assert.equal(new Headers(init?.headers).get("cookie"),"fixture-session");
+      assert.equal(init?.cache,"no-store");
+      let value:unknown, status=200;
+      if(step===1)value=mode==="foreign-before"?{...before,booking_id:"foreign"}:before;
+      else if(step===2){value=mode==="unpaid"?order:paid;if(mode==="stale-before")live=false;}
+      else if(step===3){mutations++;assert.equal(init?.method,"POST");assert.equal(new URL(url).pathname,"/v1/client/waitlist/"+wait+"/reschedule");assert.deepEqual(JSON.parse(String(init?.body)),{slot_id:slot});
+        value=mode==="foreign-response"?{...moved,booking_id:"foreign"}:moved;
+        if(mode==="denied")status=403;
+        if(mode==="stale-after")live=false;
+      }else if(step===4)value=mode==="wrong-time"?before:moved;
+      else if(step===5)value=mode==="changed-order"?{...paid,order_id:"replacement"}:mode==="changed-amount"?{...paid,amount_minor:paid.amount_minor+1}:mode==="refund"?{...paid,refund_state:"REQUESTED"}:paid;
+      else throw new Error("unexpected request");
+      return {status,json:async()=>value};
+    };
+    const effect=confirmWaitlistTransfer({baseURL:"https://apgic.ru",sessionCookie:"fixture-session"},wait,slot,booking,moved.starts_at,call,()=>live);
+    if(mode==="success"){assert.deepEqual(await effect,moved);assert.equal(step,5);}
+    else await assert.rejects(effect,mode==="denied"?/BOOKING_SESSION_REQUIRED/:/INVALID|UNAVAILABLE|UNCONFIRMED|CONTEXT_CHANGED/);
+    assert.equal(mutations,["foreign-before","unpaid","stale-before"].includes(mode)?0:1,mode);
+  }
+});

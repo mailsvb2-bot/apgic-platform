@@ -23,7 +23,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const epoch=useRef(0);
   const pagingInFlight=useRef(false);
   const mutationInFlight=useRef(false);
-  const load=useCallback(async()=>{
+  const load=useCallback(async(focusBooking?:string)=>{
     const generation=++epoch.current;
     pagingInFlight.current=false;
     mutationInFlight.current=false;
@@ -39,6 +39,10 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       const value=parseClientPersonalView(await response.json());
       if(generation!==epoch.current)return;
       setView(value);setEditing(value.preferences);setStatus("ready");
+      if(focusBooking){
+        if(value.upcoming.some(x=>x.booking_id===focusBooking&&x.state==="CONFIRMED"))setSelectedBooking(focusBooking);
+        else setMessage("Запись не найдена среди подтверждённых предстоящих консультаций.");
+      }
     }catch{
       if(generation!==epoch.current)return;
       setMessage("Не получилось получить историю с сервера.");setStatus("error");
@@ -130,7 +134,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         <NativeConsultationAccess key={view.identity_id+":"+selectedBooking} baseURL={baseURL} sessionCookie={sessionCookie}
           enabled={consultationEnabled} ownedBookingID={selectedBooking} onClose={()=>setSelectedBooking(null)}
           onMediaObservation={onMediaObservation}/> : null}
-      <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={()=>void load()}/>
+      <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
