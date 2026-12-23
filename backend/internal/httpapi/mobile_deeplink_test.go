@@ -433,3 +433,41 @@ func TestFinanceOrderDeepLinkHTTPRequiresCurrentOwnerAndResolvesCanonicalPath(t 
 		t.Fatalf("finance deep-link resolution=%d %#v body=%s", resolved.Code, payload, resolved.Body.String())
 	}
 }
+
+func TestMobileDeepLinkExpiryIsNotCachedAndFreshLinkStillOpens(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	store := deepLinkTestStore{resources: map[string]mobile.DeepLinkResource{
+		"SPECIALIST:fixture-specialist": {Kind: mobile.LinkSpecialist, TargetID: "fixture-specialist", AccessClass: mobile.LinkPublicResource},
+	}}
+	handler := New(Options{DeepLinks: store, DeepLinkSigningKey: []byte(strings.Repeat("d", 32)), Now: func() time.Time { return now }})
+	issue := func() issueDeepLinkResponse {
+		out := httptest.NewRecorder()
+		payload := `{"kind":"SPECIALIST","target_id":"fixture-specialist"}`
+		handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/v1/mobile/deep-links", strings.NewReader(payload)))
+		var result issueDeepLinkResponse
+		if out.Code != http.StatusCreated || out.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(out.Body.Bytes(), &result) != nil {
+			t.Fatalf("issue %d %s", out.Code, out.Body.String())
+		}
+		if !result.ExpiresAt.Equal(now.Add(15 * time.Minute)) {
+			t.Fatal("signed lifetime changed")
+		}
+		return result
+	}
+	resolve := func(token, decision, reason string) {
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/v1/mobile/deep-links/resolve?token="+token, nil))
+		var value deepLinkResolutionResponse
+		if out.Code != http.StatusOK || out.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(out.Body.Bytes(), &value) != nil || value.Decision != decision || value.ReasonCode != reason {
+			t.Fatalf("resolution %d %s", out.Code, out.Body.String())
+		}
+		if decision == "DENY" && (value.CanonicalPath != "" || value.CanonicalWebFallback != "") {
+			t.Fatal("denied link exposed target")
+		}
+	}
+	old := issue()
+	resolve(old.Token, "ALLOW", mobile.ReasonLinkAllowed)
+	now = now.Add(17 * time.Minute)
+	resolve(old.Token, "DENY", mobile.ReasonLinkExpired)
+	fresh := issue()
+	resolve(fresh.Token, "ALLOW", mobile.ReasonLinkAllowed)
+}

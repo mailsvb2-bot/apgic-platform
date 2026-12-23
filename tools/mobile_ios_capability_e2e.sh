@@ -314,7 +314,6 @@ start_installation_server
 bootstrap_installation_session
 # Do not reserve the offline checkout hold before the long iOS simulator
 # capability suite: it can expire before the checkout/replay proof runs.
-issue_deep_link
 
 export SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113
 export SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.10.0-r0-remote-config
@@ -766,6 +765,10 @@ assert_workspace_switch() {
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/ios-deeplink-e2e.json"
   local expected_target="/specialists/e2e-specialist"
+
+  # The signed link expires after 15 minutes. Issue it at the actual native
+  # journey, not before simulator setup or unrelated capability probes.
+  issue_deep_link
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     launch_registered_app "$UDID" com.apgic.ci >/dev/null

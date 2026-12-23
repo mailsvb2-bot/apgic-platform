@@ -71,6 +71,8 @@ func registerMobileDeepLinks(
 	now func() time.Time,
 ) {
 	mux.HandleFunc("POST /v1/mobile/deep-links", func(w http.ResponseWriter, r *http.Request) {
+		// Signed URLs and their authorization decisions must never be reused from an HTTP cache.
+		w.Header().Set("Cache-Control", "no-store")
 		if store == nil || tokens == nil || tokenConfigErr != nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "DEEPLINK_UNAVAILABLE", "Безопасные ссылки временно недоступны.", false, nil)
 			return
@@ -142,6 +144,8 @@ func registerMobileDeepLinks(
 	})
 
 	mux.HandleFunc("GET /v1/mobile/deep-links/resolve", func(w http.ResponseWriter, r *http.Request) {
+		// Signed URLs and their authorization decisions must never be reused from an HTTP cache.
+		w.Header().Set("Cache-Control", "no-store")
 		if store == nil || tokens == nil || tokenConfigErr != nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "DEEPLINK_UNAVAILABLE", "Безопасные ссылки временно недоступны.", false, nil)
 			return

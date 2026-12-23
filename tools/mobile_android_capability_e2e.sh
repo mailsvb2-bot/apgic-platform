@@ -471,7 +471,6 @@ start_installation_server
 bootstrap_installation_session
 # Reserve the checkout hold only when the offline mutation test starts:
 # the preceding native capability checks can exceed the hold TTL.
-issue_deep_link
 
 "$ADB" reverse tcp:8081 tcp:8081
 "$ADB" reverse tcp:43113 tcp:43113
@@ -650,6 +649,10 @@ PY
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/android-deeplink-e2e.xml"
   local expected_target="/specialists/e2e-specialist"
+
+  # The signed link expires after 15 minutes. Issue it at the actual native
+  # journey, not before simulator setup or unrelated capability probes.
+  issue_deep_link
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W     -a android.intent.action.VIEW     -c android.intent.category.BROWSABLE     -d "$DEEP_LINK_URL"     -p com.apgic.ci     --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"     --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"     --es APGIC_E2E_DEEP_LINK_BASE_URL http://127.0.0.1:43113     >/dev/null

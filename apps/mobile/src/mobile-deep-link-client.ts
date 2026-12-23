@@ -25,7 +25,7 @@ const defaultFetch: FetchLike = (url, options) => fetch(url, options);
 export type NativeDeepLinkAction =
   | { action: "OPEN_APP_PATH"; target: string }
   | { action: "OPEN_WEB_FALLBACK"; target: string }
-  | { action: "BLOCK" };
+  | { action: "BLOCK"; reason?: "EXPIRED" };
 
 export function extractCanonicalDeepLinkToken(rawURL: string): string | null {
   let parsed: URL;
@@ -123,7 +123,7 @@ export async function resolveCanonicalUniversalLink(
     return {action: "BLOCK"};
   }
   const request = options?.request ?? defaultFetch;
-  const headers: Record<string, string> = {Accept: "application/json"};
+  const headers: Record<string, string> = {Accept: "application/json", "Cache-Control": "no-cache"};
   if (options?.sessionCookie) {
     headers.Cookie = options.sessionCookie;
   }
@@ -153,6 +153,9 @@ export async function resolveCanonicalUniversalLink(
   if (!resolution) {
     return {action: "BLOCK"};
   }
+  if (resolution.decision === "DENY" && resolution.reason_code === "DEEPLINK_EXPIRED") {
+    return {action: "BLOCK", reason: "EXPIRED"};
+  }
   return resolveNativeDeepLink(resolution);
 }
 
@@ -180,4 +183,11 @@ export function observeNativeLinks(options: {
     if (generation === 0) receive(url);
   }, () => {});
   return () => { active = false; unsubscribe(); };
+}
+
+// Do not expose protected resource existence or raw backend error codes.
+export function blockedDeepLinkMessage(reason?: "EXPIRED"): string {
+  return reason === "EXPIRED"
+    ? "Срок действия ссылки истёк. Запросите новую ссылку."
+    : "Ссылка недоступна. Проверьте её или запросите новую.";
 }

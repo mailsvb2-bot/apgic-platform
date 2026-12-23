@@ -36,6 +36,7 @@ import {
 import {
   canonicalAPGICOrigin,
   resolveCanonicalUniversalLink,
+  blockedDeepLinkMessage,
   observeNativeLinks,
   extractAccountEmailLink,
 } from "./mobile-deep-link-client.ts";
@@ -308,7 +309,7 @@ function AppRuntime({
     | {status: "IDLE" | "RESOLVING"}
     | {status: "OPEN"; target: string}
     | {status: "FALLBACK"; target: string}
-    | {status: "BLOCKED"}
+    | {status: "BLOCKED"; reason?: "EXPIRED"}
     | {status: "FAIL"; reason: string}
   >({status: "IDLE"});
 
@@ -517,7 +518,7 @@ function AppRuntime({
           await Linking.openURL(action.target);
           return;
         }
-        setDeepLinkState({status: "BLOCKED"});
+        setDeepLinkState({status: "BLOCKED", reason: action.reason});
       } catch (error: unknown) {
         if (!isCurrent()) return;
         setDeepLinkState({
@@ -1454,7 +1455,9 @@ function AppRuntime({
         {deepLinkState.status !== "IDLE" ? (
           <View style={styles.capability} accessibilityRole="summary">
             <Text accessibilityLabel={`deep-link-state:${deepLinkState.status}`}>
-              Deep link: {deepLinkState.status}
+              {deepLinkState.status === "BLOCKED" ? blockedDeepLinkMessage(deepLinkState.reason) :
+                deepLinkState.status === "RESOLVING" ? "Проверяем ссылку…" :
+                deepLinkState.status === "FAIL" ? "Не удалось проверить ссылку. Повторите попытку позже." : "Ссылка проверена."}
             </Text>
             {deepLinkState.status === "OPEN" ? (
               <Text accessibilityLabel={`deep-link-target:${deepLinkState.target}`}>

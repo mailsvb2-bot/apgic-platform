@@ -25,6 +25,16 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         self.assertIn('let contractArgument = "--apgic-e2e-contract="', debug)
         self.assertIn('initialProperties["compatibilityContractVersion"] = contract', debug)
 
+    def test_signed_deep_links_are_issued_inside_the_native_journey(self) -> None:
+        for surface in ("ios", "android"):
+            script = self._read(f"mobile_{surface}_capability_e2e.sh")
+            block = script.split("assert_deep_link_runtime() {", 1)[1].split("\n}\n", 1)[0]
+            self.assertNotIn("\nissue_deep_link\n", script)
+            self.assertIn("  issue_deep_link\n", block)
+            self.assertLess(block.index("  issue_deep_link\n"), block.index("$DEEP_LINK_URL"))
+            self.assertIn("deep-link-state:OPEN", block)
+            self.assertIn("deep-link-target:", block)
+
     def test_org_product_uses_candidate_postgres_not_public_endpoint(self) -> None:
         helper = self._read("mobile_native_postgres_e2e.sh")
         self.assertIn("go build", helper)
