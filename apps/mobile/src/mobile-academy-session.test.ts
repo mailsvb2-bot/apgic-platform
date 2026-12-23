@@ -201,3 +201,39 @@ test("a late entitlement read cannot replace another enrollment or a backgrounde
  await new Promise(resolve=>setTimeout(resolve,10));
  assert.equal(verified,0);assert.equal(lost,0);assert.equal(signal?.aborted,true);
 });
+
+import {academyAuthorOutlineIsValid,watchAcademyAuthorOutline} from "../../../packages/contracts/src/academy-access.ts";
+
+test("author preview closes for another version, state, lesson body, or malformed outline",async()=>{
+ const original={version_id:"v1",state:"DRAFT",modules:[{id:"m1"}],lessons:[{id:"l1",body:"private"}]};
+ assert.equal(academyAuthorOutlineIsValid("v1",original),true);
+ assert.equal(academyAuthorOutlineIsValid("v2",original),false);
+ for(const changed of [{...original,version_id:"v2"},{...original,state:"PUBLISHED"},{...original,lessons:[{id:"l1",body:"replacement"}]},{...original,modules:null}]){
+  let reads=0,finish!:(error:unknown)=>void;
+  const denied=new Promise(resolve=>{finish=resolve;});
+  const stop=watchAcademyAuthorOutline(original,async()=>++reads===1?original:changed as typeof original,()=>true,finish,2,50);
+  assert.equal((await denied as Error).message,"ACADEMY_AUTHOR_PREVIEW_CHANGED");
+  assert.equal(reads,2);stop();
+ }
+});
+
+test("author preview does not accept a deadline failure, expired session or stale response",async()=>{
+ const original={version_id:"v1",state:"DRAFT",modules:[],lessons:[]};
+ for(const hang of [false,true]){
+  let signal:AbortSignal|undefined,finish!:(error:unknown)=>void;
+  const denied=new Promise(resolve=>{finish=resolve;});
+  const stop=watchAcademyAuthorOutline(original,async s=>{
+   signal=s;if(hang)return new Promise<never>(()=>{});
+   throw new AcademyAccessError(401,"CLIENT_SESSION_REQUIRED");
+  },()=>true,finish,2,10);
+  const error=await denied;
+  assert.equal(signal?.aborted,true);
+  assert.equal(hang?(error as Error).message:String((error as AcademyAccessError).status),hang?"ACADEMY_AUTHORITY_TIMEOUT":"401");
+  stop();
+ }
+ let current=true,lost=0,signal:AbortSignal|undefined,complete!:(value:typeof original)=>void;
+ const stop=watchAcademyAuthorOutline(original,s=>{signal=s;return new Promise(resolve=>{complete=resolve;});},()=>current,()=>{lost++;},2,100);
+ current=false;stop();complete({...original,version_id:"v2"});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(lost,0);assert.equal(signal?.aborted,true);
+});

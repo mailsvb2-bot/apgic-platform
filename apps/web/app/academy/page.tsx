@@ -4,13 +4,14 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import "./academy-workspace.css";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline} from "../../../../packages/contracts/src/academy-access.ts";
 
 type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
 type Module = {id:string;version_id:string;title:string;ordinal:number};
 type Lesson = {id:string;module_id:string;title:string;kind:"READING"|"VIDEO"|"ASSESSMENT";ordinal:number;body?:string;media_asset_ref?:string;completed?:boolean;passing_score?:number;available?:boolean};
+type AuthorOutline = {state:string;version_id:string;modules:Module[];lessons:Lesson[]};
 type Enrollment = {id:string;version_id:string;course_id?:string;course_title?:string;version_no?:number;state:string;access_state?:"ACTIVE"|"REVOKED"};
 type Certificate = {verification_url:string;state:string;evidence_candidate_state:string};
 type LearnerCertificate = {id:string;enrollment_id:string;course_title:string;course_version:number;state:string;learning_access_state:string;verification_url:string;evidence_candidate_state:string;issued_at:string};
@@ -144,11 +145,12 @@ export default function AcademyPage(){
  // outstanding outline, lesson or rights read from the previous selection.
  const projection=useRef<{kind:"author"|"learner";id:string;version:string}|null>(null);
  const projectionEpoch=useRef(0);
+ const authorOutline=useRef<AuthorOutline|null>(null);
  const navigationEpoch=useRef(0);
  const refreshEpoch=useRef(0);
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
-  projectionEpoch.current++;projection.current=null;
+  projectionEpoch.current++;projection.current=null;authorOutline.current=null;
   setCourse(null);setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -229,6 +231,24 @@ export default function AcademyPage(){
     setLearningError("Доступ к открытому курсу больше не подтверждён. Обновите список обучений.");
    });
  },[activeEnrollment,view,invalidateIdentityViews,invalidateProjection]);
+ useEffect(()=>{
+  const outline=authorOutline.current;
+  if(view!=="courses"||editorStep!=="preview"||!course||!outline)return;
+  const epoch=projectionEpoch.current;
+  return watchAcademyAuthorOutline(outline,
+   signal=>api<AuthorOutline>(`/v1/academy/courses/${encodeURIComponent(course.id)}/versions/${encodeURIComponent(course.version_id)}/outline`,undefined,undefined,signal),
+   ()=>epoch===projectionEpoch.current&&projection.current?.kind==="author",
+   error=>{
+    navigationEpoch.current++;refreshEpoch.current++;
+    if(academyAuthorityRejected(error))invalidateIdentityViews();
+    else{
+     invalidateProjection();setMine([]);setOwnedCoursesLoaded(false);
+     setOwnedCoursesError("Предпросмотр закрыт: доступ или версия курса изменились.");
+     void refresh();
+    }
+    setEditorStep("structure");setNotice("Предпросмотр закрыт. Откройте курс повторно.");
+   });
+ },[course,editorStep,view,invalidateIdentityViews,invalidateProjection,refresh]);
  async function buyCourse(c:Course,readOnly=false){
   if(checkoutLock.current.has(c.id))return;
   checkoutLock.current.add(c.id);setCheckoutBusy(prev=>({...prev,[c.id]:true}));
@@ -285,19 +305,20 @@ export default function AcademyPage(){
   finally{setBusy(false)}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
-  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};
+  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;
   setPublishError("");setRightsFeedback("");setOfferFeedback(null);setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
   setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);
-  const d=await api<{state:string;modules:Module[];lessons:Lesson[]}>(
+  const d=await api<AuthorOutline>(
    `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/outline`).catch(error=>{
     if(epoch!==projectionEpoch.current)return null;
     if(academyAuthorityRejected(error))invalidateIdentityViews();else invalidateProjection();
     throw error;
    });
   if(!d||epoch!==projectionEpoch.current)return false;
-  setModules(d.modules);setLessons(d.lessons);setModuleID(d.modules[0]?.id||"");
+  if(!academyAuthorOutlineIsValid(selected.version_id,d)){invalidateProjection();throw new Error("Не удалось подтвердить версию курса.");}
+  authorOutline.current=d;setModules(d.modules);setLessons(d.lessons);setModuleID(d.modules[0]?.id||"");
   if(selected.state==="DRAFT"){
    try{
     const rights=await api<{confirmed:boolean;provenance_ref:string}>(

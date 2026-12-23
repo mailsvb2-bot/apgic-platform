@@ -18,7 +18,7 @@ test("a slow public catalog cannot block an independently confirmed private auth
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-  else if(path.endsWith("/outline"))data={state:"DRAFT",modules:[],lessons:[]};
+  else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:draft.version_id,modules:[],lessons:[]};
   else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
   else throw Error("unmocked academy path: "+path);
   await route.fulfill({status:200,json:data});
@@ -145,4 +145,42 @@ for(const change of ["REVOKED","WRONG_VERSION","SESSION_EXPIRED","TIMEOUT"] as c
  await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0,{timeout:6000});
  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
  if(change==="SESSION_EXPIRED")await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toHaveCount(0);
+});
+
+for(const change of ["401","403","VERSION","BODY","TIMEOUT"] as const) test(`author reading preview closes when authority changes: ${change}`,async({page})=>{
+ let changed=false,reads=0,mutations=0,release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve});
+ const outline={state:"DRAFT",version_id:draft.version_id,modules:[{id:lesson.module_id,version_id:draft.version_id,title:"Модуль",ordinal:1}],lessons:[lesson]};
+ await page.route("**/v1/academy/**",async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=="GET")mutations++;
+  let data:unknown={};
+  if(path==="/v1/academy/my-courses")data={courses:changed&&(change==="401"||change==="403")?[]:[draft]};
+  else if(path==="/v1/academy/courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+  else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
+  else if(path.endsWith("/outline")){
+   reads++;
+   if(changed&&(change==="401"||change==="403"))return route.fulfill({status:Number(change),json:{code:"DENIED"}});
+   if(changed&&change==="TIMEOUT")await gate;
+   data=changed&&change==="VERSION"?{...outline,version_id:lesson.id}:changed&&change==="BODY"?{...outline,lessons:[{...lesson,body:"Новая версия текста"}]}:outline;
+  }else throw Error("unmocked academy path: "+path);
+  return route.fulfill({status:200,json:data}).catch(()=>{});
+ });
+ try{
+  await page.goto("/academy?tab=courses&course_id="+draft.id+"&version_id="+draft.version_id);
+  await page.getByRole("button",{name:"Предпросмотр",exact:true}).click();
+  await expect(page.getByText(lesson.body,{exact:true})).toBeVisible();
+  await expect.poll(()=>reads).toBeGreaterThanOrEqual(3);
+  changed=true;
+  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0,{timeout:6000});
+  await expect(page.getByRole("region",{name:"Предпросмотр курса"})).toHaveCount(0);
+  await expect(page.getByText("Предпросмотр закрыт. Откройте курс повторно.")).toBeVisible();
+  expect(mutations).toBe(0);
+ }finally{release();}
 });

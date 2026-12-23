@@ -37,7 +37,7 @@ async function mockAcademy(page:Page, create:(requestID:string)=>{status:number;
  await page.locator("#academy-title").fill(courseTitle);
 }
 
-const outlineOk=()=>({status:200,data:{state:"DRAFT",modules:[],lessons:[]}});
+const outlineOk=()=>({status:200,data:{state:"DRAFT",version_id:draft.version_id,modules:[],lessons:[]}});
 
 test("definitive draft rejection never locks author into ambiguous write recovery",async({page})=>{
  const requests:string[]=[];

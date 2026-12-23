@@ -42,7 +42,7 @@ test("author resumes the selected course and lesson, imports Disk video, and sav
   else if(method==="GET"&&path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(method==="GET"&&path==="/v1/academy/me/certificates")data={certificates:[]};
   else if(method==="GET"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/outline"){
-   data={state:"DRAFT",modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],
+   data={state:"DRAFT",version_id:versionID,modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],
     lessons:[{id:lessonID,module_id:moduleID,title:"Урок 1",kind:"VIDEO",ordinal:1}]};
   }else if(method==="GET"&&path==="/v1/academy/author/cloud-media")data={media};
   else if(method==="GET"&&path==="/v1/academy/author/courses/"+courseID+"/versions/"+versionID+"/media"){
@@ -151,7 +151,7 @@ test("author creates a video lesson before selecting its Yandex Disk file",async
   else if(method==="GET"&&path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(method==="GET"&&path==="/v1/academy/me/certificates")data={certificates:[]};
   else if(method==="GET"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/outline"){
-   data={state:"DRAFT",modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],lessons};
+   data={state:"DRAFT",version_id:versionID,modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],lessons};
   }else if(method==="POST"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/modules/"+moduleID+"/lessons"){
    createdLessonBody=request.postDataJSON() as Record<string,unknown>;
    lessons.push({id:lessonID,module_id:moduleID,title:"Урок 1",kind:"VIDEO",ordinal:1});
