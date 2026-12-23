@@ -63,7 +63,7 @@ func TestCompatibilityOutcomeEvidenceClassifiesContractAndPreservesResponse(t *t
 		}
 	}
 	logged := out.String()
-	for _, marker := range []string{"platform=IOS contract=0.7.0-unsupported status=200", "platform=OTHER contract=OTHER status=200"} {
+	for _, marker := range []string{"platform=IOS contract=0.7.0-unsupported status=200", "platform=unknown contract=unknown status=200"} {
 		if !strings.Contains(logged, marker) {
 			t.Fatalf("missing marker %s", marker)
 		}
@@ -72,5 +72,32 @@ func TestCompatibilityOutcomeEvidenceClassifiesContractAndPreservesResponse(t *t
 		if strings.Contains(logged, secret) {
 			t.Fatalf("unexpected sensitive input in log")
 		}
+	}
+}
+
+func TestCompatibilityDiagnosticProvesNativeContractWithoutLeakingData(t *testing.T) {
+	var out bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(original)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"UPDATE_REQUIRED"}`))
+	})
+	for _, version := range []string{"0.7.0-unsupported", "secret-unexpected-coordinate"} {
+		req := httptest.NewRequest(http.MethodGet,
+			"/v1/mobile/compatibility?platform=IOS&contract_version="+version, nil)
+		req.Header.Set("Cookie", "private-cookie")
+		rec := httptest.NewRecorder()
+		withHelpIntentOutcomeEvidence(next).ServeHTTP(rec, req)
+		if rec.Code != 200 || rec.Body.String() != `{"status":"UPDATE_REQUIRED"}` {
+			t.Fatalf("diagnostic changed response")
+		}
+	}
+	logged := out.String()
+	if !strings.Contains(logged, "platform=IOS contract=0.7.0-unsupported status=200") ||
+		!strings.Contains(logged, "platform=IOS contract=unknown status=200") ||
+		strings.Contains(logged, "private-cookie") || strings.Contains(logged, "secret-unexpected-coordinate") {
+		t.Fatalf("unexpected compatibility diagnostic")
 	}
 }

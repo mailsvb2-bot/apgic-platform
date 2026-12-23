@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   fetchClientCompatibility,
+  allowsCompatibleRuntime,
   isCompatibilityDecision,
 } from "./mobile-compatibility-client.ts";
 
@@ -102,4 +103,23 @@ test("fails closed on unavailable policy instead of assuming compatibility", asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("an incompatible or unverified native client cannot mount protected runtime", () => {
+  const valid = {
+    status: "UPDATE_REQUIRED", reason_code: "CLIENT_CONTRACT_UNSUPPORTED",
+    policy_version: "v1", contract_version: "contract-v2",
+    update_reason: "INCOMPATIBLE_CRITICAL", update_url: "https://apgic.ru/update",
+  } as const;
+  assert.equal(isCompatibilityDecision(valid), true);
+  assert.equal(isCompatibilityDecision({...valid, status: "SUPPORTED", update_reason: undefined, update_url: undefined}), false);
+  assert.equal(isCompatibilityDecision({...valid, update_reason: "LEGAL_CRITICAL"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "IDLE"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "RUNNING"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "FAIL", reason: "offline"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "PASS", decision: valid}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "PASS", decision: {
+    status: "DEPRECATED_BUT_SUPPORTED", reason_code: "CLIENT_VERSION_DEPRECATED",
+    policy_version: "v1", contract_version: "contract-v2",
+  }}), true);
 });

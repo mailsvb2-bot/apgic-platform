@@ -504,9 +504,7 @@ assert_compatibility_policy() {
   local update_output="$EVIDENCE_DIR/ios-compatibility-update-required.json"
   local supported_installation_id
   supported_installation_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-  local launch_attempt observation supported_verified=0 update_verified=0 compatibility_before
-  local supported_marker="APGIC native UI Compatibility HTTP platform=IOS contract=0.8.0-r2-offline-sync status=200"
-  local unsupported_marker="APGIC native UI Compatibility HTTP platform=IOS contract=0.7.0-unsupported status=200"
+  local launch_attempt observation supported_verified=0 update_verified=0
 
   # Do not reuse the preceding capability scenario's app container or AX tree.
   # A fresh install and unique installation ID are mandatory on each attempt.
@@ -516,7 +514,8 @@ assert_compatibility_policy() {
     xcrun simctl install "$UDID" "$APP" ||
       fail "supported compatibility: simulator app install failed"
     rm -f "$supported_output"
-    compatibility_before=$(grep -Fc "$supported_marker" "$SERVER_LOG" || true)
+    local supported_requests_before
+    supported_requests_before="$(grep -c 'APGIC native compatibility platform=IOS contract=0.8.0-r2-offline-sync status=200' "$SERVER_LOG" || true)"
     SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
     SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113 \
     SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.8.0-r2-offline-sync \
@@ -524,15 +523,15 @@ assert_compatibility_policy() {
     SIMCTL_CHILD_APGIC_E2E_SESSION_COOKIE="$SESSION_COOKIE" \
     SIMCTL_CHILD_APGIC_E2E_INSTALLATION_ID="$supported_installation_id" \
     SIMCTL_CHILD_APGIC_E2E_INSTALLATION_PLATFORM=IOS \
-      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract=0.8.0-r2-offline-sync >/dev/null ||
+      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version 0.8.0-r2-offline-sync >/dev/null ||
       fail "supported compatibility: app launch failed"
     for observation in $(seq 1 60); do
       if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$supported_output" 2>/dev/null &&
          json_has_ax_label "$supported_output" "installation-e2e:PASS" &&
          json_has_ax_label "$supported_output" "installation-e2e-state:REVOKED" &&
          json_has_ax_label "$supported_output" "installation-e2e-generation:2" &&
-         [[ $(grep -Fc "$supported_marker" "$SERVER_LOG" || true) -gt "$compatibility_before" ]] &&
-         ! json_has_ax_label "$supported_output" "compatibility-status:UPDATE_REQUIRED"; then
+         ! json_has_ax_label "$supported_output" "compatibility-status:UPDATE_REQUIRED" &&
+         [[ "$(grep -c 'APGIC native compatibility platform=IOS contract=0.8.0-r2-offline-sync status=200' "$SERVER_LOG" || true)" -gt "$supported_requests_before" ]]; then
         supported_verified=1
         break
       fi
@@ -563,11 +562,12 @@ assert_compatibility_policy() {
     xcrun simctl install "$UDID" "$APP" ||
       fail "unsupported compatibility: simulator app install failed"
     rm -f "$update_output"
-    compatibility_before=$(grep -Fc "$unsupported_marker" "$SERVER_LOG" || true)
+    local unsupported_requests_before
+    unsupported_requests_before="$(grep -c 'APGIC native compatibility platform=IOS contract=0.7.0-unsupported status=200' "$SERVER_LOG" || true)"
     SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
     SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113 \
     SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.7.0-unsupported \
-      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract=0.7.0-unsupported >/dev/null ||
+      launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version 0.7.0-unsupported >/dev/null ||
       fail "unsupported compatibility: app launch failed"
     for observation in $(seq 1 60); do
       if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$update_output" 2>/dev/null &&
@@ -576,7 +576,7 @@ assert_compatibility_policy() {
          json_has_ax_label "$update_output" "compatibility-reason:CLIENT_CONTRACT_UNSUPPORTED" &&
          json_has_ax_label "$update_output" "compatibility-update-reason:INCOMPATIBLE_CRITICAL" &&
          json_has_ax_label "$update_output" "compatibility-update-action" &&
-         [[ $(grep -Fc "$unsupported_marker" "$SERVER_LOG" || true) -gt "$compatibility_before" ]]; then
+         [[ "$(grep -c 'APGIC native compatibility platform=IOS contract=0.7.0-unsupported status=200' "$SERVER_LOG" || true)" -gt "$unsupported_requests_before" ]]; then
         update_verified=1
         break
       fi

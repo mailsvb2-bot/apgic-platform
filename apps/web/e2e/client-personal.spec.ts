@@ -277,3 +277,73 @@ test("expired session during automatic waitlist read clears private personal rec
   await expect(page.getByText("Ирина Тестовая")).toHaveCount(0);
   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
 });
+
+for(const outcome of ["confirmed","stale-booking","changed-order","changed-amount","refund","session-expired","late-after-session-loss"] as const){
+  test(`earlier consultation verifies existing payment before navigation: ${outcome}`,async({page})=>{
+    const oldStart=new Date(Date.now()+72*3600000).toISOString();
+    const oldEnd=new Date(Date.parse(oldStart)+3600000).toISOString();
+    const newStart=new Date(Date.now()+48*3600000).toISOString();
+    const newEnd=new Date(Date.parse(newStart)+3600000).toISOString();
+    const wait="123e4567-e89b-42d3-a456-426614174015";
+    const slot="123e4567-e89b-42d3-a456-426614174016-slot-"+newStart.slice(0,16).replace(/[-:]/g,"")+"Z";
+    const original={booking_id:booking,hold_id:"old-hold",state:"CONFIRMED",starts_at:oldStart,ends_at:oldEnd,hold_expires_at:oldStart};
+    const changed={...original,hold_id:"new-hold",starts_at:newStart,ends_at:newEnd};
+    const paid={order_id:"same-order",booking_id:booking,booking_state:"CONFIRMED",payment_state:"CAPTURED",amount_minor:190000,currency:"RUB",provider_id:"test-provider",payment_method:"SBP"};
+    let posted=0,reads:string[]=[],late:()=>void=()=>{},joined=outcome!=="confirmed";
+    const json=(value:unknown,status=200)=>({status,contentType:"application/json",body:JSON.stringify(value)});
+    await page.route("**/v1/client/personal",route=>route.fulfill(json({...makeView(),upcoming:[{...makeView().upcoming[0],starts_at:oldStart,ends_at:oldEnd}]})));
+    const entry={request:{id:wait,mode:"EARLIER",before:oldStart,booking_id:booking},candidates:[{slot:{id:slot,starts_at:newStart},price_minor:190000,currency:"RUB",display_name:"Ирина Тестовая"}]};
+    await page.route("**/v1/client/waitlist",route=>{
+      if(route.request().method()==="POST"){
+        expect(route.request().postDataJSON()).toEqual({mode:"EARLIER",booking_id:booking});joined=true;
+        return route.fulfill(json(entry.request,201));
+      }
+      return route.fulfill(json({entries:joined?[entry]:[]}));
+    });
+    await page.route(`**/v1/bookings/${booking}`,route=>{
+      reads.push("booking");
+      return route.fulfill(json(posted&&outcome!=="stale-booking"?changed:original));
+    });
+    await page.route(`**/v1/bookings/${booking}/order`,async route=>{
+      reads.push("order");
+      if(posted&&outcome==="late-after-session-loss")await new Promise<void>(resolve=>{late=resolve;});
+      if(posted&&outcome==="session-expired")return route.fulfill(json({},403));
+      const value=posted?(outcome==="changed-order"?{...paid,order_id:"replacement"}:outcome==="changed-amount"?{...paid,amount_minor:1}:outcome==="refund"?{...paid,refund_state:"REQUESTED"}:paid):paid;
+      return route.fulfill(json(value));
+    });
+    await page.route(`**/v1/client/waitlist/${wait}/reschedule`,route=>{
+      expect(route.request().method()).toBe("POST");expect(route.request().postDataJSON()).toEqual({slot_id:slot});
+      reads.push("transfer");posted++;return route.fulfill(json(changed));
+    });
+    await page.route("**/v1/client/personal/preferences",r=>r.fulfill(json({},401)));
+    // Any new checkout would violate the paid transfer contract.
+    let checkout=0;await page.route("**/v1/**/checkout*",r=>{checkout++;return r.fulfill(json({},500));});
+    await page.goto("/personal");
+    if(outcome==="confirmed"){
+      await page.getByRole("button",{name:"Найти более раннюю консультацию"}).click();
+      await expect(page.getByText("Без повторной оплаты")).toBeVisible();
+    }
+    await page.getByRole("button",{name:"Перенести запись",exact:true}).click();
+    if(outcome==="confirmed"){
+      await expect(page).toHaveURL(new RegExp(`/bookings/${booking}$`));
+      await expect(page.getByText("Запись подтверждена").first()).toBeVisible();
+      expect(reads.slice(0,5)).toEqual(["booking","order","transfer","booking","order"]);
+    }else if(outcome==="late-after-session-loss"){
+      await expect.poll(()=>reads.length).toBe(5);
+      await page.getByRole("button",{name:"Сохранить настройки"}).click();
+      await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+      const completed=page.waitForResponse(r=>r.url().endsWith(`/v1/bookings/${booking}/order`)&&r.status()===200);
+      late();await completed;await expect(page).toHaveURL(/\/personal$/);
+      await expect(page.getByRole("heading",{name:"Лист ожидания"})).toHaveCount(0);
+    }else if(outcome==="session-expired"){
+      await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+      await expect(page.getByRole("heading",{name:"Лист ожидания"})).toHaveCount(0);
+      await expect(page).toHaveURL(/\/personal$/);
+    }else{
+      await expect(page.getByRole("alert").filter({hasText:"Операция не подтверждена"})).toBeVisible();
+      await expect(page).toHaveURL(/\/personal$/);
+      await expect(page.getByRole("button",{name:"Перенести запись",exact:true})).toHaveCount(0);
+    }
+    expect(posted).toBe(1);expect(checkout).toBe(0);
+  });
+}

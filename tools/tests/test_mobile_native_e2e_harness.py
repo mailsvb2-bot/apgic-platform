@@ -13,17 +13,16 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
     def test_ios_compatibility_requires_fresh_contract_request_and_native_ui(self) -> None:
         ios = self._read("mobile_ios_capability_e2e.sh")
         block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
-        for version, marker, proof in (("0.8.0-r2-offline-sync", "supported_marker", "installation-e2e-generation:2"),
-                                        ("0.7.0-unsupported", "unsupported_marker", "compatibility-update-action")):
-            self.assertIn(f"--apgic-e2e-contract={version}", block)
+        for version, counter, proof in (("0.8.0-r2-offline-sync", "supported_requests_before", "installation-e2e-generation:2"),
+                                         ("0.7.0-unsupported", "unsupported_requests_before", "compatibility-update-action")):
+            self.assertIn(f"--apgic-e2e-contract-version {version}", block)
             self.assertIn(f'contract={version} status=200', block)
-            self.assertIn(f'compatibility_before=$(grep -Fc "${marker}" "$SERVER_LOG" || true)', block)
-            self.assertIn(f'[[ $(grep -Fc "${marker}" "$SERVER_LOG" || true) -gt "$compatibility_before" ]]', block)
+            self.assertIn(f'-gt "${counter}"', block)
             self.assertIn(proof, block)
         swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
         debug = swift.split("#if DEBUG", 1)[1].split("#endif", 1)[0]
-        self.assertIn('let contractArgument = "--apgic-e2e-contract="', debug)
-        self.assertIn('initialProperties["compatibilityContractVersion"] = contract', debug)
+        self.assertIn('arguments.firstIndex(of: "--apgic-e2e-contract-version")', debug)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = arguments[index + 1]', debug)
 
     def test_signed_deep_links_are_issued_inside_the_native_journey(self) -> None:
         for surface in ("ios", "android"):
@@ -51,6 +50,27 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         for surface in ("ios", "android"):
             self.assertIn(f"bash tools/mobile_native_postgres_e2e.sh {surface}", workflow)
+
+    def test_native_compatibility_probe_requires_actual_contract_and_root_gate(self) -> None:
+        app = (ROOT / "apps/mobile/src/App.tsx").read_text(encoding="utf-8")
+        swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        root_gate = app.split("function CompatibilityBoundary(", 1)[1].split("function CompatibilityNotice(", 1)[0]
+        self.assertIn("allowsCompatibleRuntime(required, compatibility)", root_gate)
+        self.assertIn("renderRuntime(compatibility)", root_gate)
+        self.assertIn("Повторить проверку совместимости", root_gate)
+        self.assertIn("fetchClientCompatibility", root_gate)
+        self.assertIn("if (compatibilityBaseURL !== canonicalAPGICOrigin) return;", app)
+        self.assertEqual(app.count("void fetchClientCompatibility("), 1)
+        self.assertIn('arguments.firstIndex(of: "--apgic-e2e-contract-version")', swift)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = arguments[index + 1]', swift)
+        block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
+        for version in ("0.8.0-r2-offline-sync", "0.7.0-unsupported"):
+            self.assertIn(f"--apgic-e2e-contract-version {version}", block)
+            self.assertIn(f"platform=IOS contract={version} status=200", block)
+        self.assertIn('-gt "$unsupported_requests_before"', block)
+        self.assertIn('-gt "$supported_requests_before"', block)
+        self.assertIn('"compatibility-update-action"', block)
 
     def test_remote_config_constants_are_declared_before_use(self) -> None:
         for name in (
