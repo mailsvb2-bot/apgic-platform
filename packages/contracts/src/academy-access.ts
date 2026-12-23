@@ -14,10 +14,10 @@ export function academyEnrollmentStillActive(selected:Pick<EnrollmentAccess,"id"
   return Boolean(selected.id&&selected.version_id)&&list.some(item=>item.id===selected.id&&item.version_id===selected.version_id&&academyEnrollmentIsActive(item));
 }
 
-/** 401 invalidates identity; 403/404 on a bound enrollment also deny its contents. */
+/** 401 invalidates identity; 402/403/404 on a bound enrollment also deny its contents. */
 export function academyAuthorityRejected(error:unknown,enrollmentBound=false):boolean {
   const status=(error as {status?:unknown}|null)?.status;
-  return status===401||(enrollmentBound&&(status===403||status===404));
+  return status===401||(enrollmentBound&&(status===402||status===403||status===404));
 }
 
 type ReadAcademy = <T>(path:string,essential:boolean)=>Promise<T>;

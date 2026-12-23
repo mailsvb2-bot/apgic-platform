@@ -66,11 +66,90 @@ test("shared learner read retains lessons during ordinary history outage but den
  assert.equal(result.groups.ok,true);
  assert.ok(paths.includes("/v1/academy/enrollments/e1/learn:true"));
  assert.ok(paths.includes("/v1/academy/enrollments/e1/attempts:false"));
- for(const status of [401,403,404]){
+ for(const status of [401,402,403,404]){
   const rejected=async<T,>(path:string,essential:boolean):Promise<T>=>{
    if(path.endsWith("/attempts"))throw new AcademyAccessError(status,"access denied");
    return fake<T>(path,essential);
   };
   await assert.rejects(readAcademyLearning("e1",rejected),error=>error instanceof AcademyAccessError&&error.status===status);
  }
+});
+
+import {academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
+
+test("native video completion uses canonical endpoint and server-recorded readback, not player ended",async()=>{
+ const enrollment="enrollment-1",lesson="video-1";
+ const path=nativeAcademyLessonCompletionPath(enrollment,lesson);
+ assert.equal(path,"/v1/academy/enrollments/enrollment-1/lessons/video-1/complete");
+ const writes:string[]=[];
+ let complete=false,delivered=false;
+ const write=async()=>{
+  writes.push(path);
+  if(!delivered)throw new AcademyAccessError(403,"Недостаточно полномочий.");
+  complete=true;return {state:"COMPLETED"};
+ };
+ const read=async<T,>(path:string):Promise<T>=>{
+  if(path.endsWith("/learn"))return {lessons:[{id:lesson,completed:complete}]} as T;
+  if(path.endsWith("/attempts"))return {attempts:[]} as T;
+  if(path.endsWith("/appeals"))return {appeals:[]} as T;
+  if(path.endsWith("/cohorts"))return {cohorts:[]} as T;
+  throw new Error("not a canonical Academy read");
+ };
+ const readback=()=>readAcademyLearning<{id:string;completed:boolean},unknown,unknown,unknown>(enrollment,read);
+ const premature=await academyMutationReadback(()=>true,write,readback);
+ assert.ok(premature&&"error" in premature);
+ assert.equal(premature.projection.lessons[0]?.completed,false);
+ delivered=true;
+ const confirmed=await academyMutationReadback(()=>true,write,readback);
+ assert.ok(confirmed&&!("error" in confirmed));
+ assert.equal(confirmed.projection.lessons[0]?.completed,true);
+ assert.deepEqual(writes,[path,path]);
+});
+
+test("native learner writes cannot reopen a closed projection or report stale certificate",async()=>{
+ let active=true,release!:()=>void,reads=0;
+ const pending=academyMutationReadback(()=>active,async()=>{
+  await new Promise<void>(resolve=>{release=resolve;});
+  return {verification_url:"private-old-certificate"};
+ },async()=>{reads++;return {id:"old"};});
+ active=false;release();
+ assert.equal(await pending,null);
+ assert.equal(reads,0);
+ active=true;
+ let releaseRead!:()=>void;
+ let startRead!:()=>void; const started=new Promise<void>(resolve=>{startRead=resolve;});
+ const refreshing=academyMutationReadback(()=>active,async()=>({ok:true}),async()=>{
+  startRead();await new Promise<void>(resolve=>{releaseRead=resolve;});
+  return {id:"old"};
+ });
+ await started;active=false;releaseRead();
+ assert.equal(await refreshing,null);
+});
+
+test("failed readback after committed write is not a confirmed learning projection",async()=>{
+ let writes=0;
+ for(const status of [401,402,403,404]){
+  const rejected=new AcademyAccessError(status,"access denied");
+  await assert.rejects(academyMutationReadback(()=>true,async()=>{writes++;return {state:"COMPLETED"};},async()=>{throw rejected;}),e=>e===rejected);
+ }
+ assert.equal(writes,4);
+ let read=false;
+ await assert.rejects(academyMutationReadback(()=>true,async()=>{throw new AcademyAccessError(401,"session expired");},async()=>{read=true;return null;}));
+ assert.equal(read,false);
+ assert.equal(await academyMutationReadback(()=>false,async()=>{throw new Error("must not write");},async()=>{throw new Error("must not read");}),null);
+});
+
+test("a hung native write is bounded and reads server truth without submitting twice",async()=>{
+ let signals:AbortSignal[]=[];
+ let readbacks=0;
+ const result=await academyMutationReadback(()=>true,signal=>{
+  signals.push(signal);return new Promise<never>(()=>{});
+ },async()=>{
+  readbacks++;return {lessons:[{id:"lesson",completed:true}]};
+ },10);
+ assert.ok(result&&"error" in result);
+ assert.equal(result.projection.lessons[0]?.completed,true);
+ assert.equal(signals.length,1);
+ assert.equal(signals[0]?.aborted,true);
+ assert.equal(readbacks,1);
 });

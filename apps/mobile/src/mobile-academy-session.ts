@@ -33,3 +33,32 @@ export async function academyReadWithDeadline<T>(read:(signal:AbortSignal)=>Prom
   })]);
  }finally{if(timer!==undefined)clearTimeout(timer);}
 }
+
+/** A native write may finish after account change, screen closure or backgrounding.
+ * A transport acknowledgement alone is not a learner projection.
+ * Re-read the same enrollment before exposing either results or business errors.
+ */
+export async function academyMutationReadback<T,R>(
+ isCurrent:()=>boolean,write:(signal:AbortSignal)=>Promise<T>,readback:()=>Promise<R>,writeDeadlineMs=15000,
+):Promise<{value:T;projection:R;error?:never}|{value?:never;projection:R;error:unknown}|null>{
+ let value:T|undefined;
+ let failure:unknown;
+ let failed=false;
+ if(!isCurrent())return null;
+ try{value=await academyReadWithDeadline(write,writeDeadlineMs)}catch(error){failed=true;failure=error;}
+ if(!isCurrent())return null;
+ if(failed&&academySessionRejected(failure))throw failure;
+ try{
+  const projection=await readback();
+  if(!isCurrent())return null;
+  if(failed)return {projection,error:failure};
+  return {value:value as T,projection};
+ }catch(error){
+  if(!isCurrent())return null;
+  throw error;
+ }
+}
+
+export function nativeAcademyLessonCompletionPath(enrollmentID:string,lessonID:string):string{
+ return `/v1/academy/enrollments/${encodeURIComponent(enrollmentID)}/lessons/${encodeURIComponent(lessonID)}/complete`;
+}
