@@ -84,36 +84,52 @@ func (c *Checker) readRescheduleRequest(ctx context.Context, actor, bookingID, i
 	return scanRescheduleRequest(c.db.QueryRowContext(ctx, participantRequestProjection+" AND q.id=$3::uuid", actor, bookingID, id))
 }
 
-func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, bookingID string) ([]specialist.RescheduleRequest, error) {
+func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, bookingID string) (specialist.RescheduleSnapshot, error) {
+	var out specialist.RescheduleSnapshot
 	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) {
-		return nil, specialist.ErrSlotInvalid
+		return out, specialist.ErrSlotInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
-	var allowed bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+	// Both authority and appointment/proposal evidence belong to exactly the
+	// same read snapshot; a concurrent acceptance cannot produce mixed state.
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT b.id::text,b.state,b.starts_at,b.ends_at FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
  WHERE b.id=$2::uuid AND $1::uuid IN (b.client_identity_id,s.specialist_identity_id)
- AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted($1::uuid))`, actor, bookingID).Scan(&allowed)
-	if err != nil {
-		return nil, err
+ AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted($1::uuid)`, actor, bookingID).Scan(&out.Booking.BookingID, &out.Booking.State, &out.Booking.StartsAt, &out.Booking.EndsAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, specialist.ErrOfferNotAuthorized
 	}
-	if !allowed {
-		return nil, specialist.ErrOfferNotAuthorized
-	}
-	rows, err := c.db.QueryContext(ctx, participantRequestProjection+" ORDER BY CASE WHEN q.state='PENDING' THEN 0 ELSE 1 END,q.created_at DESC,q.id LIMIT 100", actor, bookingID)
 	if err != nil {
-		return nil, err
+		return out, err
+	}
+	rows, err := tx.QueryContext(ctx, participantRequestProjection+" ORDER BY CASE WHEN q.state='PENDING' THEN 0 ELSE 1 END,q.created_at DESC,q.id LIMIT 100", actor, bookingID)
+	if err != nil {
+		return out, err
 	}
 	defer rows.Close()
-	out := make([]specialist.RescheduleRequest, 0)
+	out.Requests = make([]specialist.RescheduleRequest, 0)
 	for rows.Next() {
 		q, e := scanRescheduleRequest(rows)
 		if e != nil {
-			return nil, e
+			return specialist.RescheduleSnapshot{}, e
 		}
-		out = append(out, q)
+		out.Requests = append(out.Requests, q)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return specialist.RescheduleSnapshot{}, err
+	}
+	if err = rows.Close(); err != nil {
+		return specialist.RescheduleSnapshot{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return specialist.RescheduleSnapshot{}, err
+	}
+	return out, nil
 }
 
 func (c *Checker) DecideBookingReschedule(ctx context.Context, actor, bookingID, id, decision string) (specialist.RescheduleRequest, error) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {parseClientPersonalView} from "../../../packages/contracts/src/client-personal.ts";
+import {parseClientPersonalView,reconcilePersonalAppointment} from "../../../packages/contracts/src/client-personal.ts";
 test("mobile rejects incomplete personal history and does not infer consultation completion",()=>{
   const bad={identity_id:"123e4567-e89b-42d3-a456-426614174000",as_of:"2026-10-12T12:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},
     upcoming:[],history:[{booking_id:"123e4567-e89b-42d3-a456-426614174001",state:"COMPLETED"}],requests:[]};
@@ -15,4 +15,16 @@ test("history opens only a provider-completed owned booking, never an unpaid or 
  assert.equal(personalConsultationMayOpen({...row,booking_id:"not-uuid"},true),false);
  assert.equal(personalConsultationMayOpen({...row,state:"HELD"},false),false);
  assert.equal(personalConsultationMayOpen({...row,state:"CONFIRMED",consultation_state:"READY"},false),true);
+});
+
+test("signed current appointment changes exactly its time without destroying history or draft context",()=>{
+ const id="123e4567-e89b-42d3-a456-426614174001",other="123e4567-e89b-42d3-a456-426614174003";
+ const row={booking_id:id,state:"CONFIRMED" as const,starts_at:"2027-01-03T10:00:00Z",ends_at:"2027-01-03T11:00:00Z",specialist_name:"Specialist",specialist_profession:"PSYCHOLOGIST"};
+ const view=parseClientPersonalView({identity_id:"123e4567-e89b-42d3-a456-426614174000",as_of:"2026-12-24T12:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[row,{...row,booking_id:other}],history:[],requests:[]});
+ const moved={booking_id:id,state:"CONFIRMED" as const,starts_at:"2027-01-04T10:00:00Z",ends_at:"2027-01-04T11:00:00Z"};
+ const result=reconcilePersonalAppointment(view,moved);
+ assert.equal(result.upcoming[1].booking_id,id);assert.equal(result.upcoming[1].starts_at,moved.starts_at);
+ assert.equal(result.upcoming[0],view.upcoming[1]);assert.equal(result.preferences,view.preferences);assert.equal(result.history,view.history);assert.equal(result.requests,view.requests);
+ assert.equal(reconcilePersonalAppointment(view,{...moved,booking_id:"123e4567-e89b-42d3-a456-426614174004"}),view);
+ assert.equal(reconcilePersonalAppointment(view,{...moved,state:"CANCELLED"}),view);
 });

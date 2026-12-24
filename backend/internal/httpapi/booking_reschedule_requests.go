@@ -14,7 +14,7 @@ import (
 
 type participantRescheduler interface {
 	ProposeBookingReschedule(context.Context, string, string, string, time.Time) (specialist.RescheduleRequest, error)
-	ReadBookingRescheduleRequests(context.Context, string, string) ([]specialist.RescheduleRequest, error)
+	ReadBookingRescheduleRequests(context.Context, string, string) (specialist.RescheduleSnapshot, error)
 	DecideBookingReschedule(context.Context, string, string, string, string) (specialist.RescheduleRequest, error)
 }
 
@@ -63,7 +63,7 @@ func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Stor
 			fail(w, r, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"requests": rows})
+		writeJSON(w, 200, rows)
 	})
 	mux.HandleFunc("GET /v1/bookings/{id}/reschedule-requests/key", func(w http.ResponseWriter, r *http.Request) {
 		owner, actor, ok := auth(w, r)

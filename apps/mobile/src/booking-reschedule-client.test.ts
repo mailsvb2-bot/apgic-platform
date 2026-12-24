@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey} from "./booking-reschedule-client.ts";
-import {localMinuteToISO} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {localMinuteToISO,parseRescheduleSnapshot,rescheduleAppointmentChanged} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 const booking="123e4567-e89b-42d3-a456-426614174001",id="123e4567-e89b-42d3-a456-426614174002";
 const start="2027-01-02T09:37:00.000Z";
 const row={id,booking_id:booking,proposed_start:start,original_start:"2027-01-02T09:36:00Z",original_end:"2027-01-02T10:36:00Z",created_at:"2026-12-23T12:00:00Z",mine:false,state:"PENDING" as const};
@@ -29,4 +29,18 @@ test("acceptance is only reported for same proposal, same booking and exact time
 test("invalid calendar minutes cannot silently roll into another day",()=>{
  assert.ok(Number.isFinite(Date.parse(localMinuteToISO("2027-01-02T09:37"))));
  assert.throws(()=>localMinuteToISO("2027-02-30T09:37"));assert.throws(()=>localMinuteToISO("2027-01-02T09:37:05"));
+});
+
+test("current booking evidence wins over accepted historical proposals",async()=>{
+ const bookingView={booking_id:booking,state:"CONFIRMED",starts_at:"2027-01-03T09:37:00Z",ends_at:"2027-01-03T10:37:00Z"};
+ const historical={...row,state:"ACCEPTED"};
+ const result=await readReschedules(session,booking,()=>true,async()=>response({booking:bookingView,requests:[historical]}));
+ assert.equal(result.booking.starts_at,bookingView.starts_at);
+ assert.equal(rescheduleAppointmentChanged(result,row.original_start,row.original_end),true);
+ assert.equal(rescheduleAppointmentChanged(result,bookingView.starts_at,bookingView.ends_at),false);
+ assert.throws(()=>parseRescheduleSnapshot({requests:[historical]},booking),/текущее время/);
+ assert.throws(()=>parseRescheduleSnapshot({booking:{...bookingView,booking_id:id},requests:[]},booking),/текущее время/);
+ assert.throws(()=>parseRescheduleSnapshot({booking:bookingView,requests:[row]},booking),/не согласованы/);
+ assert.equal(rescheduleAppointmentChanged(parseRescheduleSnapshot({booking:{...bookingView,state:"CANCELLED"},requests:[]},booking),bookingView.starts_at,bookingView.ends_at),true);
+ await assert.rejects(readReschedules(session,booking,()=>true,async()=>response({},404)),/BOOKING_UNAVAILABLE/);
 });

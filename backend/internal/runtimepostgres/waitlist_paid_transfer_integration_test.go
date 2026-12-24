@@ -358,6 +358,21 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		}
 		return *v.StartsAt
 	}
+	// The participant view must reflect the current canonical booking, not
+	// a historical accepted request or a proposed-but-unaccepted appointment.
+	readParticipantSnapshot := func(owner *http.Cookie, want time.Time) specialist.RescheduleSnapshot {
+		t.Helper()
+		var snapshot specialist.RescheduleSnapshot
+		w := call("GET", proposalPath, "", owner)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(w.Body.Bytes(), &snapshot) != nil ||
+			snapshot.Booking.BookingID != booked.ID || snapshot.Booking.State != "CONFIRMED" || !snapshot.Booking.StartsAt.Equal(want) ||
+			!snapshot.Booking.EndsAt.Equal(want.Add(target.EndsAt.Sub(target.StartsAt))) || snapshot.Requests == nil {
+			t.Fatalf("participant canonical snapshot %d %s", w.Code, w.Body.String())
+		}
+		return snapshot
+	}
+	readParticipantSnapshot(cookie, target.StartsAt)
+	readParticipantSnapshot(specialistCookie, target.StartsAt)
 	// One confirmed daily consultation does not count twice during its own move.
 	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 1}); err != nil {
 		t.Fatal(err)
@@ -393,6 +408,8 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		if !readTime().Equal(current) {
 			t.Fatal("proposal changed booking ahead of agreement")
 		}
+		readParticipantSnapshot(proposer, current)
+		readParticipantSnapshot(approver, current)
 		if w = decide(proposer, op, "ACCEPTED"); w.Code == 200 {
 			t.Fatal("proposer self-approved")
 		}
@@ -414,6 +431,18 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		}
 		if !readTime().Equal(next) {
 			t.Fatal("actual booking time differs from agreed time")
+		}
+		for _, owner := range []*http.Cookie{proposer, approver} {
+			snapshot := readParticipantSnapshot(owner, next)
+			found := false
+			for _, q := range snapshot.Requests {
+				if q.ID == op && q.State == "ACCEPTED" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("remote acceptance missing from canonical appointment snapshot")
+			}
 		}
 		if final := decodeOrder(); *final != *original {
 			t.Fatalf("order changed %+v", final)
@@ -535,6 +564,8 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if final := decodeOrder(); *final != *original {
 		t.Fatal("concurrent transfers changed order")
 	}
+	readParticipantSnapshot(cookie, actual)
+	readParticipantSnapshot(specialistCookie, actual)
 	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 2+len(moves) {
 		t.Fatalf("concurrent revision count %d %v", revisions, err)
 	}

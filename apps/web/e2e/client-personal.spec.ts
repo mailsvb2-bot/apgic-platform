@@ -300,13 +300,22 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
       }
       return route.fulfill(json({entries:joined?[entry]:[]}));
     });
+    // This scenario owns a future appointment, so the participant snapshot
+    // must use the same signed synthetic booking as the personal endpoint.
+    // Leaving it unmocked reaches the anonymous local API and correctly
+    // revokes the private workspace rather than exercising the transfer.
+    await page.route(`**/v1/bookings/${booking}/reschedule-requests`,route=>{
+      expect(route.request().method()).toBe("GET");
+      const current=posted&&outcome!=="stale-booking"?changed:original;
+      return route.fulfill(json({booking:{booking_id:booking,state:current.state,starts_at:current.starts_at,ends_at:current.ends_at},requests:[]}));
+    });
     await page.route(`**/v1/bookings/${booking}`,route=>{
       reads.push("booking");
       return route.fulfill(json(posted&&outcome!=="stale-booking"?changed:original));
     });
     await page.route(`**/v1/bookings/${booking}/order`,async route=>{
       reads.push("order");
-      if(posted&&outcome==="late-after-session-loss")await new Promise<void>(resolve=>{late=resolve;});
+      if(posted&&(outcome==="late-after-session-loss"||outcome==="confirmed"))await new Promise<void>(resolve=>{late=resolve;});
       if(posted&&outcome==="session-expired")return route.fulfill(json({},403));
       const value=posted?(outcome==="changed-order"?{...paid,order_id:"replacement"}:outcome==="changed-amount"?{...paid,amount_minor:1}:outcome==="refund"?{...paid,refund_state:"REQUESTED"}:paid):paid;
       return route.fulfill(json(value));
@@ -318,13 +327,25 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
     await page.route("**/v1/client/personal/preferences",r=>r.fulfill(json({},401)));
     // Any new checkout would violate the paid transfer contract.
     let checkout=0;await page.route("**/v1/**/checkout*",r=>{checkout++;return r.fulfill(json({},500));});
+    if(outcome==="confirmed")await page.clock.install();
     await page.goto("/personal");
     if(outcome==="confirmed"){
+      // Unsaved unrelated preferences must survive automatic calendar updates.
+      await page.getByRole("textbox",{name:"Как к вам обращаться"}).fill("Черновик");
       await page.getByRole("button",{name:"Найти более раннюю консультацию"}).click();
       await expect(page.getByText("Без повторной оплаты")).toBeVisible();
     }
     await page.getByRole("button",{name:"Перенести запись",exact:true}).click();
     if(outcome==="confirmed"){
+      // The paid transfer already committed, but its final order readback is
+      // deliberately suspended. The calendar poll observes the new start in
+      // the meantime and must not tear down the pending verification.
+      await expect.poll(()=>reads.length).toBe(5);
+      await page.clock.fastForward(61000);
+      await expect(page.locator('time[datetime="'+newStart+'"]')).toBeVisible();
+      await expect(page.getByRole("textbox",{name:"Как к вам обращаться"})).toHaveValue("Черновик");
+      await expect(page.getByRole("button",{name:"Перенести запись",exact:true})).toBeDisabled();
+      expect(posted).toBe(1);late();
       await expect(page).toHaveURL(new RegExp(`/bookings/${booking}$`));
       await expect(page.getByText("Запись подтверждена").first()).toBeVisible();
       expect(reads.slice(0,5)).toEqual(["booking","order","transfer","booking","order"]);
@@ -397,5 +418,67 @@ for(const outcome of ["confirmed","wrong-receipt","wrong-readback","lost-reply"]
   }
   expect(posted).toBe(1);
   expect(checkout).toBe(0);
+ });
+}
+
+for(const code of [401,404,503] as const) {
+ test(`participant snapshot denial is scoped correctly: ${code}`,async({page})=>{
+  const starts=new Date(Date.now()+72*3600000).toISOString(),ends=new Date(Date.parse(starts)+3600000).toISOString();
+  let snapshotReads=0;
+  await page.route("**/v1/client/personal",r=>{return r.fulfill({json:{...makeView(),upcoming:[{...makeView().upcoming[0],starts_at:starts,ends_at:ends}]}});});
+  await page.route(`**/v1/bookings/${booking}/reschedule-requests`,r=>{snapshotReads++;return r.fulfill({status:code,json:{}});});
+  await page.clock.install();await page.goto("/personal");
+  if(code===401){
+   await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+   await expect(page.getByText("Ирина Тестовая")).toHaveCount(0);return;
+  }
+  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
+  await expect.poll(()=>snapshotReads).toBeGreaterThan(0);
+  await page.getByRole("textbox",{name:"Как к вам обращаться"}).fill("Черновик");
+  await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
+  if(code===404){
+   await expect.poll(()=>snapshotReads).toBeGreaterThan(1);
+   await expect(page.getByRole("button",{name:"Предложить перенос"})).toHaveCount(0);
+   await expect(page.getByRole("status").filter({hasText:"Запись больше недоступна"})).toBeVisible();
+  }else await expect(page.getByRole("button",{name:"Предложить перенос"})).toBeDisabled();
+  await page.clock.fastForward(61000);
+  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
+  // The actual user-visible draft proves no full workspace remount. Shell
+  // account-entry discovery may independently refresh its own signed view.
+  await expect(page.getByRole("textbox",{name:"Как к вам обращаться"})).toHaveValue("Черновик");
+ });
+}
+
+for(const outcome of ["different-account","session-revoked","authority-unavailable","late-after-session-loss"] as const){
+ test(`scoped 404 revalidates the signed personal owner: ${outcome}`,async({page})=>{
+  const starts=new Date(Date.now()+72*3600000).toISOString(),ends=new Date(Date.parse(starts)+3600000).toISOString();
+  let denied=false,release!:()=>void,started=false;
+  await page.route("**/v1/client/personal",async r=>{
+   const original={...makeView(),upcoming:[{...makeView().upcoming[0],starts_at:starts,ends_at:ends}]};
+   if(!denied)return r.fulfill({json:original});
+   started=true;
+   if(outcome==="late-after-session-loss"){await new Promise<void>(resolve=>{release=resolve;});return r.fulfill({json:original});}
+   if(outcome==="session-revoked")return r.fulfill({status:401,json:{}});
+   if(outcome==="authority-unavailable")return r.fulfill({status:503,json:{}});
+   return r.fulfill({json:{...original,identity_id:"123e4567-e89b-42d3-a456-426614174099",preferences:{...original.preferences,display_name:"Чужой аккаунт"},upcoming:[]}});
+  });
+  await page.route(`**/v1/bookings/${booking}/reschedule-requests`,r=>r.fulfill(denied?{status:404,json:{}}:{json:{booking:{booking_id:booking,state:"CONFIRMED",starts_at:starts,ends_at:ends},requests:[]}}));
+  await page.route("**/v1/client/personal/preferences",r=>r.fulfill({status:401,json:{}}));
+  await page.goto("/personal");await expect(page.getByText("Ирина Тестовая").first()).toBeVisible();
+  await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
+  await expect(page.getByRole("button",{name:"Предложить перенос"})).toBeEnabled();
+  denied=true;await page.getByRole("button",{name:"Обновить предложения"}).click();
+  await expect.poll(()=>started).toBe(true);
+  if(outcome==="late-after-session-loss"){
+   await page.getByRole("button",{name:"Сохранить настройки"}).click();
+   await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+   const lateResponse=page.waitForResponse(r=>new URL(r.url()).pathname==="/v1/client/personal"&&r.status()===200);
+   release();await lateResponse;
+  }
+  if(outcome==="authority-unavailable")await expect(page.getByRole("alert").filter({hasText:"Не удалось подтвердить актуальный личный кабинет"})).toBeVisible();
+  else await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+  await expect(page.getByText("Ирина Тестовая")).toHaveCount(0);
+  await expect(page.getByText("Чужой аккаунт")).toHaveCount(0);
+  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
  });
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access.ts";
-import {readPersonalSessionJSON} from "./client-personal-session.ts";
+import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-owner"};
 test("personal history and deletion factor use one signed session and no cache",async()=>{
   for(const [path,method,value] of [
@@ -45,4 +45,25 @@ test("invalid session or cross-origin path must not issue account-management com
   await assert.rejects(readPersonalSessionJSON(session,"/v1/client/account-deletion-requests/reconfirm",{method:"POST"},()=>false,send),/PERSONAL_SESSION_CHANGED/);
   for(const path of ["https://other.example/v1/client/personal","//other.example/v1/client/personal","/v1/client/../../admin"])
     await assert.rejects(readPersonalSessionJSON(session,path,{},()=>true,send),/PERSONAL_REQUEST_INVALID/);
+});
+
+
+test("scoped 404 revalidation distinguishes same owner, foreign session and unavailable authority",async()=>{
+ const {personalBookingScope}=await import("../../../packages/contracts/src/client-personal.ts");
+ const identity="123e4567-e89b-42d3-a456-426614174000",foreign="123e4567-e89b-42d3-a456-426614174098",booking="123e4567-e89b-42d3-a456-426614174001";
+ const own={identity_id:identity,as_of:"2026-12-24T11:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:"2027-01-03T10:00:00Z",ends_at:"2027-01-03T11:00:00Z",specialist_name:"synthetic",specialist_profession:"PSYCHOLOGIST"}],history:[],requests:[]};
+ const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status});
+ const same=await readPersonalBookingScope(session,()=>true,async(url,init)=>{assert.equal(url,session.baseURL+"/v1/client/personal");assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);return reply(own);});
+ assert.equal(personalBookingScope(same,identity,booking),"OWNED");
+ const another=await readPersonalBookingScope(session,()=>true,async()=>reply({...own,identity_id:foreign}));
+ assert.equal(personalBookingScope(another,identity,booking),"SESSION_CHANGED");
+ assert.equal(personalBookingScope({...same,upcoming:[]},identity,booking),"BOOKING_REMOVED");
+ await assert.rejects(readPersonalBookingScope(session,()=>true,async()=>reply({},401)),/SCOPE_SESSION_LOST/);
+ await assert.rejects(readPersonalBookingScope(session,()=>true,async()=>reply({},503)),/SCOPE_UNAVAILABLE/);
+ let abortSignal:AbortSignal|undefined;
+ await assert.rejects(readPersonalBookingScope(session,()=>true,async(_,init)=>{abortSignal=init?.signal??undefined;return new Promise<Response>(()=>{});},5),/SCOPE_UNAVAILABLE/);
+ assert.equal(abortSignal?.aborted,true);
+ let current=true,release!:(r:Response)=>void;
+ const pending=readPersonalBookingScope(session,()=>current,async()=>new Promise<Response>(r=>release=r));
+ current=false;release(reply(own));await assert.rejects(pending,/PERSONAL_SESSION_CHANGED/);
 });

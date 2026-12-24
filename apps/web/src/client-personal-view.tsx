@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,personalProgressLabel,
+  personalBookingLabel,personalConsultationLabel,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -10,6 +10,7 @@ import {loadClientPersonal,saveClientPersonalPreferences,recordPersonalCheckIn,P
 import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
 import BookingReschedulePanel from "./booking-reschedule-panel";
+import type {RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
 function formatDate(iso:string,zone:string) {
   try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
@@ -59,7 +60,7 @@ function PersonalCheckIn({booking,onSaved,onSessionLost}:{booking:ClientPersonal
     {error?<p role="alert">{error}</p>:null}
   </form>;
 }
-function BookingList({items,zone,onSaved,onSessionLost,onRescheduled}:{items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:()=>void}){
+function BookingList({items,zone,onSaved,onSessionLost,onRescheduled,onRescheduleUnavailable}:{items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:(appointment:RescheduleAppointment)=>void;onRescheduleUnavailable?:(bookingID:string)=>void}){
   if(!items.length)return <p className="personal-muted">Здесь пока нет записей.</p>;
   return <ul className="personal-booking-list">{items.map(item=>
     <li className="personal-booking" key={item.booking_id}>
@@ -71,7 +72,7 @@ function BookingList({items,zone,onSaved,onSessionLost,onRescheduled}:{items:Cli
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
-      {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} onChanged={onRescheduled} onSessionLost={onSessionLost}/>:null}
+      {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} startsAt={item.starts_at} endsAt={item.ends_at} onChanged={onRescheduled} onSessionLost={onSessionLost} onUnavailable={onRescheduleUnavailable}/>:null}
       {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
     </li>)}</ul>;
 }
@@ -83,6 +84,7 @@ export default function ClientPersonalView(){
   const [saving,setSaving]=useState(false);
   const [draft,setDraft]=useState<ClientPersonalPreferences|null>(null);
   const epoch=useRef(0);
+  const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const reload=useCallback(async()=>{
     const current=++epoch.current;
     setStatus("loading");setData(null);setError("");setDraft(null);
@@ -102,6 +104,27 @@ export default function ClientPersonalView(){
     setData(null);setDraft(null);setStatus("unauthorized");
     setError("Нет подтверждённой сессии. Войдите повторно.");
   },[]);
+  // A scoped proposal 404 cannot distinguish an unsupported booking from
+  // a former account. Verify the signed owner again, without remounting
+  // waitlist or preference flows when the same ownership is confirmed.
+  const revalidateBookingScope=async(bookingID:string)=>{
+    const current=epoch.current,identity=data?.identity_id;
+    if(!identity)return;
+    let read=scopeRead.current;
+    if(!read||read.epoch!==current){read={epoch:current,promise:loadClientPersonal("",AbortSignal.timeout(5000))};scopeRead.current=read;}
+    try{
+      const fresh=await read.promise;
+      if(current!==epoch.current)return;
+      const scope=personalBookingScope(fresh,identity,bookingID);
+      if(scope==="SESSION_CHANGED"){revokeSession();return;}
+      if(scope==="BOOKING_REMOVED")setData(previous=>previous?.identity_id===identity?
+        {...previous,upcoming:previous.upcoming.filter(x=>x.booking_id!==bookingID)}:previous);
+    }catch(e){
+      if(current!==epoch.current)return;
+      if(e instanceof PersonalAPIError&&e.reason==="SESSION")revokeSession();
+      else{epoch.current++;setData(null);setDraft(null);setStatus("error");setError("Не удалось подтвердить актуальный личный кабинет.");}
+    }finally{if(scopeRead.current===read)scopeRead.current=null;}
+  };
   const loadMore=async()=>{
     if(!data?.next_history_cursor||loadingMore)return;
     const cursor=data.next_history_cursor;
@@ -167,7 +190,7 @@ export default function ClientPersonalView(){
       <div className="personal-grid">
         <section className="personal-section" aria-labelledby="personal-upcoming">
           <h2 id="personal-upcoming">Предстоящие записи</h2>
-          <BookingList items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={()=>void reload()} onSessionLost={revokeSession}/>
+          <BookingList items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={appointment=>{if(appointment.state==="CONFIRMED")setData(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void reload();}} onRescheduleUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={revokeSession}/>
           <a href="/#start">Найти специалиста</a>
         </section>
         <section className="personal-section" aria-labelledby="personal-requests">

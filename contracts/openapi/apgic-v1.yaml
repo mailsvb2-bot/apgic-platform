@@ -3380,10 +3380,20 @@ components:
         created_at: { type: string, format: date-time }
         state: { type: string, enum: [PENDING, ACCEPTED, DECLINED, CANCELLED, STALE] }
         mine: { type: boolean }
+    BookingRescheduleAppointment:
+      type: object
+      required: [booking_id, state, starts_at, ends_at]
+      properties:
+        booking_id: { type: string, format: uuid }
+        state: { type: string, enum: [HELD, PENDING_PAYMENT, CONFIRMED, CANCELLED, EXPIRED, COMPLETED, NO_SHOW] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
     BookingRescheduleRequests:
       type: object
-      required: [requests]
+      required: [booking, requests]
       properties:
+        booking:
+          $ref: '#/components/schemas/BookingRescheduleAppointment'
         requests:
           type: array
           items:

@@ -14,3 +14,17 @@ type RescheduleRequest struct {
 	Mine          bool      `json:"mine"`
 	CreatedAt     time.Time `json:"created_at"`
 }
+
+// RescheduleSnapshot reads the canonical appointment and its proposals in one
+// signed database snapshot. Historical ACCEPTED requests do not define the
+// current appointment, since it may already have moved again.
+type RescheduleSnapshot struct {
+	Booking  RescheduleAppointment `json:"booking"`
+	Requests []RescheduleRequest   `json:"requests"`
+}
+type RescheduleAppointment struct {
+	BookingID string    `json:"booking_id"`
+	State     string    `json:"state"`
+	StartsAt  time.Time `json:"starts_at"`
+	EndsAt    time.Time `json:"ends_at"`
+}

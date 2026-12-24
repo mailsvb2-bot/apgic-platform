@@ -1,5 +1,5 @@
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
-import {parseRescheduleRequest,parseRescheduleRequests,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {parseRescheduleRequest,parseRescheduleSnapshot,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 export const validRescheduleUUID=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 export type RescheduleSession={baseURL:string;sessionCookie?:string};
 export async function rescheduleJSON(s:RescheduleSession,path:string,init:RequestInit,current:()=>boolean,send:typeof fetch=fetch):Promise<unknown>{
@@ -13,6 +13,7 @@ export async function rescheduleJSON(s:RescheduleSession,path:string,init:Reques
  const res=await send(url.toString(),{...init,headers,credentials:"include",cache:"no-store"});
  if(!current())throw new Error("RESCHEDULE_CONTEXT_CHANGED");
  if(res.status===401||res.status===403)throw new Error("RESCHEDULE_SESSION_LOST");
+ if(res.status===404)throw new Error("RESCHEDULE_BOOKING_UNAVAILABLE");
  if(!res.ok)throw new Error(res.status===409?"Время недоступно или запись уже изменилась.":"Не удалось выполнить действие.");
  const value=await res.json();if(!current())throw new Error("RESCHEDULE_CONTEXT_CHANGED");return value;
 }
@@ -21,7 +22,7 @@ export function reschedulePath(bookingID:string){
  return "/v1/bookings/"+bookingID+"/reschedule-requests";
 }
 export async function readReschedules(s:RescheduleSession,id:string,current:()=>boolean,send:typeof fetch=fetch){
- return parseRescheduleRequests(await rescheduleJSON(s,reschedulePath(id),{},current,send),id);
+ return parseRescheduleSnapshot(await rescheduleJSON(s,reschedulePath(id),{},current,send),id);
 }
 export async function rescheduleKey(s:RescheduleSession,id:string,current:()=>boolean,send:typeof fetch=fetch){
  const result=await rescheduleJSON(s,reschedulePath(id)+"/key",{},current,send) as {request_key?:unknown};
