@@ -3,6 +3,7 @@ import {expect,test} from "@playwright/test";
 // A disabled instant-duty deployment must not advertise a functioning dispatch.
 // The canonical API remains the only availability owner; the UI never invents a specialist.
 test("disabled instant duty is explained and cannot dispatch a confirmed request",async({page})=>{
+ const intentID="e9ac7728-9368-45f1-b137-30a74bb877a1",clientID="dc8b6720-d1a3-4ee3-aeb9-2b0d8855e91c";
  let dispatchAttempts=0;
  await page.route("**/v1/instant/active",route=>route.fulfill({
   status:503,contentType:"application/json",
@@ -10,11 +11,11 @@ test("disabled instant duty is explained and cannot dispatch a confirmed request
  }));
  await page.route("**/v1/help-intents",route=>route.fulfill({
   status:201,contentType:"application/json",
-  body:JSON.stringify({id:"intent-1",topics:["sleep"],goals:[],context:{}})
+  body:JSON.stringify({id:intentID,client_identity_id:clientID,topics:["sleep"],goals:[],context:{}})
  }));
- await page.route("**/v1/help-intents/intent-1/confirm",route=>route.fulfill({
+ await page.route("**/v1/help-intents/"+intentID+"/confirm",route=>route.fulfill({
   status:200,contentType:"application/json",
-  body:JSON.stringify({id:"intent-1",topics:["sleep"],goals:[],context:{}})
+  body:JSON.stringify({id:intentID,client_identity_id:clientID,topics:["sleep"],goals:[],context:{}})
  }));
  await page.route("**/v1/instant/dispatches",route=>{
   dispatchAttempts++;
