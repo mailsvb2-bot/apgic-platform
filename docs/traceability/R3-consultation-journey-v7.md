@@ -113,3 +113,46 @@ order/capture. External payment remains synthetic. Native protocol tests and
 browser scenarios exercise proposal creation/approval through the user
 interfaces. Physical client, live notification dispatch and production
 acceptance remain separate.
+
+### Specific specialist waitlist: current authority and recoverable reservation
+
+A signed specific-specialist preference is accepted only for an existing
+confirmed intent and currently published, compatible profile. The public
+directory owner supplies the specialist display name even when there are no
+priced/free slots; an unpublished or incompatible profile is not exposed as
+available. Preferences are still not reservations. The owner-specific
+projection distinguishes waiting, available, unavailable, expired, reserved
+and transferred states. A publication change never erases an already
+durable hold or confirmed booking. No specialist-side access to a client's
+private preference is introduced: the existing calendar owner exposes an
+accepted exclusive hold only as reserved time, not an invented booking.
+
+Web and native submit the same 7/14/30-day preference contract and verify
+the actual acknowledged date and selected specialist. A slot acceptance
+uses the existing waitlist/booking owner, not a second reservation path.
+Both clients validate the returned slot and independently re-read the
+specific waitlist entry, hold and booking identity before entering the
+existing checkout. A lost or contradictory response cannot start checkout
+or cause an automatic repeat mutation; the signed read recovers an already
+committed hold. Removing a preference explicitly leaves the booking intact.
+Notification and payment owners, consent and provider boundaries remain
+unchanged.
+
+The signed HTTP/isolated PostgreSQL live-supply test covers unrelated and
+unpublished specialist rejection, named waiting without availability,
+withdrawal, expiry, republishing, reservation/readback after restart,
+foreign-client denial, specialist calendar exclusivity, notification
+episode replay and recovery after publication revocation. Desktop Web
+protocol fixtures and native shared-contract tests cover rejected receipts,
+mismatched canonical readback, account-context invalidation and uncertain
+responses. Previous paid appointment transfer acceptance remains mandatory.
+No real payment or notification dispatch, native physical device, or
+production readiness is inferred.
+
+Real browser integration also exposed a preexisting personal-cabinet blocker:
+PostgreSQL's database/sql driver returns HelpIntent topic arrays as strings,
+not Go slices. The previous projection returned HTTP 503 for any owner with a
+request (including a newly joined waitlist). The canonical personal reader now
+uses the same explicit JSON array projection as the journey owner; the isolated
+integration proves both a confirmed multi-topic request and an empty draft,
+with private text omitted and foreign sessions isolated across restart.

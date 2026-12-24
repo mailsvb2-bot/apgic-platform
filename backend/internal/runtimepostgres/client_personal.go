@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -88,7 +89,7 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 		view.NextHistoryCursor = clientpersonal.EncodeCursor(last.StartsAt, last.ID)
 	}
 	// No raw free_text or consultation transcript in the personal summary.
-	requests, err := tx.QueryContext(ctx, `SELECT id::text,state,topics,created_at
+	requests, err := tx.QueryContext(ctx, `SELECT id::text,state,to_json(topics)::text,created_at
         FROM help_intents WHERE identity_id=$1::uuid ORDER BY created_at DESC,id DESC LIMIT 10`, identityID)
 	if err != nil {
 		return view, fmt.Errorf("read client requests: %w", err)
@@ -96,8 +97,14 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 	defer requests.Close()
 	for requests.Next() {
 		var item clientpersonal.Request
-		if err = requests.Scan(&item.ID, &item.State, &item.Topics, &item.CreatedAt); err != nil {
+		var topicsJSON string
+		if err = requests.Scan(&item.ID, &item.State, &topicsJSON, &item.CreatedAt); err != nil {
 			return view, fmt.Errorf("scan client request: %w", err)
+		}
+		// database/sql returns PostgreSQL text[] as a driver string; use
+		// the same explicit JSON projection as the canonical journey reader.
+		if err = json.Unmarshal([]byte(topicsJSON), &item.Topics); err != nil {
+			return view, fmt.Errorf("decode client request topics: %w", err)
 		}
 		if item.Topics == nil {
 			item.Topics = []string{}
