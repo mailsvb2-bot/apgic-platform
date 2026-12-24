@@ -779,7 +779,8 @@ assert_deep_link_runtime() {
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
        json_has_ax_label "$output" "deep-link-state:OPEN" &&
-       json_has_ax_label "$output" "deep-link-target:${expected_target}"; then
+       json_has_ax_label "$output" "deep-link-target:${expected_target}" &&
+       python3 "$ROOT/tools/mobile_deep_link_evidence.py" ios "$expected_target" "$output"; then
       echo "iOS installed-app canonical deep-link resolution: PASS"
       return 0
     fi

@@ -659,7 +659,8 @@ assert_deep_link_runtime() {
     if "$ADB" shell uiautomator dump /sdcard/apgic-deeplink-e2e.xml >/dev/null 2>&1 &&
        "$ADB" pull /sdcard/apgic-deeplink-e2e.xml "$output" >/dev/null 2>&1 &&
        grep -q 'deep-link-state:OPEN' "$output" &&
-       grep -q "deep-link-target:${expected_target}" "$output"; then
+       grep -q "deep-link-target:${expected_target}" "$output" &&
+       python3 "$ROOT/tools/mobile_deep_link_evidence.py" android "$expected_target" "$output"; then
       echo "Android installed-app canonical deep-link VIEW intent: PASS"
       return 0
     fi
