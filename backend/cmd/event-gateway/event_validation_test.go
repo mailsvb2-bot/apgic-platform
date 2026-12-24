@@ -28,6 +28,11 @@ func TestGatewayAcademyCanonicalOutboxEnvelope(t *testing.T) {
 		t.Fatal("canonical persisted Academy course event rejected")
 	}
 	m := e
+	m.EventType = "academy.offer.updated"
+	m.IdempotencyKey = m.EventType + "/" + m.AggregateRef + "/" + m.EventID
+	if !validGatewayEnvelope(m) {
+		t.Fatal("canonical Academy offer update rejected")
+	}
 	m.EventType = "academy.module.added"
 	m.IdempotencyKey = m.EventType + "/" + m.AggregateRef + "/" + m.EventID
 	m.AggregateRef = "academy/version/0bc2d8cf-fe32-4e8d-99fb-e48a17fec90f"
