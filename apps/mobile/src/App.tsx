@@ -1403,7 +1403,17 @@ function AppRuntime({
         ) : null}
 
         {remoteConfigRequired ? (
-          <View style={styles.capability} accessibilityRole="summary">
+          // Replace the entire native accessibility subtree when the policy
+          // resolves. Reusing the RUNNING Text's native tag can leave stale
+          // status/layout alongside the resolved source and kill-switch labels.
+          <View
+            key={remoteConfig.status === "PASS"
+              ? `remote-config:PASS:${remoteConfig.source}:${remoteConfig.reasonCode}:${remoteConfig.disabledCapabilities.join(",")}`
+              : `remote-config:${remoteConfig.status}`}
+            collapsable={false}
+            style={styles.capability}
+            accessibilityRole="summary"
+          >
             <Text accessibilityLabel={`remote-config-e2e:${remoteConfig.status}`}>
               Remote config: {remoteConfig.status}
             </Text>
