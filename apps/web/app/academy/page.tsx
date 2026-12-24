@@ -4,7 +4,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import "./academy-workspace.css";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -18,7 +18,7 @@ type LearnerCertificate = {id:string;enrollment_id:string;course_title:string;co
 type Cohort = {id:string;version_id:string;label:string;capacity:number;members:number;is_member?:boolean;starts_at?:string;enrollment_closes_at?:string};
 type LearnerAppeal = {id:string;attempt_id:string;state:string;reason:string;submitted_at:string};
 type LearnerAttempt = {id:string;lesson_id:string;attempt_no:number;result:"PENDING"|"PASSED"|"FAILED";score?:number;submitted_at:string;evaluated_at?:string};
-type ReviewAttempt = {attempt_id:string;enrollment_id:string;lesson_id:string;attempt_no:number;response_text:string;submitted_at:string;rubric_version:string;passing_score:number;course_title:string;lesson_title:string};
+type ReviewAttempt=AcademyReviewAttempt;
 type AuthorReport = {courses:{course_id:string;title:string;enrollments:number;completed:number;active_access:number;pending_assessments:number;passed_assessments:number}[];gross_captures:{course_id:string;currency:string;captured_count:number;captured_gross_minor:number}[];revenue_state:string};
 
 type BankRedirect = {order_id:string;payment_url:string;state:string};
@@ -33,7 +33,7 @@ async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,stri
  const response=await fetch(path,{method:body===undefined?"GET":"POST",
   headers:{"Content-Type":"application/json",...extraHeaders},
   credentials:"same-origin",cache:"no-store",
-  signal:body===undefined?(readSignal??AbortSignal.timeout(15000)):undefined,
+  signal:readSignal??(body===undefined?AbortSignal.timeout(15000):undefined),
   body:body===undefined?undefined:JSON.stringify(body)});
  const data=await response.json().catch(()=>({}));
  if(!response.ok)throw Object.assign(new Error(data.message_safe||data.code||"Сервис временно недоступен"),{code:data.code,status:response.status});
@@ -119,6 +119,8 @@ export default function AcademyPage(){
  const [attemptHistoryError,setAttemptHistoryError]=useState(false);
  const [learnerAppeals,setLearnerAppeals]=useState<LearnerAppeal[]>([]);
  const [attemptID,setAttemptID]=useState("");
+ const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
+ const reviewLock=useRef(false);
  const [pendingReviews,setPendingReviews]=useState<ReviewAttempt[]>([]);
  const [reviewError,setReviewError]=useState("");
  const [authorReport,setAuthorReport]=useState<AuthorReport|null>(null);
@@ -157,7 +159,7 @@ export default function AcademyPage(){
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
   identityEpoch.current++;invalidateProjection();
-  setMine([]);setEnrollments([]);setPendingReviews([]);setAuthorReport(null);setAuthorCohorts([]);
+  setMine([]);setEnrollments([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);setCertificates([]);setCertificatesUnavailable(true);setNotifications(null);
   setCheckoutProblem({});setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
@@ -216,6 +218,20 @@ export default function AcademyPage(){
    })
   ]);
  },[invalidateProjection,invalidateIdentityViews]);
+ useEffect(()=>{
+  if(view!=="reviews"||busy||reviewPending!==null)return;
+  const epoch=navigationEpoch.current,identity=identityEpoch.current;
+  return watchAcademyReviewQueue(signal=>api("/v1/academy/review/attempts",undefined,undefined,signal),
+   ()=>epoch===navigationEpoch.current&&identity===identityEpoch.current,
+   items=>{
+    setPendingReviews(items);setReviewError("");
+    if(attemptID&&!items.some(item=>item.attempt_id===attemptID)){setAttemptID("");setEvaluationEvidence("");}
+   },error=>{
+    if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+    setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");
+    setReviewError("Очередь проверки работ больше не подтверждена.");
+   });
+ },[view,busy,reviewPending,attemptID,invalidateIdentityViews]);
  useEffect(()=>{void refresh().catch(error=>setNotice(String(error)))},[refresh]);
  useEffect(()=>{
   if(view!=="learning"||!activeEnrollment)return;
@@ -303,6 +319,38 @@ export default function AcademyPage(){
   try{const result=await work();if(navigation===navigationEpoch.current)await after(result);await refresh()}
   catch(error){if(navigation===navigationEpoch.current)setNotice(error instanceof Error?error.message:"Операция не выполнена")}
   finally{setBusy(false)}
+ }
+ async function submitReview(){
+  if(reviewLock.current)return;
+  const item=pendingReviews.find(work=>work.attempt_id===attemptID);
+  let decision:AcademyReviewDecision;
+  try{
+   if(reviewPending)decision=reviewPending;
+   else if(item&&!reviewError)decision=academyReviewDecision(item,evaluationScore,evaluationEvidence);
+   else throw new Error("Выберите работу из актуальной очереди.");
+  }catch(error){setNotice(error instanceof Error?error.message:"Не удалось проверить решение.");return;}
+  const nav=navigationEpoch.current,identity=identityEpoch.current;
+  const current=()=>nav===navigationEpoch.current&&identity===identityEpoch.current;
+  reviewLock.current=true;setBusy(true);setReviewPending(decision);setPendingReviews([]);
+  try{
+   const receipt=await api<unknown>(academyReviewPath(decision),decision.input,undefined,AbortSignal.timeout(15000));
+   if(!current())return;
+   if(!academyReviewReceiptMatches(decision,receipt))throw new Error("ACADEMY_REVIEW_UNCONFIRMED");
+   setReviewPending(null);setAttemptID("");setEvaluationEvidence("");
+   setPendingReviews(previous=>previous.filter(work=>work.attempt_id!==decision.attempt.attempt_id));
+   setNotice("Оценка подтверждена сервером.");
+   await refresh();
+  }catch(error){
+   if(!current())return;
+   if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+   if([400,402,403,404,409,422].includes((error as {status:number})?.status)){
+    setReviewPending(null);setAttemptID("");setEvaluationEvidence("");setPendingReviews([]);
+    setNotice(error instanceof Error?error.message:"Изменение не разрешено.");
+    await refresh();return;
+   }
+   setPendingReviews([]);setAttemptID("");
+   setNotice("Ответ не подтверждён. Повторите проверку того же решения без изменения оценки.");
+  }finally{reviewLock.current=false;setBusy(false);}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
   const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;
@@ -523,7 +571,7 @@ export default function AcademyPage(){
     }
    });
  }
- function navigate(next:typeof view){navigationEpoch.current++;invalidateProjection();setView(next);}
+ function navigate(next:typeof view){navigationEpoch.current++;invalidateProjection();setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setView(next);}
  async function openAuthorPreview(selected:Course,lessonID?:string){
   setBusy(true);setNotice("");setEditorStep("structure");
   try{
@@ -1114,19 +1162,16 @@ export default function AcademyPage(){
     <h3>{item.course_title} — {item.lesson_title}</h3>
     <p>Попытка {item.attempt_no}, рубрика {item.rubric_version}, порог {item.passing_score}/100</p>
     <p style={{whiteSpace:"pre-wrap"}}>{item.response_text}</p>
-    <button disabled={busy} onClick={()=>{setAttemptID(item.attempt_id);setEvaluationScore(item.passing_score)}}>Проверить эту работу</button>
+    <button disabled={busy||reviewPending!==null} onClick={()=>{setAttemptID(item.attempt_id);setEvaluationScore(item.passing_score);setEvaluationEvidence("")}}>Проверить эту работу</button>
    </article>)}</div>
-   <form className="panel specialist-form" onSubmit={e=>{e.preventDefault();void act(
-    ()=>api(`/v1/academy/attempts/${attemptID}/evaluate`,
-    {score:evaluationScore,evidence_ref:evaluationEvidence}),
-    async()=>{setNotice("Оценка сохранена с evidence, успешное задание включено в прогресс.");setAttemptID("")})}}>
-    <label htmlFor="academy-attempt">ID попытки ученика</label>
-    <input id="academy-attempt" value={attemptID} onChange={e=>setAttemptID(e.target.value)} required/>
+   <form className="panel specialist-form" onSubmit={e=>{e.preventDefault();void submitReview()}}>
+    <label htmlFor="academy-attempt">ID попытки ученика (из очереди)</label>
+    <input id="academy-attempt" value={reviewPending?.attempt.attempt_id??attemptID} readOnly/>
     <label htmlFor="academy-score">Оценка от 0 до 100</label>
-    <input id="academy-score" type="number" min={0} max={100} value={evaluationScore} onChange={e=>setEvaluationScore(Number(e.target.value))}/>
+    <input id="academy-score" type="number" min={0} max={100} step={1} value={evaluationScore} disabled={busy||reviewPending!==null} onChange={e=>setEvaluationScore(Number(e.target.value))}/>
     <label htmlFor="academy-evidence">Ссылка на проверяемое доказательство решения (opaque reference)</label>
-    <input id="academy-evidence" value={evaluationEvidence} onChange={e=>setEvaluationEvidence(e.target.value)} required/>
-    <button disabled={busy||Boolean(reviewError)}>Зафиксировать оценку</button>
+    <input id="academy-evidence" value={evaluationEvidence} disabled={busy||reviewPending!==null} onChange={e=>setEvaluationEvidence(e.target.value)} />
+    <button disabled={busy||(!reviewPending&&(Boolean(reviewError)||!attemptID||!evaluationEvidence.trim()))}>{reviewPending?"Проверить то же решение":"Зафиксировать оценку"}</button>
    </form>
   </section>}
   </div>

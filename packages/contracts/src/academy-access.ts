@@ -131,3 +131,47 @@ export async function readAcademyLearning<L,A,P,C>(enrollmentID:string,read:Read
   if(!Array.isArray(data.lessons))throw new Error("ACADEMY_INVALID_LESSONS");
   return {lessons:data.lessons,history,review,groups};
 }
+
+export type AcademyReviewAttempt={
+  attempt_id:string;enrollment_id:string;lesson_id:string;attempt_no:number;
+  response_text:string;submitted_at:string;rubric_version:string;passing_score:number;
+  course_title:string;lesson_title:string;
+};
+export type AcademyReviewDecision={
+  attempt:Pick<AcademyReviewAttempt,"attempt_id"|"enrollment_id"|"lesson_id"|"attempt_no"|"rubric_version"|"passing_score">;
+  input:{score:number;evidence_ref:string};
+};
+
+/** Preserve the exact human decision across ambiguous transport failures.
+ * The server alone grades the attempt and returns the persisted receipt. */
+export function academyReviewDecision(attempt:AcademyReviewAttempt,score:number,evidence:string):AcademyReviewDecision {
+  if(!attempt.attempt_id||!attempt.enrollment_id||!attempt.lesson_id||!attempt.rubric_version||
+    !Number.isInteger(attempt.attempt_no)||attempt.attempt_no<1||
+    !Number.isInteger(attempt.passing_score)||attempt.passing_score<0||attempt.passing_score>100||
+    !Number.isInteger(score)||score<0||score>100||!evidence.trim())throw new Error("Укажите целую оценку от 0 до 100 и основание решения.");
+  return {attempt:{attempt_id:attempt.attempt_id,enrollment_id:attempt.enrollment_id,lesson_id:attempt.lesson_id,
+    attempt_no:attempt.attempt_no,rubric_version:attempt.rubric_version,passing_score:attempt.passing_score},
+    input:{score,evidence_ref:evidence.trim()}};
+}
+export function academyReviewReceiptMatches(decision:AcademyReviewDecision,value:unknown):boolean {
+  const receipt=value as {id?:string;enrollment_id?:string;lesson_id?:string;attempt_no?:number;rubric_version?:string;
+    score?:number;result?:string;evaluated_at?:string}|null;
+  const {attempt,input}=decision;
+  return !!receipt&&receipt.id===attempt.attempt_id&&receipt.enrollment_id===attempt.enrollment_id&&
+    receipt.lesson_id===attempt.lesson_id&&receipt.attempt_no===attempt.attempt_no&&receipt.rubric_version===attempt.rubric_version&&
+    receipt.score===input.score&&receipt.result===(input.score>=attempt.passing_score?"PASSED":"FAILED")&&
+    typeof receipt.evaluated_at==="string"&&Number.isFinite(Date.parse(receipt.evaluated_at));
+}
+export function academyReviewPath(decision:AcademyReviewDecision):string {
+  return "/v1/academy/attempts/"+encodeURIComponent(decision.attempt.attempt_id)+"/evaluate";
+}
+
+export function watchAcademyReviewQueue(
+  read:(signal:AbortSignal)=>Promise<{attempts:AcademyReviewAttempt[]}>,
+  current:()=>boolean,verified:(items:AcademyReviewAttempt[])=>void,lost:(error:unknown)=>void,
+  intervalMs=1000,deadlineMs=2000,
+):()=>void {
+  return watchAcademyAuthority(read,current,data=>{
+    if(!Array.isArray(data?.attempts))return new Error("ACADEMY_INVALID_REVIEW_QUEUE");
+  },data=>verified(data.attempts),lost,intervalMs,deadlineMs);
+}
