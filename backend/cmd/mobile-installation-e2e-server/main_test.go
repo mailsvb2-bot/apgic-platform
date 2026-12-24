@@ -69,3 +69,35 @@ func TestCompatibilityDiagnosticProvesNativeContractWithoutLeakingData(t *testin
 		t.Fatalf("unexpected compatibility diagnostic")
 	}
 }
+
+func TestSignedRemoteConfigEvidenceRecordsStatusWithoutExposingPolicy(t *testing.T) {
+	var out bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(original)
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("synthetic-secret-signed-policy"))
+		})
+		req := httptest.NewRequest(http.MethodGet, "/v1/mobile/remote-config?private=query-value", nil)
+		req.Header.Set("Cookie", "secret-cookie")
+		rec := httptest.NewRecorder()
+		withHelpIntentOutcomeEvidence(next).ServeHTTP(rec, req)
+		if rec.Code != status || rec.Body.String() != "synthetic-secret-signed-policy" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("diagnostic modified canonical policy response: %#v", rec)
+		}
+	}
+	logged := out.String()
+	for _, marker := range []string{"APGIC native signed remote config HTTP status=200", "APGIC native signed remote config HTTP status=503"} {
+		if !strings.Contains(logged, marker) {
+			t.Fatalf("missing marker %s", marker)
+		}
+	}
+	for _, forbidden := range []string{"synthetic-secret-signed-policy", "query-value", "secret-cookie"} {
+		if strings.Contains(logged, forbidden) {
+			t.Fatalf("private request/response leaked")
+		}
+	}
+}

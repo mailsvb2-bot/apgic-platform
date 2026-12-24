@@ -486,6 +486,16 @@ func withHelpIntentOutcomeEvidence(next http.Handler) http.Handler {
 			log.Printf("APGIC native compatibility platform=%s contract=%s status=%d", platform, contract, outcome.code)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/remote-config" {
+			outcome := &helpIntentOutcomeWriter{ResponseWriter: w}
+			next.ServeHTTP(outcome, r)
+			status := outcome.code
+			if status == 0 {
+				status = http.StatusOK
+			}
+			log.Printf("APGIC native signed remote config HTTP status=%d", status)
+			return
+		}
 		if kind == "" {
 			next.ServeHTTP(w, r)
 			return

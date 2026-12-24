@@ -314,7 +314,6 @@ start_installation_server
 bootstrap_installation_session
 # Do not reserve the offline checkout hold before the long iOS simulator
 # capability suite: it can expire before the checkout/replay proof runs.
-issue_deep_link
 
 export SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113
 export SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.10.0-r0-remote-config
@@ -628,15 +627,24 @@ assert_remote_config_kill_switch() {
   local network_output="$EVIDENCE_DIR/ios-remote-config-network.json"
   local cached_output="$EVIDENCE_DIR/ios-remote-config-last-known-safe.json"
   local network_proved=false
+  local network_requests_before
   local consultation_id="mobile027-ios-kill-switch"
   local events="MICROPHONE_PERMISSION_GRANTED,NETWORK_TRANSPORT_CHANGED:CELLULAR,APP_FOREGROUND"
+  network_requests_before="$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)"
+  rm -f "$network_output" "$cached_output"
 
+  # The preceding test uses an intentionally incompatible launch contract.
+  # Start the policy proof with a fresh app container/process; retain the
+  # container between network and offline phases so it proves persistence.
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
+  xcrun simctl uninstall "$UDID" com.apgic.ci >/dev/null 2>&1 || true
+  xcrun simctl install "$UDID" "$APP" || fail "remote config: simulator app install failed"
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version "$COMPATIBILITY_CONTRACT_VERSION" >/dev/null || fail "remote config: app launch failed"
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$network_output" 2>/dev/null &&
-       python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios NETWORK "$network_output"; then
+       python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios NETWORK "$network_output" &&
+       [[ "$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)" -gt "$network_requests_before" ]]; then
       network_proved=true
       break
     fi
@@ -644,12 +652,13 @@ assert_remote_config_kill_switch() {
   done
 
   if [[ "$network_proved" != true ]]; then
+    echo "Signed remote config HTTP requests before=$network_requests_before after=$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)" >&2
     [[ -f "$network_output" ]] && cat "$network_output" >&2 || true
     fail "iOS did not prove the complete signed remote config and realtime kill switch from canonical backend"
   fi
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
-  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
+  SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version "$COMPATIBILITY_CONTRACT_VERSION" >/dev/null || fail "remote config: app launch failed"
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$cached_output" 2>/dev/null &&
@@ -760,6 +769,9 @@ assert_workspace_switch() {
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/ios-deeplink-e2e.json"
   local expected_target="/specialists/e2e-specialist"
+
+  # The signed link expires after 15 minutes; issue at its actual journey.
+  issue_deep_link
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
