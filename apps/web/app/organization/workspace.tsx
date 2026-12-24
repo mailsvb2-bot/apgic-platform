@@ -48,8 +48,10 @@ export function OrganizationWorkspace() {
   const [organizationName, setOrganizationName] = useState("");
   const [directionName, setDirectionName] = useState("");
   const [directionType, setDirectionType] = useState("SERVICE");
-  const [notice, setNotice] = useState("Создайте организацию, чтобы открыть рабочее пространство.");
-  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("Загружаем организации…");
+  const [busy, setBusy] = useState(true);
+  const [organizationsReady, setOrganizationsReady] = useState(false);
+  const [productsReady, setProductsReady] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [productName, setProductName] = useState("");
   const [productDirectionID, setProductDirectionID] = useState("");
@@ -62,56 +64,116 @@ export function OrganizationWorkspace() {
   }, []);
 
   async function loadOrganizations() {
+    setBusy(true);
+    setOrganizationsReady(false);
+    setNotice("Загружаем организации…");
     try {
       const response = await fetch("/v1/organizations", { cache: "no-store" });
-      if (response.status === 401) return;
       const payload = await response.json();
+      if (response.status === 401 && payload?.code === "CLIENT_SESSION_REQUIRED") {
+        // The existing first-organization POST is the canonical bootstrap:
+        // it issues a signed Identity only for an absent session. An invalid
+        // or revoked session must not be treated as a fresh workspace.
+        setOrganizationsReady(true);
+        setNotice("Создайте организацию, чтобы открыть рабочее пространство.");
+        return;
+      }
+      if (response.status === 401) {
+        setNotice("Войдите в аккаунт, чтобы открыть рабочее пространство.");
+        return;
+      }
       if (!response.ok) {
         setNotice(payload?.message_safe || "Организации пока не удалось загрузить.");
         return;
       }
       const loaded = (payload.organizations || []) as Organization[];
       setOrganizations(loaded);
+      setOrganizationsReady(true);
       if (loaded.length) {
-        setOrganization(loaded[0]);
-        await loadProducts(loaded[0].id);
-        setNotice("Организации загружены.");
+        resetOrganizationWorkspace(loaded[0]);
+        if (await loadProducts(loaded[0].id)) setNotice("Организации загружены.");
       } else {
         setProducts([]);
+        setNotice("Создайте организацию, чтобы открыть рабочее пространство.");
       }
     } catch {
       setNotice("Организации пока не удалось загрузить.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function loadProducts(organizationID: string) {
+  function resetOrganizationWorkspace(selected: Organization) {
+    setOrganization(selected);
+    setProducts([]);
+    setProductsReady(false);
+    setDirectionName("");
+    setDirectionType("SERVICE");
+    setProductName("");
+    setProductDirectionID("");
+    setCommercialOwnerRef(`organization/${selected.id}`);
+    setAuthorRefs("");
+    setRevenueBeneficiaryRef("");
+  }
+
+  async function openOrganization(selected: Organization) {
+    if (busy || selected.id === organization?.id) return;
+    setBusy(true);
+    resetOrganizationWorkspace(selected);
+    setNotice(`Загружаем продукты организации «${selected.name}»…`);
+    try {
+      if (await loadProducts(selected.id)) setNotice(`Открыта организация «${selected.name}».`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadProducts(organizationID: string): Promise<boolean> {
+    setProductsReady(false);
     try {
       const response = await fetch(`/v1/organizations/${organizationID}/products`, { cache: "no-store" });
-      if (response.status === 401) return;
+      if (response.status === 401) {
+        setNotice("Войдите в аккаунт, чтобы открыть продукты.");
+        return false;
+      }
       const payload = await response.json();
       if (!response.ok) {
         setNotice(payload?.message_safe || "Продукты пока не удалось загрузить.");
-        return;
+        return false;
       }
       setProducts((payload.products || []) as Product[]);
+      setProductsReady(true);
+      return true;
     } catch {
       setNotice("Продукты пока не удалось загрузить.");
+      return false;
+    }
+  }
+
+  async function retryProductRead() {
+    if (busy || !organization) return;
+    setBusy(true);
+    setNotice(`Загружаем продукты организации «${organization.name}»…`);
+    try {
+      if (await loadProducts(organization.id)) setNotice(`Открыта организация «${organization.name}».`);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function createOrganization(event: FormEvent) {
     event.preventDefault();
+    if (busy || !organizationsReady) return;
     setBusy(true);
     try {
       const created = await requestJSON<Organization>("/v1/organizations", {
         method: "POST",
         body: JSON.stringify({ name: organizationName }),
       });
-      setOrganization(created);
+      resetOrganizationWorkspace(created);
+      setProductsReady(true);
       setOrganizations((current) => [...current.filter((item) => item.id !== created.id), created]);
       setOrganizationName(created.name);
-      setProducts([]);
-      setCommercialOwnerRef(`organization/${created.id}`);
       setNotice("Организация создана. Вы добавлены как активный владелец.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Не удалось создать организацию.");
@@ -122,7 +184,7 @@ export function OrganizationWorkspace() {
 
   async function createDirection(event: FormEvent) {
     event.preventDefault();
-    if (!organization) return;
+    if (busy || !organization) return;
     setBusy(true);
     try {
       const updated = await requestJSON<Organization>(`/v1/organizations/${organization.id}/directions`, {
@@ -144,7 +206,7 @@ export function OrganizationWorkspace() {
 
   async function createProduct(event: FormEvent) {
     event.preventDefault();
-    if (!organization) return;
+    if (busy || !organization || !productsReady) return;
     setBusy(true);
     try {
       const created = await requestJSON<Product>(`/v1/organizations/${organization.id}/products`, {
@@ -168,7 +230,7 @@ export function OrganizationWorkspace() {
   }
 
   async function publishProduct(product: Product) {
-    if (!organization) return;
+    if (busy || !organization || !productsReady || product.owner_id !== organization.id) return;
     setBusy(true);
     try {
       const published = await requestJSON<Product>(
@@ -185,7 +247,7 @@ export function OrganizationWorkspace() {
   }
 
   async function archiveDirection(direction: Direction) {
-    if (!organization) return;
+    if (busy || !organization) return;
     setBusy(true);
     try {
       const updated = await requestJSON<Organization>(
@@ -223,16 +285,10 @@ export function OrganizationWorkspace() {
             <select
               id="organization-switch"
               value={organization?.id || ""}
+              disabled={busy}
               onChange={(event) => {
-                const selected = organizations.find((item) => item.id === event.target.value) || null;
-                setOrganization(selected);
-                setProducts([]);
-                if (selected) {
-                  setCommercialOwnerRef(`organization/${selected.id}`);
-                  setProductDirectionID("");
-                  void loadProducts(selected.id);
-                  setNotice(`Открыта организация «${selected.name}».`);
-                }
+                const selected = organizations.find((item) => item.id === event.target.value);
+                if (selected) void openOrganization(selected);
               }}
             >
               {organizations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -251,7 +307,10 @@ export function OrganizationWorkspace() {
               placeholder="Например, Центр развития"
               required
             />
-            <button type="submit" disabled={busy}>Создать организацию</button>
+            <button type="submit" disabled={busy || !organizationsReady}>Создать организацию</button>
+            {!busy && !organizationsReady ? (
+              <button type="button" onClick={() => void loadOrganizations()}>Повторить загрузку организаций</button>
+            ) : null}
           </form>
         ) : (
           <>
@@ -336,12 +395,17 @@ export function OrganizationWorkspace() {
                 placeholder="identity/... или organization/..."
                 required
               />
-              <button type="submit" disabled={busy || active.length === 0}>Создать черновик продукта</button>
+              <button type="submit" disabled={busy || !productsReady || active.length === 0}>Создать черновик продукта</button>
             </form>
 
             <section className="panel" aria-labelledby="organization-products-title">
               <h3 id="organization-products-title">Продукты организации</h3>
-              {products.length ? (
+              {!productsReady ? (
+                <>
+                  <p className="form-help">{busy ? "Проверяем продукты…" : "Список продуктов не подтверждён."}</p>
+                  {!busy ? <button type="button" onClick={() => void retryProductRead()}>Повторить загрузку продуктов</button> : null}
+                </>
+              ) : products.length ? (
                 <ul className="organization-products">
                   {products.map((product) => (
                     <li key={product.id}>

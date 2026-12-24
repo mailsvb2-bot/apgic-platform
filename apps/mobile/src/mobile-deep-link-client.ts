@@ -191,3 +191,27 @@ export function blockedDeepLinkMessage(reason?: "EXPIRED"): string {
     ? "Срок действия ссылки истёк. Запросите новую ссылку."
     : "Ссылка недоступна. Проверьте её или запросите новую.";
 }
+
+/** One immutable presentation of the current link generation. A different key
+ * replaces the native accessibility subtree instead of recycling the Text tag
+ * from the resolving/previous-target state. */
+export type NativeDeepLinkState =
+  | {status:"IDLE"|"RESOLVING"}
+  | {status:"OPEN"|"FALLBACK";target:string}
+  | {status:"BLOCKED";reason?:"EXPIRED"}
+  | {status:"FAIL";reason:string};
+
+export function nativeDeepLinkSummary(state:NativeDeepLinkState):null|{
+  key:string;label:string;copy:string;detail?:{label:string;copy:string}
+} {
+  const label=`deep-link-state:${state.status}`;
+  if(state.status==="IDLE")return null;
+  if(state.status==="OPEN"||state.status==="FALLBACK"){
+    const detail={label:`deep-link-${state.status==="OPEN"?"target":"fallback"}:${state.target}`,
+      copy:state.status==="OPEN"?state.target:"Web fallback"};
+    return {key:JSON.stringify([label,detail.label]),label,copy:"Ссылка проверена.",detail};
+  }
+  const copy=state.status==="BLOCKED"?blockedDeepLinkMessage(state.reason):
+    state.status==="RESOLVING"?"Проверяем ссылку…":"Не удалось проверить ссылку. Повторите попытку позже.";
+  return {key:JSON.stringify([label,copy]),label,copy};
+}

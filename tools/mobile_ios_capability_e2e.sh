@@ -153,16 +153,8 @@ issue_deep_link() {
   local output="$EVIDENCE_DIR/ios-deeplink-issued.json"
   curl -fsS     -H 'content-type: application/json'     --data '{"kind":"SPECIALIST","target_id":"e2e-specialist"}'     http://127.0.0.1:43113/v1/mobile/deep-links     -o "$output"
   DEEP_LINK_URL="$(
-    python3 - "$output" <<'PY'
-import json
-import sys
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
-url = payload.get("universal_url", "")
-if not url.startswith("https://apgic.ru/l/v1."):
-    raise SystemExit(f"unexpected universal_url: {url!r}")
-print(url)
-PY
-  )"
+    python3 "$ROOT/tools/mobile_deep_link_evidence.py" issued "$output"
+  )" || fail "deep-link issue did not return a fresh canonical signed lifetime"
   [[ -n "$DEEP_LINK_URL" ]] || fail "deep-link issue did not return canonical universal URL"
 }
 
@@ -779,7 +771,8 @@ assert_deep_link_runtime() {
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
        json_has_ax_label "$output" "deep-link-state:OPEN" &&
-       json_has_ax_label "$output" "deep-link-target:${expected_target}"; then
+       json_has_ax_label "$output" "deep-link-target:${expected_target}" &&
+       python3 "$ROOT/tools/mobile_deep_link_evidence.py" ios "$expected_target" "$output"; then
       echo "iOS installed-app canonical deep-link resolution: PASS"
       return 0
     fi

@@ -246,3 +246,28 @@ test("rapid finance links only open the latest order, not a delayed launch link 
   assert.deepEqual(received, urls.slice(1));
   assert.deepEqual(opened, [finance("2")]);
 });
+
+test("deep-link native summary replaces the entire state subtree and never carries an old target", async () => {
+  const {nativeDeepLinkSummary}=await import("./mobile-deep-link-client.ts");
+  const pending=nativeDeepLinkSummary({status:"RESOLVING"});
+  assert.equal(pending?.label,"deep-link-state:RESOLVING");
+  assert.equal(pending?.detail,undefined);
+  const opened=nativeDeepLinkSummary({status:"OPEN",target:"/specialists/e2e-specialist"});
+  assert.notEqual(opened?.key,pending?.key);
+  assert.equal(opened?.label,"deep-link-state:OPEN");
+  assert.deepEqual(opened?.detail,{label:"deep-link-target:/specialists/e2e-specialist",copy:"/specialists/e2e-specialist"});
+  assert.notEqual(opened?.key,nativeDeepLinkSummary({status:"OPEN",target:"/specialists/other"})?.key);
+  for(const current of [
+    {status:"BLOCKED",reason:"EXPIRED"} as const,
+    {status:"FAIL",reason:"internal"} as const,
+    {status:"RESOLVING"} as const,
+  ]) {
+    const next=nativeDeepLinkSummary(current);
+    assert.notEqual(next?.key,opened?.key);
+    assert.equal(next?.detail,undefined);
+  }
+  assert.equal(nativeDeepLinkSummary({status:"IDLE"}),null);
+  const fallback=nativeDeepLinkSummary({status:"FALLBACK",target:"https://apgic.ru/specialists/e2e-specialist"});
+  assert.notEqual(fallback?.key,opened?.key);
+  assert.match(fallback?.detail?.label??"",/^deep-link-fallback:/);
+});

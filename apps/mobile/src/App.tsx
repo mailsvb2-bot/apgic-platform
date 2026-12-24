@@ -37,7 +37,8 @@ import {
 import {
   canonicalAPGICOrigin,
   resolveCanonicalUniversalLink,
-  blockedDeepLinkMessage,
+  nativeDeepLinkSummary,
+  type NativeDeepLinkState,
   observeNativeLinks,
   extractAccountEmailLink,
 } from "./mobile-deep-link-client.ts";
@@ -394,13 +395,8 @@ function AppRuntime({
     | {status: "FAIL"; reason: string}
   >({status: "IDLE"});
 
-  const [deepLinkState, setDeepLinkState] = useState<
-    | {status: "IDLE" | "RESOLVING"}
-    | {status: "OPEN"; target: string}
-    | {status: "FALLBACK"; target: string}
-    | {status: "BLOCKED"; reason?: "EXPIRED"}
-    | {status: "FAIL"; reason: string}
-  >({status: "IDLE"});
+  const [deepLinkState, setDeepLinkState] = useState<NativeDeepLinkState>({status: "IDLE"});
+  const deepLinkSummary = nativeDeepLinkSummary(deepLinkState);
 
   const financeDeepLinkOrderID = deepLinkState.status === "OPEN"
     ? /^\/orders\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/finance$/.exec(deepLinkState.target)?.[1] ?? ""
@@ -1459,22 +1455,13 @@ function AppRuntime({
           ) : null}
         </View>
 
-        {deepLinkState.status !== "IDLE" ? (
-          <View style={styles.capability} accessibilityRole="summary">
-            <Text accessibilityLabel={`deep-link-state:${deepLinkState.status}`}>
-              {deepLinkState.status === "BLOCKED" ? blockedDeepLinkMessage(deepLinkState.reason) :
-                deepLinkState.status === "RESOLVING" ? "Проверяем ссылку…" :
-                deepLinkState.status === "FAIL" ? "Не удалось проверить ссылку. Повторите попытку позже." : "Ссылка проверена."}
-            </Text>
-            {deepLinkState.status === "OPEN" ? (
-              <Text accessibilityLabel={`deep-link-target:${deepLinkState.target}`}>
-                {deepLinkState.target}
-              </Text>
-            ) : null}
-            {deepLinkState.status === "FALLBACK" ? (
-              <Text accessibilityLabel={`deep-link-fallback:${deepLinkState.target}`}>
-                Web fallback
-              </Text>
+        {deepLinkSummary !== null ? (
+          // A resolved target and its OPEN status must be the same native
+          // generation, never a new sibling beside a recycled RESOLVING Text.
+          <View key={deepLinkSummary.key} collapsable={false} style={styles.capability} accessibilityRole="summary">
+            <Text accessibilityLabel={deepLinkSummary.label}>{deepLinkSummary.copy}</Text>
+            {deepLinkSummary.detail ? (
+              <Text accessibilityLabel={deepLinkSummary.detail.label}>{deepLinkSummary.detail.copy}</Text>
             ) : null}
           </View>
         ) : null}
