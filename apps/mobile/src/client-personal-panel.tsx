@@ -2,12 +2,12 @@ import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {Platform,Pressable,Text,TextInput,View} from "react-native";
 import NativeConsultationAccess from "./native-consultation-access.tsx";
 import type {MediaObservation} from "./diagnostics-center.ts";
-import {validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
 import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
+import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import {readPersonalSessionJSON} from "./client-personal-session.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,personalProgressLabel,
+  parseClientPersonalView,personalBookingLabel,personalProgressLabel,personalConsultationMayOpen,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal.ts";
@@ -39,7 +39,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       if(generation!==epoch.current)return;
       setView(value);setEditing(value.preferences);setStatus("ready");
       if(focusBooking){
-        if(value.upcoming.some(x=>x.booking_id===focusBooking&&x.state==="CONFIRMED"))setSelectedBooking(focusBooking);
+        if(value.upcoming.some(x=>x.booking_id===focusBooking&&personalConsultationMayOpen(x,false)))setSelectedBooking(focusBooking);
         else setMessage("Запись не найдена среди подтверждённых предстоящих консультаций.");
       }
     }catch{
@@ -122,19 +122,19 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       {view.upcoming.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name}</Text><Text>{new Date(x.starts_at).toLocaleString("ru-RU")}</Text>
         <Text>{personalBookingLabel[x.state]}</Text>
-        {x.state==="CONFIRMED"&&validConsultationBookingID(x.booking_id)?
+        {personalConsultationMayOpen(x,false)?
           <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)}
             style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
+        {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,false)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
+        {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} onChanged={()=>void load()} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
-      {selectedBooking && view.upcoming.some(x=>x.booking_id===selectedBooking&&x.state==="CONFIRMED") ?
-        <NativeConsultationAccess key={view.identity_id+":"+selectedBooking} baseURL={baseURL} sessionCookie={sessionCookie}
-          enabled={consultationEnabled} ownedBookingID={selectedBooking} onClose={()=>setSelectedBooking(null)}
-          onMediaObservation={onMediaObservation}/> : null}
       <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
         {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}</Text>:null}
+        {personalConsultationMayOpen(x,true)?<Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Отклик о завершённой консультации</Text></Pressable>:null}
+        {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,true)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} reviewOnly onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
         {x.consultation_state==="COMPLETED"&&!x.client_progress?
           <View style={{gap:8,paddingVertical:8}}>
             <Text>Как вы сейчас себя чувствуете? Это не медицинский вывод.</Text>

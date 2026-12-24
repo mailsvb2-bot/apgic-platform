@@ -1,16 +1,14 @@
 "use client";
 
 import {useLayoutEffect,useState} from "react";
-import {decodePublicSpecialistPage,PUBLIC_SPECIALIST_PAGE_SIZE,PUBLIC_SPECIALIST_MAX_OFFSET} from "../../../../packages/contracts/src/public-marketplace";
+import {decodePublicSpecialistPage,PUBLIC_SPECIALIST_PAGE_SIZE,PUBLIC_SPECIALIST_MAX_OFFSET,PUBLIC_SPECIALIST_TOPIC_LABELS} from "../../../../packages/contracts/src/public-marketplace";
 
 import type {
  PublicSpecialist as Profile,
  PublicSpecialistDirectory as Directory,
 } from "../../../../packages/contracts/src/generated/apgic-v1";
 
-const topics:Record<string,string>={
- anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера и работа"
-};
+const topics:Record<string,string>=PUBLIC_SPECIALIST_TOPIC_LABELS;
 type RegisteredProfile = { id:string; display_name:string; profession_code:string; verification_status:"UNVERIFIED" };
 const professions:Record<string,string>={PSYCHOLOGIST:"Психолог",CAREER_COACH:"Карьерный консультант"};
 function initials(name:string){return name.split(/\s+/).slice(0,2).map(p=>p[0]??"").join("").toUpperCase();}

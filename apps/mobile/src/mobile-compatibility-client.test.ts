@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   fetchClientCompatibility,
+  allowsCompatibleRuntime,
   isCompatibilityDecision,
 } from "./mobile-compatibility-client.ts";
 
@@ -46,8 +47,10 @@ test("requires governed reason and https URL for forced update", () => {
 test("fetches canonical compatibility decision with encoded client identity", async () => {
   const originalFetch = globalThis.fetch;
   let requestedURL = "";
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  let requestedCacheControl: string | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     requestedURL = String(input);
+    requestedCacheControl = new Headers(init?.headers).get("cache-control");
     return new Response(
       JSON.stringify({
         status: "SUPPORTED",
@@ -72,6 +75,7 @@ test("fetches canonical compatibility decision with encoded client identity", as
     assert.match(requestedURL, /app_version=1.6.0/);
     assert.match(requestedURL, /build_number=1/);
     assert.match(requestedURL, /contract_version=contract-v1/);
+    assert.equal(requestedCacheControl, "no-cache");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -99,4 +103,23 @@ test("fails closed on unavailable policy instead of assuming compatibility", asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("an incompatible or unverified native client cannot mount protected runtime", () => {
+  const valid = {
+    status: "UPDATE_REQUIRED", reason_code: "CLIENT_CONTRACT_UNSUPPORTED",
+    policy_version: "v1", contract_version: "contract-v2",
+    update_reason: "INCOMPATIBLE_CRITICAL", update_url: "https://apgic.ru/update",
+  } as const;
+  assert.equal(isCompatibilityDecision(valid), true);
+  assert.equal(isCompatibilityDecision({...valid, status: "SUPPORTED", update_reason: undefined, update_url: undefined}), false);
+  assert.equal(isCompatibilityDecision({...valid, update_reason: "LEGAL_CRITICAL"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "IDLE"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "RUNNING"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "FAIL", reason: "offline"}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "PASS", decision: valid}), false);
+  assert.equal(allowsCompatibleRuntime(true, {status: "PASS", decision: {
+    status: "DEPRECATED_BUT_SUPPORTED", reason_code: "CLIENT_VERSION_DEPRECATED",
+    policy_version: "v1", contract_version: "contract-v2",
+  }}), true);
 });

@@ -127,3 +127,20 @@ test("profile and offers are read only for the selected specialist and confirmed
   assert.equal(await fetchNativePublicOffers("https://apgic.ru","sp-1"),null);
  }finally{globalThis.fetch=old}
 });
+
+test("all confirmed supported topics are navigable, only the current intent permits selection",async()=>{
+ const {confirmedSpecialistTopics,selectConfirmedSpecialistTopic}=await import("../../../packages/contracts/src/public-marketplace.ts");
+ const topics=["custom:work","anxiety","sleep","anxiety"];
+ assert.deepEqual(confirmedSpecialistTopics(topics),["anxiety","sleep"]);
+ assert.equal(selectConfirmedSpecialistTopic(topics,"sleep"),"sleep");
+ assert.equal(selectConfirmedSpecialistTopic(topics,"career"),"anxiety");
+ assert.equal(selectConfirmedSpecialistTopic(["custom:work"],"sleep"),"");
+ const old=globalThis.fetch;
+ const sleep={...profile,published_topics:["sleep"]};
+ globalThis.fetch=async input=>{
+  assert.match(String(input),/topic=sleep$/);
+  return reply({profiles:[sleep],topic:"sleep",limit:10,offset:0,has_more:false,policy_version:"qualification-v1",sort:"DISPLAY_NAME_ASC"});
+ };
+ try{assert.deepEqual((await fetchNativeSpecialistDirectory("https://apgic.ru",selectConfirmedSpecialistTopic(topics,"sleep"))).profiles,[sleep]);}
+ finally{globalThis.fetch=old}
+});

@@ -7,29 +7,35 @@ import type {
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,requireConsultationReadiness,requireConsultationRoomGrant} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
-export default function ConsultationJourney({ bookingID }: { bookingID: string }) {
+export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [joinGrant, setJoinGrant] = useState<ConsultationJoinGrant | null>(null);
   const authority = useRef(createConsultationViewAuthority()).current;
   const locked = useRef(false);
-  useLayoutEffect(() => { authority.invalidate(); locked.current = false; setBusy(false); return () => authority.invalidate(); }, [authority, bookingID]);
+
   const [providerTerminal,setProviderTerminal]=useState(false);
   const [verifiedCompletion, setVerifiedCompletion] = useState(false);
-  const pendingFeedback = useRef<{ key: string; fingerprint: string } | null>(null);
+  const pendingFeedback = useRef<ConsultationOutcomeDraft | null>(null);
   const pendingJoinKey = useRef<string | null>(null);
-  const [progress, setProgress] = useState("0");
-  const [satisfaction, setSatisfaction] = useState("5");
+  const [progress, setProgress] = useState("");
+  const [satisfaction, setSatisfaction] = useState("");
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [outcomeStatus, setOutcomeStatus] = useState("");
+  const [outcomeRead,setOutcomeRead]=useState<"loading"|"ready"|"error">("loading");
+  const [outcomeRevision,setOutcomeRevision]=useState(0);
+  const [formOpen,setFormOpen]=useState(false);
+  const [outcomePending,setOutcomePending]=useState(false);
+  useLayoutEffect(()=>{authority.invalidate();locked.current=false;setBusy(false);setReady(null);setJoinGrant(null);setVerifiedCompletion(false);setOutcome(null);setFormOpen(false);return()=>authority.invalidate();},[authority,bookingID,reviewOnly]);
   useEffect(() => {
     let active = true;
     setReady(null); setOutcome(null); setStatus(""); setOutcomeStatus(""); setVerifiedCompletion(false);setProviderTerminal(false);
     setJoinGrant(null);
     pendingFeedback.current = null;
+    setOutcomePending(false);setOutcomeRead("loading");setFormOpen(false);setProgress("");setSatisfaction("");
     pendingJoinKey.current = null;
     // The specialist may confirm after the client. Reconcile both readiness
     // acknowledgments from PostgreSQL while the booking is open; no reload or
@@ -52,14 +58,13 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
         if (!active || !current()) return;
         if (result.status === 401 || result.status === 403) throw new Error("UNAVAILABLE");
         if (!result.ok) {setVerifiedCompletion(false);setOutcome(null);return;}
-        const data = await result.json() as {booking_id?:string;state?:string;completion_evidence_ref?:string};
+        const data = requireProviderConsultationResult(await result.json(),bookingID);
         if (!active || !current()) return;
-        if (data.booking_id !== bookingID) throw new Error("UNAVAILABLE");
-        const ended = data.state === "COMPLETED" && Boolean(data.completion_evidence_ref?.trim());
+        const ended = data.state === "COMPLETED";
         const terminal=ended||data.state==="TECHNICAL_FAILURE";
         setProviderTerminal(terminal);
         if(terminal)setJoinGrant(null);
-        setVerifiedCompletion(ended && payload.role === "CLIENT");
+        setVerifiedCompletion(consultationMayReportOutcome(payload,data,bookingID));
         if (!ended) setOutcome(null);
       } catch {
         if (active && current()) {
@@ -73,7 +78,7 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
     const foreground=()=>{if(document.visibilityState==="visible")void refreshReadiness();};
     document.addEventListener("visibilitychange",foreground);
     return () => {active=false;clearInterval(timer);document.removeEventListener("visibilitychange",foreground);};
-  }, [bookingID, authority]);
+  }, [bookingID, authority,reviewOnly]);
   useEffect(()=>{
     if(!joinGrant)return;
     // Browser timers clamp long intervals; never accidentally retain an
@@ -83,18 +88,17 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
   },[joinGrant]);
 
   useEffect(() => {
-    if (!verifiedCompletion) return;
-    let active = true;
-    const current=authority.capture();
-    void fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`, { credentials: "include", cache: "no-store" })
-      .then(async (r) => r.ok ? r.json() as Promise<Outcome> : null)
-      .then((payload) => { if (active && current() && payload?.booking_id === bookingID) setOutcome(payload); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [bookingID, verifiedCompletion, authority]);
+    if (!verifiedCompletion) {setOutcome(null);setFormOpen(false);setOutcomeRead("loading");pendingFeedback.current=null;setOutcomePending(false);return;}
+    let active=true;const current=authority.capture();setOutcomeRead("loading");setFormOpen(false);
+    void fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{credentials:"include",cache:"no-store"})
+      .then(async r=>{if(r.status===404)return null;if(!r.ok)throw Error("UNAVAILABLE");return requireConsultationOutcome(await r.json(),bookingID);})
+      .then(payload=>{if(active&&current()){setOutcome(payload);setOutcomeRead("ready");setFormOpen(payload===null);}})
+      .catch(()=>{if(active&&current()){setOutcome(null);setOutcomeRead("error");}});
+    return()=>{active=false;};
+  },[bookingID,verifiedCompletion,authority,outcomeRevision]);
 
   async function confirmReady() {
-    if(locked.current || !ready)return;
+    if(reviewOnly||locked.current || !ready)return;
     authority.invalidate();const current=authority.capture();locked.current=true;
     setBusy(true);setStatus("");
     try {
@@ -112,11 +116,12 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
       method:"POST",credentials:"include",cache:"no-store",
       headers:{"X-APGIC-Request":"consultation-v1","Idempotency-Key":key},
     });
+    if(await consultationJoinAuthorityChanged(response))throw Error("COMM_JOIN_AUTHORITY_CHANGED");
     if(!response.ok)throw Error("NO_VALID_GRANT");
     return requireConsultationRoomGrant(await response.json(),bookingID);
   }
   async function startJoin() {
-    if(locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
+    if(reviewOnly||locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
     authority.invalidate();const current=authority.capture();locked.current=true;
     setBusy(true);setJoinGrant(null);setStatus("");
     try {
@@ -124,11 +129,14 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
       pendingJoinKey.current=key;
       const grant=await requestGrant(key);
       if(current()){setJoinGrant(grant);setStatus("Доступ к комнате выдан внешним сервисом связи.");}
-    }catch{if(current())setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна.");}
+    }catch(error){if(current()){
+      if(consultationJoinMustRenewKey(error)){pendingJoinKey.current=null;setStatus("Доступ к комнате изменился. Повторите вход. Повторная оплата не нужна.");}
+      else setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна.");
+    }}
     finally{if(current()){locked.current=false;setBusy(false);}}
   }
   async function openRoom(){
-    if(locked.current||providerTerminal||!joinGrant||!consultationMayRequestRoom(ready)||!pendingJoinKey.current)return;
+    if(reviewOnly||locked.current||providerTerminal||!joinGrant||!consultationMayRequestRoom(ready)||!pendingJoinKey.current)return;
     // Revalidate the canonical entitlement at the point of use; do not expose
     // a reusable bearer URL in the DOM. Replay the already-issued grant key.
     const popup=window.open("about:blank","_blank");
@@ -147,35 +155,31 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
       popup.document.body.append(handoff);handoff.click();
       setJoinGrant(null);pendingJoinKey.current=null;
       setStatus("Комната открыта. Подключение подтверждает медиапровайдер.");
-    }catch{popup.close();if(current()){if(Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;setJoinGrant(null);setStatus("Вход больше не подтверждён. Проверьте доступ и повторите попытку.");}}
+    }catch(error){popup.close();if(current()){
+      if(consultationJoinMustRenewKey(error)||Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;
+      setJoinGrant(null);setStatus("Вход больше не подтверждён. Проверьте доступ и повторите попытку.");
+    }}
     finally{if(current()){locked.current=false;setBusy(false);}}
   }
 
   async function reportOutcome() {
-    if(locked.current||!verifiedCompletion||ready?.role!=="CLIENT")return;
+    if(locked.current||!verifiedCompletion||ready?.role!=="CLIENT"||outcomeRead!=="ready"||!formOpen||!progress||!satisfaction)return;
     authority.invalidate();const current=authority.capture();locked.current=true;
-    setBusy(true); setOutcomeStatus("");
+    setBusy(true);setOutcomeStatus("");
+    const read=async(segment:string)=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/${segment}`,{credentials:"include",cache:"no-store"});if(!r.ok)throw Error("CONSULT_ACCESS_CHANGED");return r.json();};
     try {
-      const fingerprint = `${bookingID}:${progress}:${satisfaction}`;
-      if (pendingFeedback.current?.fingerprint !== fingerprint) {
-        pendingFeedback.current = { fingerprint, key: `client-feedback:${crypto.randomUUID()}` };
-      }
-      const idempotencyKey = pendingFeedback.current.key;
-      const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`, {
-        method: "POST", credentials: "include", cache: "no-store",
-        headers: { "Content-Type": "application/json", "X-APGIC-Request": "consultation-v1" },
-        body: JSON.stringify({ progress: Number(progress), match_satisfaction: Number(satisfaction), idempotency_key: idempotencyKey }),
-      });
-      const payload: unknown = await response.json();
-      const data = payload as Partial<Outcome>;
-      if (!response.ok || data?.booking_id !== bookingID || typeof data.progress !== "number" ||
-          typeof data.match_satisfaction !== "number") throw new Error("NOT_SAVED");
-      if(!current())return;
-      setOutcome(data as Outcome);
-      pendingFeedback.current = null;
-      setOutcomeStatus("Ваш отклик сохранён.");
-    } catch { if(current())setOutcomeStatus("Не удалось сохранить отклик. Завершение консультации должно быть подтверждено внешним провайдером."); }
-    finally { if(current()){locked.current=false;setBusy(false);} }
+      const draft=pendingFeedback.current??prepareConsultationOutcome(bookingID,Number(progress),Number(satisfaction),outcome);
+      pendingFeedback.current=draft;setOutcomePending(true);
+      const saved=await submitVerifiedConsultationOutcome(bookingID,draft,current,
+        async()=>requireConsultationReadiness(await read("ready"),bookingID),
+        async()=>requireProviderConsultationResult(await read("result"),bookingID),
+        async payload=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-APGIC-Request":"consultation-v1"},body:JSON.stringify(payload)});if(!r.ok)throw Error("NOT_SAVED");return r.json();});
+      if(!current()||!saved)return;
+      setOutcome(saved);pendingFeedback.current=null;setOutcomePending(false);setFormOpen(false);setProgress("");setSatisfaction("");setOutcomeStatus("Ваш отклик сохранён.");
+    } catch(error) {if(current()){
+      if(error instanceof Error&&error.message==="CONSULT_ACCESS_CHANGED"){setVerifiedCompletion(false);setOutcome(null);setReady(null);setStatus("Доступ к завершённой консультации больше не подтверждён.");}
+      setOutcomeStatus("Сохранение не подтверждено. Повторите отправку той же оценки.");
+    }} finally{if(current()){locked.current=false;setBusy(false);}}
   }
 
   return (
@@ -193,7 +197,7 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
             <p role="alert">Медиасервис подтвердил технический сбой. Повторная выдача токена заблокирована. Возврат или перенос оформляется через владельца бронирования.</p> : null}
           {ready.consultation_state === "COMPLETED" ?
             <p role="status">Медиасервис подтвердил завершение консультации.</p> : null}
-          {!providerTerminal && ready.booking_state === "CONFIRMED" &&
+          {!reviewOnly && !providerTerminal && ready.booking_state === "CONFIRMED" &&
             ready.consultation_state !== "COMPLETED" &&
             ready.consultation_state !== "TECHNICAL_FAILURE" ? (
             <>
@@ -216,18 +220,23 @@ export default function ConsultationJourney({ bookingID }: { bookingID: string }
           {outcome ? (
             <p role="status">Последняя оценка: изменение {outcome.progress}; удовлетворённость подбором {outcome.match_satisfaction} из 5.</p>
           ) : null}
+          {outcomeRead==="loading"?<p role="status">Проверяем сохранённый отклик…</p>:null}
+          {outcomeRead==="error"?<div><p role="alert">Не удалось проверить сохранённые оценки.</p><button type="button" onClick={()=>setOutcomeRevision(v=>v+1)}>Повторить проверку отклика</button></div>:null}
+          {outcomeRead==="ready"&&outcome&&!formOpen?<button type="button" onClick={()=>{setProgress("");setSatisfaction("");setFormOpen(true);setOutcomeStatus("");}}>Добавить новый отклик</button>:null}
+          {outcomeRead==="ready"&&formOpen?<>
           <label>Изменение состояния
-            <select value={progress} onChange={(e) => setProgress(e.target.value)}>
-              <option value="-2">Значительно хуже</option><option value="-1">Хуже</option>
+            <select value={progress} disabled={busy||outcomePending} onChange={(e) => setProgress(e.target.value)}>
+              <option value="">Выберите оценку</option><option value="-2">Значительно хуже</option><option value="-1">Хуже</option>
               <option value="0">Без изменений</option><option value="1">Лучше</option><option value="2">Значительно лучше</option>
             </select>
           </label>
           <label>Насколько подошёл специалист
-            <select value={satisfaction} onChange={(e) => setSatisfaction(e.target.value)}>
-              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} из 5</option>)}
+            <select value={satisfaction} disabled={busy||outcomePending} onChange={(e) => setSatisfaction(e.target.value)}>
+              <option value="">Выберите оценку</option>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n} из 5</option>)}
             </select>
           </label>
-          <button type="button" disabled={busy} onClick={() => void reportOutcome()}>Сохранить мой отклик</button>
+          <button type="button" disabled={busy||!progress||!satisfaction} onClick={()=>void reportOutcome()}>{outcomePending?"Повторить отправку отклика":"Сохранить мой отклик"}</button>
+          </>:null}
           {outcomeStatus ? <p role="status">{outcomeStatus}</p> : null}
           <p><a href="/personal#personal-history">Посмотреть завершённую консультацию в личном кабинете</a></p>
         </div>

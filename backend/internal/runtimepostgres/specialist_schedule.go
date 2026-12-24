@@ -61,7 +61,7 @@ FOR UPDATE OF offer`, slotID, identityID).Scan(&offerID, &profileID)
 	var oldStart time.Time
 	err = tx.QueryRowContext(ctx, `
 SELECT starts_at FROM booking_slots WHERE id::text=$1 AND specialist_identity_id::text=$2
-AND specialist_offer_id=$3::uuid AND tenant_scope='specialist/live' FOR UPDATE`, slotID, identityID, offerID).Scan(&oldStart)
+AND specialist_offer_id=$3::uuid AND tenant_scope='specialist/live' AND NOT retired FOR UPDATE`, slotID, identityID, offerID).Scan(&oldStart)
 	if errors.Is(err, sql.ErrNoRows) {
 		return specialist.ErrSlotConflict
 	}

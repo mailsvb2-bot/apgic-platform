@@ -468,6 +468,48 @@ func withHelpIntentOutcomeEvidence(next http.Handler) http.Handler {
 			strings.HasSuffix(r.URL.Path, "/confirm") {
 			kind = "CONFIRM"
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/compatibility" {
+			outcome := &helpIntentOutcomeWriter{ResponseWriter: w}
+			next.ServeHTTP(outcome, r)
+			platform := r.URL.Query().Get("platform")
+			contract := r.URL.Query().Get("contract_version")
+			// Only log the known synthetic probe coordinates, never raw request
+			// material (cookies, IDs, unexpected query values).
+			if platform != "IOS" && platform != "ANDROID" {
+				platform = "unknown"
+			}
+			switch contract {
+			case "0.7.0-unsupported", "0.8.0-r2-offline-sync", "0.9.0-r0-mobile-compatibility", "0.10.0-r0-remote-config":
+			default:
+				contract = "unknown"
+			}
+			status := outcome.code
+			if status == 0 {
+				status = http.StatusOK
+			}
+			log.Printf("APGIC native compatibility platform=%s contract=%s status=%d", platform, contract, status)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/remote-config" {
+			outcome := &helpIntentOutcomeWriter{ResponseWriter: w}
+			next.ServeHTTP(outcome, r)
+			status := outcome.code
+			if status == 0 {
+				status = http.StatusOK
+			}
+			log.Printf("APGIC native signed remote config HTTP status=%d", status)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/remote-config" {
+			outcome := &helpIntentOutcomeWriter{ResponseWriter: w}
+			next.ServeHTTP(outcome, r)
+			status := outcome.code
+			if status == 0 {
+				status = http.StatusOK
+			}
+			log.Printf("APGIC native signed remote config HTTP status=%d", status)
+			return
+		}
 		if kind == "" {
 			next.ServeHTTP(w, r)
 			return

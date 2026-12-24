@@ -103,3 +103,44 @@ func TestProviderRoomIssuerWillNotFollowRedirects(t *testing.T) {
 		t.Fatal("room bearer credential was forwarded to redirected host")
 	}
 }
+
+func TestRoomProviderRequestBindsAuthorityWithoutChangingPublicKey(t *testing.T) {
+	request := CredentialRequest{
+		ProviderInstanceID: "provider", BookingID: "booking", IdentityID: "client",
+		Role: RoleClient, Scope: "ROOM_JOIN", IdempotencyKey: "client-public-key-1",
+		ExpiresAt: time.Now().Add(time.Minute),
+	}
+	preparation := JoinPreparation{Role: RoleClient, EntitlementVersionID: "v1",
+		Decision: JoinDecision{Decision: Allow, PolicyVersion: "policy-v1", ProviderInstanceID: request.ProviderInstanceID, CredentialRequest: &request}}
+	first, err := preparation.ProviderRequest()
+	if err != nil || len(first.IdempotencyKey) != 64 || first.IdempotencyKey == request.IdempotencyKey {
+		t.Fatalf("bound provider idempotency key missing: %v", err)
+	}
+	replay, err := preparation.ProviderRequest()
+	if err != nil || replay.IdempotencyKey != first.IdempotencyKey || request.IdempotencyKey != "client-public-key-1" {
+		t.Fatalf("stable replay or original request changed: %v", err)
+	}
+	preparation.Decision.PolicyVersion = "policy-v2"
+	revisedPolicy, err := preparation.ProviderRequest()
+	if err != nil || revisedPolicy.IdempotencyKey == first.IdempotencyKey {
+		t.Fatalf("different join policy shared provider idempotency key: %v", err)
+	}
+	preparation.Decision.PolicyVersion = "policy-v1"
+	preparation.EntitlementVersionID = "v2"
+	renewed, err := preparation.ProviderRequest()
+	if err != nil || renewed.IdempotencyKey == first.IdempotencyKey {
+		t.Fatalf("reinstated entitlement reused prior grant key: %v", err)
+	}
+	preparation.EntitlementVersionID = "v1"
+	request.IdentityID = "specialist"
+	request.Role = RoleSpecialist
+	preparation.Role = RoleSpecialist
+	specialist, err := preparation.ProviderRequest()
+	if err != nil || specialist.IdempotencyKey == first.IdempotencyKey {
+		t.Fatalf("different participant shared provider idempotency key: %v", err)
+	}
+	preparation.EntitlementVersionID = ""
+	if _, err := preparation.ProviderRequest(); !errors.Is(err, ErrRoomGrantInvalid) {
+		t.Fatalf("missing entitlement was accepted: %v", err)
+	}
+}

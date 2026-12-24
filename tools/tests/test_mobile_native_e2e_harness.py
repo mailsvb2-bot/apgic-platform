@@ -10,6 +10,30 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
     def _read(self, name: str) -> str:
         return (ROOT / "tools" / name).read_text(encoding="utf-8")
 
+    def test_ios_compatibility_requires_fresh_contract_request_and_native_ui(self) -> None:
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
+        for version, counter, proof in (("0.8.0-r2-offline-sync", "supported_requests_before", "installation-e2e-generation:2"),
+                                         ("0.7.0-unsupported", "unsupported_requests_before", "compatibility-update-action")):
+            self.assertIn(f"--apgic-e2e-contract-version {version}", block)
+            self.assertIn(f'contract={version} status=200', block)
+            self.assertIn(f'-gt "${counter}"', block)
+            self.assertIn(proof, block)
+        swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
+        debug = swift.split("#if DEBUG", 1)[1].split("#endif", 1)[0]
+        self.assertIn('arguments.firstIndex(of: "--apgic-e2e-contract-version")', debug)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = arguments[index + 1]', debug)
+
+    def test_signed_deep_links_are_issued_inside_the_native_journey(self) -> None:
+        for surface in ("ios", "android"):
+            script = self._read(f"mobile_{surface}_capability_e2e.sh")
+            block = script.split("assert_deep_link_runtime() {", 1)[1].split("\n}\n", 1)[0]
+            self.assertNotIn("\nissue_deep_link\n", script)
+            self.assertIn("  issue_deep_link\n", block)
+            self.assertLess(block.index("  issue_deep_link\n"), block.index("$DEEP_LINK_URL"))
+            self.assertIn("deep-link-state:OPEN", block)
+            self.assertIn("deep-link-target:", block)
+
     def test_org_product_uses_candidate_postgres_not_public_endpoint(self) -> None:
         helper = self._read("mobile_native_postgres_e2e.sh")
         self.assertIn("go build", helper)
@@ -26,6 +50,27 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         for surface in ("ios", "android"):
             self.assertIn(f"bash tools/mobile_native_postgres_e2e.sh {surface}", workflow)
+
+    def test_native_compatibility_probe_requires_actual_contract_and_root_gate(self) -> None:
+        app = (ROOT / "apps/mobile/src/App.tsx").read_text(encoding="utf-8")
+        swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        root_gate = app.split("function CompatibilityBoundary(", 1)[1].split("function CompatibilityNotice(", 1)[0]
+        self.assertIn("allowsCompatibleRuntime(required, compatibility)", root_gate)
+        self.assertIn("renderRuntime(compatibility)", root_gate)
+        self.assertIn("Повторить проверку совместимости", root_gate)
+        self.assertIn("fetchClientCompatibility", root_gate)
+        self.assertIn("if (compatibilityBaseURL !== canonicalAPGICOrigin) return;", app)
+        self.assertEqual(app.count("void fetchClientCompatibility("), 1)
+        self.assertIn('arguments.firstIndex(of: "--apgic-e2e-contract-version")', swift)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = arguments[index + 1]', swift)
+        block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
+        for version in ("0.8.0-r2-offline-sync", "0.7.0-unsupported"):
+            self.assertIn(f"--apgic-e2e-contract-version {version}", block)
+            self.assertIn(f"platform=IOS contract={version} status=200", block)
+        self.assertIn('-gt "$unsupported_requests_before"', block)
+        self.assertIn('-gt "$supported_requests_before"', block)
+        self.assertIn('"compatibility-update-action"', block)
 
     def test_remote_config_constants_are_declared_before_use(self) -> None:
         for name in (

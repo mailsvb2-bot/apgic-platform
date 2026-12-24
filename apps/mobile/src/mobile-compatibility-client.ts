@@ -9,6 +9,15 @@ export type CompatibilityRequest = {
   contractVersion: string;
 };
 
+export type CompatibilityState =
+  | {status: "IDLE" | "RUNNING"}
+  | {status: "PASS"; decision: ClientCompatibilityDecision}
+  | {status: "FAIL"; reason: string};
+
+export function allowsCompatibleRuntime(required: boolean, state: CompatibilityState): boolean {
+  return !required || (state.status === "PASS" && state.decision.status !== "UPDATE_REQUIRED");
+}
+
 const statuses = new Set([
   "SUPPORTED",
   "DEPRECATED_BUT_SUPPORTED",
@@ -42,7 +51,7 @@ export async function fetchClientCompatibility(
 
   const response = await fetch(`${baseURL}/v1/mobile/compatibility?${query}`, {
     method: "GET",
-    headers: {accept: "application/json"},
+    headers: {accept: "application/json", "cache-control": "no-cache"},
   });
   if (!response.ok) {
     throw new Error(`CLIENT_COMPATIBILITY_HTTP_${response.status}`);
@@ -77,6 +86,9 @@ export function isCompatibilityDecision(
 
   if (decision.status === "UPDATE_REQUIRED") {
     return (
+      (decision.reason_code === "CLIENT_VERSION_BELOW_MINIMUM" ||
+        decision.reason_code === "CLIENT_BUILD_BELOW_MINIMUM" ||
+        (decision.reason_code === "CLIENT_CONTRACT_UNSUPPORTED" && decision.update_reason === "INCOMPATIBLE_CRITICAL")) &&
       typeof decision.update_reason === "string" &&
       updateReasons.has(decision.update_reason) &&
       typeof decision.update_url === "string" &&
@@ -84,5 +96,6 @@ export function isCompatibilityDecision(
     );
   }
 
-  return decision.update_reason === undefined && decision.update_url === undefined;
+  const expectedReason = decision.status === "SUPPORTED" ? "CLIENT_VERSION_SUPPORTED" : "CLIENT_VERSION_DEPRECATED";
+  return decision.reason_code === expectedReason && decision.update_reason === undefined && decision.update_url === undefined;
 }

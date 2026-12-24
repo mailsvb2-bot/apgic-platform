@@ -23,27 +23,34 @@ SELECT offer.id::text, offer.topic_id, offer.price_minor, offer.currency,
        slot.starts_at, slot.ends_at
 FROM specialist_bookable_offers offer
 JOIN specialist_profiles profile ON profile.id=offer.specialist_id
-JOIN booking_slots slot
-  ON slot.specialist_offer_id=offer.id
- AND slot.specialist_identity_id=profile.identity_id
- AND slot.tenant_scope='specialist/live'
+-- Limit the nearest eligible slots per offer, never globally: a busy
+-- anxiety calendar must not hide another reviewed topic (e.g. sleep).
+JOIN LATERAL (
+    SELECT s.starts_at, s.ends_at,
+           apgic_schedule_priority(s.specialist_identity_id,s.starts_at,s.ends_at) AS priority
+      FROM booking_slots s
+     WHERE s.specialist_offer_id=offer.id
+       AND s.specialist_identity_id=profile.identity_id
+       AND s.tenant_scope='specialist/live'
+       AND apgic_schedule_allows(s.specialist_identity_id,s.starts_at,s.ends_at,s.id)
+       AND NOT s.retired AND s.exclusive
+       AND s.starts_at > clock_timestamp() + interval '15 minutes'
+       AND NOT EXISTS (
+         SELECT 1 FROM booking_holds hold
+          WHERE hold.slot_id=s.id AND hold.state='ACTIVE'
+            AND hold.expires_at>clock_timestamp()
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM bookings booking
+          WHERE booking.slot_id=s.id
+            AND booking.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
+       )
+     ORDER BY priority DESC, s.starts_at, s.id
+     LIMIT 4
+) slot ON true
 WHERE profile.id::text=$1
   AND apgic_live_offer_valid(offer.id)
-  AND apgic_schedule_allows(slot.specialist_identity_id,slot.starts_at,slot.ends_at,slot.id)
-  AND slot.exclusive
-  AND slot.starts_at > clock_timestamp() + interval '15 minutes'
-  AND NOT EXISTS (
-    SELECT 1 FROM booking_holds hold
-     WHERE hold.slot_id=slot.id AND hold.state='ACTIVE'
-       AND hold.expires_at>clock_timestamp()
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM bookings booking
-     WHERE booking.slot_id=slot.id
-       AND booking.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
-  )
-ORDER BY offer.topic_id, offer.id, apgic_schedule_priority(slot.specialist_identity_id,slot.starts_at,slot.ends_at) DESC, slot.starts_at
-LIMIT 100`, specialistID)
+ORDER BY offer.topic_id, offer.id, slot.priority DESC, slot.starts_at`, specialistID)
 	if err != nil {
 		return nil, fmt.Errorf("read public bookable offers: %w", err)
 	}
@@ -79,6 +86,16 @@ LIMIT 100`, specialistID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate public bookable offers: %w", err)
+	}
+	// If the publication was revoked during the two reads, distinguish
+	// a now-private profile from a still-public profile with no availability.
+	if len(result) == 0 {
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if _, err := c.PublicProfile(ctx, specialistID); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

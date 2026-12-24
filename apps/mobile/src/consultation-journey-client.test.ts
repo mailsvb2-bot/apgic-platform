@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
  readConsultationReadiness, confirmConsultationReadiness,
- readProviderConsultationResult, recordClientOutcome, requestConsultationJoin,
+ readProviderConsultationResult, recordClientOutcome, readClientOutcome, requestConsultationJoin,
 } from "./consultation-journey-client.ts";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -33,7 +33,7 @@ test("native client outcome cannot be created with malformed values or wrong boo
   const t=async (_:string,init:{headers:Record<string,string>;body?:string})=>{
     assert.equal(init.headers["X-APGIC-Request"],"consultation-v1");
     assert.match(init.body??"", /match_satisfaction/);
-    return {status:200,async json(){return {booking_id:id,progress:1,match_satisfaction:5,reported_at:"2026-10-12T11:10:00Z"};}};
+    return {status:200,async json(){return {booking_id:id,progress:1,match_satisfaction:5,reported_at:"2026-10-12T11:10:00Z",idempotent:false};}};
   };
   assert.equal((await recordClientOutcome(cfg,id,1,5,"client-feedback-retry-001",t)).progress,1);
   await assert.rejects(recordClientOutcome(cfg,id,20,5,"client-feedback-retry-001",t),/CONSULT_OUTCOME_INVALID/);
@@ -96,4 +96,55 @@ test("native personal booking handoff rejects stale screen, revoked participant 
   await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport({},403)),/CONSULT_SESSION_REQUIRED/);
   await assert.rejects(openNativeConsultationRoom(cfg,id,"CLIENT",key,policy.capture(),open,issuedCallback,transport(both,200,{...grant,credential_expires_at:"2020-01-01T00:00:00Z"})),/COMM_JOIN_GRANT_INVALID/);
   assert.equal(opened,1);
+});
+
+test("same pending outcome replays across ambiguous response and reload; explicit later report gets a new anchor",async()=>{
+ const {prepareConsultationOutcome,submitVerifiedConsultationOutcome,createConsultationViewAuthority}=await import('../../../packages/contracts/src/consultation-access.ts');
+ const authority=createConsultationViewAuthority();
+ const completedReady={...ready,role:"CLIENT",booking_state:"COMPLETED",consultation_state:"COMPLETED"} as const;
+ const result={booking_id:id,state:"COMPLETED",provider_instance_id:"provider",completion_evidence_ref:"signed-complete"} as const;
+ const draft=prepareConsultationOutcome(id,1,4,null);
+ assert.equal(draft.idempotency_key,prepareConsultationOutcome(id,1,4,null).idempotency_key);
+ let committed: {booking_id:string;progress:number;match_satisfaction:number;reported_at:string;idempotent:boolean}|null=null,writes=0;
+ const post=async(d:typeof draft)=>{writes++;assert.deepEqual(d,draft);if(!committed){committed={booking_id:id,progress:d.progress,match_satisfaction:d.match_satisfaction,reported_at:"2026-10-12T11:20:00Z",idempotent:false};throw Error("reply lost");}return {...committed,idempotent:true};};
+ await assert.rejects(submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>result,post),/reply lost/);
+ const reread=await readClientOutcome(cfg,id,async(url,init)=>{assert.match(url,/\/outcome$/);assert.equal(init.method,"GET");assert.equal(init.headers.Cookie,cfg.sessionCookie);return {status:200,async json(){return committed;}};});
+ assert.ok(reread);assert.equal(reread.progress,1);
+ const saved=await submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>result,post);
+ assert.equal(saved?.idempotent,true);assert.equal(writes,2);
+ assert.notEqual(prepareConsultationOutcome(id,1,4,saved).idempotency_key,draft.idempotency_key);
+ await assert.rejects(submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>({...completedReady,role:"SPECIALIST"}),async()=>result,post),/CONSULT_ACCESS_CHANGED/);
+ await assert.rejects(submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>({...result,completion_evidence_ref:""}),post),/CONSULT_RESULT_INVALID/);
+ const stale=authority.capture();authority.invalidate();assert.equal(await submitVerifiedConsultationOutcome(id,draft,stale,async()=>completedReady,async()=>result,post),null);
+ const late=authority.capture();assert.equal(await submitVerifiedConsultationOutcome(id,draft,late,async()=>{authority.invalidate();return completedReady;},async()=>result,post),null);
+ assert.equal(writes,2);
+});
+
+test("native outcome read and submission reject malformed or other identity data and unavailable API",async()=>{
+ const valid={booking_id:id,progress:0,match_satisfaction:3,reported_at:"2026-10-12T11:20:00Z",idempotent:false};
+ assert.equal(await readClientOutcome(cfg,id,async()=>({status:404,async json(){throw Error("hidden");}})),null);
+ for(const body of [{...valid,progress:5},{...valid,progress:0.5},{...valid,match_satisfaction:0},{...valid,reported_at:'invalid'},{...valid,booking_id:'other'},{...valid,idempotent:undefined}]){
+   await assert.rejects(readClientOutcome(cfg,id,async()=>({status:200,async json(){return body;}})),/CONSULT_OUTCOME_INVALID/);
+ }
+ await assert.rejects(readClientOutcome(cfg,id,async()=>({status:403,async json(){return {};}})),/CONSULT_SESSION_REQUIRED/);
+ await assert.rejects(recordClientOutcome(cfg,id,1,4,"feedback-retry-0001",async()=>({status:200,async json(){return valid;}})),/CONSULT_OUTCOME_INVALID/);
+});
+
+test("only explicit room authority rejection retires the pending request key",async()=>{
+ const {consultationJoinMustRenewKey}=await import('../../../packages/contracts/src/consultation-access.ts');
+ const key="native-authority-retry-001";
+ for(const [status,body,renew] of [
+   [403,{code:"COMM_JOIN_AUTHORITY_CHANGED"},true],
+   [503,{code:"COMM_JOIN_AUTHORITY_CHANGED"},false],
+   [403,{code:"COMM_JOIN_PROVIDER_ROUTE_MISMATCH"},false],
+   [403,{},false],[409,{code:"COMM_JOIN_NOT_COMMITTED"},false],
+ ] as const){
+   await assert.rejects(requestConsultationJoin(cfg,id,key,async(_,init)=>{
+     assert.equal(init.headers["Idempotency-Key"],key);
+     return {status,async json(){return body;}};
+   }),error=>{assert.equal(consultationJoinMustRenewKey(error),renew);return true;});
+ }
+ await assert.rejects(requestConsultationJoin(cfg,id,key,async()=>{throw Error("response lost");}),error=>{
+   assert.equal(consultationJoinMustRenewKey(error),false);return true;
+ });
 });

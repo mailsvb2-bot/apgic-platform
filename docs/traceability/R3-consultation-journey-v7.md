@@ -66,3 +66,50 @@ foreign-client and later-slot rejection, exact transfer replay, unchanged
 booking/order, one capture, both entitlement revisions, and one notification
 per participant. This is a platform appointment lifecycle, not bank
 execution or a claim that a real provider or production deployment is ready.
+
+### Private post-consultation outcome: native and web
+
+A completed visit in the native client's signed personal history opens the
+same consultation owner as an upcoming booking, but in historical read/feedback
+mode. The completed web detail also permits a verified client report even when
+an external payment status is temporarily unavailable; no new room grant can
+be issued in historical mode. Both surfaces use the shared generated outcome
+contract and fail closed on malformed, foreign, unfinished, or role-changed
+records. The client explicitly selects both ratings and submits only after a
+fresh participant and provider-completion read. Failed/unknown responses retain
+the exact request. An identical selection anchored to the last observed report
+has a deterministic idempotency key, while a deliberate new report after the
+prior server receipt has a different anchor. No feedback is stored on the device
+or sent to telemetry. Existing personal check-ins remain a separate longitudinal
+observation, not a medical outcome claim. The HTTP owner rejects omitted/null
+ratings and trailing JSON before recording. This does not certify third-party
+media or production payment operations.
+### Participant-agreed rescheduling in both directions
+
+A confirmed paid consultation can receive a new exact minute-precision
+proposal from either participant. A proposal does not reserve a slot, change
+the appointment, trigger payment, or consent on behalf of the other participant.
+Only the other participant can accept or decline; the proposer can withdraw.
+The existing 15-minute before-start safeguard remains. The client and
+specialist Web and native panels use the same signed booking-scoped endpoint,
+display incoming proposals, and reload authoritative appointment data on
+acceptance.
+
+Acceptance delegates to the existing PostgreSQL booking revision and hold
+owner. It preserves booking/order/amount and duration; a new time can overlap
+the old appointment itself. The specialist's agreed time may retire intersecting
+unreserved availability, never another active reservation. Historical slot
+records are retained; changing their availability requires the accepted revision
+in the same transaction. The canonical offer, working-time policy, client
+overlap, captured-payment, consultation/media, entitlement and calendar guards
+remain authoritative. Accepted revisions continue to enqueue the existing
+participant notices and calendar projection.
+
+The isolated paid-booking integration extends the earlier-waitlist case with
+alternating participant initiators, exact later/earlier minute shifts (including
+overlap), day/hour shifts, a return to a retired time, idempotent accept, foreign
+session denial, a conflicting actual hold, rejection/withdrawal and unchanged
+order/capture. External payment remains synthetic. Native protocol tests and
+browser scenarios exercise proposal creation/approval through the user
+interfaces. Physical client, live notification dispatch and production
+acceptance remain separate.

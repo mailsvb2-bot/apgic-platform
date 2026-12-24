@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {createServer} from "node:http";
+import {mkdtemp, readFile, writeFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import nacl from "tweetnacl";
 
 import type {
@@ -127,6 +131,61 @@ test("network failure keeps unexpired last-known-safe signed config", async () =
     assert.deepEqual(result.disabledCapabilities, ["PERSONA_PREVIEW"]);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("signed realtime kill switch survives resolver restart and real HTTP outage", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "apgic-policy-cache-"));
+  const file = join(directory, "config.json");
+  const diskStorage = (): RemoteConfigStorage => ({
+    async load() {
+      try { return await readFile(file, "utf8"); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    },
+    async save(value) { await writeFile(file, value); },
+    async clear() { await rm(file, {force: true}); },
+  });
+  const signed = envelope(5, ["REALTIME_CONSULTATION"]);
+  let online = true;
+  let requests = 0;
+  const server = createServer((request, response) => {
+    assert.equal(request.url, "/v1/mobile/remote-config");
+    requests++;
+    response.writeHead(online ? 200 : 503, {"content-type": "application/json"});
+    response.end(online ? JSON.stringify(signed) : "{}");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const baseURL = `http://127.0.0.1:${address.port}`;
+    const initial = await resolveRemoteConfig({baseURL, storage: diskStorage(), trustedKeys, now});
+    assert.equal(initial.source, "NETWORK");
+    assert.equal(initial.reasonCode, "REMOTE_CONFIG_APPLIED");
+    assert.deepEqual(initial.disabledCapabilities, ["REALTIME_CONSULTATION"]);
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), signed);
+
+    online = false;
+    const restarted = await resolveRemoteConfig({baseURL, storage: diskStorage(), trustedKeys, now});
+    assert.equal(restarted.source, "LAST_KNOWN_SAFE");
+    assert.equal(restarted.reasonCode, "REMOTE_CONFIG_FETCH_FAILED");
+    assert.deepEqual(restarted.disabledCapabilities, ["REALTIME_CONSULTATION"]);
+
+    const expired = await resolveRemoteConfig({
+      baseURL, storage: diskStorage(), trustedKeys, now: new Date("2026-10-02T21:00:00Z"),
+    });
+    assert.equal(expired.source, "FAIL_SAFE");
+    assert.ok(expired.disabledCapabilities.includes("REALTIME_CONSULTATION"));
+    assert.equal(requests, 3);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, {recursive: true, force: true});
   }
 });
 

@@ -1,11 +1,11 @@
 "use client";
 
 import {useLayoutEffect,useState} from "react";
-import {decodePublicSpecialist,decodePublicBookableOffers} from "../../../../../packages/contracts/src/public-marketplace";
+import {decodePublicSpecialist,decodePublicBookableOffers,PUBLIC_SPECIALIST_TOPIC_LABELS} from "../../../../../packages/contracts/src/public-marketplace";
 
 import type {PublicBookableOfferList,PublicSpecialist as Profile} from "../../../../../packages/contracts/src/generated/apgic-v1";
 
-const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера и работа"};
+const topics:Record<string,string>=PUBLIC_SPECIALIST_TOPIC_LABELS;
 const professions:Record<string,string>={PSYCHOLOGIST:"Психолог",CAREER_COACH:"Карьерный консультант"};
 export function PublicSpecialistProfile({id}:{id:string}){
  const [profile,setProfile]=useState<Profile|null>(null);

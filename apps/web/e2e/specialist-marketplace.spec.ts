@@ -152,3 +152,21 @@ test("profile and offer payload cannot display another specialist or fabricated 
  await expect(page.getByText(/Цена и время записи не подтверждены/)).toBeVisible();
  await expect(page.getByRole("link",{name:"Выбрать эту услугу и перейти к записи"})).toHaveCount(0);
 });
+
+test("all current specialist offers remain independently actionable across confirmed topics",async({page})=>{
+ const p={...profile,published_topics:["anxiety","sleep"]};
+ const anxiety="00000000-0000-4000-8000-000000000221",sleep="00000000-0000-4000-8000-000000000222";
+ const start=new Date(Date.now()+86400000).toISOString(),end=new Date(Date.now()+90000000).toISOString();
+ await page.route("**/v1/specialists/"+p.id,r=>r.fulfill({json:p}));
+ await page.route("**/v1/specialists/"+p.id+"/offers",r=>r.fulfill({json:{specialist_id:p.id,availability_rule:"CURRENT_ELIGIBLE_UNHELD_SLOTS",offers:[
+  {id:anxiety,topic_id:"anxiety",price_minor:190000,currency:"RUB",slots:[{slot_id:"anxiety-slot",starts_at:start,ends_at:end}]},
+  {id:sleep,topic_id:"sleep",price_minor:240000,currency:"RUB",slots:[{slot_id:"sleep-slot",starts_at:start,ends_at:end}]}
+ ]}}));
+ await page.goto("/specialist/"+p.id);
+ const anxietyCard=page.getByRole("listitem").filter({has:page.getByRole("heading",{name:"Консультация: Тревога и стресс"})});
+ const sleepCard=page.getByRole("listitem").filter({has:page.getByRole("heading",{name:"Консультация: Сон"})});
+ await expect(anxietyCard.getByRole("link",{name:"Выбрать эту услугу и перейти к записи"})).toHaveAttribute("href",`/?specialist_id=${p.id}&offer_id=${anxiety}#start`);
+ await expect(sleepCard.getByText(/2.*400,00.*₽/)).toBeVisible();
+ await sleepCard.getByRole("link",{name:"Выбрать эту услугу и перейти к записи"}).click();
+ await expect(page).toHaveURL(new RegExp(`specialist_id=${p.id}.*offer_id=${sleep}.*#start`));
+});

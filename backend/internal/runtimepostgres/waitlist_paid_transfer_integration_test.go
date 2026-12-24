@@ -2,6 +2,9 @@ package runtimepostgres
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,7 +121,9 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Minute)
+	// Anchor to a whole UTC workday; a relative wall clock could place the
+	// unrelated later 50-minute hold across midnight under a one-day policy.
+	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 6).Add(12 * time.Hour)
 	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(50*time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +137,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("isolated-waitlist-client-session-key-000001")
-	api := httpapi.New(httpapi.Options{Demand: service, ClientSessionKey: key})
+	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientSessionKey: key})
 	newClient := func() (demand.Intent, *http.Cookie) {
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/help-intents", strings.NewReader(`{"free_text":"мне тревожно"}`)))
@@ -149,7 +154,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		return intent, nil
 	}
 	intent, cookie := newClient()
-	_, foreignCookie := newClient()
+	foreignIntent, foreignCookie := newClient()
 	if _, err = service.ConfirmIntent(intent.ID, []string{"anxiety"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -324,4 +329,214 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if calls != 1 {
 		t.Fatal("reschedule called external bank again")
 	}
+	// Same paid booking: both participants can initiate, only the other can
+	// accept. The first minute shift overlaps its original duration.
+	sign := func(identity string) *http.Cookie {
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", identity, id(), time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	specialistCookie := sign(specialistIdentityID)
+	proposalPath := "/v1/bookings/" + booked.ID + "/reschedule-requests"
+	propose := func(owner *http.Cookie, op string, at time.Time) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", proposalPath, strings.NewReader(fmt.Sprintf(`{"proposed_start":%q}`, at.Format(time.RFC3339))))
+		r.Header.Set("Idempotency-Key", op)
+		r.AddCookie(owner)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	decide := func(owner *http.Cookie, op, decision string) *httptest.ResponseRecorder {
+		return call("POST", proposalPath+"/"+op+"/decision", fmt.Sprintf(`{"decision":%q}`, decision), owner)
+	}
+	readTime := func() time.Time {
+		var v demand.BookingStatus
+		w := call("GET", "/v1/bookings/"+booked.ID, "", cookie)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.StartsAt == nil {
+			t.Fatalf("booking read %d %s", w.Code, w.Body.String())
+		}
+		return *v.StartsAt
+	}
+	// One confirmed daily consultation does not count twice during its own move.
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 1}); err != nil {
+		t.Fatal(err)
+	}
+	current := target.StartsAt
+	// An earlier proposal from A must not become live merely because later
+	// agreed transfers bring the same booking back to slot A.
+	staleOp := id()
+	if w = propose(cookie, staleOp, current.Add(23*time.Minute)); w.Code != 201 {
+		t.Fatalf("original pending proposal %d %s", w.Code, w.Body.String())
+	}
+	type shift struct {
+		specialist bool
+		offset     time.Duration
+	}
+	moves := []shift{}
+	for _, specialistInitiates := range []bool{false, true} {
+		for _, delta := range []time.Duration{7 * time.Minute, -11 * time.Minute, 2 * time.Hour, -2 * time.Hour, 3 * 24 * time.Hour, -3 * 24 * time.Hour, 2*24*time.Hour + time.Hour + 13*time.Minute} {
+			moves = append(moves, shift{specialistInitiates, delta}, shift{specialistInitiates, -delta})
+		}
+	}
+	for i, move := range moves {
+		next := current.Add(move.offset)
+		proposer, approver := cookie, specialistCookie
+		if move.specialist {
+			proposer, approver = approver, proposer
+		}
+		op := id()
+		w = propose(proposer, op, next)
+		if w.Code != 201 {
+			t.Fatalf("proposal %d %d %s", i, w.Code, w.Body.String())
+		}
+		if !readTime().Equal(current) {
+			t.Fatal("proposal changed booking ahead of agreement")
+		}
+		if w = decide(proposer, op, "ACCEPTED"); w.Code == 200 {
+			t.Fatal("proposer self-approved")
+		}
+		if w = call("GET", proposalPath, "", foreignCookie); w.Code != 404 {
+			t.Fatalf("foreign request read %d", w.Code)
+		}
+		if w = decide(foreignCookie, op, "ACCEPTED"); w.Code == 200 {
+			t.Fatal("foreign acceptance")
+		}
+		for retry := 0; retry < 2; retry++ {
+			w = decide(approver, op, "ACCEPTED")
+			if w.Code != 200 {
+				t.Fatalf("participant transfer %d/%d %d %s", i, retry, w.Code, w.Body.String())
+			}
+			var accepted specialist.RescheduleRequest
+			if json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.State != "ACCEPTED" || !accepted.ProposedStart.Equal(next) {
+				t.Fatalf("incorrect accepted state %s", w.Body.String())
+			}
+		}
+		if !readTime().Equal(next) {
+			t.Fatal("actual booking time differs from agreed time")
+		}
+		if final := decodeOrder(); *final != *original {
+			t.Fatalf("order changed %+v", final)
+		}
+		current = next
+	}
+	// All pairs returned to the starting time, but the hold incarnation
+	// changed. The previous request must stay stale in both signed views
+	// and acceptance must neither move the booking nor touch the order.
+	if !current.Equal(target.StartsAt) {
+		t.Fatal("transfer matrix did not return to its initial slot")
+	}
+	for _, owner := range []*http.Cookie{cookie, specialistCookie} {
+		var state struct {
+			Requests []specialist.RescheduleRequest `json:"requests"`
+		}
+		w = call("GET", proposalPath, "", owner)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil {
+			t.Fatalf("requests %d %s", w.Code, w.Body.String())
+		}
+		found := false
+		for _, q := range state.Requests {
+			if q.ID == staleOp {
+				found = q.State == "STALE"
+			}
+		}
+		if !found {
+			t.Fatal("old proposal resurrected after the slot was reused")
+		}
+	}
+	if w = decide(specialistCookie, staleOp, "ACCEPTED"); w.Code != 409 {
+		t.Fatalf("stale proposal accepted after slot reuse %d %s", w.Code, w.Body.String())
+	}
+	if !readTime().Equal(current) {
+		t.Fatal("stale proposal changed booking")
+	}
+	if final := decodeOrder(); *final != *original {
+		t.Fatal("stale proposal changed order")
+	}
+	var retiredAvailable int
+	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_slots s WHERE s.specialist_identity_id=$1 AND s.retired AND EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE')`, specialistIdentityID).Scan(&retiredAvailable); err != nil || retiredAvailable != 0 {
+		t.Fatalf("retired slot active: %d %v", retiredAvailable, err)
+	}
+	// Restore normal test availability for an independent conflicting hold.
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// Reject conflicts with another client's actual active hold, and leave the
+	// original booking and pending request intact. Declining/cancelling is final.
+	if _, err = service.ConfirmIntent(foreignIntent.ID, []string{"anxiety"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.AcquireHold(foreignIntent.ID, later.ID, foreignIntent.ClientIdentityID); err != nil {
+		t.Fatal(err)
+	}
+	conflict := id()
+	if w = propose(cookie, conflict, later.StartsAt.Add(time.Minute)); w.Code != 201 {
+		t.Fatalf("conflict proposal %d %s", w.Code, w.Body.String())
+	}
+	if w = decide(specialistCookie, conflict, "ACCEPTED"); w.Code != 409 {
+		t.Fatalf("held overlapping time accepted %d %s", w.Code, w.Body.String())
+	}
+	if !readTime().Equal(current) {
+		t.Fatal("failed transfer changed booking")
+	}
+	if w = decide(specialistCookie, conflict, "DECLINED"); w.Code != 200 {
+		t.Fatalf("decline %d %s", w.Code, w.Body.String())
+	}
+	if w = decide(specialistCookie, conflict, "ACCEPTED"); w.Code == 200 {
+		t.Fatal("declined proposal accepted")
+	}
+	cancelOp := id()
+	if w = propose(specialistCookie, cancelOp, current.Add(9*time.Minute)); w.Code != 201 {
+		t.Fatalf("cancel proposal %d", w.Code)
+	}
+	if w = decide(cookie, cancelOp, "CANCELLED"); w.Code == 200 {
+		t.Fatal("non-proposer cancelled")
+	}
+	if w = decide(specialistCookie, cancelOp, "CANCELLED"); w.Code != 200 {
+		t.Fatalf("cancel %d %s", w.Code, w.Body.String())
+	}
+	if w = decide(cookie, cancelOp, "ACCEPTED"); w.Code == 200 {
+		t.Fatal("cancelled proposal accepted")
+	}
+	if !readTime().Equal(current) {
+		t.Fatal("rejected/cancelled proposal changed booking")
+	}
+	if calls != 1 {
+		t.Fatal("new bank operation during participant transfer")
+	}
+
+	if err = store.db.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM booking_reschedules WHERE booking_id=$1),
+ (SELECT count(*) FROM notification_intents WHERE booking_id=$1 AND purpose IN ('BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')),
+ (SELECT count(*) FROM payment_effects WHERE attempt_id=$2 AND effect_kind='CAPTURED')`, booked.ID, attempt).Scan(&revisions, &notices, &effects); err != nil || revisions != 1+len(moves) || notices != 2*(1+len(moves)) || effects != 1 {
+		t.Fatalf("participant replay created duplicate effects: %d %d %d %v", revisions, notices, effects, err)
+	}
+
+	// Two simultaneous approvals of different proposals for the same source
+	// produce one revision only. The losing proposal reads as stale.
+	opA, opB := id(), id()
+	if w = propose(cookie, opA, current.Add(9*time.Minute)); w.Code != 201 {
+		t.Fatalf("race A %d %s", w.Code, w.Body.String())
+	}
+	if w = propose(cookie, opB, current.Add(-9*time.Minute)); w.Code != 201 {
+		t.Fatalf("race B %d %s", w.Code, w.Body.String())
+	}
+	results := make(chan int, 2)
+	go func() { results <- decide(specialistCookie, opA, "ACCEPTED").Code }()
+	go func() { results <- decide(specialistCookie, opB, "ACCEPTED").Code }()
+	a, b := <-results, <-results
+	if !((a == 200 && b == 409) || (b == 200 && a == 409)) {
+		t.Fatalf("concurrent approvals %d %d", a, b)
+	}
+	actual := readTime()
+	if !actual.Equal(current.Add(9*time.Minute)) && !actual.Equal(current.Add(-9*time.Minute)) {
+		t.Fatalf("unexpected winning appointment %v", actual)
+	}
+	if final := decodeOrder(); *final != *original {
+		t.Fatal("concurrent transfers changed order")
+	}
+	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 2+len(moves) {
+		t.Fatalf("concurrent revision count %d %v", revisions, err)
+	}
+
 }

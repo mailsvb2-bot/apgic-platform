@@ -113,6 +113,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         initialProperties[propertyKey] = value
       }
     }
+    // Explicit simulator launch arguments override inherited shell environment.
+    // Debug-only: the released binary always uses its compiled contract.
+    let arguments = ProcessInfo.processInfo.arguments
+    if let index = arguments.firstIndex(of: "--apgic-e2e-contract-version"),
+       index + 1 < arguments.count,
+       !arguments[index + 1].isEmpty {
+      initialProperties["compatibilityContractVersion"] = arguments[index + 1]
+    }
     if environment["APGIC_E2E_ACCESSIBILITY"] == "true" {
       initialProperties["accessibilityE2EEnabled"] = true
     }

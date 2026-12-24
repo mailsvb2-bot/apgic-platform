@@ -2,6 +2,15 @@ import type {PublicBookableOfferList, PublicSpecialist, PublicSpecialistDirector
 
 export const PUBLIC_SPECIALIST_PAGE_SIZE = 10;
 export const PUBLIC_SPECIALIST_MAX_OFFSET = 1000;
+export const PUBLIC_SPECIALIST_TOPIC_LABELS = Object.freeze({anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера и работа"});
+/** Only server-supported topics explicitly confirmed in the current HelpIntent may select a marketplace filter. */
+export function confirmedSpecialistTopics(topics:readonly string[]):string[] {
+  return [...new Set(topics.filter(topic=>Object.hasOwn(PUBLIC_SPECIALIST_TOPIC_LABELS,topic)))];
+}
+export function selectConfirmedSpecialistTopic(topics:readonly string[],preferred:string):string {
+  const allowed=confirmedSpecialistTopics(topics);
+  return allowed.includes(preferred)?preferred:allowed[0]??"";
+}
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;

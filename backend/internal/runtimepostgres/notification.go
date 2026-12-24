@@ -61,6 +61,8 @@ func (c *Checker) ClaimNotificationDelivery(ctx context.Context, plan notificati
 			WHERE i.id=$1::uuid AND w.identity_id=i.recipient_identity_id
 			AND w.availability_notified_at=i.waitlist_notice_at
 			AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+			AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+				WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))
 			AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 			AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
 		)`, plan.IntentID).Scan(&active)

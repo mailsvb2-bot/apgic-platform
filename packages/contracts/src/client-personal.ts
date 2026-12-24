@@ -1,3 +1,4 @@
+import {validConsultationBookingID} from "./consultation-access.ts";
 // Shared presentation contract. APGIC PostgreSQL owns the canonical facts.
 export type ClientPersonalPreferences = {
   display_name: string;
@@ -97,3 +98,9 @@ export type ClientPersonalCheckIn = ClientPersonalCheckInInput & {
 export const personalProgressLabel: Record<ClientPersonalCheckInInput["progress_code"], string> = {
   IMPROVED: "Мне лучше", UNCHANGED: "Без изменений", WORSE: "Мне хуже", UNSURE: "Пока не могу оценить",
 };
+
+// The history is a navigation preference only; the consultation owner always
+// revalidates the signed participant and provider-result proof.
+export function personalConsultationMayOpen(booking:ClientPersonalBooking,history:boolean):boolean{
+  return validConsultationBookingID(booking.booking_id)&&(history?booking.state==="COMPLETED"&&booking.consultation_state==="COMPLETED":booking.state==="CONFIRMED");
+}

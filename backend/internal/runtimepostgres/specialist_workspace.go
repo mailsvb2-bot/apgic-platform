@@ -23,11 +23,11 @@ func (c *Checker) SpecialistWorkspace(ctx context.Context, identityID string, fr
 	rows, err := c.db.QueryContext(ctx, `
 SELECT slot.id::text, COALESCE(booking.id::text,''), COALESCE(booking.state,''), COALESCE(o.id::text,''),
        COALESCE(session.state,''), slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,''),
-       slot.starts_at > clock_timestamp()+interval '15 minutes'
+       NOT slot.retired AND slot.starts_at > clock_timestamp()+interval '15 minutes'
        AND NOT EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id)
        AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id),
        CASE
-         WHEN slot.starts_at <= clock_timestamp()+interval '15 minutes' THEN 'CLOSED'
+         WHEN slot.retired OR slot.starts_at <= clock_timestamp()+interval '15 minutes' THEN 'CLOSED'
          WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state='CONFIRMED') THEN 'BOOKED'
          WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id AND b.state IN ('HELD','PENDING_PAYMENT'))
            OR EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id AND h.state='ACTIVE' AND h.expires_at>clock_timestamp()) THEN 'RESERVED'
