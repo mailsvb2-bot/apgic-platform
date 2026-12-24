@@ -36,8 +36,8 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
 			return out, specialist.ErrSlotConflict
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
-		result, e := tx.ExecContext(ctx, `INSERT INTO booking_reschedule_requests(id,booking_id,source_slot_id,proposed_by,proposed_start)
-   SELECT $1::uuid,b.id,b.slot_id,$2::uuid,$4 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+		result, e := tx.ExecContext(ctx, `INSERT INTO booking_reschedule_requests(id,booking_id,source_slot_id,source_hold_id,proposed_by,proposed_start)
+   SELECT $1::uuid,b.id,b.slot_id,b.hold_id,$2::uuid,$4 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
    WHERE b.id=$3::uuid AND $2::uuid IN (b.client_identity_id,s.specialist_identity_id)
    AND b.client_identity_id<>s.specialist_identity_id AND NOT s.retired
    AND s.tenant_scope='specialist/live' AND b.state='CONFIRMED' AND b.starts_at>clock_timestamp()+interval '15 minutes'
@@ -63,7 +63,7 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
 }
 
 const participantRequestProjection = `SELECT q.id::text,q.booking_id::text,q.proposed_start,src.starts_at,src.ends_at,
- CASE WHEN q.state='PENDING' AND (b.slot_id<>q.source_slot_id OR b.state<>'CONFIRMED' OR
+ CASE WHEN q.state='PENDING' AND (b.slot_id<>q.source_slot_id OR b.hold_id IS DISTINCT FROM q.source_hold_id OR b.state<>'CONFIRMED' OR
  b.starts_at<=clock_timestamp()+interval '15 minutes' OR q.proposed_start<=clock_timestamp()+interval '15 minutes')
  THEN 'STALE' ELSE q.state END,q.proposed_by=$1::uuid,q.created_at
  FROM booking_reschedule_requests q JOIN bookings b ON b.id=q.booking_id
