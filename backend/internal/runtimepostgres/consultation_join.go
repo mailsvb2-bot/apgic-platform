@@ -110,6 +110,23 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	if err != nil {
 		return nil, err
 	}
+	if decision.Decision == communication.Allow {
+		// A public idempotency key already committed under a different
+		// entitlement cannot be reassigned to a later authorization.
+		var existingID, existingRole string
+		err = c.db.QueryRowContext(ctx, `SELECT COALESCE(entitlement_version_id::text,''),role
+            FROM communication_join_authorizations
+            WHERE booking_id=$1::uuid AND identity_id=$2::uuid AND idempotency_key=$3`,
+			bookingID, identityID, key).Scan(&existingID, &existingRole)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("read prior communication authorization: %w", err)
+		}
+		if err == nil && (existingID != entitlementID || existingRole != string(role)) {
+			return &communication.JoinPreparation{Role: role, Decision: communication.JoinDecision{
+				Decision: communication.Deny, ReasonCode: "COMM_JOIN_AUTHORITY_CHANGED", PolicyVersion: policyVersion,
+			}}, nil
+		}
+	}
 	return &communication.JoinPreparation{Decision: decision, Role: role, EntitlementVersionID: entitlementID}, nil
 }
 
@@ -149,18 +166,19 @@ func (c *Checker) RecordCommunicationJoin(ctx context.Context, bookingID, identi
 	if err != nil {
 		return fmt.Errorf("persist scoped communication authorization: %w", err)
 	}
-	var persistedRef, persistedPolicy, persistedProvider, persistedDecision string
+	var persistedRef, persistedPolicy, persistedProvider, persistedDecision, persistedEntitlement, persistedRole string
 	var persistedExpires time.Time
 	err = tx.QueryRowContext(ctx, `SELECT provider_credential_ref,policy_version,
-       provider_instance_id::text,decision,credential_expires_at
+       provider_instance_id::text,decision,credential_expires_at,COALESCE(entitlement_version_id::text,''),role
        FROM communication_join_authorizations
        WHERE booking_id=$1::uuid AND identity_id=$2::uuid AND idempotency_key=$3`,
-		bookingID, identityID, key).Scan(&persistedRef, &persistedPolicy, &persistedProvider, &persistedDecision, &persistedExpires)
+		bookingID, identityID, key).Scan(&persistedRef, &persistedPolicy, &persistedProvider, &persistedDecision, &persistedExpires, &persistedEntitlement, &persistedRole)
 	if err != nil {
 		return fmt.Errorf("verify persisted communication join: %w", err)
 	}
 	if persistedRef != grant.ProviderCredentialRef || persistedPolicy != prepared.Decision.PolicyVersion ||
 		persistedProvider != prepared.Decision.ProviderInstanceID || persistedDecision != "ALLOW" ||
+		persistedEntitlement != prepared.EntitlementVersionID || persistedRole != string(prepared.Role) ||
 		// PostgreSQL timestamptz stores microseconds, while Go time.Time can
 		// carry nanoseconds. Preserve deterministic grant replay without
 		// rejecting valid issued tokens on a sub-microsecond rounding difference.

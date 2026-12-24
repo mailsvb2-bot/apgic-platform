@@ -3,6 +3,8 @@ package communication
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,26 @@ type JoinPreparation struct {
 	Decision             JoinDecision
 	Role                 ParticipantRole
 	EntitlementVersionID string
+}
+
+// ProviderRequest binds the provider's idempotency namespace to the exact
+// entitlement incarnation and principal. A credential cached by the issuer
+// during revoked access cannot be replayed after access is reinstated, even
+// if the client repeats the same public request key. The public key remains
+// unchanged in the APGIC authorization ledger.
+func (p JoinPreparation) ProviderRequest() (CredentialRequest, error) {
+	if p.Decision.Decision != Allow || p.Decision.CredentialRequest == nil || p.EntitlementVersionID == "" {
+		return CredentialRequest{}, ErrRoomGrantInvalid
+	}
+	req := *p.Decision.CredentialRequest
+	data, err := json.Marshal([]string{"apgic-room-join-v1", req.ProviderInstanceID, req.BookingID,
+		req.IdentityID, string(req.Role), p.EntitlementVersionID, req.IdempotencyKey})
+	if err != nil {
+		return CredentialRequest{}, err
+	}
+	sum := sha256.Sum256(data)
+	req.IdempotencyKey = hex.EncodeToString(sum[:])
+	return req, nil
 }
 
 type IssuedRoomGrant struct {

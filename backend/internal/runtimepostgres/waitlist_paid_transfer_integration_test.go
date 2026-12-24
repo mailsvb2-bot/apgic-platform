@@ -121,7 +121,9 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Minute)
+	// Anchor to a whole UTC workday; a relative wall clock could place the
+	// unrelated later 50-minute hold across midnight under a one-day policy.
+	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 6).Add(12 * time.Hour)
 	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(50*time.Minute))
 	if err != nil {
 		t.Fatal(err)

@@ -124,16 +124,39 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		t.Fatalf("overlong issuer grant escaped original TTL: %d %s", response.Code, response.Body.String())
 	}
 	issuer.extraTTL = 0
+	revocation := id()
 	issuer.after = func() {
-		exec(`INSERT INTO booking_access_entitlement_versions(id,booking_id,identity_id,role,state,basis_ref,policy_version,supersedes_id,effective_from,expires_at,created_at) VALUES($1,$2,$3,'CLIENT','REVOKED','ci-revocation',$4,$5,clock_timestamp(),$6,clock_timestamp())`, id(), booking, client, policy, entitlement, stamp.Add(time.Hour))
+		exec(`INSERT INTO booking_access_entitlement_versions(id,booking_id,identity_id,role,state,basis_ref,policy_version,supersedes_id,effective_from,expires_at,created_at) VALUES($1,$2,$3,'CLIENT','REVOKED','ci-revocation',$4,$5,clock_timestamp(),$6,clock_timestamp())`, revocation, booking, client, policy, entitlement, stamp.Add(time.Hour))
 	}
 	revokedKey := "revoked-" + id()
 	w := request(revokedKey)
 	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "https://media.example") || !strings.Contains(w.Body.String(), "COMM_JOIN_AUTHORITY_CHANGED") {
 		t.Fatalf("revocation during issuer was not enforced status=%d body=%s", w.Code, w.Body.String())
 	}
+	// A cached provider grant from the revoked request exists, but no
+	// APGIC authorization was committed. Reinstatement must issue a fresh
+	// provider credential; an earlier committed public key cannot change
+	// its original entitlement authority.
+	issuer.after = nil
+	countBefore := len(issuer.grants)
+	reinstated := id()
+	exec(`INSERT INTO booking_access_entitlement_versions(id,booking_id,identity_id,role,state,basis_ref,policy_version,supersedes_id,effective_from,expires_at,created_at)
+        VALUES($1,$2,$3,'CLIENT','ACTIVE','ci-reinstatement',$4,$5,clock_timestamp(),$6,clock_timestamp())`,
+		reinstated, booking, client, policy, revocation, stamp.Add(time.Hour))
+	if response := request(authorizedKey); response.Code != http.StatusForbidden || len(issuer.grants) != countBefore ||
+		strings.Contains(response.Body.String(), "https://media.example") {
+		t.Fatalf("committed old authorization replayed after reinstatement: %d %s", response.Code, response.Body.String())
+	}
+	if response := request(revokedKey); response.Code != http.StatusOK || len(issuer.grants) != countBefore+1 {
+		t.Fatalf("fresh authority did not obtain separate grant: %d %s", response.Code, response.Body.String())
+	}
 	var authorized, revoked int
-	if e := db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE idempotency_key=$2),count(*) FILTER(WHERE idempotency_key IN ($3,$4)) FROM communication_join_authorizations WHERE booking_id=$1`, booking, authorizedKey, revokedKey, overlongKey).Scan(&authorized, &revoked); e != nil || authorized != 1 || revoked != 0 {
+	if e := db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE idempotency_key=$2),count(*) FILTER(WHERE idempotency_key IN ($3,$4)) FROM communication_join_authorizations WHERE booking_id=$1`, booking, authorizedKey, revokedKey, overlongKey).Scan(&authorized, &revoked); e != nil || authorized != 1 || revoked != 1 {
 		t.Fatalf("durable issued/revoked grants=%d/%d err=%v", authorized, revoked, e)
+	}
+	var committedEntitlement string
+	if e := db.QueryRowContext(ctx, `SELECT entitlement_version_id::text FROM communication_join_authorizations WHERE booking_id=$1 AND idempotency_key=$2`,
+		booking, revokedKey).Scan(&committedEntitlement); e != nil || committedEntitlement != reinstated {
+		t.Fatalf("reinstatement not bound to exact durable version: %s %v", committedEntitlement, e)
 	}
 }
