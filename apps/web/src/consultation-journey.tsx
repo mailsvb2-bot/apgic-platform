@@ -7,7 +7,7 @@ import type {
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -116,6 +116,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
       method:"POST",credentials:"include",cache:"no-store",
       headers:{"X-APGIC-Request":"consultation-v1","Idempotency-Key":key},
     });
+    if(await consultationJoinAuthorityChanged(response))throw Error("COMM_JOIN_AUTHORITY_CHANGED");
     if(!response.ok)throw Error("NO_VALID_GRANT");
     return requireConsultationRoomGrant(await response.json(),bookingID);
   }
@@ -128,7 +129,10 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
       pendingJoinKey.current=key;
       const grant=await requestGrant(key);
       if(current()){setJoinGrant(grant);setStatus("Доступ к комнате выдан внешним сервисом связи.");}
-    }catch{if(current())setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна.");}
+    }catch(error){if(current()){
+      if(consultationJoinMustRenewKey(error)){pendingJoinKey.current=null;setStatus("Доступ к комнате изменился. Повторите вход. Повторная оплата не нужна.");}
+      else setStatus("Вход пока не подтверждён. Проверьте время записи и подключение сервиса связи. Повторная оплата не нужна.");
+    }}
     finally{if(current()){locked.current=false;setBusy(false);}}
   }
   async function openRoom(){
@@ -151,7 +155,10 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
       popup.document.body.append(handoff);handoff.click();
       setJoinGrant(null);pendingJoinKey.current=null;
       setStatus("Комната открыта. Подключение подтверждает медиапровайдер.");
-    }catch{popup.close();if(current()){if(Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;setJoinGrant(null);setStatus("Вход больше не подтверждён. Проверьте доступ и повторите попытку.");}}
+    }catch(error){popup.close();if(current()){
+      if(consultationJoinMustRenewKey(error)||Date.parse(joinGrant.credential_expires_at)<=Date.now())pendingJoinKey.current=null;
+      setJoinGrant(null);setStatus("Вход больше не подтверждён. Проверьте доступ и повторите попытку.");
+    }}
     finally{if(current()){locked.current=false;setBusy(false);}}
   }
 

@@ -33,11 +33,15 @@ type JoinPreparation struct {
 // if the client repeats the same public request key. The public key remains
 // unchanged in the APGIC authorization ledger.
 func (p JoinPreparation) ProviderRequest() (CredentialRequest, error) {
-	if p.Decision.Decision != Allow || p.Decision.CredentialRequest == nil || p.EntitlementVersionID == "" {
+	if p.Decision.Decision != Allow || p.Decision.CredentialRequest == nil || p.EntitlementVersionID == "" ||
+		strings.TrimSpace(p.Decision.PolicyVersion) == "" {
 		return CredentialRequest{}, ErrRoomGrantInvalid
 	}
 	req := *p.Decision.CredentialRequest
-	data, err := json.Marshal([]string{"apgic-room-join-v1", req.ProviderInstanceID, req.BookingID,
+	if req.ProviderInstanceID != p.Decision.ProviderInstanceID || req.Role != p.Role || req.Scope != "ROOM_JOIN" {
+		return CredentialRequest{}, ErrRoomGrantInvalid
+	}
+	data, err := json.Marshal([]string{"apgic-room-join-v2", req.ProviderInstanceID, p.Decision.PolicyVersion, req.BookingID,
 		req.IdentityID, string(req.Role), p.EntitlementVersionID, req.IdempotencyKey})
 	if err != nil {
 		return CredentialRequest{}, err

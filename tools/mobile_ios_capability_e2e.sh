@@ -770,8 +770,7 @@ assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/ios-deeplink-e2e.json"
   local expected_target="/specialists/e2e-specialist"
 
-  # The signed link expires after 15 minutes. Issue it at the actual native
-  # journey, not before simulator setup or unrelated capability probes.
+  # The signed link expires after 15 minutes; issue at its actual journey.
   issue_deep_link
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true

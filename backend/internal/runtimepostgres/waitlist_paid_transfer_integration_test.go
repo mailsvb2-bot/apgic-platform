@@ -363,9 +363,26 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := target.StartsAt
-	for i, next := range []time.Time{current.Add(time.Minute), current.Add(-7 * time.Minute), current.AddDate(0, 0, 3), current.AddDate(0, 0, 3).Add(-2 * time.Hour), current.Add(time.Minute)} {
+	// An earlier proposal from A must not become live merely because later
+	// agreed transfers bring the same booking back to slot A.
+	staleOp := id()
+	if w = propose(cookie, staleOp, current.Add(23*time.Minute)); w.Code != 201 {
+		t.Fatalf("original pending proposal %d %s", w.Code, w.Body.String())
+	}
+	type shift struct {
+		specialist bool
+		offset     time.Duration
+	}
+	moves := []shift{}
+	for _, specialistInitiates := range []bool{false, true} {
+		for _, delta := range []time.Duration{7 * time.Minute, -11 * time.Minute, 2 * time.Hour, -2 * time.Hour, 3 * 24 * time.Hour, -3 * 24 * time.Hour, 2*24*time.Hour + time.Hour + 13*time.Minute} {
+			moves = append(moves, shift{specialistInitiates, delta}, shift{specialistInitiates, -delta})
+		}
+	}
+	for i, move := range moves {
+		next := current.Add(move.offset)
 		proposer, approver := cookie, specialistCookie
-		if i%2 == 1 {
+		if move.specialist {
 			proposer, approver = approver, proposer
 		}
 		op := id()
@@ -402,6 +419,39 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 			t.Fatalf("order changed %+v", final)
 		}
 		current = next
+	}
+	// All pairs returned to the starting time, but the hold incarnation
+	// changed. The previous request must stay stale in both signed views
+	// and acceptance must neither move the booking nor touch the order.
+	if !current.Equal(target.StartsAt) {
+		t.Fatal("transfer matrix did not return to its initial slot")
+	}
+	for _, owner := range []*http.Cookie{cookie, specialistCookie} {
+		var state struct {
+			Requests []specialist.RescheduleRequest `json:"requests"`
+		}
+		w = call("GET", proposalPath, "", owner)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil {
+			t.Fatalf("requests %d %s", w.Code, w.Body.String())
+		}
+		found := false
+		for _, q := range state.Requests {
+			if q.ID == staleOp {
+				found = q.State == "STALE"
+			}
+		}
+		if !found {
+			t.Fatal("old proposal resurrected after the slot was reused")
+		}
+	}
+	if w = decide(specialistCookie, staleOp, "ACCEPTED"); w.Code != 409 {
+		t.Fatalf("stale proposal accepted after slot reuse %d %s", w.Code, w.Body.String())
+	}
+	if !readTime().Equal(current) {
+		t.Fatal("stale proposal changed booking")
+	}
+	if final := decodeOrder(); *final != *original {
+		t.Fatal("stale proposal changed order")
 	}
 	var retiredAvailable int
 	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_slots s WHERE s.specialist_identity_id=$1 AND s.retired AND EXISTS(SELECT 1 FROM booking_holds h WHERE h.slot_id=s.id AND h.state='ACTIVE')`, specialistIdentityID).Scan(&retiredAvailable); err != nil || retiredAvailable != 0 {
@@ -458,7 +508,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err = store.db.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM booking_reschedules WHERE booking_id=$1),
  (SELECT count(*) FROM notification_intents WHERE booking_id=$1 AND purpose IN ('BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST')),
- (SELECT count(*) FROM payment_effects WHERE attempt_id=$2 AND effect_kind='CAPTURED')`, booked.ID, attempt).Scan(&revisions, &notices, &effects); err != nil || revisions != 6 || notices != 12 || effects != 1 {
+ (SELECT count(*) FROM payment_effects WHERE attempt_id=$2 AND effect_kind='CAPTURED')`, booked.ID, attempt).Scan(&revisions, &notices, &effects); err != nil || revisions != 1+len(moves) || notices != 2*(1+len(moves)) || effects != 1 {
 		t.Fatalf("participant replay created duplicate effects: %d %d %d %v", revisions, notices, effects, err)
 	}
 
@@ -485,7 +535,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if final := decodeOrder(); *final != *original {
 		t.Fatal("concurrent transfers changed order")
 	}
-	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 7 {
+	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 2+len(moves) {
 		t.Fatalf("concurrent revision count %d %v", revisions, err)
 	}
 

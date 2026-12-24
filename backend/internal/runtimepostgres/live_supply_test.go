@@ -2,6 +2,7 @@ package runtimepostgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/notification"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -284,6 +286,93 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		}
 		check(blocked.ID, 1, true)
 		check(wait.ID, 1, true)
+	}) {
+		t.FailNow()
+	}
+	if !t.Run("waitlist_rearms_after_availability_disappears", func(t *testing.T) {
+		ctx := context.Background()
+		newID := func() string {
+			t.Helper()
+			id, err := persistentid.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		provider := newID()
+		email := clientIdentityID + "@example.invalid"
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO account_email_credentials(identity_id,email,password_hash,verified_at) VALUES ($1::uuid,$2,'test-only',now())`, clientIdentityID, email); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref) VALUES ($1::uuid,'NOTIFICATION_PROVIDER','SMTP','ACTIVE',$2)`, provider, "secret://ci/availability/"+provider); err != nil {
+			t.Fatal(err)
+		}
+		transport, err := notification.NewTransportService(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policyDelivery, err := notification.NewDeliveryPolicy("waitlist-email-v1", []notification.Channel{notification.ChannelEmail}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimCurrent := func() notification.DeliveryPlan {
+			t.Helper()
+			n := notification.Intent{WaitlistID: wait.ID, Purpose: "WAITLIST_AVAILABLE", Transactional: true, DataClass: "PERSONAL"}
+			if err := store.db.QueryRowContext(ctx, `SELECT i.id::text,i.idempotency_key,i.created_at FROM notification_intents i JOIN client_waitlist w ON w.id=i.waitlist_id AND w.availability_notified_at=i.waitlist_notice_at WHERE w.id=$1::uuid`, wait.ID).Scan(&n.ID, &n.IdempotencyKey, &n.CreatedAt); err != nil {
+				t.Fatal(err)
+			}
+			plan, duplicate, err := transport.Claim(ctx, n, notification.DeliveryRequest{DeliveryID: newID(), AuditID: newID(), ActorID: "system:notification", Channel: notification.ChannelEmail, EndpointRef: "verified-account/" + clientIdentityID, ProviderInstanceID: provider, OccurredAt: time.Now().UTC()}, policyDelivery)
+			if err != nil || duplicate || plan.State != notification.DeliveryPending {
+				t.Fatalf("claim availability episode: %+v %v %v", plan, duplicate, err)
+			}
+			return plan
+		}
+		old := claimCurrent()
+		withdrawn := policy
+		withdrawn.BreakStart, withdrawn.BreakEnd = 600, 660
+		if err := store.SaveSchedulePolicy(ctx, specialistIdentityID, withdrawn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.QueueWaitlistAvailability(ctx, 1000); err != nil {
+			t.Fatal(err)
+		}
+		views, err := service.Waitlist(ctx, clientIdentityID)
+		if err != nil || len(views) != 1 || len(views[0].Candidates) != 0 || views[0].Request.AvailabilityNotifiedAt != nil {
+			t.Fatalf("obsolete notice not cleared: %+v %v", views, err)
+		}
+		if recipient, err := store.reserveWaitlistEmail(ctx, old); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("obsolete availability reserved email: %v %v", recipient != "", err)
+		}
+		if err := store.SaveSchedulePolicy(ctx, specialistIdentityID, policy); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := store.QueueWaitlistAvailability(ctx, 1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		views, err = service.Waitlist(ctx, clientIdentityID)
+		if err != nil || len(views) != 1 || len(views[0].Candidates) != 1 || views[0].Request.AvailabilityNotifiedAt == nil {
+			t.Fatalf("new availability not surfaced: %+v %v", views, err)
+		}
+		var noticeCount int
+		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM notification_intents WHERE waitlist_id=$1::uuid`, wait.ID).Scan(&noticeCount); err != nil || noticeCount != 2 {
+			t.Fatalf("expected immutable two episodes without duplicate: %d %v", noticeCount, err)
+		}
+		fresh := claimCurrent()
+		if old.IntentID == fresh.IntentID {
+			t.Fatal("new availability reused obsolete notification")
+		}
+		if recipient, err := store.reserveWaitlistEmail(ctx, old); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("old claim reactivated: %v %v", recipient != "", err)
+		}
+		if recipient, err := store.reserveWaitlistEmail(ctx, fresh); recipient != email || err != nil {
+			t.Fatalf("new episode not dispatchable: %v %v", recipient == email, err)
+		}
+		if recipient, err := store.reserveWaitlistEmail(ctx, fresh); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("new episode duplicated dispatch: %v %v", recipient != "", err)
+		}
+		// No actual transport is invoked; the canonical dispatch claim is verified.
 	}) {
 		t.FailNow()
 	}

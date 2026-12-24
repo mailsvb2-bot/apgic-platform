@@ -16,8 +16,10 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT w.identity_id::text
 		FROM client_waitlist w
-		WHERE w.availability_notified_at IS NULL AND w.before_at>clock_timestamp()
+		WHERE w.before_at>clock_timestamp()
 		AND NOT apgic_account_restricted(w.identity_id)
+		AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+			WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))
 		AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
 		GROUP BY w.identity_id
@@ -48,7 +50,8 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 	for _, owner := range owners {
 		// Advance even unmatched owners so a fixed batch cannot starve later owners.
 		if _, err := c.db.ExecContext(ctx, `UPDATE client_waitlist SET availability_checked_at=clock_timestamp()
-			WHERE identity_id::text=$1 AND availability_notified_at IS NULL`, owner); err != nil {
+			WHERE identity_id::text=$1 AND before_at>clock_timestamp()
+			AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id)`, owner); err != nil {
 			cycleErr = errors.Join(cycleErr, err)
 			continue
 		}
@@ -58,12 +61,36 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 			continue
 		}
 		for _, view := range views {
-			if view.Hold != nil || len(view.Candidates) == 0 {
+			if view.Hold != nil || view.Request.Rescheduled {
+				continue
+			}
+			// The marker identifies an availability episode, not the lifetime of a
+			// preference. Rearm after the canonical candidates disappear so a later
+			// cancellation or newly published time can notify this client again.
+			// Keep the immutable intent; its marker mismatch suppresses stale claims
+			// and dispatch reservations. Do not disturb an already acquired hold.
+			if len(view.Candidates) == 0 {
+				if marker := view.Request.AvailabilityNotifiedAt; marker != nil {
+					_, err := c.db.ExecContext(ctx, `UPDATE client_waitlist w SET availability_notified_at=NULL
+						WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.availability_notified_at=$3
+						AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+						AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
+						AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+							WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))`, view.Request.ID, owner, *marker)
+					if err != nil {
+						cycleErr = errors.Join(cycleErr, err)
+					}
+				}
+				continue
+			}
+			if view.Request.AvailabilityNotifiedAt != nil {
 				continue
 			}
 			result, err := c.db.ExecContext(ctx, `WITH marked AS (UPDATE client_waitlist w SET availability_notified_at=clock_timestamp()
 				WHERE w.id=$1::uuid AND w.identity_id=$2::uuid AND w.availability_notified_at IS NULL
-				AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+				AND w.before_at=$3 AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+				AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+					WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))
 				AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 				AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
 			RETURNING w.id,w.identity_id,w.availability_notified_at,w.before_at)
@@ -73,7 +100,7 @@ func (c *Checker) QueueWaitlistAvailability(ctx context.Context, limit int) (int
 			'waitlist:'||id::text||':'||extract(epoch from availability_notified_at)::text,true,'PERSONAL',
 			'waitlist-email-v1',availability_notified_at,identity_id,'waitlist-available-v1',
 			'{"PUSH":false,"EMAIL":true,"SMS":false}'::jsonb,availability_notified_at,before_at,'REQUESTED_WAITLIST','GENERIC_ONLY'
-			FROM marked`, view.Request.ID, owner)
+			FROM marked`, view.Request.ID, owner, view.Request.Before)
 			if err != nil {
 				cycleErr = errors.Join(cycleErr, err)
 				continue

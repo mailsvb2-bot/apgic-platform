@@ -20,18 +20,52 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	if c == nil || c.db == nil {
 		return nil, errors.New("consultation storage unavailable")
 	}
-	var state, clientID, specialistID, slotScope, providerStatus, providerKind, providerConfig string
+	// A single read snapshot avoids preparing a grant from different versions
+	// of the booking, entitlement and provider route.
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	prepared, err := prepareCommunicationJoin(ctx, tx, bookingID, identityID, providerID, policyVersion, key, now)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return prepared, nil
+}
+
+func prepareCommunicationJoin(ctx context.Context, tx *sql.Tx, bookingID, identityID, providerID, policyVersion, key string, now time.Time) (*communication.JoinPreparation, error) {
+	var state, clientID, specialistID, slotScope, providerStatus, providerKind, providerConfig, sessionState, boundProvider string
+	var fallbackAuthorized, bothReady, ambiguousRoute bool
 	var starts, ends time.Time
 	var earlySeconds, lateSeconds, ttlSeconds int
-	err := c.db.QueryRowContext(ctx, `SELECT b.state,b.client_identity_id::text,bs.specialist_identity_id::text,
+	err := tx.QueryRowContext(ctx, `SELECT b.state,b.client_identity_id::text,bs.specialist_identity_id::text,
         bs.tenant_scope,b.starts_at,b.ends_at,COALESCE(ci.status,''),COALESCE(ci.provider_kind,''),COALESCE(ci.config_ref,''),
-        COALESCE(p.join_early_seconds,0),COALESCE(p.join_late_seconds,0),COALESCE(p.max_credential_ttl_seconds,0)
+        COALESCE(p.join_early_seconds,0),COALESCE(p.join_late_seconds,0),COALESCE(p.max_credential_ttl_seconds,0),
+        COALESCE(s.state,''),
+        COALESCE(s.provider_instance_id::text,(
+            SELECT a.provider_instance_id::text FROM communication_join_authorizations a
+            WHERE a.booking_id=b.id AND a.decision='ALLOW' ORDER BY a.decided_at,a.id LIMIT 1
+        ),''),
+        s.id IS NULL AND (SELECT count(DISTINCT a.provider_instance_id)>1
+            FROM communication_join_authorizations a WHERE a.booking_id=b.id AND a.decision='ALLOW'),
+        EXISTS(SELECT 1 FROM consultation_recovery_decisions d
+               WHERE d.session_id=s.id AND d.action='FALLBACK_PROVIDER'
+                 AND d.target_provider_instance_id=$3::uuid AND d.decided_at<=$5),
+        EXISTS(SELECT 1 FROM consultation_participant_readiness r
+               WHERE r.booking_id=b.id AND r.identity_id=b.client_identity_id AND r.role='CLIENT')
+        AND EXISTS(SELECT 1 FROM consultation_participant_readiness r
+               WHERE r.booking_id=b.id AND r.identity_id=bs.specialist_identity_id AND r.role='SPECIALIST')
         FROM bookings b JOIN booking_slots bs ON bs.id=b.slot_id
+        LEFT JOIN consultation_sessions s ON s.booking_id=b.id
         LEFT JOIN connector_instances ci ON ci.id=$3::uuid AND ci.capability_class='COMMUNICATION_PROVIDER'
         LEFT JOIN communication_access_policy_versions p ON p.version=$4
-        WHERE b.id=$1::uuid AND (b.client_identity_id=$2::uuid OR bs.specialist_identity_id=$2::uuid)`, bookingID, identityID, providerID, policyVersion).
+        WHERE b.id=$1::uuid AND (b.client_identity_id=$2::uuid OR bs.specialist_identity_id=$2::uuid)`, bookingID, identityID, providerID, policyVersion, now.UTC()).
 		Scan(&state, &clientID, &specialistID, &slotScope, &starts, &ends, &providerStatus, &providerKind, &providerConfig,
-			&earlySeconds, &lateSeconds, &ttlSeconds)
+			&earlySeconds, &lateSeconds, &ttlSeconds, &sessionState, &boundProvider, &ambiguousRoute, &fallbackAuthorized, &bothReady)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil // missing and foreign bookings share the same hidden response
 	}
@@ -50,29 +84,27 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	default:
 		return nil, nil
 	}
-	// Room access requires the readiness of BOTH separately authenticated
-	// participants. Ready is not media evidence; signed LiveKit events still
-	// own actual JOINED/STARTED/ENDED business truth.
-	var bothReady bool
-	err = c.db.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM consultation_participant_readiness r
-			WHERE r.booking_id=b.id AND r.identity_id=b.client_identity_id AND r.role='CLIENT')
-		AND EXISTS(SELECT 1 FROM consultation_participant_readiness r
-			WHERE r.booking_id=b.id AND r.identity_id=bs.specialist_identity_id AND r.role='SPECIALIST')
-		FROM bookings b JOIN booking_slots bs ON bs.id=b.slot_id
-		WHERE b.id=$1::uuid`, bookingID).Scan(&bothReady)
-	if err != nil {
-		return nil, fmt.Errorf("read both participants readiness: %w", err)
-	}
-	if !bothReady {
+	deny := func(reason string) *communication.JoinPreparation {
 		return &communication.JoinPreparation{Role: role, Decision: communication.JoinDecision{
-			Decision: communication.Deny, ReasonCode: "COMM_PARTICIPANTS_NOT_READY",
-			PolicyVersion: policyVersion,
-		}}, nil
+			Decision: communication.Deny, ReasonCode: reason, PolicyVersion: policyVersion,
+		}}
+	}
+	// The same immutable provider binding and durable fallback evidence used
+	// by signed lifecycle admission also govern room credentials. Before a
+	// session exists, the first committed grant binds both participants.
+	if sessionState == "COMPLETED" || sessionState == "TECHNICAL_FAILURE" {
+		return deny(communication.ReasonBookingNotJoinable), nil
+	}
+	if ambiguousRoute || (boundProvider != "" && boundProvider != providerID && !fallbackAuthorized) {
+		return deny("COMM_JOIN_PROVIDER_ROUTE_MISMATCH"), nil
+	}
+	// Ready is not provider attendance; it only permits room preparation.
+	if !bothReady {
+		return deny("COMM_PARTICIPANTS_NOT_READY"), nil
 	}
 	var entitlementID, entitlementState, basisRef string
 	var proofExpires time.Time
-	err = c.db.QueryRowContext(ctx, `SELECT id::text,state,basis_ref,expires_at
+	err = tx.QueryRowContext(ctx, `SELECT id::text,state,basis_ref,expires_at
         FROM booking_access_entitlement_versions
         WHERE booking_id=$1::uuid AND identity_id=$2::uuid AND role=$3
           AND effective_from<=$4
@@ -85,7 +117,7 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	// not a forged ledger row or an independently asserted entitlement.
 	if slotScope == "specialist/live" && entitlementState == "ACTIVE" {
 		var paymentVerified bool
-		err = c.db.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			"SELECT apgic_live_consultation_payment_authorized($1::uuid,$2,$3)",
 			bookingID, basisRef, now.UTC()).Scan(&paymentVerified)
 		if err != nil {
@@ -113,18 +145,16 @@ func (c *Checker) PrepareCommunicationJoin(ctx context.Context, bookingID, ident
 	if decision.Decision == communication.Allow {
 		// A public idempotency key already committed under a different
 		// entitlement cannot be reassigned to a later authorization.
-		var existingID, existingRole string
-		err = c.db.QueryRowContext(ctx, `SELECT COALESCE(entitlement_version_id::text,''),role
+		var existingID, existingRole, existingProvider, existingPolicy string
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(entitlement_version_id::text,''),role,provider_instance_id::text,policy_version
             FROM communication_join_authorizations
             WHERE booking_id=$1::uuid AND identity_id=$2::uuid AND idempotency_key=$3`,
-			bookingID, identityID, key).Scan(&existingID, &existingRole)
+			bookingID, identityID, key).Scan(&existingID, &existingRole, &existingProvider, &existingPolicy)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("read prior communication authorization: %w", err)
 		}
-		if err == nil && (existingID != entitlementID || existingRole != string(role)) {
-			return &communication.JoinPreparation{Role: role, Decision: communication.JoinDecision{
-				Decision: communication.Deny, ReasonCode: "COMM_JOIN_AUTHORITY_CHANGED", PolicyVersion: policyVersion,
-			}}, nil
+		if err == nil && (existingID != entitlementID || existingRole != string(role) || existingProvider != providerID || existingPolicy != policyVersion) {
+			return deny("COMM_JOIN_AUTHORITY_CHANGED"), nil
 		}
 	}
 	return &communication.JoinPreparation{Decision: decision, Role: role, EntitlementVersionID: entitlementID}, nil
@@ -141,7 +171,8 @@ func (c *Checker) RecordCommunicationJoin(ctx context.Context, bookingID, identi
 	request := prepared.Decision.CredentialRequest
 	if grant.ProviderCredentialRef == "" || !grant.ExpiresAt.After(now) ||
 		grant.ExpiresAt.After(request.ExpiresAt) || request.IdentityID != identityID ||
-		request.BookingID != bookingID || request.IdempotencyKey != key {
+		request.BookingID != bookingID || request.IdempotencyKey != key || request.Scope != "ROOM_JOIN" ||
+		request.ProviderInstanceID != prepared.Decision.ProviderInstanceID || request.Role != prepared.Role {
 		return communication.ErrRoomGrantInvalid
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -149,6 +180,22 @@ func (c *Checker) RecordCommunicationJoin(ctx context.Context, bookingID, identi
 		return err
 	}
 	defer tx.Rollback()
+	// Serialize the final canonical room decision with readiness, signed
+	// lifecycle/recovery facts, and rescheduling, all of which lock the same
+	// booked row. A concurrent first grant may also bind the provider route.
+	var lockedID string
+	if err := tx.QueryRowContext(ctx, "SELECT id::text FROM bookings WHERE id=$1::uuid FOR UPDATE", bookingID).Scan(&lockedID); err != nil {
+		return err
+	}
+	current, err := prepareCommunicationJoin(ctx, tx, bookingID, identityID, prepared.Decision.ProviderInstanceID, prepared.Decision.PolicyVersion, key, now)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.Decision.Decision != communication.Allow || current.Decision.CredentialRequest == nil ||
+		current.Role != prepared.Role || current.EntitlementVersionID != prepared.EntitlementVersionID ||
+		grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
+		return communication.ErrRoomGrantConflict
+	}
 	id, err := persistentid.New()
 	if err != nil {
 		return err

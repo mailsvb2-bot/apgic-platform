@@ -13,7 +13,7 @@ import {
   type ConsultationResult,
 } from "./consultation-journey-client.ts";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,validConsultationBookingID,consultationMayReportOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access.ts";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationJoinMustRenewKey,validConsultationBookingID,consultationMayReportOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access.ts";
 // The idempotency key is a correlation reference, NOT an authorization
 // credential. Permission and expiry are checked on every APGIC request.
 // Use a process-scoped monotonic sequence plus wall-clock label to avoid
@@ -184,8 +184,14 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       setStatus("Комната открыта. Подключение и завершение подтвердит медиапровайдер.");
     } catch (error) {
       if (current()) {
-        if(error instanceof Error && ["CONSULT_ACCESS_CHANGED","CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);setVerified(null);onMediaObservation?.(null);}
-        setStatus("Комната недоступна или токен не выдан. Повторная оплата не требуется."); }
+        if(consultationJoinMustRenewKey(error)){
+          pendingKey.current=null;
+          setStatus("Доступ к комнате изменился. Повторите вход с новой проверкой записи. Повторная оплата не нужна.");
+        }else{
+          if(error instanceof Error && ["CONSULT_ACCESS_CHANGED","CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);setVerified(null);onMediaObservation?.(null);}
+          setStatus("Комната недоступна или токен не выдан. Повторная оплата не требуется.");
+        }
+      }
     } finally {
       if (current()) { locked.current = false; setBusy(false); }
     }

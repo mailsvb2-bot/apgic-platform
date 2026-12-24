@@ -1,6 +1,6 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
-import {requireConsultationReadiness,requireConsultationRoomGrant,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
+import {requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
 import type { ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
 export type ConsultationReadiness = ConsultationReadySnapshot;
@@ -92,6 +92,7 @@ export async function requestConsultationJoin(config: BookingClientConfig, booki
       "Idempotency-Key":idempotencyKey,
       ...(config.sessionCookie ? {Cookie:config.sessionCookie} : {})},
   });
+  if(await consultationJoinAuthorityChanged(response))throw Error("COMM_JOIN_AUTHORITY_CHANGED");
   readOrThrow(response.status);
   const v: unknown = await response.json();
   return requireConsultationRoomGrant(v, bookingID);

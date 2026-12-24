@@ -111,7 +111,7 @@ func TestRoomProviderRequestBindsAuthorityWithoutChangingPublicKey(t *testing.T)
 		ExpiresAt: time.Now().Add(time.Minute),
 	}
 	preparation := JoinPreparation{Role: RoleClient, EntitlementVersionID: "v1",
-		Decision: JoinDecision{Decision: Allow, CredentialRequest: &request}}
+		Decision: JoinDecision{Decision: Allow, PolicyVersion: "policy-v1", ProviderInstanceID: request.ProviderInstanceID, CredentialRequest: &request}}
 	first, err := preparation.ProviderRequest()
 	if err != nil || len(first.IdempotencyKey) != 64 || first.IdempotencyKey == request.IdempotencyKey {
 		t.Fatalf("bound provider idempotency key missing: %v", err)
@@ -120,6 +120,12 @@ func TestRoomProviderRequestBindsAuthorityWithoutChangingPublicKey(t *testing.T)
 	if err != nil || replay.IdempotencyKey != first.IdempotencyKey || request.IdempotencyKey != "client-public-key-1" {
 		t.Fatalf("stable replay or original request changed: %v", err)
 	}
+	preparation.Decision.PolicyVersion = "policy-v2"
+	revisedPolicy, err := preparation.ProviderRequest()
+	if err != nil || revisedPolicy.IdempotencyKey == first.IdempotencyKey {
+		t.Fatalf("different join policy shared provider idempotency key: %v", err)
+	}
+	preparation.Decision.PolicyVersion = "policy-v1"
 	preparation.EntitlementVersionID = "v2"
 	renewed, err := preparation.ProviderRequest()
 	if err != nil || renewed.IdempotencyKey == first.IdempotencyKey {

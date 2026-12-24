@@ -15,6 +15,8 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
   let providerConfigured = false;
   let stableJoinKey: string | null = null;
   let joinRequests = 0;
+  let authorityChanged = false;
+  let retiredJoinKey: string | null = null;
   let completed = false;
   let outcomeCount = 0;
   const booking = {
@@ -59,9 +61,13 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
     expect(request.headers()["idempotency-key"]).toMatch(/^consultation-join:/);
     const key = request.headers()["idempotency-key"];
     joinRequests++;
-    if (stableJoinKey === null) stableJoinKey = key;
+    if (stableJoinKey === null) {expect(key).not.toBe(retiredJoinKey);stableJoinKey = key;}
     else expect(key).toBe(stableJoinKey);
     expect(request.headers()["x-apgic-request"]).toBe("consultation-v1");
+    if(authorityChanged){
+      authorityChanged=false;retiredJoinKey=stableJoinKey;stableJoinKey=null;
+      return route.fulfill({status:403,contentType:"application/json",body:JSON.stringify({code:"COMM_JOIN_AUTHORITY_CHANGED"})});
+    }
     await route.fulfill({status:providerConfigured?200:503,contentType:"application/json",
       body:JSON.stringify(providerConfigured?{
         booking_id:id,provider_instance_id:"communication-1",
@@ -102,11 +108,20 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
     handoffs++;expect(route.request().headers().referer).toBeUndefined();
     return route.fulfill({status:200,contentType:"text/html",body:"<html>Isolated media provider</html>"});
   });
+  // Revocation/re-grant invalidates the previously issued public key. An
+  // explicit retry must use a fresh key; the ambiguous 503 above reused it.
+  authorityChanged=true;
+  await enter.click();
+  await expect(region.getByText(/Вход больше не подтверждён/)).toBeVisible();
+  expect(joinRequests).toBe(3);expect(handoffs).toBe(0);
+  await region.getByRole("button",{name:"Получить вход в консультацию"}).click();
+  await expect(enter).toBeVisible();
+  expect(joinRequests).toBe(4);
   const popupPromise=page.waitForEvent('popup');
   await enter.click();
   const popup=await popupPromise;
   await popup.waitForURL(/media\.example\/room\/one/);
-  expect(joinRequests).toBe(3);expect(handoffs).toBe(1);
+  expect(joinRequests).toBe(5);expect(handoffs).toBe(1);
   await popup.close();
   expect(outcomeCount).toBe(0);
   completed = true;

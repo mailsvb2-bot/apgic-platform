@@ -32,6 +32,20 @@ export function requireConsultationRoomGrant(data: unknown, id: string, now = Da
   return g as ConsultationJoinGrant;
 }
 
+/** Only the canonical explicit denial makes this attempt's public key
+ * unusable. A timeout, 503 or unrecognized reply is ambiguous; retain the
+ * key to recover the same grant without creating another provider room. */
+export async function consultationJoinAuthorityChanged(response:{status:number;json():Promise<unknown>}):Promise<boolean>{
+  if(response.status!==403)return false;
+  try {
+    const body=await response.json() as {code?:unknown}|null;
+    return body?.code==="COMM_JOIN_AUTHORITY_CHANGED";
+  }catch{return false;}
+}
+export function consultationJoinMustRenewKey(error:unknown):boolean{
+  return error instanceof Error&&error.message==="COMM_JOIN_AUTHORITY_CHANGED";
+}
+
 /** A late response from an earlier screen, account, booking, or denied read
  * cannot open a provider credential. This is UI lifetime protection only;
  * the server remains the sole owner of participant and entitlement checks. */

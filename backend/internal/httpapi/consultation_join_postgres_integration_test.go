@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,11 +18,13 @@ import (
 
 type durableConsultationIssuer struct {
 	grants   map[string]communication.IssuedRoomGrant
+	calls    int
 	after    func()
 	extraTTL time.Duration
 }
 
 func (i *durableConsultationIssuer) IssueRoomJoin(_ context.Context, req communication.CredentialRequest) (communication.IssuedRoomGrant, error) {
+	i.calls++
 	if grant, ok := i.grants[req.IdempotencyKey]; ok {
 		return grant, nil
 	}
@@ -90,8 +93,8 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		t.Fatal(e)
 	}
 	issuer := &durableConsultationIssuer{grants: map[string]communication.IssuedRoomGrant{}}
-	api := New(Options{ClientSessionKey: secret, ConsultationJoin: ConsultationJoinOptions{Store: store, Issuer: issuer, ProviderInstanceID: provider, PolicyVersion: policy}})
-	request := func(key string) *httptest.ResponseRecorder {
+	requestWith := func(key, providerID, policyVersion string) *httptest.ResponseRecorder {
+		api := New(Options{ClientSessionKey: secret, ConsultationJoin: ConsultationJoinOptions{Store: store, Issuer: issuer, ProviderInstanceID: providerID, PolicyVersion: policyVersion}})
 		r := httptest.NewRequest(http.MethodPost, "/v1/consultations/"+booking+"/join", nil)
 		r.AddCookie(cookie)
 		r.Header.Set("X-APGIC-Request", "consultation-v1")
@@ -99,6 +102,18 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
 		return w
+	}
+	request := func(key string) *httptest.ResponseRecorder { return requestWith(key, provider, policy) }
+	alternate := id()
+	exec(`INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref) VALUES($1,'COMMUNICATION_PROVIDER','CI_ROOM_JOIN_ALT','ACTIVE',$2)`, alternate, "secret://isolated-ci-room/"+alternate)
+	alternatePolicy := "ci-room-" + id()
+	exec(`INSERT INTO communication_access_policy_versions(version,join_early_seconds,join_late_seconds,max_credential_ttl_seconds,created_at) VALUES($1,900,60,300,$2)`, alternatePolicy, stamp)
+	alternateKey := "alternate-in-flight-" + id()
+	// A second independent provider could finish an initial preparation
+	// before the first committed room grant establishes provider affinity.
+	alternateGrant, e := store.PrepareCommunicationJoin(ctx, booking, client, alternate, policy, alternateKey, time.Now().UTC())
+	if e != nil || alternateGrant == nil || alternateGrant.Decision.Decision != communication.Allow {
+		t.Fatalf("initial alternate preparation: %+v %v", alternateGrant, e)
 	}
 	authorizedKey := "authorized-" + id()
 	for _, binding := range [][2]string{{booking, id()}, {id(), client}} {
@@ -114,6 +129,23 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://media.example/synthetic-room") {
 			t.Fatalf("valid participant grant (replay=%d) failed status=%d body=%s", n, w.Code, w.Body.String())
 		}
+	}
+	// The first committed room grant binds the private consultation, including
+	// before the provider sends its initial lifecycle event. New requests and a
+	// stale first preparation must not create a second room.
+	beforeCalls := issuer.calls
+	if response := requestWith(alternateKey, alternate, policy); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "COMM_JOIN_PROVIDER_ROUTE_MISMATCH") || issuer.calls != beforeCalls {
+		t.Fatalf("second room provider was contacted: %d %s", response.Code, response.Body.String())
+	}
+	if e := store.RecordCommunicationJoin(ctx, booking, client, alternateKey, *alternateGrant,
+		communication.IssuedRoomGrant{ProviderCredentialRef: "synthetic/alternate", JoinURI: "https://media.example/synthetic-room", ExpiresAt: alternateGrant.Decision.CredentialRequest.ExpiresAt},
+		time.Now().UTC()); !errors.Is(e, communication.ErrRoomGrantConflict) {
+		t.Fatalf("stale alternate grant committed: %v", e)
+	}
+	if response := requestWith(authorizedKey, provider, alternatePolicy); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "COMM_JOIN_AUTHORITY_CHANGED") || issuer.calls != beforeCalls {
+		t.Fatalf("different policy reused public join key: %d %s", response.Code, response.Body.String())
 	}
 	// A provider cannot extend the original authorized TTL merely because the
 	// subsequent authority check takes place later.
@@ -159,4 +191,67 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 		booking, revokedKey).Scan(&committedEntitlement); e != nil || committedEntitlement != reinstated {
 		t.Fatalf("reinstatement not bound to exact durable version: %s %v", committedEntitlement, e)
 	}
+	// A legacy mixed-provider grant history without a session has no safe
+	// owner to choose silently. Preserve the existing rows, but fail closed
+	// until the canonical lifecycle establishes the actual provider route.
+	exec(`INSERT INTO communication_join_authorizations(id,booking_id,identity_id,role,provider_instance_id,policy_version,entitlement_version_id,decision,reason_code,
+	    credential_scope,provider_credential_ref,credential_expires_at,idempotency_key,decided_at)
+	    VALUES($1,$2,$3,'CLIENT',$4,$5,$6,'ALLOW','COMM_JOIN_ALLOWED','ROOM_JOIN',$7,$8,$9,$10)`,
+		id(), booking, client, alternate, policy, reinstated, "synthetic/legacy-mixed", time.Now().Add(time.Minute), "legacy-mixed-"+id(), time.Now().UTC())
+	beforeCalls = issuer.calls
+	if response := request("ambiguous-" + id()); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "COMM_JOIN_PROVIDER_ROUTE_MISMATCH") || issuer.calls != beforeCalls {
+		t.Fatalf("ambiguous historical room chosen automatically: %d %s", response.Code, response.Body.String())
+	}
+	// Lifecycle and recovery are still canonical, not manufactured by an
+	// HTTP room response. These synthetic facts exercise the existing SQL
+	// lifecycle owner and its real guards on the isolated database.
+	sessionID := id()
+	factAt := time.Now().UTC().Truncate(time.Microsecond)
+	exec(`INSERT INTO consultation_sessions(id,booking_id,client_identity_id,specialist_identity_id,provider_instance_id,state,created_at,updated_at)
+	    VALUES($1,$2,$3,$4,$5,'SCHEDULED',$6,$6)`, sessionID, booking, client, specialist, provider, factAt)
+	fact := func(kind, role string, identity any) string {
+		factAt = factAt.Add(time.Microsecond)
+		factID := id()
+		exec(`INSERT INTO consultation_lifecycle_facts(id,session_id,fact_type,role,identity_id,provider_instance_id,provider_reference,evidence_ref,idempotency_key,occurred_at)
+	        VALUES($1,$2,$3,$4,$5,$6,$7,$7,$7,$8)`, factID, sessionID, kind, role, identity, provider, "synthetic/"+factID, factAt)
+		return factID
+	}
+	fact("JOINED", "CLIENT", client)
+	fact("JOINED", "SPECIALIST", specialist)
+	fact("STARTED", "SYSTEM", nil)
+	recoverySource := fact("RECOVERY_STARTED", "SYSTEM", nil)
+	// Preserve the existing recovery owner: an alternate provider becomes
+	// reachable only on a persisted fallback decision from this session.
+	fallbackKey := "fallback-" + id()
+	if response := requestWith(fallbackKey, alternate, policy); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "COMM_JOIN_PROVIDER_ROUTE_MISMATCH") {
+		t.Fatalf("unapproved fallback accepted: %d %s", response.Code, response.Body.String())
+	}
+	exec(`INSERT INTO consultation_recovery_decisions(id,session_id,source_fact_id,policy_version,action,target_provider_instance_id,reason_code,decided_at)
+	    VALUES($1,$2,$3,$4,'FALLBACK_PROVIDER',$5,'CI_FALLBACK',$6)`, id(), sessionID, recoverySource, policy, alternate, factAt)
+	if response := requestWith(fallbackKey, alternate, policy); response.Code != http.StatusOK {
+		t.Fatalf("durable fallback denied: %d %s", response.Code, response.Body.String())
+	}
+	// A terminal fact racing a provider response must deny exposure, and
+	// later requests must be blocked before issuing any new external grant.
+	issuer.after = func() { fact("TECHNICAL_FAILURE", "SYSTEM", nil) }
+	terminalKey := "terminal-" + id()
+	if response := request(terminalKey); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "COMM_JOIN_AUTHORITY_CHANGED") || strings.Contains(response.Body.String(), "https://media.example") {
+		t.Fatalf("terminal transition did not stop in-flight grant: %d %s", response.Code, response.Body.String())
+	}
+	issuer.after = nil
+	beforeCalls = issuer.calls
+	if response := request("after-terminal-" + id()); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "COMM_BOOKING_NOT_JOINABLE") || issuer.calls != beforeCalls {
+		t.Fatalf("known terminal session contacted issuer: %d %s", response.Code, response.Body.String())
+	}
+	if ready, e := store.ConfirmConsultationReady(ctx, booking, client, time.Now().UTC()); ready != nil || !errors.Is(e, runtimepostgres.ErrConsultationNotReady) {
+		t.Fatalf("terminal confirmed booking accepted stale readiness: %+v %v", ready, e)
+	}
+	var terminalGrants int
+	if e := db.QueryRowContext(ctx, `SELECT count(*) FROM communication_join_authorizations WHERE booking_id=$1 AND idempotency_key=$2`, booking, terminalKey).Scan(&terminalGrants); e != nil || terminalGrants != 0 {
+		t.Fatalf("terminal credential recorded: %d %v", terminalGrants, e)
+	}
+
 }

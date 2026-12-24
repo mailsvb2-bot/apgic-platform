@@ -129,3 +129,22 @@ test("native outcome read and submission reject malformed or other identity data
  await assert.rejects(readClientOutcome(cfg,id,async()=>({status:403,async json(){return {};}})),/CONSULT_SESSION_REQUIRED/);
  await assert.rejects(recordClientOutcome(cfg,id,1,4,"feedback-retry-0001",async()=>({status:200,async json(){return valid;}})),/CONSULT_OUTCOME_INVALID/);
 });
+
+test("only explicit room authority rejection retires the pending request key",async()=>{
+ const {consultationJoinMustRenewKey}=await import('../../../packages/contracts/src/consultation-access.ts');
+ const key="native-authority-retry-001";
+ for(const [status,body,renew] of [
+   [403,{code:"COMM_JOIN_AUTHORITY_CHANGED"},true],
+   [503,{code:"COMM_JOIN_AUTHORITY_CHANGED"},false],
+   [403,{code:"COMM_JOIN_PROVIDER_ROUTE_MISMATCH"},false],
+   [403,{},false],[409,{code:"COMM_JOIN_NOT_COMMITTED"},false],
+ ] as const){
+   await assert.rejects(requestConsultationJoin(cfg,id,key,async(_,init)=>{
+     assert.equal(init.headers["Idempotency-Key"],key);
+     return {status,async json(){return body;}};
+   }),error=>{assert.equal(consultationJoinMustRenewKey(error),renew);return true;});
+ }
+ await assert.rejects(requestConsultationJoin(cfg,id,key,async()=>{throw Error("response lost");}),error=>{
+   assert.equal(consultationJoinMustRenewKey(error),false);return true;
+ });
+});

@@ -649,8 +649,7 @@ assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/android-deeplink-e2e.xml"
   local expected_target="/specialists/e2e-specialist"
 
-  # The signed link expires after 15 minutes. Issue it at the actual native
-  # journey, not before simulator setup or unrelated capability probes.
+  # The signed link expires after 15 minutes; issue at its actual journey.
   issue_deep_link
 
   "$ADB" shell am force-stop com.apgic.ci
