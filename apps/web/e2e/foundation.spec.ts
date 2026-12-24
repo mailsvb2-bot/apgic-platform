@@ -422,7 +422,7 @@ test("registered unverified specialists can be inspected without bypassing booki
   }));
   await page.route("**/v1/specialists?*", route => route.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ profiles: [], has_more: false })
+    body: JSON.stringify({ profiles: [], has_more: false, topic: "", limit: 10, offset: 0, policy_version: "qualification-v1", sort: "DISPLAY_NAME_ASC" })
   }));
   await page.goto("/specialists");
   const section = page.getByRole("region", { name: "Зарегистрированные специалисты — без подтверждённой квалификации" });
