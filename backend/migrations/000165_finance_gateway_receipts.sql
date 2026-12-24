@@ -17,6 +17,7 @@ ALTER TABLE event_gateway_receipts
       'academy.cohort.joined',
       'academy.original_rights.attested',
       'academy.version.published',
+      'academy.offer.updated',
       'academy.enrollment.created',
       'academy.lesson.completed',
       'academy.learning.completed',
