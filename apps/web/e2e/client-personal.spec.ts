@@ -347,3 +347,55 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
     expect(posted).toBe(1);expect(checkout).toBe(0);
   });
 }
+
+for(const outcome of ["confirmed","wrong-receipt","wrong-readback","lost-reply"] as const){
+ test(`specific waitlist reservation requires exact signed readback: ${outcome}`,async({page})=>{
+  const wait="123e4567-e89b-42d3-a456-426614174113";
+  const slot="123e4567-e89b-42d3-a456-426614174114-slot-20300101T1000Z";
+  const until=new Date(Date.now()+86400000).toISOString();
+  const starts=new Date(Date.now()+3600000).toISOString();
+  const expiry=new Date(Date.now()+900000).toISOString();
+  const request={id:wait,mode:"SPECIFIC",before:until};
+  const candidate={request,status:"AVAILABLE",specialist_name:"Проверенный специалист ожидания",candidates:[{slot:{id:slot,starts_at:starts},price_minor:190000,currency:"RUB",display_name:"Проверенный специалист ожидания"}]};
+  const held={id:"exact-held",booking_id:booking,booking_state:"CONFIRMED",slot_id:slot,expires_at:expiry};
+  let stored=false,posted=0,reads=0,bookingReads=0;
+  const json=(value:unknown,status=200)=>({status,contentType:"application/json",body:JSON.stringify(value)});
+  await page.route("**/v1/client/personal",route=>route.fulfill(json(makeView())));
+  await page.route("**/v1/client/waitlist",route=>{
+   reads++;
+   return route.fulfill(json({entries:stored?[{request,status:"RESERVED",specialist_name:candidate.specialist_name,candidates:[],hold:outcome==="wrong-readback"?{...held,id:"other-hold"}:held}]:[candidate]}));
+  });
+  await page.route(`**/v1/client/waitlist/${wait}/accept`,route=>{
+   posted++;
+   expect(route.request().postDataJSON()).toEqual({slot_id:slot});
+   stored=true;
+   if(outcome==="lost-reply")return route.abort("connectionreset");
+   return route.fulfill(json(outcome==="wrong-receipt"?{...held,slot_id:"foreign"}:held,201));
+  });
+  await page.route(`**/v1/bookings/${booking}`,route=>{bookingReads++;return route.fulfill(json({booking_id:booking,hold_id:held.id,state:"CONFIRMED",starts_at:starts,ends_at:new Date(Date.parse(starts)+3000000).toISOString(),hold_expires_at:expiry}));});
+  await page.route(`**/v1/bookings/${booking}/order`,route=>route.fulfill(json({order_id:"same-order",booking_id:booking,booking_state:"CONFIRMED",payment_state:"CAPTURED",amount_minor:190000,currency:"RUB",provider_id:"test-provider",payment_method:"BANK_CARD"})));
+  let checkout=0;await page.route("**/v1/**/checkout*",route=>{checkout++;return route.fulfill(json({},500));});
+  await page.goto("/personal");
+  await expect(page.getByRole("heading",{name:candidate.specialist_name})).toBeVisible();
+  await page.getByRole("button",{name:"Принять время"}).click();
+  if(outcome==="confirmed"){
+   await expect(page).toHaveURL(new RegExp(`/bookings/${booking}$`));
+   expect(reads).toBeGreaterThanOrEqual(2);
+   expect(bookingReads).toBeGreaterThan(0);
+  }else{
+   await expect(page.getByRole("alert").filter({hasText:"Операция не подтверждена"})).toBeVisible();
+   await expect(page).toHaveURL(/\/personal$/);
+   expect(bookingReads).toBe(0);
+   if(outcome==="lost-reply"){
+    await page.getByRole("button",{name:"Проверить лист ожидания"}).click();
+    const card=page.getByRole("article").filter({has:page.getByRole("heading",{name:candidate.specialist_name})});
+    await expect(card.getByText("Резервирование: CONFIRMED")).toBeVisible();
+    await expect(card.getByRole("button",{name:"Убрать из листа ожидания (запись сохраняется)"})).toBeVisible();
+    await card.getByRole("button",{name:"Открыть запись"}).click();
+    await expect(page).toHaveURL(new RegExp(`/bookings/${booking}$`));
+   }
+  }
+  expect(posted).toBe(1);
+  expect(checkout).toBe(0);
+ });
+}

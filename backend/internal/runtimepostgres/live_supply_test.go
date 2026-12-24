@@ -2,14 +2,23 @@ package runtimepostgres
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/notification"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
@@ -199,6 +208,66 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if err != nil || len(slots) != 1 || slots[0].ID != slot.ID {
 		t.Fatalf("live slot list = %#v, err=%v", slots, err)
 	}
+	// The actual signed API rejects a confirmed intent for an unrelated
+	// published capability; it must not create an impossible preference.
+	key := []byte("isolated-specific-waitlist-api-session-key-0001")
+	sign := func(actor string) *http.Cookie {
+		t.Helper()
+		session, err := persistentid.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, session, time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	clientCookie, specialistCookie := sign(clientIdentityID), sign(specialistIdentityID)
+	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientSessionKey: key})
+	call := func(handler http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("waitlist response cache: %s", w.Header().Get("Cache-Control"))
+		}
+		return w
+	}
+	createBody := func(intentID string, before time.Time) string {
+		b, err := json.Marshal(demand.WaitRequest{IntentID: intentID, Mode: demand.WaitSpecific, SpecialistID: created.ID, Before: before})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Submit only the preference fields; server-owned ID and markers are absent.
+		var payload map[string]any
+		if err = json.Unmarshal(b, &payload); err != nil {
+			t.Fatal(err)
+		}
+		delete(payload, "id")
+		b, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	wrongIntent, err := service.CreateIntentForIdentity(clientIdentityID, "плохо сплю")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ConfirmIntent(wrongIntent.ID, []string{"sleep"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if resp := call(api, http.MethodPost, "/v1/client/waitlist", createBody(wrongIntent.ID, end.Add(time.Hour)), clientCookie); resp.Code != 400 {
+		t.Fatalf("unrelated published specialist accepted: %d %s", resp.Code, resp.Body.String())
+	}
+	if resp := call(api, http.MethodGet, "/v1/client/waitlist", "", nil); resp.Code != 401 {
+		t.Fatalf("anonymous waitlist read: %d", resp.Code)
+	}
 	wait, err := service.JoinWaitlist(context.Background(), clientIdentityID, demand.WaitRequest{
 		IntentID: intent.ID, Mode: demand.WaitSpecific, SpecialistID: created.ID, Before: end.Add(time.Hour),
 	})
@@ -212,8 +281,57 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		t.Fatalf("waitlist registration replay: %#v, %v", sameWait, err)
 	}
 	views, err := service.Waitlist(context.Background(), clientIdentityID)
-	if err != nil || len(views) != 1 || len(views[0].Candidates) != 1 || views[0].Candidates[0].Slot.ID != slot.ID || views[0].Candidates[0].PriceMinor != offer.PriceMinor {
+	if err != nil || len(views) != 1 || views[0].Status != demand.WaitStatusAvailable || views[0].SpecialistName != created.DisplayName || len(views[0].Candidates) != 1 || views[0].Candidates[0].Slot.ID != slot.ID || views[0].Candidates[0].PriceMinor != offer.PriceMinor {
 		t.Fatalf("waitlist canonical candidates: %#v, %v", views, err)
+	}
+	// Withdraw the publication, not the preference. The owner sees an explicit
+	// unavailable state without stale public name or selectable slot. No new
+	// preference or hold is authorized until the real specialist republishes.
+	if _, err = store.Unpublish(specialistIdentityID, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	if resp := call(api, http.MethodPost, "/v1/client/waitlist", createBody(intent.ID, end.Add(time.Hour)), clientCookie); resp.Code != 400 {
+		t.Fatalf("unpublished specialist accepted: %d %s", resp.Code, resp.Body.String())
+	}
+	readView := func(handler http.Handler, cookie *http.Cookie) []demand.WaitView {
+		t.Helper()
+		resp := call(handler, http.MethodGet, "/v1/client/waitlist", "", cookie)
+		var payload struct {
+			Entries []demand.WaitView `json:"entries"`
+		}
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &payload) != nil {
+			t.Fatalf("waitlist read: %d %s", resp.Code, resp.Body.String())
+		}
+		return payload.Entries
+	}
+	if got := readView(api, clientCookie); len(got) != 1 || got[0].Status != demand.WaitStatusUnavailable || got[0].SpecialistName != "" || len(got[0].Candidates) != 0 {
+		t.Fatalf("withdrawn profile disclosed as selectable: %#v", got)
+	}
+	if got := readView(api, specialistCookie); len(got) != 0 {
+		t.Fatalf("specialist saw private preferences: %#v", got)
+	}
+	if resp := call(api, http.MethodPost, "/v1/client/waitlist/"+wait.ID+"/accept", fmt.Sprintf(`{"slot_id":%q}`, slot.ID), clientCookie); resp.Code == 201 {
+		t.Fatal("withdrawn specialist hold created")
+	}
+	if published, err = store.Publish(specialistIdentityID, "anxiety"); err != nil || !published.Allowed {
+		t.Fatalf("republish: %#v %v", published, err)
+	}
+	if got := readView(api, clientCookie); len(got) != 1 || got[0].Status != demand.WaitStatusAvailable || len(got[0].Candidates) != 1 {
+		t.Fatalf("republished availability: %#v", got)
+	}
+	// Simulate the deadline passing for this synthetic row. Even a formerly
+	// available slot cannot be accepted after the user's original window.
+	if _, err = store.db.Exec(`UPDATE client_waitlist SET before_at=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, wait.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := readView(api, clientCookie); len(got) != 1 || got[0].Status != demand.WaitStatusExpired || len(got[0].Candidates) != 0 {
+		t.Fatalf("expired preference remains actionable: %#v", got)
+	}
+	if resp := call(api, http.MethodPost, "/v1/client/waitlist/"+wait.ID+"/accept", fmt.Sprintf(`{"slot_id":%q}`, slot.ID), clientCookie); resp.Code == 201 {
+		t.Fatal("expired preference hold created")
+	}
+	if resp := call(api, http.MethodPost, "/v1/client/waitlist", createBody(intent.ID, end.Add(time.Hour)), clientCookie); resp.Code != 201 {
+		t.Fatalf("renew preference: %d %s", resp.Code, resp.Body.String())
 	}
 	// Exercise actual candidate selection → durable notification intent before the
 	// slot is held, using the same real PostgreSQL and demand owner. A failure
@@ -337,7 +455,7 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		views, err := service.Waitlist(ctx, clientIdentityID)
-		if err != nil || len(views) != 1 || len(views[0].Candidates) != 0 || views[0].Request.AvailabilityNotifiedAt != nil {
+		if err != nil || len(views) != 1 || views[0].Status != demand.WaitStatusWaiting || views[0].SpecialistName != created.DisplayName || len(views[0].Candidates) != 0 || views[0].Request.AvailabilityNotifiedAt != nil {
 			t.Fatalf("obsolete notice not cleared: %+v %v", views, err)
 		}
 		if recipient, err := store.reserveWaitlistEmail(ctx, old); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
@@ -379,9 +497,21 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	if _, err := service.AcceptWaitlist(context.Background(), specialistIdentityID, wait.ID, slot.ID); !errors.Is(err, demand.ErrWaitlistNotFound) {
 		t.Fatalf("foreign waitlist accepted: %v", err)
 	}
+	// The browser uses precisely this signed endpoint; a lost acknowledgement
+	// recovers the same durable hold via the signed projection after restart.
+	body := fmt.Sprintf(`{"slot_id":%q}`, slot.ID)
+	path := "/v1/client/waitlist/" + wait.ID + "/accept"
+	if denied := call(api, http.MethodPost, path, body, specialistCookie); denied.Code != 404 {
+		t.Fatalf("foreign acceptance: %d %s", denied.Code, denied.Body.String())
+	}
+	receipt := call(api, http.MethodPost, path, body, clientCookie)
+	var accepted demand.Hold
+	if receipt.Code != 201 || json.Unmarshal(receipt.Body.Bytes(), &accepted) != nil || accepted.SlotID != slot.ID {
+		t.Fatalf("real signed live hold: %d %s", receipt.Code, receipt.Body.String())
+	}
 	hold, err := service.AcceptWaitlist(context.Background(), clientIdentityID, wait.ID, slot.ID)
-	if err != nil {
-		t.Fatalf("real live slot hold failed: %v", err)
+	if err != nil || hold.ID != accepted.ID || hold.BookingID != accepted.BookingID {
+		t.Fatalf("real live slot replay failed: %v", err)
 	}
 	// A durable hold can precede creation of the booking row. Do not invent a booking ID in the workspace.
 	workspace, err = store.SpecialistWorkspace(context.Background(), specialistIdentityID, start.Add(-time.Minute), end.Add(time.Minute))
@@ -429,6 +559,22 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 	waitReplay, err := restarted.AcceptWaitlist(context.Background(), clientIdentityID, wait.ID, slot.ID)
 	if err != nil || waitReplay.ID != hold.ID || waitReplay.WaitlistID != wait.ID {
 		t.Fatalf("waitlist replay after restart: %#v, %v", waitReplay, err)
+	}
+	restartedAPI := httpapi.New(httpapi.Options{Demand: restarted, Specialists: store, ClientSessionKey: key})
+	if got := readView(restartedAPI, clientCookie); len(got) != 1 || got[0].Status != demand.WaitStatusReserved || got[0].Hold == nil || got[0].Hold.ID != accepted.ID || got[0].Hold.BookingID != accepted.BookingID || got[0].Hold.SlotID != slot.ID {
+		t.Fatalf("signed durable hold readback: %#v", got)
+	}
+	if _, err = store.Unpublish(specialistIdentityID, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readView(restartedAPI, clientCookie); len(got) != 1 || got[0].Status != demand.WaitStatusReserved || got[0].SpecialistName != "" || got[0].Hold == nil || got[0].Hold.ID != hold.ID {
+		t.Fatalf("publication revocation hid an existing receipt: %#v", got)
+	}
+	if replay := call(restartedAPI, http.MethodPost, path, body, clientCookie); replay.Code != 201 {
+		t.Fatalf("exact accepted reservation no longer recoverable: %d %s", replay.Code, replay.Body.String())
+	}
+	if published, err = store.Publish(specialistIdentityID, "anxiety"); err != nil || !published.Allowed {
+		t.Fatalf("republish after receipt check: %#v %v", published, err)
 	}
 	views, err = restarted.Waitlist(context.Background(), clientIdentityID)
 	if err != nil || len(views) != 1 || views[0].Hold == nil || views[0].Hold.ID != hold.ID || len(views[0].Candidates) != 0 {

@@ -8,11 +8,19 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketplace"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
 const (
 	WaitSpecific = "SPECIFIC"
 	WaitEarlier  = "EARLIER"
+
+	WaitStatusWaiting     = "WAITING"
+	WaitStatusAvailable   = "AVAILABLE"
+	WaitStatusUnavailable = "UNAVAILABLE"
+	WaitStatusExpired     = "EXPIRED"
+	WaitStatusReserved    = "RESERVED"
+	WaitStatusTransferred = "TRANSFERRED"
 )
 
 var (
@@ -40,9 +48,11 @@ type WaitCandidate struct {
 }
 
 type WaitView struct {
-	Request    WaitRequest     `json:"request"`
-	Candidates []WaitCandidate `json:"candidates"`
-	Hold       *Hold           `json:"hold,omitempty"`
+	Request        WaitRequest     `json:"request"`
+	Status         string          `json:"status"`
+	SpecialistName string          `json:"specialist_name,omitempty"`
+	Candidates     []WaitCandidate `json:"candidates"`
+	Hold           *Hold           `json:"hold,omitempty"`
 }
 
 type WaitlistStore interface {
@@ -60,6 +70,43 @@ func (s *Service) waitlistStore() (WaitlistStore, error) {
 		return nil, ErrWaitlistUnavailable
 	}
 	return store, nil
+}
+
+// A preference does not require open calendar slots or a priced offer. It
+// does require a currently published specialist matching the confirmed
+// intent. Reuse the public directory owner; never reveal private profiles.
+func (s *Service) specificWaitlistName(ctx context.Context, i *Intent, id string) (string, error) {
+	if i == nil || i.Status != marketplace.HelpIntentConfirmed {
+		return "", nil
+	}
+	directory, ok := s.specialistStore.(interface {
+		PublicProfile(context.Context, string) (specialist.PublicProfile, error)
+	})
+	if !ok {
+		return "", ErrWaitlistUnavailable
+	}
+	profile, err := directory.PublicProfile(ctx, id)
+	if errors.Is(err, specialist.ErrPublicProfileNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if profile.ID != id || !containsTopic(profile.Languages, contextOr(i.Context, "language", LanguageRU)) {
+		return "", nil
+	}
+	// The current directory policy is for RU adult online consultation.
+	if contextOr(i.Context, "jurisdiction", JurisdictionRU) != JurisdictionRU ||
+		contextOr(i.Context, "format", FormatOnline) != FormatOnline ||
+		contextOr(i.Context, "age_group", AgeGroupAdult) != AgeGroupAdult {
+		return "", nil
+	}
+	for _, topic := range profile.PublishedTopics {
+		if containsTopic(i.Topics, topic) {
+			return profile.DisplayName, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *Service) JoinWaitlist(ctx context.Context, owner string, r WaitRequest) (WaitRequest, error) {
@@ -87,6 +134,13 @@ func (s *Service) JoinWaitlist(ctx context.Context, owner string, r WaitRequest)
 	switch r.Mode {
 	case WaitSpecific:
 		if r.SpecialistID == "" || r.BookingID != "" || !r.Before.After(now) || r.Before.After(now.AddDate(0, 0, 90)) {
+			return WaitRequest{}, ErrWaitlistInvalid
+		}
+		name, err := s.specificWaitlistName(ctx, i, r.SpecialistID)
+		if err != nil {
+			return WaitRequest{}, err
+		}
+		if name == "" {
 			return WaitRequest{}, ErrWaitlistInvalid
 		}
 	case WaitEarlier:
@@ -164,6 +218,18 @@ func (s *Service) waitCandidatesLocked(owner string, r WaitRequest) []WaitCandid
 	return result
 }
 
+func (s *Service) activeWaitlistHold(owner string, r WaitRequest) *Hold {
+	for _, h := range s.holds {
+		if h.WaitlistID == r.ID && h.ClientIdentityID == owner && h.IntentID == r.IntentID &&
+			(h.BookingState == booking.StateConfirmed || h.BookingState == booking.StatePendingPayment ||
+				(h.State == "ACTIVE" && h.BookingState == booking.StateHeld && h.ExpiresAt.After(s.now().UTC()))) {
+			copyHold := *h
+			return &copyHold
+		}
+	}
+	return nil
+}
+
 func (s *Service) Waitlist(ctx context.Context, owner string) ([]WaitView, error) {
 	store, err := s.waitlistStore()
 	if err != nil {
@@ -180,13 +246,32 @@ func (s *Service) Waitlist(ctx context.Context, owner string) ([]WaitView, error
 	}
 	result := make([]WaitView, 0, len(requests))
 	for _, r := range requests {
-		view := WaitView{Request: r, Candidates: s.waitCandidatesLocked(owner, r)}
-		for _, h := range s.holds {
-			if h.WaitlistID == r.ID && h.ClientIdentityID == owner && h.IntentID == r.IntentID && (h.BookingState == booking.StateConfirmed || h.BookingState == booking.StatePendingPayment || (h.State == "ACTIVE" && h.BookingState == booking.StateHeld && h.ExpiresAt.After(s.now().UTC()))) {
-				copyHold := *h
-				view.Hold = &copyHold
-				view.Candidates = []WaitCandidate{}
-				break
+		view := WaitView{Request: r, Status: WaitStatusWaiting, Candidates: []WaitCandidate{}}
+		view.Hold = s.activeWaitlistHold(owner, r)
+		if r.Mode == WaitSpecific {
+			name, profileErr := s.specificWaitlistName(ctx, s.intents[r.IntentID], r.SpecialistID)
+			// Publication is required for new matching, never for recovering
+			// an already durable reservation or an expired preference.
+			if profileErr != nil && view.Hold == nil && r.Before.After(s.now().UTC()) {
+				return nil, profileErr
+			}
+			view.SpecialistName = name
+			if name == "" {
+				view.Status = WaitStatusUnavailable
+			}
+		} else if b := s.bookings[r.BookingID]; b == nil || b.ClientIdentityID != owner || b.State != booking.StateConfirmed {
+			view.Status = WaitStatusUnavailable
+		}
+		if view.Hold != nil {
+			view.Status = WaitStatusReserved
+		} else if r.Rescheduled {
+			view.Status = WaitStatusTransferred
+		} else if !r.Before.After(s.now().UTC()) {
+			view.Status = WaitStatusExpired
+		} else if view.Status == WaitStatusWaiting {
+			view.Candidates = s.waitCandidatesLocked(owner, r)
+			if len(view.Candidates) > 0 {
+				view.Status = WaitStatusAvailable
 			}
 		}
 		result = append(result, view)
@@ -244,11 +329,18 @@ func (s *Service) AcceptWaitlist(ctx context.Context, owner, id, slotID string) 
 		if r.Mode == WaitEarlier {
 			return nil, ErrWaitlistInvalid
 		}
-		for _, hold := range s.holds {
-			if hold.WaitlistID == r.ID && hold.ClientIdentityID == owner && hold.IntentID == r.IntentID && hold.SlotID == slotID && (hold.BookingState == booking.StateConfirmed || ((hold.BookingState == booking.StateHeld || hold.BookingState == booking.StatePendingPayment) && hold.ExpiresAt.After(s.now().UTC()))) {
-				copyHold := *hold
-				return &copyHold, nil
+		if hold := s.activeWaitlistHold(owner, r); hold != nil {
+			if hold.SlotID != slotID {
+				return nil, ErrSlotUnavailable
 			}
+			return hold, nil
+		}
+		name, err := s.specificWaitlistName(ctx, s.intents[r.IntentID], r.SpecialistID)
+		if err != nil {
+			return nil, err
+		}
+		if name == "" || !r.Before.After(s.now().UTC()) {
+			return nil, ErrWaitlistInvalid
 		}
 		for _, candidate := range s.waitCandidatesLocked(owner, r) {
 			if candidate.Slot.ID == slotID {
