@@ -71,7 +71,7 @@ function BookingList({items,zone,onSaved,onSessionLost,onRescheduled}:{items:Cli
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
-      {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} onChanged={onRescheduled} onSessionLost={onSessionLost}/>:null}
+      {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} startsAt={item.starts_at} endsAt={item.ends_at} onChanged={onRescheduled} onSessionLost={onSessionLost}/>:null}
       {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
     </li>)}</ul>;
 }

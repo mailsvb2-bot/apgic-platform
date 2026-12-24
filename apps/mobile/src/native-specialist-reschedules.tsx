@@ -31,7 +31,7 @@ export default function NativeSpecialistReschedules(session:RescheduleSession){
    <Pressable accessibilityRole="button" disabled={busy} style={button} onPress={()=>void load(month)}><Text>Показать записи</Text></Pressable>
    {error&&<Text accessibilityRole="alert">{error}</Text>}
    {entries.map(entry=><View key={entry.booking_id}><Text>{new Date(entry.starts_at).toLocaleString("ru-RU")}</Text>
-    <NativeReschedulePanel {...session} bookingID={entry.booking_id} onChanged={start=>{const d=new Date(start);const m=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;setMonth(m);void load(m);}} onSessionLost={()=>{epoch.current++;setEntries([]);setBusy(false);setError("Сессия истекла.");}}/>
+    <NativeReschedulePanel {...session} bookingID={entry.booking_id} startsAt={entry.starts_at} endsAt={entry.ends_at} onChanged={start=>{const d=new Date(start);const m=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;setMonth(m);void load(m);}} onSessionLost={()=>{epoch.current++;setEntries([]);setBusy(false);setError("Сессия истекла.");}}/>
    </View>)}
   </>}
  </View>;

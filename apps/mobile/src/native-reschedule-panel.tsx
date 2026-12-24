@@ -1,53 +1,86 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
-import {Pressable,Text,TextInput,View} from "react-native";
-import {localMinuteToISO,rescheduleLabels,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {AppState,Pressable,Text,TextInput,View} from "react-native";
+import {localMinuteToISO,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
 
 const action={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
-export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,onChanged,onSessionLost}:RescheduleSession&{bookingID:string;onChanged:(start:string)=>void;onSessionLost:()=>void}){
- const [open,setOpen]=useState(false),[time,setTime]=useState(""),[rows,setRows]=useState<RescheduleRequest[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
+export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,onChanged,onSessionLost}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;onChanged:(start:string)=>void;onSessionLost:()=>void}){
+ const [open,setOpen]=useState(false),[time,setTime]=useState(""),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const epoch=useRef(0),working=useRef(false),retry=useRef<{start:string;key:string}|null>(null);
- useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setRows([]);setTime("");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
- const session={baseURL,sessionCookie};
+ const parent=useRef({startsAt,endsAt,onChanged,onSessionLost});parent.current={startsAt,endsAt,onChanged,onSessionLost};
+ useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);setTime("");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
+ const session={baseURL,sessionCookie},rows=snapshot?.requests??[];
+ const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
+ const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;
+ const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
+ function unavailable(cause:unknown){
+  setSnapshot(null);
+  const reason=cause instanceof Error?cause.message:"";
+  if(reason==="RESCHEDULE_SESSION_LOST"||reason==="RESCHEDULE_BOOKING_UNAVAILABLE"){
+   epoch.current++;working.current=false;retry.current=null;setOpen(false);setBusy(false);
+   if(reason==="RESCHEDULE_SESSION_LOST")parent.current.onSessionLost();
+   else parent.current.onChanged(parent.current.startsAt);
+  }
+  setError(reason==="RESCHEDULE_SESSION_LOST"?"Сессия истекла.":reason==="RESCHEDULE_BOOKING_UNAVAILABLE"?"Запись больше недоступна.":"Не удалось проверить актуальное время записи. Обновите предложения.");
+ }
+ const refresh=async(current:()=>boolean)=>{
+  try{
+   const value=await readReschedules(session,bookingID,current);
+   if(!current())return null;
+   setSnapshot(value);setError("");
+   const p=parent.current;
+   if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking.starts_at);
+   return value;
+  }catch(cause){if(current())unavailable(cause);throw cause;}
+ };
  useLayoutEffect(()=>{
   let alive=true;
   const poll=async()=>{
    if(working.current)return;
-   const e=epoch.current,current=()=>alive&&e===epoch.current;
-   try{const items=await readReschedules({baseURL,sessionCookie},bookingID,current);if(current())setRows(items);}
-   catch(cause){if(current()&&cause instanceof Error&&cause.message==="RESCHEDULE_SESSION_LOST"){setRows([]);setOpen(false);onSessionLost();}}
+   const e=++epoch.current,current=()=>alive&&e===epoch.current;
+   try{await refresh(current);}catch{/* unconfirmed data already removed */}
   };
-  void poll();const timer=setInterval(()=>void poll(),60000);return()=>{alive=false;clearInterval(timer);};
+  void poll();const timer=setInterval(()=>{if(AppState.currentState==="active")void poll();},60000);
+  const resumed=AppState.addEventListener("change",state=>{if(state==="active")void poll();});
+  return()=>{alive=false;clearInterval(timer);resumed.remove();};
  },[baseURL,sessionCookie,bookingID]);
- const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
-
  const run=async(op:(current:()=>boolean)=>Promise<void>)=>{
   if(working.current)return;working.current=true;const e=++epoch.current,current=()=>e===epoch.current;
   setError("");setBusy(true);
-  try{await op(current);}catch(cause){if(current()){if(cause instanceof Error&&cause.message==="RESCHEDULE_SESSION_LOST"){setOpen(false);setRows([]);onSessionLost();}else setError(cause instanceof Error?cause.message:"Не удалось выполнить действие.");}}
+  try{await op(current);}catch(cause){if(current()){
+   if(cause instanceof Error&&["RESCHEDULE_SESSION_LOST","RESCHEDULE_BOOKING_UNAVAILABLE"].includes(cause.message))unavailable(cause);
+   else setError(cause instanceof Error?cause.message:"Не удалось выполнить действие.");
+  }}
   finally{if(current()){working.current=false;setBusy(false);}}
  };
- const refresh=async(current:()=>boolean)=>{const items=await readReschedules(session,bookingID,current);if(current())setRows(items);};
+ const decide=async(row:RescheduleRequest,decision:"ACCEPTED"|"DECLINED"|"CANCELLED",current:()=>boolean)=>{
+  let problem:unknown=null;
+  try{await decideReschedule(session,bookingID,row,decision,current);}catch(cause){problem=cause;}
+  if(!current())return;
+  if(problem instanceof Error&&["RESCHEDULE_SESSION_LOST","RESCHEDULE_BOOKING_UNAVAILABLE"].includes(problem.message))throw problem;
+  const readback=await refresh(current);
+  if(!current())return;
+  const result=readback?.requests.find(q=>q.id===row.id);
+  if(result?.state!==decision||Date.parse(result.proposed_start)!==Date.parse(row.proposed_start))throw problem??new Error("Решение пока не подтверждено сервером.");
+ };
  return <View style={{gap:7,paddingVertical:8}}>
-  <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>{if(open){setOpen(false);setRows([]);}else{setOpen(true);void run(refresh);}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
+  <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
   {incoming>0&&<Text accessibilityRole="summary">На согласование: {incoming}</Text>}
   {open&&<>
+   {snapshot?<Text>Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}
    <Text>Новая дата и время (часовой пояс устройства). Запись и оплата сохраняются до согласия другой стороны. Перенос возможен до начала встречи с действующим защитным интервалом 15 минут.</Text>
    <TextInput accessibilityLabel="Новая дата и время" placeholder="2027-01-15 14:37" value={time} onChangeText={setTime} style={{padding:12,borderWidth:1,borderRadius:8}}/>
-   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{
+   <Pressable accessibilityRole="button" disabled={busy||!active} style={action} onPress={()=>void run(async current=>{
     const start=localMinuteToISO(time.trim().replace(" ","T"));
     if(retry.current?.start!==start){const key=await rescheduleKey(session,bookingID,current);if(!current())return;retry.current={start,key};}
     await proposeReschedule(session,bookingID,retry.current!.key,start,current);
     if(!current())return;retry.current=null;setTime("");await refresh(current);
    })}><Text>Предложить перенос</Text></Pressable>
-   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(refresh)}><Text>Обновить предложения</Text></Pressable>
+   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{await refresh(current);})}><Text>Обновить предложения</Text></Pressable>
    {error&&<Text accessibilityRole="alert">{error}</Text>}
    {rows.map(row=><View key={row.id} style={{gap:5}}>
-    <Text>{row.mine?"Ваше предложение":"Предложение второй стороны"}: {new Date(row.original_start).toLocaleString("ru-RU")} → {new Date(row.proposed_start).toLocaleString("ru-RU")}. {rescheduleLabels[row.state]}</Text>
-    {row.state==="PENDING"&&(row.mine?["CANCELLED"] as const:["ACCEPTED","DECLINED"] as const).map(decision=><Pressable key={decision} accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{
-      const result=await decideReschedule(session,bookingID,row,decision,current);
-      if(!current())return;await refresh(current);if(current()&&decision==="ACCEPTED")onChanged(result.proposed_start);
-    })}><Text>{{ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"}[decision]}</Text></Pressable>)}
+    <Text>{row.mine?"Ваше предложение":"Предложение второй стороны"}: {format(row.original_start)} → {format(row.proposed_start)}. {rescheduleLabels[row.state]}</Text>
+    {active&&row.state==="PENDING"&&(row.mine?["CANCELLED"] as const:["ACCEPTED","DECLINED"] as const).map(decision=><Pressable key={decision} accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(current=>decide(row,decision,current))}><Text>{{ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"}[decision]}</Text></Pressable>)}
    </View>)}
   </>}
  </View>;

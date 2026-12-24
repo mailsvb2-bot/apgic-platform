@@ -46,6 +46,13 @@ export interface BookingFulfillment {
   notice?: { booking_id: string; id: string; idempotent?: boolean; purpose: string; requires_growth_opt_in: boolean; transactional: boolean };
 }
 
+export interface BookingRescheduleAppointment {
+  booking_id: string;
+  ends_at: string;
+  starts_at: string;
+  state: "HELD" | "PENDING_PAYMENT" | "CONFIRMED" | "CANCELLED" | "EXPIRED" | "COMPLETED" | "NO_SHOW";
+}
+
 export interface BookingRescheduleDecision {
   decision: "ACCEPTED" | "DECLINED" | "CANCELLED";
 }
@@ -70,6 +77,7 @@ export interface BookingRescheduleRequestKey {
 }
 
 export interface BookingRescheduleRequests {
+  booking: BookingRescheduleAppointment;
   requests: Array<BookingRescheduleRequest>;
 }
 
