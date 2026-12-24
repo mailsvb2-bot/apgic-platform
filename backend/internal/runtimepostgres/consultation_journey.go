@@ -64,7 +64,7 @@ func (c *Checker) ConfirmConsultationReady(ctx context.Context, bookingID, ident
 		return nil, err
 	}
 	defer tx.Rollback()
-	var role, state string
+	var role, state, sessionState string
 	var opens, closes time.Time
 	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN b.client_identity_id=$2::uuid THEN 'CLIENT' ELSE 'SPECIALIST' END,
         b.state,b.starts_at-interval '15 minutes',b.ends_at
@@ -77,7 +77,11 @@ func (c *Checker) ConfirmConsultationReady(ctx context.Context, bookingID, ident
 	if err != nil {
 		return nil, fmt.Errorf("lock consultation booking: %w", err)
 	}
-	if state != "CONFIRMED" || now.Before(opens) || now.After(closes) {
+	err = tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT state FROM consultation_sessions WHERE booking_id=$1::uuid),'')", bookingID).Scan(&sessionState)
+	if err != nil {
+		return nil, fmt.Errorf("read locked consultation state: %w", err)
+	}
+	if state != "CONFIRMED" || sessionState == "COMPLETED" || sessionState == "TECHNICAL_FAILURE" || now.Before(opens) || !now.Before(closes) {
 		return nil, ErrConsultationNotReady
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO consultation_participant_readiness(booking_id,identity_id,role,ready_at)

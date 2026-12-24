@@ -10,6 +10,30 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
     def _read(self, name: str) -> str:
         return (ROOT / "tools" / name).read_text(encoding="utf-8")
 
+    def test_ios_compatibility_requires_fresh_contract_request_and_native_ui(self) -> None:
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        block = ios.split("assert_compatibility_policy() {", 1)[1].split("\n}\n", 1)[0]
+        for version, counter, proof in (("0.8.0-r2-offline-sync", "supported_requests_before", "installation-e2e-generation:2"),
+                                         ("0.7.0-unsupported", "unsupported_requests_before", "compatibility-update-action")):
+            self.assertIn(f"--apgic-e2e-contract-version {version}", block)
+            self.assertIn(f'contract={version} status=200', block)
+            self.assertIn(f'-gt "${counter}"', block)
+            self.assertIn(proof, block)
+        swift = (ROOT / "apps/mobile/ios/APGIC/AppDelegate.swift").read_text(encoding="utf-8")
+        debug = swift.split("#if DEBUG", 1)[1].split("#endif", 1)[0]
+        self.assertIn('arguments.firstIndex(of: "--apgic-e2e-contract-version")', debug)
+        self.assertIn('initialProperties["compatibilityContractVersion"] = arguments[index + 1]', debug)
+
+    def test_signed_deep_links_are_issued_inside_the_native_journey(self) -> None:
+        for surface in ("ios", "android"):
+            script = self._read(f"mobile_{surface}_capability_e2e.sh")
+            block = script.split("assert_deep_link_runtime() {", 1)[1].split("\n}\n", 1)[0]
+            self.assertNotIn("\nissue_deep_link\n", script)
+            self.assertIn("  issue_deep_link\n", block)
+            self.assertLess(block.index("  issue_deep_link\n"), block.index("$DEEP_LINK_URL"))
+            self.assertIn("deep-link-state:OPEN", block)
+            self.assertIn("deep-link-target:", block)
+
     def test_org_product_uses_candidate_postgres_not_public_endpoint(self) -> None:
         helper = self._read("mobile_native_postgres_e2e.sh")
         self.assertIn("go build", helper)

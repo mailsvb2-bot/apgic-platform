@@ -1,16 +1,11 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
-import {requireConsultationReadiness,requireConsultationRoomGrant,consultationMayRequestRoom} from "../../../packages/contracts/src/consultation-access.ts";
+import {requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
 import type { ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
 export type ConsultationReadiness = ConsultationReadySnapshot;
-export type ConsultationResult = {
-  booking_id: string; state: "SCHEDULED" | "READY" | "IN_PROGRESS" | "RECOVERING" | "TECHNICAL_FAILURE" | "COMPLETED";
-  provider_instance_id: string; completion_evidence_ref?: string;
-};
-export type ClientOutcome = {
-  booking_id: string; progress: number; match_satisfaction: number; reported_at: string;
-};
+export type ConsultationResult = ProviderConsultationResult;
+export type ClientOutcome = ConsultationOutcome;
 type Transport = (url: string, init: {
   method: string; credentials: "include"; cache: "no-store"; headers: Record<string,string>; body?: string;
 }) => Promise<{ status: number; json(): Promise<unknown> }>;
@@ -63,13 +58,13 @@ export async function confirmConsultationReadiness(config: BookingClientConfig, 
 export async function readProviderConsultationResult(config: BookingClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationResult> {
   const v = await execute(config, bookingID, "result", "GET", request);
-  const r = v as Partial<ConsultationResult> | null;
-  const known = ["SCHEDULED","READY","IN_PROGRESS","RECOVERING","TECHNICAL_FAILURE","COMPLETED"];
-  if (!r || r.booking_id !== bookingID || !known.includes(r.state ?? "") || !r.provider_instance_id ||
-      (r.state === "COMPLETED" && !r.completion_evidence_ref?.trim())) {
-    throw new Error("CONSULT_RESULT_INVALID");
-  }
-  return r as ConsultationResult;
+  return requireProviderConsultationResult(v,bookingID);
+}
+export async function readClientOutcome(config:BookingClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
+  const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
+  if(response.status===404)return null;
+  readOrThrow(response.status);
+  return requireConsultationOutcome(await response.json(),bookingID);
 }
 export async function recordClientOutcome(config: BookingClientConfig, bookingID: string, progress: number,
   satisfaction: number, idempotencyKey: string, request?: Transport): Promise<ClientOutcome> {
@@ -78,10 +73,7 @@ export async function recordClientOutcome(config: BookingClientConfig, bookingID
       idempotencyKey.length < 16 || idempotencyKey.length > 128) throw new Error("CONSULT_OUTCOME_INVALID");
   const v = await execute(config,bookingID,"outcome","POST",request,
     JSON.stringify({progress,match_satisfaction:satisfaction,idempotency_key:idempotencyKey}));
-  const r = v as Partial<ClientOutcome> | null;
-  if (!r || r.booking_id !== bookingID || r.progress !== progress || r.match_satisfaction !== satisfaction ||
-      !r.reported_at || !Number.isFinite(Date.parse(r.reported_at))) throw new Error("CONSULT_OUTCOME_INVALID");
-  return r as ClientOutcome;
+  return requireConsultationOutcome(v,bookingID,{progress,match_satisfaction:satisfaction});
 }
 
 export type CommunicationJoinGrant = {
@@ -100,6 +92,7 @@ export async function requestConsultationJoin(config: BookingClientConfig, booki
       "Idempotency-Key":idempotencyKey,
       ...(config.sessionCookie ? {Cookie:config.sessionCookie} : {})},
   });
+  if(await consultationJoinAuthorityChanged(response))throw Error("COMM_JOIN_AUTHORITY_CHANGED");
   readOrThrow(response.status);
   const v: unknown = await response.json();
   return requireConsultationRoomGrant(v, bookingID);

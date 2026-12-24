@@ -92,6 +92,16 @@ func TestConsultationJourneySignedSessionAndEvidence(t *testing.T) {
 		t.Fatalf("unverified completion accepted status=%d", rr.Code)
 	}
 	stub.completed = true
+	for _, invalid := range []string{
+		`{"match_satisfaction":5,"idempotency_key":"consultation-feedback-001"}`,
+		`{"progress":null,"match_satisfaction":5,"idempotency_key":"consultation-feedback-001"}`,
+		`{"progress":0,"idempotency_key":"consultation-feedback-001"}`,
+		body + `{"progress":0}`,
+	} {
+		if rr := call("POST", base+"/outcome", invalid, true, true); rr.Code != http.StatusBadRequest || stub.outcomeWrites != 0 {
+			t.Fatalf("implicit or malformed outcome accepted: status=%d writes=%d", rr.Code, stub.outcomeWrites)
+		}
+	}
 	if rr := call("POST", base+"/outcome", body, true, true); rr.Code != http.StatusOK || stub.outcomeWrites != 1 {
 		t.Fatalf("verified outcome status=%d writes=%d body=%s", rr.Code, stub.outcomeWrites, rr.Body.String())
 	}

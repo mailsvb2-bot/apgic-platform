@@ -47,8 +47,10 @@ test("requires governed reason and https URL for forced update", () => {
 test("fetches canonical compatibility decision with encoded client identity", async () => {
   const originalFetch = globalThis.fetch;
   let requestedURL = "";
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  let requestedCacheControl: string | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     requestedURL = String(input);
+    requestedCacheControl = new Headers(init?.headers).get("cache-control");
     return new Response(
       JSON.stringify({
         status: "SUPPORTED",
@@ -73,6 +75,7 @@ test("fetches canonical compatibility decision with encoded client identity", as
     assert.match(requestedURL, /app_version=1.6.0/);
     assert.match(requestedURL, /build_number=1/);
     assert.match(requestedURL, /contract_version=contract-v1/);
+    assert.equal(requestedCacheControl, "no-cache");
   } finally {
     globalThis.fetch = originalFetch;
   }

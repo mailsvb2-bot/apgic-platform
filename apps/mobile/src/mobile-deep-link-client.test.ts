@@ -5,6 +5,7 @@ import {
   extractCanonicalDeepLinkToken,
   extractAccountEmailLink,
   resolveCanonicalUniversalLink,
+  blockedDeepLinkMessage,
   observeNativeLinks,
 } from "./mobile-deep-link-client.ts";
 
@@ -113,7 +114,9 @@ test("native client fails closed on invalid or denied server responses", async (
       }),
     },
   );
-  assert.deepEqual(denied, {action: "BLOCK"});
+  assert.deepEqual(denied, {action: "BLOCK", reason: "EXPIRED"});
+  assert.match(blockedDeepLinkMessage("EXPIRED"), /Срок действия ссылки истёк/);
+  assert.doesNotMatch(blockedDeepLinkMessage(), /истёк/);
 });
 
 

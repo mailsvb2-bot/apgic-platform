@@ -62,7 +62,12 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 			writeDemandError(w, r, http.StatusForbidden, decision.Decision.ReasonCode, "Вход на консультацию пока недоступен.", false, nil)
 			return
 		}
-		grant, err := config.Issuer.IssueRoomJoin(r.Context(), *decision.Decision.CredentialRequest)
+		providerRequest, err := decision.ProviderRequest()
+		if err != nil {
+			writeDemandError(w, r, http.StatusForbidden, "COMM_JOIN_AUTHORITY_CHANGED", "Доступ к консультации изменился. Проверьте запись и повторите вход.", false, nil)
+			return
+		}
+		grant, err := config.Issuer.IssueRoomJoin(r.Context(), providerRequest)
 		if err != nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "COMM_ISSUER_FAILED", "Комната связи временно недоступна. Повторная оплата не нужна.", true, nil)
 			return
