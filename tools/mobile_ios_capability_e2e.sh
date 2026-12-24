@@ -627,6 +627,7 @@ PY
 assert_remote_config_kill_switch() {
   local network_output="$EVIDENCE_DIR/ios-remote-config-network.json"
   local cached_output="$EVIDENCE_DIR/ios-remote-config-last-known-safe.json"
+  local network_proved=false
   local consultation_id="mobile027-ios-kill-switch"
   local events="MICROPHONE_PERMISSION_GRANTED,NETWORK_TRANSPORT_CHANGED:CELLULAR,APP_FOREGROUND"
 
@@ -635,31 +636,24 @@ assert_remote_config_kill_switch() {
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$network_output" 2>/dev/null &&
-       json_has_ax_label "$network_output" "remote-config-e2e:PASS" &&
-       json_has_ax_label "$network_output" "remote-config-source:NETWORK" &&
-       json_has_ax_label "$network_output" "remote-config-reason:REMOTE_CONFIG_APPLIED" &&
-       json_has_ax_label "$network_output" "remote-config-capability:REALTIME_CONSULTATION:DISABLED" &&
-       ! json_has_ax_label "$network_output" "realtime-e2e:PASS"; then
+       python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios NETWORK "$network_output"; then
+      network_proved=true
       break
     fi
     sleep 1
   done
 
-  json_has_ax_label "$network_output" "remote-config-source:NETWORK" ||
-    fail "iOS did not apply signed remote config from canonical backend"
-  ! json_has_ax_label "$network_output" "realtime-e2e:PASS" ||
-    fail "iOS realtime ran despite remote kill switch"
+  if [[ "$network_proved" != true ]]; then
+    [[ -f "$network_output" ]] && cat "$network_output" >&2 || true
+    fail "iOS did not prove the complete signed remote config and realtime kill switch from canonical backend"
+  fi
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
   for _ in $(seq 1 60); do
     if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$cached_output" 2>/dev/null &&
-       json_has_ax_label "$cached_output" "remote-config-e2e:PASS" &&
-       json_has_ax_label "$cached_output" "remote-config-source:LAST_KNOWN_SAFE" &&
-       json_has_ax_label "$cached_output" "remote-config-reason:REMOTE_CONFIG_FETCH_FAILED" &&
-       json_has_ax_label "$cached_output" "remote-config-capability:REALTIME_CONSULTATION:DISABLED" &&
-       ! json_has_ax_label "$cached_output" "realtime-e2e:PASS"; then
+       python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios LAST_KNOWN_SAFE "$cached_output"; then
       echo "iOS signed remote config kill-switch + restart last-known-safe: PASS"
       return 0
     fi
