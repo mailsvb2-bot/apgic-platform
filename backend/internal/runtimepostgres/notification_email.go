@@ -32,6 +32,8 @@ func (c *Checker) DeliverWaitlistEmail(ctx context.Context, provider string, lim
 		WHERE i.purpose='WAITLIST_AVAILABLE' AND i.not_before<=clock_timestamp() AND i.expires_at>clock_timestamp()
 		AND w.identity_id=i.recipient_identity_id AND w.availability_notified_at=i.waitlist_notice_at
 		AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+		AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+			WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))
 		AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=w.identity_id AND d.state<>'REQUESTED')
 		AND NOT EXISTS(SELECT 1 FROM notification_email_dispatches q WHERE q.intent_id=i.id)
@@ -139,6 +141,8 @@ func (c *Checker) reserveWaitlistEmail(ctx context.Context, plan notification.De
 		AND i.channel_preferences->>'EMAIL'='true' AND i.not_before<=clock_timestamp() AND i.expires_at>clock_timestamp()
 		AND w.identity_id=i.recipient_identity_id AND w.availability_notified_at=i.waitlist_notice_at
 		AND w.before_at>clock_timestamp() AND NOT apgic_account_restricted(w.identity_id)
+		AND NOT EXISTS(SELECT 1 FROM booking_holds h LEFT JOIN bookings b ON b.hold_id=h.id
+			WHERE h.waitlist_id=w.id AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('PENDING_PAYMENT','CONFIRMED')))
 		AND NOT EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id)
 		AND NOT EXISTS(SELECT 1 FROM delete_account_requests x WHERE x.identity_id=w.identity_id AND x.state<>'REQUESTED')
 		FOR UPDATE OF w,d
