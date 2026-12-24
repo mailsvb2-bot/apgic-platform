@@ -937,9 +937,12 @@ func (c *Checker) AcademyEvaluateAttempt(author, attemptID, evidence string, sco
 	var status, entitlementState, enrollmentState string
 	var pass int
 	var owner string
+	var evaluatedBy, priorEvidence sql.NullString
+	var priorScore sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT a.enrollment_id::text,a.lesson_id::text,a.attempt_no,
  a.rubric_version,a.result,a.submitted_at,assessment.passing_score,
- c.author_id::text,CASE WHEN academy_entitlement_is_active(t.id) THEN 'ACTIVE' ELSE 'REVOKED' END,e.state
+ c.author_id::text,CASE WHEN academy_entitlement_is_active(t.id) THEN 'ACTIVE' ELSE 'REVOKED' END,e.state,
+ a.evaluated_by::text,a.evaluation_evidence_ref,a.score,a.evaluated_at
  FROM academy_attempts a
  JOIN academy_assessments assessment ON assessment.lesson_id=a.lesson_id
  JOIN academy_enrollments e ON e.id=a.enrollment_id
@@ -947,7 +950,8 @@ func (c *Checker) AcademyEvaluateAttempt(author, attemptID, evidence string, sco
  JOIN academy_course_versions v ON v.id=e.version_id
  JOIN academy_courses c ON c.id=v.course_id
  WHERE a.id=$1::uuid FOR UPDATE OF a`, attemptID).Scan(&a.EnrollmentID, &a.LessonID,
-		&a.AttemptNo, &a.RubricVersion, &status, &a.SubmittedAt, &pass, &owner, &entitlementState, &enrollmentState)
+		&a.AttemptNo, &a.RubricVersion, &status, &a.SubmittedAt, &pass, &owner, &entitlementState, &enrollmentState,
+		&evaluatedBy, &priorEvidence, &priorScore, &a.EvaluatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.Attempt{}, academy.ErrNotFound
 	}
@@ -960,7 +964,23 @@ func (c *Checker) AcademyEvaluateAttempt(author, attemptID, evidence string, sco
 	if entitlementState != "ACTIVE" {
 		return academy.Attempt{}, academy.ErrEntitlement
 	}
-	if enrollmentState != "ACTIVE" || status != "PENDING" {
+	// Exact replay is a read of the durable evaluation, never a second grade.
+	// Current signed author and entitlement checks above still apply, and a
+	// completed course can recover its originally committed decision.
+	if status != "PENDING" {
+		if (enrollmentState != "ACTIVE" && enrollmentState != "COMPLETED") ||
+			!evaluatedBy.Valid || evaluatedBy.String != author ||
+			!priorEvidence.Valid || priorEvidence.String != evidence ||
+			!priorScore.Valid || priorScore.Int64 != int64(score) || a.EvaluatedAt == nil {
+			return academy.Attempt{}, academy.ErrState
+		}
+		a.ID, a.Result, a.Score = attemptID, status, &score
+		if err = tx.Commit(); err != nil {
+			return academy.Attempt{}, err
+		}
+		return a, nil
+	}
+	if enrollmentState != "ACTIVE" {
 		return academy.Attempt{}, academy.ErrState
 	}
 	result := "FAILED"
