@@ -2,7 +2,8 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
+import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -51,6 +52,7 @@ export async function academyRequest<T>(
  return value as T;
 }
 
+const appealReviewRequest=<T,>(path:string,method:"GET"|"POST",body:unknown,signal:AbortSignal)=>academyRequest<T>(path,method,fetch,canonicalAPGICOrigin,body,signal);
 const nativeVideoManifest:FetchManifest=(path,signal)=>academyRequest(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal);
 
 export function AcademySurface(){
@@ -76,6 +78,7 @@ export function AcademySurface(){
  const [appealReasons,setAppealReasons]=useState<Record<string,string>>({});
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
  const [notifications,setNotifications]=useState<NativeAcademyNotifications|null>(null);
+ const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
  const [reviewQueue,setReviewQueue]=useState<AcademyReviewAttempt[]|null>(null);
  const [reviewDraft,setReviewDraft]=useState<AcademyReviewAttempt|null>(null);
  const [reviewScore,setReviewScore]=useState("");
@@ -96,7 +99,7 @@ export function AcademySurface(){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
     projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);setEnrollments([]);
-    setVerifiedCourseIDs([]);setCertificates([]);setNotifications(null);clearLearning();clearReview();
+    setVerifiedCourseIDs([]);setCertificates([]);setNotifications(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
   return ()=>subscription.remove();
@@ -104,7 +107,7 @@ export function AcademySurface(){
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
   setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);
-  clearLearning();clearReview();setCertificates([]);setNotifications(null);
+  clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);setCertificates([]);setNotifications(null);
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview]);
  // The same bounded authority lifecycle protects both author and learner views.
@@ -263,6 +266,7 @@ export function AcademySurface(){
   accessibilityLabel="APGIC Academy">
   <Text style={{fontSize:22,fontWeight:"700"}}>Курсы и обучение</Text>
   <Text>Один учебный профиль на iOS, Android и Web. Сертификат не равен квалификации.</Text>
+  <NativeAcademyAppealReview key={appealReviewGeneration} request={appealReviewRequest}/>
   <Text accessibilityRole="alert">{status}</Text>
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async current=>{
@@ -443,7 +447,7 @@ export function AcademySurface(){
       {attempts.filter(a=>a.lesson_id===lesson.id&&(a.result==="FAILED"||a.result==="PASSED")).map(a=>
        <View key={`appeal-${a.id}`} style={{gap:6}}>
         {appeals.some(x=>x.attempt_id===a.id)
-         ?<Text>Апелляция: {appeals.find(x=>x.attempt_id===a.id)?.state}</Text>
+         ?<Text>Апелляция: {academyAppealStateLabel(appeals.find(x=>x.attempt_id===a.id)?.state)}</Text>
          :appealsUnavailable?<Text>История апелляций недоступна. Повторная подача временно заблокирована.</Text>:<>
           <TextInput multiline accessibilityLabel="Причина апелляции"
            value={appealReasons[a.id]||""}

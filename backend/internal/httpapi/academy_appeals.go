@@ -11,7 +11,30 @@ type academyAppealStore interface {
 	AcademyMyAppeals(string) ([]academy.Appeal, error)
 }
 
+type academyAppealReviewerStore interface {
+	AcademyAppealReviewQueue(string) ([]academy.AppealReviewWork, error)
+	AcademyReviewAppealReceipt(string, string, string, string) (academy.AppealReviewReceipt, error)
+}
+
 func registerAcademyAppeals(mux *http.ServeMux, store academyStore, sessions *clientSessionManager, sessionConfigErr error) {
+	mux.HandleFunc("GET /v1/academy/review/appeals", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+		if !ok {
+			return
+		}
+		reviewer, ok := store.(academyAppealReviewerStore)
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		records, err := reviewer.AcademyAppealReviewQueue(actor)
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"appeals": records})
+	})
 	mux.HandleFunc("POST /v1/academy/review/appeals/{appealID}", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
@@ -22,9 +45,7 @@ func registerAcademyAppeals(mux *http.ServeMux, store academyStore, sessions *cl
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
-		reviewer, ok := store.(interface {
-			AcademyReviewAppeal(string, string, string, string) error
-		})
+		reviewer, ok := store.(academyAppealReviewerStore)
 		if !ok {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
@@ -36,12 +57,13 @@ func registerAcademyAppeals(mux *http.ServeMux, store academyStore, sessions *cl
 		if !academyRead(w, r, &input) {
 			return
 		}
-		if err := reviewer.AcademyReviewAppeal(actor, id, input.Decision, input.EvidenceRef); err != nil {
+		receipt, err := reviewer.AcademyReviewAppealReceipt(actor, id, input.Decision, input.EvidenceRef)
+		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		writeJSON(w, http.StatusOK, map[string]string{"state": input.Decision})
+		writeJSON(w, http.StatusOK, receipt)
 	})
 	mux.HandleFunc("POST /v1/academy/attempts/{attemptID}/appeals", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)

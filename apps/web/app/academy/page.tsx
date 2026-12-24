@@ -1,10 +1,11 @@
 "use client";
 
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "react";
+import AcademyAppealReview from "./academy-appeal-review";
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import "./academy-workspace.css";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -119,6 +120,7 @@ export default function AcademyPage(){
  const [attemptHistoryError,setAttemptHistoryError]=useState(false);
  const [learnerAppeals,setLearnerAppeals]=useState<LearnerAppeal[]>([]);
  const [attemptID,setAttemptID]=useState("");
+ const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
  const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
  const reviewLock=useRef(false);
  const [pendingReviews,setPendingReviews]=useState<ReviewAttempt[]>([]);
@@ -158,7 +160,7 @@ export default function AcademyPage(){
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
-  identityEpoch.current++;invalidateProjection();
+  identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
   setMine([]);setEnrollments([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);setCertificates([]);setCertificatesUnavailable(true);setNotifications(null);
   setCheckoutProblem({});setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
@@ -1109,7 +1111,7 @@ export default function AcademyPage(){
       {learnerAttempts.filter(a=>a.lesson_id===l.id&&(a.result==="FAILED"||a.result==="PASSED")).map(a=>
        <div key={`appeal-${a.id}`}>
         {learnerAppeals.some(x=>x.attempt_id===a.id)?
-         <p>Апелляция: {learnerAppeals.find(x=>x.attempt_id===a.id)?.state}</p>:appealError?
+         <p>Апелляция: {academyAppealStateLabel(learnerAppeals.find(x=>x.attempt_id===a.id)?.state)}</p>:appealError?
          <p role="alert">История апелляций временно недоступна. Повторная подача заблокирована до проверки.</p>:
          <form onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);
           void act(()=>api<LearnerAppeal>(`/v1/academy/attempts/${a.id}/appeals`,{
@@ -1156,6 +1158,7 @@ export default function AcademyPage(){
    </article>)}</div>
    <p>Валовая сумма подтверждённых списаний не является доходом автора. Возвраты, комиссии, доли правообладателей и выплаты рассчитывает только канонический финансовый контур. До его сверки чистый доход не показывается.</p>
   </section>}
+  {view==="reviews"&&<AcademyAppealReview key={appealReviewGeneration}/>}
   {view==="reviews"&&<section id="academy-reviews" className="how-section"><h2>Проверка заданий преподавателем</h2>
    {reviewError&&<p role="alert">Очередь проверки работ недоступна: {reviewError}. Проверка новых оценок заблокирована до подтверждения прав.</p>}
    <div className="how-grid">{pendingReviews.map(item=><article className="panel" key={item.attempt_id}>
