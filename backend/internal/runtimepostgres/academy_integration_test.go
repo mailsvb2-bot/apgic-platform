@@ -1492,6 +1492,12 @@ func TestAcademyStoreRefundWithdrawsLearningAccess(t *testing.T) {
 		t.Fatalf("refund erased or misrepresented historical credential: %+v %v", refundedCertificates, err)
 	}
 
+	// Exact readback is not a second completion or a way to restore learning.
+	exact, err := store.AcademyEnrollmentCertificate(learner, enrollmentID)
+	if err != nil || exact.ID != refundedCertificates[0].ID || exact.EnrollmentID != enrollmentID || exact.VersionID == "" ||
+		exact.State != "ACTIVE" || exact.LearningAccessState != "REVOKED" || exact.VerificationURL != refundedCertificates[0].VerificationURL {
+		t.Fatalf("refund misrepresented exact historical certificate: %+v %v", exact, err)
+	}
 	var courseID string
 	if err = db.QueryRow(`SELECT v.course_id::text FROM academy_enrollments e
  JOIN academy_course_versions v ON v.id=e.version_id WHERE e.id=$1::uuid`, enrollmentID).Scan(&courseID); err != nil {

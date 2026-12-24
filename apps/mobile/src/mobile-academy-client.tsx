@@ -4,6 +4,7 @@ import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
+import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../packages/contracts/src/academy-completion.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -16,14 +17,8 @@ export type NativeAcademyEnrollment={
 export type NativeAcademyLesson={
  id:string;title:string;kind:"READING"|"VIDEO"|"ASSESSMENT";body?:string;completed:boolean;available?:boolean;
 };
-export type NativeAcademyCertificate={
- enrollment_id:string;version_id:string;verification_url:string;state:"ACTIVE"|"REVOKED";evidence_candidate_state:string;
-};
-export type NativeLearnerCertificate={
- id:string;enrollment_id:string;course_title:string;course_version:number;
- state:"ACTIVE"|"REVOKED";learning_access_state:"ACTIVE"|"REVOKED";
- verification_url:string;evidence_candidate_state:string;issued_at:string;
-};
+export type NativeAcademyCertificate=AcademyLearnerCertificate;
+export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
 export type NativeAcademyCohort={id:string;label:string;capacity:number;members:number;starts_at?:string;is_member?:boolean};
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
@@ -172,6 +167,8 @@ export function AcademySurface(){
   const data=await readAcademyLearning<NativeAcademyLesson,NativeAcademyAttempt,NativeAcademyAppeal,NativeAcademyCohort>(enrolled.id,read);
   return {...data,enrolled,enrollments:current.enrollments};
  },[]);
+ const readExactCertificate=useCallback((enrollmentID:string)=>academyReadWithDeadline(
+  signal=>academyRequest<unknown>(academyEnrollmentCertificatePath(enrollmentID),"GET",fetch,canonicalAPGICOrigin,undefined,signal),5000),[]);
  type LearningProjection=Awaited<ReturnType<typeof readLearning>>;
  const applyLearning=useCallback((projection:LearningProjection)=>{
   const {enrolled,enrollments:current,lessons:data,history,review,groups}=projection;
@@ -187,11 +184,24 @@ export function AcademySurface(){
    const projection=await readLearning(e);
    if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
    applyLearning(projection);
+   if(projection.enrolled.state==="COMPLETED"){
+    try{
+     const credential=await readExactCertificate(e.id);
+     if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
+     const verified=academyCompletionCertificate(e,projection,credential);
+     setCertificate(verified);
+     if(!verified)setStatus("Действующий сертификат завершённого курса пока не подтверждён. Проверьте историю сертификатов.");
+    }catch(error){
+     if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
+     if(academySessionRejected(error))throw error;
+     setStatus("Не удалось подтвердить сертификат. Повторите проверку, не завершая курс повторно.");
+    }
+   }
   }catch(error){
    if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
    clearLearning();throw error;
   }
- },[clearLearning,readLearning,applyLearning]);
+ },[clearLearning,readLearning,applyLearning,readExactCertificate]);
  const mutateLearning=async<T,>(
   enrolled:NativeAcademyEnrollment,write:(signal:AbortSignal)=>Promise<T>,
   onConfirmed:(value:T,projection:LearningProjection)=>void,
@@ -213,6 +223,39 @@ export function AcademySurface(){
    // projection visible. A business rejection with valid readback is handled
    // above without closing legitimate access.
    clearLearning();throw error;
+  }
+ };
+ const finishCourse=async(enrolled:NativeAcademyEnrollment,readOnly=false)=>{
+  const epoch=projectionEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&AppState.currentState==="active";
+  setCertificate(null);
+  try{
+   if(readOnly){
+    const readback=await readLearning(enrolled);
+    if(!current())return;
+    const value=await readExactCertificate(enrolled.id);
+    if(!current())return;
+    const verified=academyCompletionCertificate(enrolled,readback,value);
+    applyLearning(readback);setCertificate(verified);
+    if(verified)setCertificates(previous=>[verified,...previous.filter(item=>item.enrollment_id!==verified.enrollment_id)]);
+    setStatus(verified?"Сертификат подтверждён в APGIC.":"Действующий сертификат пока не подтверждён. Проверьте историю сертификатов.");
+   }else{
+    const result=await academyFinishWithReadback(enrolled,current,
+     ()=>academyReadWithDeadline(signal=>academyRequest<unknown>(
+      `/v1/academy/enrollments/${encodeURIComponent(enrolled.id)}/complete`,"POST",fetch,canonicalAPGICOrigin,undefined,signal),15000),
+     ()=>readLearning(enrolled),()=>readExactCertificate(enrolled.id));
+    if(!result||!current())return;
+    applyLearning(result.projection);setCertificate(result.certificate);
+    const verified=result.certificate;
+    if(verified)setCertificates(previous=>[verified,...previous.filter(item=>item.enrollment_id!==verified.enrollment_id)]);
+    setStatus(verified?(result.recovered?"Сохранённое завершение найдено. Сертификат подтверждён без повторного выпуска.":"Курс завершён, сертификат подтверждён в APGIC."):
+     "Завершение курса ещё не подтверждено сервером. Проверьте прогресс и сертификат.");
+   }
+  }catch(error){
+   if(!current())return;
+   // An unverified enrollment readback cannot leave protected content visible.
+   if(academySessionRejected(error))throw error;
+   clearLearning();setStatus("Не удалось подтвердить завершение курса. Откройте курс снова; сертификаты доступны отдельно.");
   }
  };
  const reviewing=reviewQueue!==null&&!reviewPending;
@@ -386,10 +429,12 @@ export function AcademySurface(){
   </Pressable>
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async current=>{
-    const data=await academyRequest<{certificates:NativeLearnerCertificate[]}>("/v1/academy/me/certificates");
-    if(!current())return;
-    setCertificates(data.certificates);
-    setStatus(data.certificates.length?"Ваши выданные сертификаты.":"Сертификатов пока нет.");
+    try{
+     const data=academyCertificateHistory(await academyRequest<unknown>("/v1/academy/me/certificates"));
+     if(!current())return;
+     setCertificates(data);
+     setStatus(data.length?"Ваши выданные сертификаты.":"Сертификатов пока нет.");
+    }catch(error){if(current())setCertificates([]);throw error;}
    })} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
    <Text>Мои сертификаты</Text>
   </Pressable>
@@ -397,10 +442,9 @@ export function AcademySurface(){
    <Text>{item.course_title} · версия {item.course_version} · {item.state==="REVOKED"?"Сертификат отозван":"Сертификат действует"}</Text>
    <Text>Доступ к урокам: {item.learning_access_state==="ACTIVE"?"активен":"отозван"}</Text>
    <Pressable accessibilityRole="link" onPress={()=>void act(async()=>{
-    if(!item.verification_url.startsWith("/v1/academy/certificates/verify/")){
-     throw new Error("Некорректная ссылка сертификата.");
-    }
-    await Linking.openURL(new URL(item.verification_url,canonicalAPGICOrigin).toString());
+    const path=academyPublicCertificatePath(item.verification_url);
+    if(!path)throw new Error("Некорректная ссылка сертификата.");
+    await Linking.openURL(new URL(path,canonicalAPGICOrigin).toString());
    })}><Text>Проверить сертификат</Text></Pressable>
   </View>)}
   {courses.map(course=><View key={course.id} style={{gap:6,padding:8}}>
@@ -500,17 +544,17 @@ export function AcademySurface(){
       }))}><Text>{lesson.kind==="VIDEO"?"Подтвердить изучение видео":"Отметить прочитанным"}</Text></Pressable>
      </View>}
    </View>)}
-   <Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
-    onPress={()=>void act(async()=>{
-     await mutateLearning(selected,signal=>academyRequest<NativeAcademyCertificate>(
-      `/v1/academy/enrollments/${encodeURIComponent(selected.id)}/complete`,"POST",fetch,canonicalAPGICOrigin,undefined,signal),(cert,projection)=>{
-      if(projection.enrolled.state!=="COMPLETED"||cert.enrollment_id!==projection.enrolled.id||cert.version_id!==projection.enrolled.version_id||cert.state!=="ACTIVE"||!cert.verification_url.startsWith("/v1/academy/certificates/verify/")||!projection.lessons.length||!projection.lessons.every(item=>item.completed===true)){
-       setStatus("Завершение курса ещё не подтверждено сервером.");return;
-      }
-      setCertificate(cert);setStatus("Завершение зафиксировано в APGIC.");
-     });
-    })}><Text>Завершить курс</Text></Pressable>
-   {certificate&&<Text>Сертификат: {certificate.verification_url} · {certificate.evidence_candidate_state}</Text>}
+   <Text>Выполнено уроков: {lessons.filter(lesson=>lesson.completed===true).length} из {lessons.length}.</Text>
+   <Pressable accessibilityRole="button" disabled={busy||(selected.state!=="COMPLETED"&&(!lessons.length||!lessons.every(lesson=>lesson.completed===true)))} style={{minHeight:48,justifyContent:"center"}}
+    onPress={()=>void act(()=>finishCourse(selected,selected.state==="COMPLETED"))}><Text>{selected.state==="COMPLETED"?"Проверить сертификат":"Завершить курс"}</Text></Pressable>
+   {certificate&&<View style={{gap:6}}>
+    <Text>Сертификат подтверждён. Профессиональная квалификация не присваивается.</Text>
+    <Pressable accessibilityRole="link" disabled={busy} onPress={()=>void act(async()=>{
+     const path=academyPublicCertificatePath(certificate.verification_url);
+     if(!path)throw new Error("Некорректная ссылка сертификата.");
+     await Linking.openURL(new URL(path,canonicalAPGICOrigin).toString());
+    })}><Text>Проверить сертификат обучения</Text></Pressable>
+   </View>}
   </View>}
  </View>;
 }

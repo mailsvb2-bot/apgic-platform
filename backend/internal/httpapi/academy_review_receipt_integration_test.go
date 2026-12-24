@@ -91,6 +91,11 @@ func TestAcademyAuthorSignedCommerceToPublishedCoursePostgresReviewReceipt(t *te
 		}
 		return w.Body.Bytes()
 	}
+	certificatePath := "/v1/academy/enrollments/" + enrolled.ID + "/certificate"
+	call("", http.MethodGet, certificatePath, "", 401)
+	call(learner, http.MethodGet, certificatePath, "", 404)
+	call(foreign, http.MethodGet, certificatePath, "", 404)
+	call(learner, http.MethodPost, "/v1/academy/enrollments/"+enrolled.ID+"/complete", "{}", 409)
 	var attempt academy.Attempt
 	submitted := call(learner, http.MethodPost, "/v1/academy/enrollments/"+enrolled.ID+"/assessments/"+lesson.ID+"/attempts", `{"response":"A private written answer"}`, 201)
 	if err = json.Unmarshal(submitted, &attempt); err != nil || attempt.ID == "" {
@@ -139,8 +144,44 @@ func TestAcademyAuthorSignedCommerceToPublishedCoursePostgresReviewReceipt(t *te
 	if got := call(learner, http.MethodGet, "/v1/academy/enrollments/"+enrolled.ID+"/attempts", "", 200); !strings.Contains(string(got), `"result":"PASSED"`) {
 		t.Fatal("learner cannot see grade")
 	}
-	if _, err = store.AcademyComplete(learner, enrolled.ID); err != nil {
-		t.Fatal(err)
+	// Complete through the actual signed HTTP owner. Recovery reads the
+	// exact credential without calling the mutation again.
+	completionPath := "/v1/academy/enrollments/" + enrolled.ID + "/complete"
+	var certificate academy.Certificate
+	if raw := call(learner, http.MethodPost, completionPath, "{}", 201); json.Unmarshal(raw, &certificate) != nil || certificate.ID == "" || certificate.EnrollmentID != enrolled.ID || certificate.VersionID != course.VersionID || certificate.State != "ACTIVE" {
+		t.Fatalf("invalid completion receipt: %s", raw)
+	}
+	readCredential := func() academy.LearnerCertificate {
+		t.Helper()
+		var value academy.LearnerCertificate
+		raw := call(learner, http.MethodGet, certificatePath, "", 200)
+		if err := json.Unmarshal(raw, &value); err != nil || value.ID != certificate.ID || value.EnrollmentID != enrolled.ID || value.VersionID != course.VersionID ||
+			value.VerificationURL != certificate.VerificationURL || value.State != "ACTIVE" || value.LearningAccessState != "ACTIVE" ||
+			value.EvidenceCandidateState != academy.EvidenceCandidateStatus || !value.IssuedAt.Equal(certificate.IssuedAt) ||
+			strings.Contains(string(raw), "verification_token") || strings.Contains(string(raw), "response_text") {
+			t.Fatalf("invalid exact credential: %s %v", raw, err)
+		}
+		return value
+	}
+	initialCredential := readCredential()
+	call(author, http.MethodGet, certificatePath, "", 404)
+	call(foreign, http.MethodGet, certificatePath, "", 404)
+	var history struct {
+		Certificates []academy.LearnerCertificate `json:"certificates"`
+	}
+	if raw := call(learner, http.MethodGet, "/v1/academy/me/certificates", "", 200); json.Unmarshal(raw, &history) != nil || len(history.Certificates) != 1 || history.Certificates[0].ID != initialCredential.ID || history.Certificates[0].VersionID != initialCredential.VersionID {
+		t.Fatalf("credential missing from learner history: %s", raw)
+	}
+	public := httptest.NewRecorder()
+	handler.ServeHTTP(public, httptest.NewRequest(http.MethodGet, certificate.VerificationURL, nil))
+	var verification map[string]any
+	if public.Code != 200 || public.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(public.Body.Bytes(), &verification) != nil ||
+		verification["state"] != "ACTIVE" || verification["qualification_status"] != "NOT_GRANTED" ||
+		verification["course_title"] != course.Title || strings.Contains(public.Body.String(), learner) || strings.Contains(public.Body.String(), enrolled.ID) || strings.Contains(public.Body.String(), certificate.VerificationToken) {
+		t.Fatalf("wrong or private public verification: %d %s", public.Code, public.Body.String())
+	}
+	if err = db.QueryRow(`SELECT count(*) FROM outbox_events WHERE event_type='academy.learning.completed' AND aggregate_ref=$1`, "academy/enrollment/"+enrolled.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("completion evidence duplicated: %d %v", count, err)
 	}
 	if got := call(author, http.MethodPost, path, body, 200); string(got) != string(first) {
 		t.Fatal("completed enrollment cannot recover exact grade")
@@ -231,6 +272,15 @@ func TestAcademyAuthorSignedCommerceToPublishedCoursePostgresReviewReceipt(t *te
 	}
 	defer store.Close()
 	handler = New(Options{Academy: store, ClientSessionKey: key})
+	if recovered := readCredential(); recovered != initialCredential {
+		t.Fatalf("restart changed exact certificate projection: %+v %+v", recovered, initialCredential)
+	}
+	if replay := call(learner, http.MethodPost, completionPath, "{}", 201); !strings.Contains(string(replay), certificate.ID) {
+		t.Fatalf("idempotent completion no longer returned same certificate")
+	}
+	if err = db.QueryRow(`SELECT count(*) FROM outbox_events WHERE event_type='academy.learning.completed' AND aggregate_ref=$1`, "academy/enrollment/"+enrolled.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("certificate recovery duplicated completion evidence: %d %v", count, err)
+	}
 	if got := call(reviewer, http.MethodPost, reviewPath, decision, 200); string(got) != string(final) {
 		t.Fatal("terminal receipt drift")
 	}
