@@ -7,6 +7,7 @@ import "time"
 type LearnerCertificate struct {
 	ID                     string    `json:"id"`
 	EnrollmentID           string    `json:"enrollment_id"`
+	VersionID              string    `json:"version_id"`
 	CourseTitle            string    `json:"course_title"`
 	CourseVersion          int       `json:"course_version"`
 	State                  string    `json:"state"`

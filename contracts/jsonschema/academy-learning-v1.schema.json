@@ -268,6 +268,98 @@
         }
       }
     },
+    "LearnerCertificate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enrollment_id",
+        "version_id",
+        "course_title",
+        "course_version",
+        "state",
+        "learning_access_state",
+        "verification_url",
+        "evidence_candidate_state",
+        "issued_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "enrollment_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "version_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "course_title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "course_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "enum": [
+            "ACTIVE",
+            "REVOKED"
+          ]
+        },
+        "learning_access_state": {
+          "enum": [
+            "ACTIVE",
+            "REVOKED"
+          ]
+        },
+        "verification_url": {
+          "type": "string",
+          "pattern": "^/v1/academy/certificates/verify/[A-Za-z0-9_-]{32,200}$"
+        },
+        "evidence_candidate_state": {
+          "const": "PENDING_VERIFICATION"
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "PublicCertificateVerification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "course_title",
+        "course_version",
+        "issued_at",
+        "qualification_status"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "ACTIVE",
+            "REVOKED"
+          ]
+        },
+        "course_title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "course_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "qualification_status": {
+          "const": "NOT_GRANTED"
+        }
+      }
+    },
     "Failure": {
       "type": "object",
       "additionalProperties": true,
@@ -311,6 +403,12 @@
     },
     {
       "$ref": "#/$defs/Certificate"
+    },
+    {
+      "$ref": "#/$defs/LearnerCertificate"
+    },
+    {
+      "$ref": "#/$defs/PublicCertificateVerification"
     },
     {
       "$ref": "#/$defs/Failure"
