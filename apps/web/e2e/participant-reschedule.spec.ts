@@ -50,7 +50,7 @@ test("client and specialist agree on exact minute without changing order or comm
  await section.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
  await section.getByLabel("Новая дата и время").fill(local(earlier));await section.getByRole("button",{name:"Предложить перенос"}).click();
  await expect(section.getByText("Ожидает согласования",{exact:false})).toBeVisible();expect(actual).toBe(first.toISOString());
- await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();await page.getByRole("button",{name:"Обновить предложения"}).click();await page.getByRole("button",{name:"Согласиться"}).click();
+ await expect(page.getByRole("button",{name:"Скрыть предложения"})).toBeVisible();await page.getByRole("button",{name:"Обновить предложения"}).click();await page.getByRole("button",{name:"Согласиться"}).click();
  await expect.poll(()=>actual).toBe(earlier.toISOString());expect(acceptances).toBe(2);
  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
  await expect(page.locator('time[datetime="'+earlier.toISOString()+'"]')).toBeVisible();

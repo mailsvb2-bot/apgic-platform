@@ -1,3 +1,4 @@
+import type {BookingRescheduleAppointment} from "./generated/apgic-v1";
 import {validConsultationBookingID} from "./consultation-access.ts";
 // Shared presentation contract. APGIC PostgreSQL owns the canonical facts.
 export type ClientPersonalPreferences = {
@@ -74,6 +75,26 @@ export function parseClientPersonalView(value: unknown): ClientPersonalView {
     throw new Error("PERSONAL_RESPONSE_INVALID");
   }
   return v as ClientPersonalView;
+}
+// A signed reschedule snapshot already owns the exact current appointment.
+// Patch only the matching confirmed booking's interval. Do not reload/unmount
+// the entire personal workspace and destroy an unrelated payment readback,
+// draft, or active waitlist command. State changes use a full owner reload.
+export function reconcilePersonalAppointment(view:ClientPersonalView,appointment:BookingRescheduleAppointment):ClientPersonalView {
+ if(appointment.state!=="CONFIRMED"||!validConsultationBookingID(appointment.booking_id)||
+  !Number.isFinite(Date.parse(appointment.starts_at))||!Number.isFinite(Date.parse(appointment.ends_at))||
+  Date.parse(appointment.ends_at)<=Date.parse(appointment.starts_at))return view;
+ const found=view.upcoming.find(x=>x.booking_id===appointment.booking_id&&x.state==="CONFIRMED");
+ if(!found)return view;
+ if(Date.parse(found.starts_at)===Date.parse(appointment.starts_at)&&Date.parse(found.ends_at)===Date.parse(appointment.ends_at))return view;
+ return {...view,upcoming:view.upcoming.map(x=>x===found?{...x,starts_at:appointment.starts_at,ends_at:appointment.ends_at}:x)
+  .sort((a,b)=>Date.parse(a.starts_at)-Date.parse(b.starts_at))};
+}
+// A scoped 404 is ambiguous. Only a fresh signed personal projection can
+// distinguish unchanged ownership from an account switch or removed booking.
+export function personalBookingScope(fresh:ClientPersonalView,identity:string,bookingID:string):"OWNED"|"BOOKING_REMOVED"|"SESSION_CHANGED" {
+ if(fresh.identity_id!==identity)return "SESSION_CHANGED";
+ return fresh.upcoming.some(x=>x.booking_id===bookingID)?"OWNED":"BOOKING_REMOVED";
 }
 export const personalBookingLabel: Record<ClientPersonalBooking["state"], string> = {
   HELD: "Время удерживается", PENDING_PAYMENT: "Ожидает оплаты",

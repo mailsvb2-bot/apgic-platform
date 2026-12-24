@@ -1,13 +1,13 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,TextInput,View} from "react-native";
-import {localMinuteToISO,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {localMinuteToISO,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
 
 const action={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
-export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,onChanged,onSessionLost}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;onChanged:(start:string)=>void;onSessionLost:()=>void}){
+export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,onChanged,onSessionLost,onUnavailable}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost:()=>void;onUnavailable?:(bookingID:string)=>void}){
  const [open,setOpen]=useState(false),[time,setTime]=useState(""),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const epoch=useRef(0),working=useRef(false),retry=useRef<{start:string;key:string}|null>(null);
- const parent=useRef({startsAt,endsAt,onChanged,onSessionLost});parent.current={startsAt,endsAt,onChanged,onSessionLost};
+ const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
  useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);setTime("");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
  const session={baseURL,sessionCookie},rows=snapshot?.requests??[];
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
@@ -19,7 +19,9 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   if(reason==="RESCHEDULE_SESSION_LOST"||reason==="RESCHEDULE_BOOKING_UNAVAILABLE"){
    epoch.current++;working.current=false;retry.current=null;setOpen(false);setBusy(false);
    if(reason==="RESCHEDULE_SESSION_LOST")parent.current.onSessionLost();
-   else parent.current.onChanged(parent.current.startsAt);
+   // 404 can also be a foreign booking after an account switch. Revalidate
+   // the parent owner without destructively remounting an unchanged view.
+   else parent.current.onUnavailable?.(bookingID);
   }
   setError(reason==="RESCHEDULE_SESSION_LOST"?"Сессия истекла.":reason==="RESCHEDULE_BOOKING_UNAVAILABLE"?"Запись больше недоступна.":"Не удалось проверить актуальное время записи. Обновите предложения.");
  }
@@ -29,7 +31,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
    if(!current())return null;
    setSnapshot(value);setError("");
    const p=parent.current;
-   if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking.starts_at);
+   if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking);
    return value;
   }catch(cause){if(current())unavailable(cause);throw cause;}
  };
@@ -66,6 +68,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  return <View style={{gap:7,paddingVertical:8}}>
   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
   {incoming>0&&<Text accessibilityRole="summary">На согласование: {incoming}</Text>}
+  {!open&&error&&<Text accessibilityRole="summary">{error}</Text>}
   {open&&<>
    {snapshot?<Text>Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}
    <Text>Новая дата и время (часовой пояс устройства). Запись и оплата сохраняются до согласия другой стороны. Перенос возможен до начала встречи с действующим защитным интервалом 15 минут.</Text>

@@ -1,11 +1,11 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {localMinuteToISO,parseRescheduleRequest,parseRescheduleSnapshot,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleRequest,type RescheduleSnapshot} from "../../../packages/contracts/src/booking-reschedule-request";
+import {localMinuteToISO,parseRescheduleRequest,parseRescheduleSnapshot,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleRequest,type RescheduleSnapshot,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
-export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChanged,onSessionLost}:{bookingID:string;startsAt:string;endsAt:string;onChanged:(start:string)=>void;onSessionLost?:()=>void}){
+export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChanged,onSessionLost,onUnavailable}:{bookingID:string;startsAt:string;endsAt:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost?:()=>void;onUnavailable?:(bookingID:string)=>void}){
  const [open,setOpen]=useState(false),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[time,setTime]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const generation=useRef(0),working=useRef(false),retry=useRef<{time:string;key:string}|null>(null);
- const parent=useRef({startsAt,endsAt,onChanged,onSessionLost});parent.current={startsAt,endsAt,onChanged,onSessionLost};
+ const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
  useEffect(()=>{generation.current++;working.current=false;retry.current=null;setSnapshot(null);setBusy(false);setOpen(false);setError("");setTime("");return()=>{generation.current++;};},[bookingID]);
  const path="/v1/bookings/"+encodeURIComponent(bookingID)+"/reschedule-requests";
  const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
@@ -16,14 +16,16 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChan
  function apply(value:RescheduleSnapshot){
   setSnapshot(value);setError("");
   const p=parent.current;
-  if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking.starts_at);
+  if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking);
  }
  function unavailable(reason:unknown){
   setSnapshot(null);
   if(reason==="SESSION"||reason==="NOT_FOUND"){
    generation.current++;working.current=false;setOpen(false);setBusy(false);retry.current=null;
    if(reason==="SESSION")parent.current.onSessionLost?.();
-   else parent.current.onChanged(parent.current.startsAt);
+   // 404 can also be a foreign booking after an account switch. Revalidate
+   // the parent owner without destructively remounting an unchanged view.
+   else parent.current.onUnavailable?.(bookingID);
   }
   setError(reason==="SESSION"?"Сессия истекла.":reason==="NOT_FOUND"?"Запись больше недоступна.":"Не удалось проверить актуальное время записи. Обновите предложения.");
  }
@@ -91,6 +93,7 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChan
  }
  return <div className="consultation-reschedule">
   <button type="button" disabled={busy} onClick={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</button>{incoming>0&&<strong role="status"> На согласование: {incoming}</strong>}
+  {!open&&error&&<p role="status">{error}</p>}
   {open&&<section aria-label="Согласование переноса консультации">
   {snapshot?<p role="status">Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</p>:<p>Актуальное время записи не подтверждено.</p>}
   <p>Выберите новую дату и время по часовому поясу вашего устройства. Пока другая сторона не согласится, запись и оплата не меняются. Перенос возможен до начала встречи с защитным интервалом 15 минут; чужие записи защищены.</p>
