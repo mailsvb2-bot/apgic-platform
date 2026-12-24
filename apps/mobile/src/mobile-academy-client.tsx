@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline} from "../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -76,6 +76,14 @@ export function AcademySurface(){
  const [appealReasons,setAppealReasons]=useState<Record<string,string>>({});
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
  const [notifications,setNotifications]=useState<NativeAcademyNotifications|null>(null);
+ const [reviewQueue,setReviewQueue]=useState<AcademyReviewAttempt[]|null>(null);
+ const [reviewDraft,setReviewDraft]=useState<AcademyReviewAttempt|null>(null);
+ const [reviewScore,setReviewScore]=useState("");
+ const [reviewEvidence,setReviewEvidence]=useState("");
+ const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
+ const clearReview=useCallback(()=>{
+  setReviewQueue(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");setReviewPending(null);
+ },[]);
  const [busy,setBusy]=useState(false);
  const [assessmentAnswers,setAssessmentAnswers]=useState<Record<string,string>>({});
  const clearLearning=useCallback(()=>{
@@ -88,17 +96,17 @@ export function AcademySurface(){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
     projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);setEnrollments([]);
-    setVerifiedCourseIDs([]);setCertificates([]);setNotifications(null);clearLearning();
+    setVerifiedCourseIDs([]);setCertificates([]);setNotifications(null);clearLearning();clearReview();
    }
   });
   return ()=>subscription.remove();
- },[clearLearning]);
+ },[clearLearning,clearReview]);
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
   setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);
-  clearLearning();setCertificates([]);setNotifications(null);
+  clearLearning();clearReview();setCertificates([]);setNotifications(null);
   setStatus("Сессия завершилась. Войдите снова.");
- },[clearLearning]);
+ },[clearLearning,clearReview]);
  // The same bounded authority lifecycle protects both author and learner views.
  useEffect(()=>{
   if(!preview)return;
@@ -204,6 +212,53 @@ export function AcademySurface(){
    clearLearning();throw error;
   }
  };
+ const reviewing=reviewQueue!==null&&!reviewPending;
+ useEffect(()=>{
+  if(!reviewing||busy)return;
+  const epoch=actionEpoch.current;
+  return watchAcademyReviewQueue(signal=>academyRequest("/v1/academy/review/attempts","GET",fetch,canonicalAPGICOrigin,undefined,signal),
+   ()=>epoch===actionEpoch.current&&AppState.currentState==="active",
+   items=>{
+    setReviewQueue(items);
+    if(reviewDraft&&!items.some(item=>item.attempt_id===reviewDraft.attempt_id)){
+     setReviewDraft(null);setReviewEvidence("");setReviewScore("");
+    }
+   },error=>{
+    if(academySessionRejected(error)){invalidateIdentity();return;}
+    clearReview();setStatus("Очередь проверки работ больше не подтверждена.");
+   });
+ },[reviewing,reviewDraft,busy,clearReview,invalidateIdentity]);
+ const loadReviewQueue=async(current:()=>boolean)=>{
+  try{
+   const data=await academyReadWithDeadline(signal=>academyRequest<{attempts:AcademyReviewAttempt[]}>(
+    "/v1/academy/review/attempts","GET",fetch,canonicalAPGICOrigin,undefined,signal),5000);
+   if(!current())return;
+   if(!Array.isArray(data.attempts))throw new Error("Очередь проверки работ не подтверждена.");
+   setReviewQueue(data.attempts);
+  }catch(error){if(current()){setReviewQueue(null);setReviewDraft(null);}throw error;}
+ };
+ const submitReview=async(current:()=>boolean)=>{
+  const decision=reviewPending??(reviewDraft&&academyReviewDecision(reviewDraft,Number(reviewScore),reviewEvidence));
+  if(!decision)return;
+  setReviewPending(decision);setReviewDraft(null);setReviewQueue(null);
+  // Never send a different payload after an ambiguous response.
+  try{
+   const receipt=await academyReadWithDeadline(signal=>academyRequest<unknown>(
+    academyReviewPath(decision),"POST",fetch,canonicalAPGICOrigin,decision.input,signal),15000);
+   if(!current())return;
+   if(!academyReviewReceiptMatches(decision,receipt))throw new Error("Оценка ещё не подтверждена сервером. Проверьте то же решение.");
+   setReviewPending(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");
+   setReviewQueue(prev=>prev?.filter(item=>item.attempt_id!==decision.attempt.attempt_id)??null);
+   setStatus("Оценка подтверждена сервером.");
+  }catch(error){
+   if(!current())return;
+   if(error instanceof AcademyAccessError&&[400,401,402,403,404,409,422].includes(error.status)){
+    clearReview();throw error;
+   }
+   setReviewDraft(null);setReviewQueue(null);
+   setStatus("Ответ не подтверждён. Повторите проверку того же решения без изменения оценки.");
+  }
+ };
  return <View style={{gap:12,marginTop:16,padding:16,borderWidth:1,borderRadius:14}}
   accessibilityLabel="APGIC Academy">
   <Text style={{fontSize:22,fontWeight:"700"}}>Курсы и обучение</Text>
@@ -226,6 +281,28 @@ export function AcademySurface(){
       "/v1/academy/me/notifications","POST",fetch,canonicalAPGICOrigin,notifications);
      if(current()){setNotifications(saved);setStatus("Настройки уведомлений сохранены.");}
     })}><Text>Сохранить согласия</Text></Pressable>
+  </View>}
+  <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null}
+   onPress={()=>void act(loadReviewQueue)}><Text>Проверка работ преподавателем</Text></Pressable>
+  {(reviewQueue!==null||reviewPending!==null)&&<View accessibilityLabel="Проверка работ" style={{gap:10}}>
+   <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null} onPress={clearReview}><Text>Закрыть проверку работ</Text></Pressable>
+   {reviewQueue?.length===0&&<Text>Работ на проверку пока нет.</Text>}
+   {reviewQueue?.map(item=><View key={item.attempt_id} style={{gap:4}}>
+    <Text>{item.course_title} — {item.lesson_title}</Text>
+    <Text>Попытка {item.attempt_no} · порог {item.passing_score}/100 · рубрика {item.rubric_version}</Text>
+    <Text>{item.response_text}</Text>
+    <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null}
+     onPress={()=>{setReviewDraft(item);setReviewScore(String(item.passing_score));setReviewEvidence("");}}><Text>Проверить эту работу</Text></Pressable>
+   </View>)}
+   {reviewDraft&&!reviewPending&&<View style={{gap:6}}>
+    <Text>Решение по работе: {reviewDraft.course_title} — {reviewDraft.lesson_title}</Text>
+    <TextInput accessibilityLabel="Оценка от 0 до 100" keyboardType="number-pad" value={reviewScore} onChangeText={setReviewScore} editable={!busy}/>
+    <TextInput accessibilityLabel="Основание решения" value={reviewEvidence} onChangeText={setReviewEvidence} editable={!busy}/>
+    <Pressable accessibilityRole="button" disabled={busy||!reviewScore.trim()||!reviewEvidence.trim()}
+     onPress={()=>void act(submitReview)}><Text>Зафиксировать оценку</Text></Pressable>
+   </View>}
+   {reviewPending&&<Pressable accessibilityRole="button" disabled={busy}
+     onPress={()=>void act(submitReview)}><Text>Проверить то же решение</Text></Pressable>}
   </View>}
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async()=>{

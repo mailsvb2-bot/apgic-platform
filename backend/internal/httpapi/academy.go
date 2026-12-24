@@ -322,13 +322,17 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			return
 		}
 		var input struct {
-			Score       int    `json:"score"`
+			Score       *int   `json:"score"`
 			EvidenceRef string `json:"evidence_ref"`
 		}
 		if !academyRead(w, r, &input) {
 			return
 		}
-		attempt, err := store.AcademyEvaluateAttempt(identity, r.PathValue("attemptID"), input.EvidenceRef, input.Score)
+		if input.Score == nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		attempt, err := store.AcademyEvaluateAttempt(identity, r.PathValue("attemptID"), input.EvidenceRef, *input.Score)
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
