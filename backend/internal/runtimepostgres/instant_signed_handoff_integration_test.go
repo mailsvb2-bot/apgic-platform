@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/communication"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/instant"
@@ -122,11 +125,19 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now().UTC().Truncate(time.Minute).Add(22 * time.Minute)
-	if start.Add(5*time.Minute).Day() != start.Day() {
-		start = time.Date(start.Year(), start.Month(), start.Day()+1, 0, 1, 0, 0, time.UTC)
+	// The canonical slot publisher needs strictly more than 15 minutes
+	// advance notice; R3 readiness opens 15 minutes before the appointment.
+	// Use a real short wait (bounded) between the two legitimate operations.
+	start := time.Now().UTC().Add(15*time.Minute + 10*time.Second).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+	if end.Day() != start.Day() {
+		end = time.Date(start.Year(), start.Month(), start.Day()+1, 0, 0, 0, 0, time.UTC).Add(-time.Second)
+		if !end.After(start) {
+			start = end.Add(time.Second)
+			end = start.Add(5 * time.Minute)
+		}
 	}
-	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(5*time.Minute))
+	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, end)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +150,35 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("isolated-instant-signed-session-key-00000001")
-	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, Instant: store, InstantEnabled: true, ClientSessionKey: key})
+	// The existing R3 policy/owner is independent of Duty offer lifetime.
+	providerID := os.Getenv("APGIC_R6_TEST_REFERENCE_PROVIDER_ID")
+	if providerID == "" {
+		providerID = id()
+	}
+	policyVersion := "ci-duty-r3-" + id()
+	exec(`INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref)
+ VALUES($1,'COMMUNICATION_PROVIDER','CI_REFERENCE_ROOM','ACTIVE',$2)`, providerID, "secret://isolated-ci/"+providerID)
+	exec(`INSERT INTO communication_access_policy_versions(version,join_early_seconds,join_late_seconds,max_credential_ttl_seconds,created_at)
+ VALUES($1,900,60,300,now())`, policyVersion)
+	var issuer communication.RoomIssuer
+	if endpoint := os.Getenv("APGIC_R6_TEST_REFERENCE_URL"); endpoint != "" {
+		origin := os.Getenv("APGIC_R6_TEST_REFERENCE_ORIGIN")
+		parsed, parseErr := url.Parse(endpoint)
+		localOrigin, originErr := url.Parse(origin)
+		if parseErr != nil || originErr != nil || parsed.Scheme != "https" || parsed.Hostname() != "127.0.0.1" || localOrigin.Scheme != "https" || localOrigin.Host != parsed.Host {
+			t.Fatal("only isolated loopback TLS reference issuer is permitted")
+		}
+		issuer, err = communication.NewHTTPRoomIssuer(endpoint, os.Getenv("APGIC_R6_TEST_REFERENCE_TOKEN"), origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := httpapi.New(httpapi.Options{
+		Demand: service, Specialists: store, Instant: store, InstantEnabled: true, ClientSessionKey: key,
+		ConsultationJourney: store, ConsultationJoin: httpapi.ConsultationJoinOptions{
+			Store: store, Issuer: issuer, ProviderInstanceID: providerID, PolicyVersion: policyVersion,
+		},
+	})
 	sign := func(identity string) *http.Cookie {
 		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", identity, id(), time.Now().Add(time.Hour).Unix())))
 		mac := hmac.New(sha256.New, key)
@@ -149,6 +188,9 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 	call := func(method, path, body string, owner *http.Cookie, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if strings.HasPrefix(path, "/v1/consultations/") {
+			r.Header.Set("X-APGIC-Request", "consultation-v1")
+		}
 		if owner != nil {
 			r.AddCookie(owner)
 		}
@@ -215,6 +257,8 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 		t.Fatalf("hold %+v %v", hold, err)
 	}
 	call("GET", "/v1/bookings/"+proof.BookingID, "", foreignCookie, 404)
+	// R6 acceptance/hold is never enough to confirm readiness or admit media.
+	call("POST", "/v1/consultations/"+proof.BookingID+"/ready", "{}", cookie, 409)
 	provider, config := id(), id()
 	terminal := "ci-duty-" + id()
 	credential := "secret-version/" + terminal + "/1"
@@ -339,8 +383,122 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 		t.Fatalf("order %+v %v", signedOrder, err)
 	}
 	call("GET", base+"/fulfillment", "", foreignCookie, 404)
+	consultationPath := "/v1/consultations/" + booked.ID
+	call("GET", consultationPath+"/ready", "", foreignCookie, 404)
+	if wait := time.Until(source.StartsAt.Add(-15 * time.Minute)); wait > 0 {
+		if wait > 12*time.Second {
+			t.Fatal("unexpected readiness wait")
+		}
+		time.Sleep(wait + 100*time.Millisecond)
+	}
+	var clientReady, specialistReady connector.ReadySnapshot
+	if err = json.Unmarshal(call("POST", consultationPath+"/ready", "{}", cookie, 200), &clientReady); err != nil || clientReady.BookingID != booked.ID || clientReady.Role != "CLIENT" || clientReady.ClientReadyAt == nil || clientReady.SpecialistReadyAt != nil {
+		t.Fatalf("client readiness: %+v %v", clientReady, err)
+	}
+	prepare, err := store.PrepareCommunicationJoin(ctx, booked.ID, intent.ClientIdentityID, providerID, policyVersion, "ci-duty-client-before-both", time.Now().UTC())
+	if err != nil || prepare == nil || prepare.Decision.Decision != communication.Deny || prepare.Decision.ReasonCode != "COMM_PARTICIPANTS_NOT_READY" {
+		t.Fatalf("one-sided readiness admitted communication: %+v %v", prepare, err)
+	}
+	if err = json.Unmarshal(call("POST", consultationPath+"/ready", "{}", specialistCookie, 200), &specialistReady); err != nil || specialistReady.BookingID != booked.ID || specialistReady.Role != "SPECIALIST" || specialistReady.ClientReadyAt == nil || specialistReady.SpecialistReadyAt == nil {
+		t.Fatalf("specialist readiness: %+v %v", specialistReady, err)
+	}
+	for role, identity := range map[communication.ParticipantRole]string{communication.RoleClient: intent.ClientIdentityID, communication.RoleSpecialist: specialistIdentityID} {
+		prepared, e := store.PrepareCommunicationJoin(ctx, booked.ID, identity, providerID, policyVersion, "ci-duty-"+string(role), time.Now().UTC())
+		if e != nil || prepared == nil || prepared.Role != role || prepared.Decision.Decision != communication.Allow || prepared.EntitlementVersionID == "" || prepared.Decision.CredentialRequest == nil || prepared.Decision.CredentialRequest.BookingID != booked.ID {
+			t.Fatalf("original paid %s booking not admitted: %+v %v", role, prepared, e)
+		}
+	}
+	if issuer == nil {
+		// The ordinary CI path checks the canonical decision but must not claim
+		// credential issuance where the reference adapter is not running.
+		t.Log("R3 signed readiness/paid entitlement admission checked; local reference issuer not configured")
+	} else {
+		join := func(owner *http.Cookie, key string, want int) string {
+			t.Helper()
+			r := httptest.NewRequest("POST", consultationPath+"/join", strings.NewReader("{}"))
+			r.AddCookie(owner)
+			r.Header.Set("X-APGIC-Request", "consultation-v1")
+			r.Header.Set("Idempotency-Key", key)
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, r)
+			if w.Code != want {
+				t.Fatalf("signed room grant HTTP %d (want %d)", w.Code, want)
+			}
+			if want != 200 {
+				return ""
+			}
+			var result struct {
+				BookingID  string    `json:"booking_id"`
+				ProviderID string    `json:"provider_instance_id"`
+				JoinURI    string    `json:"join_uri"`
+				Scope      string    `json:"credential_scope"`
+				ExpiresAt  time.Time `json:"credential_expires_at"`
+			}
+			if e := json.Unmarshal(w.Body.Bytes(), &result); e != nil || result.BookingID != booked.ID || result.ProviderID != providerID || result.Scope != "ROOM_JOIN" || !result.ExpiresAt.After(time.Now()) {
+				t.Fatal("wrong room grant binding")
+			}
+			return result.JoinURI
+		}
+		join(foreignCookie, "ci-duty-foreign-denied", 404)
+		clientURI := join(cookie, "ci-duty-client-reference-01", 200)
+		if replay := join(cookie, "ci-duty-client-reference-01", 200); replay != clientURI {
+			t.Fatal("same join key minted another grant")
+		}
+		specialistURI := join(specialistCookie, "ci-duty-specialist-reference-01", 200)
+		if clientURI == specialistURI {
+			t.Fatal("client and specialist shared bearer grant")
+		}
+		secret := os.Getenv("APGIC_R6_TEST_REFERENCE_LIVEKIT_SECRET")
+		if len(secret) < 32 {
+			t.Fatal("isolated reference JWT verification secret missing")
+		}
+		for uri, expected := range map[string]string{clientURI: "CLIENT:" + intent.ClientIdentityID, specialistURI: "SPECIALIST:" + specialistIdentityID} {
+			verifyDutyReferenceJWT(t, uri, booked.ID, expected, secret)
+		}
+		var grants int
+		if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM communication_join_authorizations WHERE booking_id=$1 AND decision='ALLOW'`, booked.ID).Scan(&grants); err != nil || grants != 2 {
+			t.Fatalf("unexpected durable grant count %d %v", grants, err)
+		}
+		t.Log("actual reference adapter issued distinct signed client/specialist grants; idempotent retry, exact room/role and foreign denial; no SFU media claim")
+	}
 	var links, captures int
 	if err = store.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM instant_booking_links WHERE dispatch_id=$1),(SELECT count(*) FROM payment_effects WHERE attempt_id=$2 AND effect_kind='CAPTURED')`, dispatch.ID, attempt).Scan(&links, &captures); err != nil || links != 1 || captures != 1 || calls != 1 {
 		t.Fatalf("duplicate booking/capture %d %d %d %v", links, captures, calls, err)
+	}
+}
+
+func verifyDutyReferenceJWT(t *testing.T, joinURI, bookingID, expectedSubject, secret string) {
+	t.Helper()
+	uri, err := url.Parse(joinURI)
+	if err != nil || uri.Scheme != "https" || uri.Hostname() != "127.0.0.1" || uri.Path != "/room/"+bookingID || uri.RawQuery != "" {
+		t.Fatal("invalid origin or room path")
+	}
+	fragment, err := url.ParseQuery(uri.Fragment)
+	if err != nil {
+		t.Fatal("invalid fragment")
+	}
+	parts := strings.Split(fragment.Get("token"), ".")
+	if len(parts) != 3 {
+		t.Fatal("invalid reference JWT")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	if err != nil || !hmac.Equal(sig, mac.Sum(nil)) {
+		t.Fatal("reference JWT signature mismatch")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		Subject string `json:"sub"`
+		Expires int64  `json:"exp"`
+		Video   struct {
+			Room         string `json:"room"`
+			RoomJoin     bool   `json:"roomJoin"`
+			CanPublish   bool   `json:"canPublish"`
+			CanSubscribe bool   `json:"canSubscribe"`
+		} `json:"video"`
+	}
+	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Subject != expectedSubject || claims.Expires <= time.Now().Unix() || claims.Expires > time.Now().Add(5*time.Minute).Unix() || claims.Video.Room != "apgic-"+bookingID || !claims.Video.RoomJoin || !claims.Video.CanPublish || !claims.Video.CanSubscribe {
+		t.Fatal("reference JWT role/room/lifetime mismatch")
 	}
 }
