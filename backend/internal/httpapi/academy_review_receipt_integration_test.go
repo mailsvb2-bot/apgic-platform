@@ -145,4 +145,109 @@ func TestAcademyAuthorSignedCommerceToPublishedCoursePostgresReviewReceipt(t *te
 	if got := call(author, http.MethodPost, path, body, 200); string(got) != string(first) {
 		t.Fatal("completed enrollment cannot recover exact grade")
 	}
+	// A dissatisfied learner files an appeal of the unchanged original grade.
+	appealsQueue := "/v1/academy/review/appeals"
+	var appeal academy.Appeal
+	if err = json.Unmarshal(call(learner, http.MethodPost, "/v1/academy/attempts/"+attempt.ID+"/appeals", `{"reason":"Please independently review my original answer."}`, 201), &appeal); err != nil || appeal.ID == "" {
+		t.Fatalf("learner appeal not persisted: %+v %v", appeal, err)
+	}
+	call("", http.MethodGet, appealsQueue, "", 401)
+	call(author, http.MethodGet, appealsQueue, "", 403)
+	call(learner, http.MethodGet, appealsQueue, "", 403)
+	var reviewer, other string
+	if err = db.QueryRow("SELECT gen_random_uuid()::text,gen_random_uuid()::text").Scan(&reviewer, &other); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{reviewer, other} {
+		if _, err = db.Exec("INSERT INTO identities(id) VALUES($1::uuid)", actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, actor := range []string{reviewer, other, author, learner} {
+		if _, err = db.Exec(`INSERT INTO academy_appeal_reviewer_grants(id,reviewer_identity_id,approval_evidence_ref,granted_by) VALUES(gen_random_uuid(),$1::uuid,'review/independent-grant','isolated-operator')`, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, actor := range []string{author, learner} {
+		if got := call(actor, http.MethodGet, appealsQueue, "", 200); strings.Contains(string(got), appeal.ID) {
+			t.Fatal("interested reviewer saw own appeal")
+		}
+	}
+	checkQueue := func(actor, state string, private bool) {
+		t.Helper()
+		var queue struct {
+			Appeals []academy.AppealReviewWork `json:"appeals"`
+		}
+		got := call(actor, http.MethodGet, appealsQueue, "", 200)
+		if err = json.Unmarshal(got, &queue); err != nil {
+			t.Fatal(err)
+		}
+		for _, work := range queue.Appeals {
+			if work.ID != appeal.ID {
+				continue
+			}
+			if state == "" || work.State != state || work.OriginalScore != 90 || work.AttemptID != attempt.ID {
+				t.Fatalf("wrong queue work %+v", work)
+			}
+			if private {
+				if work.ResponseText != "A private written answer" || work.OriginalEvidenceRef != "review/proof-1" || work.Reason != appeal.Reason {
+					t.Fatal("assigned review lacks immutable facts")
+				}
+			} else if work.ResponseText != "" || work.Reason != "" || work.OriginalEvidenceRef != "" {
+				t.Fatal("unassigned reviewer can read private answer")
+			}
+			return
+		}
+		if state != "" {
+			t.Fatalf("queue omitted appeal: %s", got)
+		}
+	}
+	checkQueue(reviewer, "SUBMITTED", false)
+	reviewPath := appealsQueue + "/" + appeal.ID
+	claim := `{"decision":"UNDER_REVIEW"}`
+	call(author, http.MethodPost, reviewPath, claim, 403)
+	call(learner, http.MethodPost, reviewPath, claim, 403)
+	claimReceipt := call(reviewer, http.MethodPost, reviewPath, claim, 200)
+	if got := call(reviewer, http.MethodPost, reviewPath, claim, 200); string(got) != string(claimReceipt) {
+		t.Fatal("claim retry changed receipt")
+	}
+	checkQueue(reviewer, "UNDER_REVIEW", true)
+	checkQueue(other, "", false)
+	call(other, http.MethodPost, reviewPath, claim, 404)
+	decision := `{"decision":"UPHELD","evidence_ref":"review/independent-evidence"}`
+	call(reviewer, http.MethodPost, reviewPath, `{"decision":"UPHELD"}`, 400)
+	final := call(reviewer, http.MethodPost, reviewPath, decision, 200)
+	var appealReceipt academy.AppealReviewReceipt
+	if err = json.Unmarshal(final, &appealReceipt); err != nil || appealReceipt.ID != appeal.ID || appealReceipt.AttemptID != attempt.ID || appealReceipt.State != "UPHELD" || appealReceipt.ResolvedAt == nil {
+		t.Fatalf("invalid review receipt %s", final)
+	}
+	// Recover an ambiguous terminal response after a process restart.
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = runtimepostgres.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	handler = New(Options{Academy: store, ClientSessionKey: key})
+	if got := call(reviewer, http.MethodPost, reviewPath, decision, 200); string(got) != string(final) {
+		t.Fatal("terminal receipt drift")
+	}
+	call(reviewer, http.MethodPost, reviewPath, `{"decision":"REJECTED","evidence_ref":"review/overwritten"}`, 409)
+	checkQueue(reviewer, "", false)
+	if got := call(learner, http.MethodGet, "/v1/academy/me/appeals", "", 200); !strings.Contains(string(got), `"state":"UPHELD"`) {
+		t.Fatal("learner cannot see independent decision")
+	}
+	if got := call(author, http.MethodPost, path, body, 200); string(got) != string(first) {
+		t.Fatal("appeal rewrote original evaluation")
+	}
+	if err = db.QueryRow("SELECT count(*) FROM outbox_events WHERE event_type='academy.assessment.appeal.reviewed' AND aggregate_ref=$1", "academy/appeal/"+appeal.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("appeal review events %d %v", count, err)
+	}
+	if _, err = db.Exec("UPDATE academy_appeal_reviewer_grants SET revoked_at=clock_timestamp() WHERE reviewer_identity_id=$1::uuid", reviewer); err != nil {
+		t.Fatal(err)
+	}
+	call(reviewer, http.MethodGet, appealsQueue, "", 403)
+	call(reviewer, http.MethodPost, reviewPath, decision, 403)
 }

@@ -1,6 +1,7 @@
 package runtimepostgres
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -8,76 +9,152 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
 
-// AcademyReviewAppeal performs only the prescribed state transition. The
-// reviewer grant is provisioned outside HTTP; SQL independently checks it.
-func (c *Checker) AcademyReviewAppeal(actor, appealID, decision, evidenceRef string) error {
-	if actor == "" || appealID == "" {
-		return academy.ErrInvalid
+// The same independent grant protects the read projection and mutations.
+// Lock the actual grant row, not an EXISTS result, to serialize revocation.
+func academyAppealReviewerGrant(ctx context.Context, tx *sql.Tx, actor string) error {
+	var grantID string
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM academy_appeal_reviewer_grants
+ WHERE reviewer_identity_id=$1::uuid AND revoked_at IS NULL FOR SHARE`, actor).Scan(&grantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return academy.ErrDenied
 	}
-	if decision != "UNDER_REVIEW" && decision != "UPHELD" && decision != "REJECTED" {
-		return academy.ErrInvalid
-	}
-	evidenceRef = strings.TrimSpace(evidenceRef)
-	if (decision == "UPHELD" || decision == "REJECTED") && evidenceRef == "" {
-		return academy.ErrInvalid
-	}
+	return err
+}
+
+func (c *Checker) AcademyAppealReviewQueue(actor string) ([]academy.AppealReviewWork, error) {
 	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
-	var state, learner, author string
-	var reviewer sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT ap.state,e.identity_id::text,c.author_id::text,
- ap.independent_reviewer_id::text
+	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,c.title,l.title,a.result,a.score,a.rubric_version,
+ ap.submitted_at,
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN ap.reason ELSE '' END,
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN a.response_text ELSE '' END,
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN coalesce(a.evaluation_evidence_ref,'') ELSE '' END
  FROM academy_assessment_appeals ap
  JOIN academy_attempts a ON a.id=ap.attempt_id
  JOIN academy_enrollments e ON e.id=a.enrollment_id
  JOIN academy_course_versions v ON v.id=e.version_id
  JOIN academy_courses c ON c.id=v.course_id
- WHERE ap.id=$1::uuid FOR UPDATE OF ap`, appealID).Scan(&state, &learner, &author, &reviewer)
+ JOIN academy_lessons l ON l.id=a.lesson_id
+ WHERE e.identity_id<>$1::uuid AND c.author_id<>$1::uuid
+ AND (ap.state='SUBMITTED' AND ap.independent_reviewer_id IS NULL
+ OR ap.state='UNDER_REVIEW' AND ap.independent_reviewer_id=$1::uuid)
+ ORDER BY (ap.state='UNDER_REVIEW') DESC,ap.submitted_at,ap.id LIMIT 100`, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []academy.AppealReviewWork{}
+	for rows.Next() {
+		var work academy.AppealReviewWork
+		if err = rows.Scan(&work.ID, &work.AttemptID, &work.State, &work.CourseTitle, &work.LessonTitle, &work.OriginalResult, &work.OriginalScore, &work.RubricVersion, &work.SubmittedAt, &work.Reason, &work.ResponseText, &work.OriginalEvidenceRef); err != nil {
+			return nil, err
+		}
+		result = append(result, work)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Preserve the existing store entry point while sharing the authoritative
+// transaction/receipt with the signed HTTP route.
+func (c *Checker) AcademyReviewAppeal(actor, appealID, decision, evidenceRef string) error {
+	_, err := c.AcademyReviewAppealReceipt(actor, appealID, decision, evidenceRef)
+	return err
+}
+
+func (c *Checker) AcademyReviewAppealReceipt(actor, appealID, decision, evidenceRef string) (academy.AppealReviewReceipt, error) {
+	var receipt academy.AppealReviewReceipt
+	if actor == "" || appealID == "" {
+		return receipt, academy.ErrInvalid
+	}
+	if decision != "UNDER_REVIEW" && decision != "UPHELD" && decision != "REJECTED" {
+		return receipt, academy.ErrInvalid
+	}
+	evidenceRef = strings.TrimSpace(evidenceRef)
+	if len([]rune(evidenceRef)) > 2000 || (decision != "UNDER_REVIEW" && evidenceRef == "") {
+		return receipt, academy.ErrInvalid
+	}
+	ctx, cancel, tx, err := academyBegin(c)
+	defer cancel()
+	if err != nil {
+		return receipt, err
+	}
+	defer tx.Rollback()
+	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
+		return receipt, err
+	}
+	var learner, author string
+	var reviewer sql.NullString
+	var resolved sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT ap.state,e.identity_id::text,c.author_id::text,
+ ap.independent_reviewer_id::text,ap.id::text,ap.attempt_id::text,
+ coalesce(ap.review_evidence_ref,''),ap.resolved_at
+ FROM academy_assessment_appeals ap
+ JOIN academy_attempts a ON a.id=ap.attempt_id
+ JOIN academy_enrollments e ON e.id=a.enrollment_id
+ JOIN academy_course_versions v ON v.id=e.version_id
+ JOIN academy_courses c ON c.id=v.course_id
+ WHERE ap.id=$1::uuid FOR UPDATE OF ap`, appealID).Scan(&receipt.State, &learner, &author, &reviewer, &receipt.ID, &receipt.AttemptID, &receipt.EvidenceRef, &resolved)
 	if errors.Is(err, sql.ErrNoRows) {
-		return academy.ErrNotFound
+		return academy.AppealReviewReceipt{}, academy.ErrNotFound
 	}
 	if err != nil {
-		return err
+		return academy.AppealReviewReceipt{}, err
 	}
 	if actor == learner || actor == author {
-		return academy.ErrDenied
+		return academy.AppealReviewReceipt{}, academy.ErrDenied
 	}
-	var granted bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM academy_appeal_reviewer_grants
- WHERE reviewer_identity_id=$1::uuid AND revoked_at IS NULL
- FOR UPDATE)`, actor).Scan(&granted)
-	if err != nil {
-		return err
+	if reviewer.Valid && reviewer.String != actor {
+		return academy.AppealReviewReceipt{}, academy.ErrNotFound
 	}
-	if !granted {
-		return academy.ErrDenied
+	// Recover only the exact persisted state and evidence after lost responses.
+	if reviewer.Valid && reviewer.String == actor && receipt.State == decision && receipt.EvidenceRef == evidenceRef {
+		if resolved.Valid {
+			receipt.ResolvedAt = &resolved.Time
+		}
+		if err = tx.Commit(); err != nil {
+			return academy.AppealReviewReceipt{}, err
+		}
+		return receipt, nil
 	}
-	if decision == "UNDER_REVIEW" && state != "SUBMITTED" ||
-		decision != "UNDER_REVIEW" && state != "UNDER_REVIEW" ||
-		reviewer.Valid && reviewer.String != actor {
-		return academy.ErrState
+	if decision == "UNDER_REVIEW" && receipt.State != "SUBMITTED" || decision != "UNDER_REVIEW" && receipt.State != "UNDER_REVIEW" {
+		return academy.AppealReviewReceipt{}, academy.ErrState
 	}
 	var resolution any
-	if decision == "UNDER_REVIEW" {
-		resolution = nil
-	} else {
+	if evidenceRef != "" {
 		resolution = evidenceRef
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE academy_assessment_appeals
+	err = tx.QueryRowContext(ctx, `UPDATE academy_assessment_appeals
  SET state=$2,independent_reviewer_id=$3::uuid,review_evidence_ref=$4,
  resolved_at=CASE WHEN $2 IN ('UPHELD','REJECTED') THEN now() ELSE NULL END
- WHERE id=$1::uuid`, appealID, decision, actor, resolution)
+ WHERE id=$1::uuid RETURNING state,coalesce(review_evidence_ref,''),resolved_at`, appealID, decision, actor, resolution).Scan(&receipt.State, &receipt.EvidenceRef, &resolved)
 	if err != nil {
-		return err
+		return academy.AppealReviewReceipt{}, err
+	}
+	if resolved.Valid {
+		receipt.ResolvedAt = &resolved.Time
 	}
 	if err = academyEvent(ctx, tx, actor, "academy/appeal/"+appealID,
 		"academy.assessment.appeal.reviewed", map[string]any{"decision": decision, "evidence_ref": evidenceRef}); err != nil {
-		return err
+		return academy.AppealReviewReceipt{}, err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return academy.AppealReviewReceipt{}, err
+	}
+	return receipt, nil
 }

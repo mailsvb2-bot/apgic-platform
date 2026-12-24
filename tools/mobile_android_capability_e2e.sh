@@ -345,16 +345,8 @@ issue_deep_link() {
   local output="$EVIDENCE_DIR/android-deeplink-issued.json"
   curl -fsS     -H 'content-type: application/json'     --data '{"kind":"SPECIALIST","target_id":"e2e-specialist"}'     http://127.0.0.1:43113/v1/mobile/deep-links     -o "$output"
   DEEP_LINK_URL="$(
-    python3 - "$output" <<'PY'
-import json
-import sys
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
-url = payload.get("universal_url", "")
-if not url.startswith("https://apgic.ru/l/v1."):
-    raise SystemExit(f"unexpected universal_url: {url!r}")
-print(url)
-PY
-  )"
+    python3 "$ROOT/tools/mobile_deep_link_evidence.py" issued "$output"
+  )" || fail "deep-link issue did not return a fresh canonical signed lifetime"
   [[ -n "$DEEP_LINK_URL" ]] || fail "deep-link issue did not return canonical universal URL"
 }
 
@@ -659,7 +651,8 @@ assert_deep_link_runtime() {
     if "$ADB" shell uiautomator dump /sdcard/apgic-deeplink-e2e.xml >/dev/null 2>&1 &&
        "$ADB" pull /sdcard/apgic-deeplink-e2e.xml "$output" >/dev/null 2>&1 &&
        grep -q 'deep-link-state:OPEN' "$output" &&
-       grep -q "deep-link-target:${expected_target}" "$output"; then
+       grep -q "deep-link-target:${expected_target}" "$output" &&
+       python3 "$ROOT/tools/mobile_deep_link_evidence.py" android "$expected_target" "$output"; then
       echo "Android installed-app canonical deep-link VIEW intent: PASS"
       return 0
     fi

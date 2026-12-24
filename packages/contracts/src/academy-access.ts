@@ -175,3 +175,59 @@ export function watchAcademyReviewQueue(
     if(!Array.isArray(data?.attempts))return new Error("ACADEMY_INVALID_REVIEW_QUEUE");
   },data=>verified(data.attempts),lost,intervalMs,deadlineMs);
 }
+
+export type AcademyAppealReviewWork={
+ id:string;attempt_id:string;state:"SUBMITTED"|"UNDER_REVIEW";course_title:string;lesson_title:string;
+ original_result:"PASSED"|"FAILED";original_score:number;rubric_version:string;submitted_at:string;
+ reason?:string;response_text?:string;original_evidence_ref?:string;
+};
+export type AcademyAppealDecision={
+ id:string;attempt_id:string;input:{decision:"UNDER_REVIEW"|"UPHELD"|"REJECTED";evidence_ref:string};
+};
+export const academyAppealQueuePath="/v1/academy/review/appeals";
+
+export function academyAppealWorkIsValid(work:AcademyAppealReviewWork):boolean{
+ return !!work&&[work.id,work.attempt_id,work.course_title,work.lesson_title,work.rubric_version].every(v=>typeof v==="string"&&v.length>0)&&
+ ["PASSED","FAILED"].includes(work.original_result)&&Number.isInteger(work.original_score)&&work.original_score>=0&&work.original_score<=100&&
+ Number.isFinite(Date.parse(work.submitted_at))&&(
+  work.state==="SUBMITTED"?(!work.reason&&!work.response_text&&!work.original_evidence_ref):
+  work.state==="UNDER_REVIEW"&&typeof work.reason==="string"&&work.reason.length>=10&&typeof (work.response_text??"")==="string"&&typeof (work.original_evidence_ref??"")==="string"
+ );
+}
+export function academyAppealDecision(work:AcademyAppealReviewWork,decision:AcademyAppealDecision["input"]["decision"],evidence:string):AcademyAppealDecision{
+ const ref=evidence.trim();
+ if(!academyAppealWorkIsValid(work)||(work.state==="SUBMITTED"?(decision!=="UNDER_REVIEW"||ref!==""):
+  !["UPHELD","REJECTED"].includes(decision)||ref.length<1||Array.from(ref).length>2000))
+  throw new Error("Выберите допустимое решение и укажите проверяемое основание.");
+ return {id:work.id,attempt_id:work.attempt_id,input:{decision,evidence_ref:ref}};
+}
+export function academyAppealDecisionPath(decision:AcademyAppealDecision):string{
+ return academyAppealQueuePath+"/"+encodeURIComponent(decision.id);
+}
+export function academyAppealReceiptMatches(decision:AcademyAppealDecision,value:unknown):boolean{
+ const receipt=value as {id?:string;attempt_id?:string;state?:string;evidence_ref?:string;resolved_at?:string}|null;
+ return !!receipt&&receipt.id===decision.id&&receipt.attempt_id===decision.attempt_id&&receipt.state===decision.input.decision&&
+ (receipt.evidence_ref??"")===decision.input.evidence_ref&&(decision.input.decision==="UNDER_REVIEW"?
+ !receipt.resolved_at:typeof receipt.resolved_at==="string"&&Number.isFinite(Date.parse(receipt.resolved_at)));
+}
+export function watchAcademyAppealQueue(read:(signal:AbortSignal)=>Promise<{appeals:AcademyAppealReviewWork[]}>,
+ current:()=>boolean,verified:(items:AcademyAppealReviewWork[])=>void,lost:(error:unknown)=>void,intervalMs=1000,deadlineMs=2000):()=>void{
+ return watchAcademyAuthority(read,current,data=>{
+  if(!Array.isArray(data?.appeals)||data.appeals.length>100||!data.appeals.every(academyAppealWorkIsValid)||
+   new Set(data.appeals.map(item=>item.id)).size!==data.appeals.length)
+    return new Error("ACADEMY_INVALID_APPEAL_QUEUE");
+ },data=>verified(data.appeals),lost,intervalMs,deadlineMs);
+}
+export function academyAppealDefinitiveRejection(error:unknown):boolean {
+ return [400,401,402,403,404,409,422].includes((error as {status:number})?.status);
+}
+
+export function academyAppealStateLabel(state:string|undefined):string{
+ switch(state){
+  case "SUBMITTED":return "Подана, ожидает независимого проверяющего";
+  case "UNDER_REVIEW":return "На независимом пересмотре";
+  case "UPHELD":return "Удовлетворена. Исходная оценка сохранена в истории.";
+  case "REJECTED":return "Отклонена. Исходная оценка сохранена в истории.";
+  default:return "Статус не подтверждён сервером.";
+ }
+}

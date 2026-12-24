@@ -88,6 +88,10 @@ test("WEB organization product lifecycle persists through real API and PostgreSQ
   await page.getByLabel("Авторы").fill(authorRef);
   await page.getByLabel("Получатель выручки").fill(revenueBeneficiaryRef);
   await page.getByRole("button", { name: "Создать черновик продукта" }).click();
+  // A click is not a committed write. Wait for the real server receipt and
+  // rendered draft before reading the independently persisted canonical list.
+  await expect(page.getByRole("status")).toContainText(`Продукт «${productName}» создан как черновик.`);
+  await expect(page.locator(".organization-products li").filter({ hasText: productName })).toContainText("DRAFT");
 
   const draftProducts = await page.evaluate(async (organizationID) => {
     const response = await fetch(`/v1/organizations/${organizationID}/products`, { cache: "no-store" });
@@ -182,4 +186,140 @@ test("WEB organization product lifecycle persists through real API and PostgreSQ
     ) + "\n",
     "utf8",
   );
+});
+
+test("WEB organization workspace keeps draft receipts and reads in the selected organization", async ({ page }) => {
+  await page.goto("/");
+  const [first, second] = await page.evaluate(async () => {
+    async function post<T>(path: string, payload: unknown): Promise<T> {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(`fixture failed: ${response.status} ${await response.text()}`);
+      return response.json();
+    }
+    const result = [];
+    for (const suffix of ["A", "B"]) {
+      const organization = await post<Organization>("/v1/organizations", { name: `Scoped Workspace ${suffix}` });
+      const updated = await post<Organization>(`/v1/organizations/${organization.id}/directions`, {
+        name: `Direction ${suffix}`, direction_type: "SERVICE",
+      });
+      const direction = updated.directions[0];
+      if (!direction) throw new Error("direction fixture missing");
+      const product = await post<Product>(`/v1/organizations/${organization.id}/products`, {
+        name: `Existing Product ${suffix}`,
+        direction_id: direction.id,
+        commercial_owner_ref: `organization/${organization.id}`,
+        author_refs: [`identity/scoped-author-${suffix}`],
+        revenue_beneficiary_ref: `identity/scoped-beneficiary-${suffix}`,
+      });
+      result.push({ organization: updated, direction, product });
+    }
+    return result;
+  });
+
+  await page.goto("/organization");
+  const selector = page.getByLabel("Текущая организация");
+  await expect(selector).toBeEnabled();
+  await selector.selectOption(first.organization.id);
+  const rows = page.locator(".organization-products li");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(first.product.name);
+
+  await page.getByLabel("Название продукта").fill("Confirmed Product A");
+  await page.getByLabel("Направление продукта").selectOption(first.direction.id);
+  await page.getByLabel("Коммерческий владелец").fill(`organization/${first.organization.id}`);
+  await page.getByLabel("Авторы").fill("identity/new-author-A");
+  await page.getByLabel("Получатель выручки").fill("identity/new-beneficiary-A");
+
+  // Delay forwarding the real POST; neither a different organization nor a
+  // second mutation may be selected before the server acknowledges this draft.
+  const firstPath = `**/v1/organizations/${first.organization.id}/products`;
+  let releasePost!: () => void;
+  const postBarrier = new Promise<void>((resolve) => { releasePost = resolve; });
+  await page.route(firstPath, async (route) => {
+    if (route.request().method() === "POST") await postBarrier;
+    await route.continue();
+  });
+  const postRequested = page.waitForRequest((request) =>
+    request.method() === "POST" && request.url().endsWith(`/v1/organizations/${first.organization.id}/products`));
+  try {
+    await page.getByRole("button", { name: "Создать черновик продукта" }).click();
+    await postRequested;
+    await expect(selector).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Создать черновик продукта" })).toBeDisabled();
+    await expect(rows.filter({ hasText: "Confirmed Product A" })).toHaveCount(0);
+  } finally {
+    releasePost();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await expect(page.getByRole("status")).toContainText("Продукт «Confirmed Product A» создан как черновик.");
+  await expect(rows.filter({ hasText: "Confirmed Product A" })).toContainText("DRAFT");
+
+  // Leave scope-specific input values in A before opening B.
+  await page.getByLabel("Название продукта").fill("Unsaved A");
+  await page.getByLabel("Название направления").fill("Unsaved Direction A");
+  await page.getByLabel("Авторы").fill("identity/unsaved-author-A");
+  await page.getByLabel("Получатель выручки").fill("identity/unsaved-beneficiary-A");
+
+  const secondPath = `**/v1/organizations/${second.organization.id}/products`;
+  let releaseRead!: () => void;
+  const readBarrier = new Promise<void>((resolve) => { releaseRead = resolve; });
+  await page.route(secondPath, async (route) => {
+    if (route.request().method() === "GET") await readBarrier;
+    await route.continue();
+  });
+  const readRequested = page.waitForRequest((request) =>
+    request.method() === "GET" && request.url().endsWith(`/v1/organizations/${second.organization.id}/products`));
+  try {
+    await selector.selectOption(second.organization.id);
+    await readRequested;
+    await expect(selector).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Создать черновик продукта" })).toBeDisabled();
+    await expect(rows).toHaveCount(0);
+    await expect(page.getByLabel("Название продукта")).toHaveValue("");
+    await expect(page.getByLabel("Название направления")).toHaveValue("");
+    await expect(page.getByLabel("Авторы")).toHaveValue("");
+    await expect(page.getByLabel("Получатель выручки")).toHaveValue("");
+    await expect(page.getByLabel("Коммерческий владелец")).toHaveValue(`organization/${second.organization.id}`);
+  } finally {
+    releaseRead();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+
+  await expect(selector).toBeEnabled();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(second.product.name);
+  await expect(rows.filter({ hasText: "Confirmed Product A" })).toHaveCount(0);
+  await selector.selectOption(first.organization.id);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Confirmed Product A" })).toContainText("identity/new-beneficiary-A");
+
+  // A transient transport failure is not an authoritative empty inventory.
+  // Recovery repeats a real signed read, never displays the previous scope.
+  await page.route(secondPath, (route) => route.abort("connectionreset"), { times: 1 });
+  await selector.selectOption(second.organization.id);
+  await expect(page.getByRole("status")).toContainText("Продукты пока не удалось загрузить.");
+  await expect(page.getByText("Список продуктов не подтверждён.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Создать черновик продукта" })).toBeDisabled();
+  await expect(rows).toHaveCount(0);
+  await page.getByRole("button", { name: "Повторить загрузку продуктов" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(second.product.name);
+
+  // The actual signed API must still return exactly the two distinct stores.
+  const stores = await page.evaluate(async ({ firstID, secondID }) => {
+    async function read(id: string): Promise<Product[]> {
+      const response = await fetch(`/v1/organizations/${id}/products`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`product read failed: ${response.status}`);
+      return (await response.json()).products;
+    }
+    return { first: await read(firstID), second: await read(secondID) };
+  }, { firstID: first.organization.id, secondID: second.organization.id });
+  expect(stores.first.map((product) => product.name).sort()).toEqual(["Confirmed Product A", first.product.name].sort());
+  expect(stores.first.every((product) => product.owner_id === first.organization.id)).toBe(true);
+  expect(stores.second.map((product) => product.id)).toEqual([second.product.id]);
+  expect(stores.second[0]?.owner_id).toBe(second.organization.id);
 });

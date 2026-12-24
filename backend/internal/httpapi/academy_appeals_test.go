@@ -27,13 +27,18 @@ func (s *academyAppealStub) AcademyMyAppeals(actor string) ([]academy.Appeal, er
 	return []academy.Appeal{}, nil
 }
 
-func (s *academyAppealStub) AcademyReviewAppeal(actor, appealID, decision, evidence string) error {
+func (s *academyAppealStub) AcademyAppealReviewQueue(actor string) ([]academy.AppealReviewWork, error) {
+	s.calls++
+	s.actor = actor
+	return []academy.AppealReviewWork{}, nil
+}
+func (s *academyAppealStub) AcademyReviewAppealReceipt(actor, appealID, decision, evidence string) (academy.AppealReviewReceipt, error) {
 	s.calls++
 	s.actor = actor
 	if decision != "UNDER_REVIEW" && evidence == "" {
-		return academy.ErrInvalid
+		return academy.AppealReviewReceipt{}, academy.ErrInvalid
 	}
-	return nil
+	return academy.AppealReviewReceipt{ID: appealID, State: decision}, nil
 }
 
 func TestAcademyAppealsRequireSignedLearner(t *testing.T) {
@@ -64,6 +69,7 @@ func TestAcademyAppealsRequireSignedLearner(t *testing.T) {
 		{method: http.MethodPost, path: "/v1/academy/attempts/wrong/appeals", body: body, status: http.StatusBadRequest},
 		{method: http.MethodPost, path: path, body: body, status: http.StatusCreated},
 		{method: http.MethodGet, path: "/v1/academy/me/appeals", status: http.StatusOK},
+		{method: http.MethodGet, path: "/v1/academy/review/appeals", status: http.StatusOK},
 		{method: http.MethodPost, path: "/v1/academy/review/appeals/invalid", body: `{"decision":"UNDER_REVIEW"}`, status: http.StatusBadRequest},
 		{method: http.MethodPost, path: "/v1/academy/review/appeals/00000000-0000-0000-0000-000000000012", body: `{"decision":"UNDER_REVIEW"}`, status: http.StatusOK},
 	} {
@@ -75,7 +81,7 @@ func TestAcademyAppealsRequireSignedLearner(t *testing.T) {
 			t.Fatalf("unexpected %s %s status %d: %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
 	}
-	if store.calls != 3 || store.actor != "00000000-0000-0000-0000-00000000b001" {
+	if store.calls != 4 || store.actor != "00000000-0000-0000-0000-00000000b001" {
 		t.Fatalf("signed appeal was not bound to learner")
 	}
 }

@@ -463,6 +463,9 @@ func TestMobileDeepLinkExpiryIsNotCachedAndFreshLinkStillOpens(t *testing.T) {
 		if decision == "DENY" && (value.CanonicalPath != "" || value.CanonicalWebFallback != "") {
 			t.Fatal("denied link exposed target")
 		}
+		if decision == "ALLOW" && value.CanonicalPath != "/specialists/fixture-specialist" {
+			t.Fatal("fresh signed link resolved to the wrong canonical resource")
+		}
 	}
 	old := issue()
 	resolve(old.Token, "ALLOW", mobile.ReasonLinkAllowed)
