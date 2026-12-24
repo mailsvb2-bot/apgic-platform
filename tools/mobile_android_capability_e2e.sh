@@ -471,7 +471,6 @@ start_installation_server
 bootstrap_installation_session
 # Reserve the checkout hold only when the offline mutation test starts:
 # the preceding native capability checks can exceed the hold TTL.
-issue_deep_link
 
 "$ADB" reverse tcp:8081 tcp:8081
 "$ADB" reverse tcp:43113 tcp:43113
@@ -558,8 +557,12 @@ assert_compatibility_policy() {
 assert_remote_config_kill_switch() {
   local network_output="$EVIDENCE_DIR/android-remote-config-network.xml"
   local cached_output="$EVIDENCE_DIR/android-remote-config-last-known-safe.xml"
+  local network_proved=false
+  local network_requests_before
   local consultation_id="mobile027-android-kill-switch"
   local events="MICROPHONE_PERMISSION_GRANTED,NETWORK_TRANSPORT_CHANGED:CELLULAR,APP_FOREGROUND"
+  network_requests_before="$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)"
+  rm -f "$network_output" "$cached_output"
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W     -n com.apgic.ci/.MainActivity     --es APGIC_E2E_CAPABILITY_STATE GRANTED     --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"     --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"     --es APGIC_E2E_REMOTE_CONFIG_BASE_URL http://127.0.0.1:43113     --es APGIC_E2E_REMOTE_CONFIG_KEY_ID "$REMOTE_CONFIG_E2E_KEY_ID"     --es APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64 "$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"     --es APGIC_E2E_REALTIME_EVENTS "$events"     --es APGIC_E2E_REALTIME_CONSULTATION_ID "$consultation_id"     >/dev/null
@@ -567,20 +570,19 @@ assert_remote_config_kill_switch() {
   for _ in $(seq 1 60); do
     if "$ADB" shell uiautomator dump /sdcard/apgic-remote-config-network.xml >/dev/null 2>&1 &&
        "$ADB" pull /sdcard/apgic-remote-config-network.xml "$network_output" >/dev/null 2>&1 &&
-       grep -q 'remote-config-e2e:PASS' "$network_output" &&
-       grep -q 'remote-config-source:NETWORK' "$network_output" &&
-       grep -q 'remote-config-reason:REMOTE_CONFIG_APPLIED' "$network_output" &&
-       grep -q 'remote-config-capability:REALTIME_CONSULTATION:DISABLED' "$network_output" &&
-       ! grep -q 'realtime-e2e:PASS' "$network_output"; then
+       python3 "$ROOT/tools/mobile_remote_config_evidence.py" android NETWORK "$network_output" &&
+       [[ "$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)" -gt "$network_requests_before" ]]; then
+      network_proved=true
       break
     fi
     sleep 1
   done
 
-  grep -q 'remote-config-source:NETWORK' "$network_output" ||
-    fail "Android did not apply signed remote config from canonical backend"
-  ! grep -q 'realtime-e2e:PASS' "$network_output" ||
-    fail "Android realtime ran despite remote kill switch"
+  if [[ "$network_proved" != true ]]; then
+    echo "Signed remote config HTTP requests before=$network_requests_before after=$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)" >&2
+    [[ -f "$network_output" ]] && cat "$network_output" >&2 || true
+    fail "Android did not prove the complete signed remote config and realtime kill switch from canonical backend"
+  fi
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W     -n com.apgic.ci/.MainActivity     --es APGIC_E2E_CAPABILITY_STATE GRANTED     --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"     --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"     --es APGIC_E2E_REMOTE_CONFIG_BASE_URL http://127.0.0.1:43199     --es APGIC_E2E_REMOTE_CONFIG_KEY_ID "$REMOTE_CONFIG_E2E_KEY_ID"     --es APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64 "$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"     --es APGIC_E2E_REALTIME_EVENTS "$events"     --es APGIC_E2E_REALTIME_CONSULTATION_ID "$consultation_id"     >/dev/null
@@ -588,11 +590,7 @@ assert_remote_config_kill_switch() {
   for _ in $(seq 1 60); do
     if "$ADB" shell uiautomator dump /sdcard/apgic-remote-config-cache.xml >/dev/null 2>&1 &&
        "$ADB" pull /sdcard/apgic-remote-config-cache.xml "$cached_output" >/dev/null 2>&1 &&
-       grep -q 'remote-config-e2e:PASS' "$cached_output" &&
-       grep -q 'remote-config-source:LAST_KNOWN_SAFE' "$cached_output" &&
-       grep -q 'remote-config-reason:REMOTE_CONFIG_FETCH_FAILED' "$cached_output" &&
-       grep -q 'remote-config-capability:REALTIME_CONSULTATION:DISABLED' "$cached_output" &&
-       ! grep -q 'realtime-e2e:PASS' "$cached_output"; then
+       python3 "$ROOT/tools/mobile_remote_config_evidence.py" android LAST_KNOWN_SAFE "$cached_output"; then
       echo "Android signed remote config kill-switch + restart last-known-safe: PASS"
       return 0
     fi
@@ -650,6 +648,9 @@ PY
 assert_deep_link_runtime() {
   local output="$EVIDENCE_DIR/android-deeplink-e2e.xml"
   local expected_target="/specialists/e2e-specialist"
+
+  # The signed link expires after 15 minutes; issue at its actual journey.
+  issue_deep_link
 
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W     -a android.intent.action.VIEW     -c android.intent.category.BROWSABLE     -d "$DEEP_LINK_URL"     -p com.apgic.ci     --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"     --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"     --es APGIC_E2E_DEEP_LINK_BASE_URL http://127.0.0.1:43113     >/dev/null
