@@ -184,7 +184,11 @@ func (c *Checker) ActiveDispatch(identityID string) (instant.Dispatch, error) {
 		return instant.Dispatch{}, fmt.Errorf("expire active duty dispatch: %w", err)
 	}
 	return c.scanInstant(c.db.QueryRowContext(ctx,
-		instantSelect+` WHERE client_identity_id=$1::uuid AND state IN ('OFFERED','ACCEPTED') ORDER BY created_at DESC LIMIT 1`,
+		instantSelect+` WHERE client_identity_id=$1::uuid AND (state IN ('OFFERED','ACCEPTED') OR EXISTS (
+ SELECT 1 FROM instant_booking_links l JOIN bookings b ON b.id=l.booking_id
+ WHERE l.dispatch_id=instant_dispatches.id AND b.client_identity_id=$1::uuid
+ AND b.ends_at>clock_timestamp() AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')))
+ ORDER BY (state IN ('OFFERED','ACCEPTED')) DESC,created_at DESC LIMIT 1`,
 		identityID))
 }
 
@@ -238,7 +242,7 @@ func (c *Checker) Cancel(id, clientIdentityID string) (instant.Dispatch, error) 
 	switch reason {
 	case "DUTY_NOT_FOUND":
 		return instant.Dispatch{}, instant.ErrNotFound
-	case "DUTY_NOT_CANCELLABLE":
+	case "DUTY_NOT_CANCELLABLE", "DUTY_ALREADY_BOOKED":
 		return instant.Dispatch{}, instant.ErrConflict
 	case "DUTY_CANCELLED", "DUTY_ALREADY_CANCELLED":
 		return c.GetDispatch(id, clientIdentityID)

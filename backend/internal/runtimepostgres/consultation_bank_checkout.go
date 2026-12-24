@@ -18,27 +18,44 @@ import (
 )
 
 type liveCheckoutBasis struct {
-	slot, offer, product, owner, direction, commercial, beneficiary, authors string
-	config, terminal, digest, provider, currency                             string
-	price                                                                    int64
-	expires, starts, ends                                                    time.Time
+	slot, offer, product, owner, direction, commercial, beneficiary, authors, linkedBooking string
+	config, terminal, digest, provider, currency                                            string
+	price                                                                                   int64
+	expires, starts, ends                                                                   time.Time
 }
+
+// Only the exact, still-payable canonical booking created by the Duty handoff
+// may reuse a consumed hold. Its accepted quote and original slot must agree
+// with the current published offer; no unrelated consumed hold is payable.
+// Callers use the same predicate before presenting an option and under the
+// R2 checkout transaction before creating its one immutable order.
+const dutyCheckoutLink = `b.id IS NOT NULL AND b.state='HELD'
+ AND b.client_identity_id=h.client_identity_id AND b.slot_id=h.slot_id
+ AND b.hold_expires_at=h.expires_at AND b.starts_at=s.starts_at AND b.ends_at=s.ends_at
+ AND d.client_identity_id=h.client_identity_id AND d.help_intent_id=h.help_intent_id
+ AND d.specialist_identity_id=s.specialist_identity_id AND d.offer_id=offer.id
+ AND d.price_minor=offer.price_minor AND d.currency=offer.currency
+ AND d.state IN ('ACCEPTED','EXPIRED','INVALIDATED') AND d.responded_at IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM orders existing WHERE existing.booking_id=b.id)`
 
 const liveCheckoutSourceSQL = `SELECT s.id::text,offer.id::text,p.id::text,
  lower(p.owner_type)||'/'||p.owner_id::text,p.organization_direction_id::text,
  p.commercial_owner_ref,p.revenue_beneficiary_ref,to_json(p.author_refs)::text,
  cfg.id::text,seller.terminal_key,seller.approved_config_sha256,ci.provider_kind,
- offer.currency,offer.price_minor,h.expires_at,s.starts_at,s.ends_at
+ offer.currency,offer.price_minor,h.expires_at,s.starts_at,s.ends_at,COALESCE(b.id::text,'')
  FROM booking_holds h JOIN booking_slots s ON s.id=h.slot_id
  JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id AND offer.id=h.specialist_offer_id
+ LEFT JOIN bookings b ON b.hold_id=h.id
+ LEFT JOIN instant_booking_links l ON l.booking_id=b.id
+ LEFT JOIN instant_dispatches d ON d.id=l.dispatch_id
  JOIN products p ON p.id=offer.product_id
  JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=lower(p.owner_type)||'/'||p.owner_id::text
  JOIN payment_provider_config_versions cfg ON cfg.id=seller.provider_config_id AND cfg.credential_version_ref=seller.credential_version_ref
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  JOIN LATERAL (SELECT health,guardrail_action,observed_at FROM payment_provider_health_snapshots
  WHERE provider_config_id=cfg.id ORDER BY observed_at DESC,created_at DESC,id DESC LIMIT 1) health ON true
- WHERE h.id=$1::uuid AND h.client_identity_id=$2::uuid AND h.state='ACTIVE'
- AND h.expires_at>clock_timestamp() AND s.starts_at>clock_timestamp()
+ WHERE h.id=$1::uuid AND h.client_identity_id=$2::uuid AND ((h.state='ACTIVE' AND b.id IS NULL) OR (h.state='CONSUMED' AND ` + dutyCheckoutLink + `))
+ AND NOT s.retired AND h.expires_at>clock_timestamp() AND s.starts_at>clock_timestamp()
  AND s.tenant_scope='specialist/live' AND apgic_live_offer_valid(offer.id)
  AND NOT apgic_account_restricted(h.client_identity_id) AND NOT apgic_account_restricted(s.specialist_identity_id)
  AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
@@ -60,7 +77,7 @@ func (c *Checker) liveCheckoutSource(ctx context.Context, hold, buyer string) (l
 	}
 	err := c.db.QueryRowContext(ctx, liveCheckoutSourceSQL, hold, buyer).Scan(
 		&b.slot, &b.offer, &b.product, &b.owner, &b.direction, &b.commercial, &b.beneficiary, &b.authors,
-		&b.config, &b.terminal, &b.digest, &b.provider, &b.currency, &b.price, &b.expires, &b.starts, &b.ends)
+		&b.config, &b.terminal, &b.digest, &b.provider, &b.currency, &b.price, &b.expires, &b.starts, &b.ends, &b.linkedBooking)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, seller, demand.ErrLivePaymentUnavailable
 	}
@@ -144,9 +161,12 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 		return nil, err
 	}
 	now := time.Now().UTC()
-	bookingID, err := demandBookingIDForHold(hold)
-	if err != nil {
-		return nil, err
+	bookingID := b.linkedBooking
+	if bookingID == "" {
+		bookingID, err = demandBookingIDForHold(hold)
+		if err != nil {
+			return nil, err
+		}
 	}
 	orderID, err := persistentid.New()
 	if err != nil {

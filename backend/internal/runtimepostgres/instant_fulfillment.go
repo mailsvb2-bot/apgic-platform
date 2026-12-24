@@ -27,12 +27,12 @@ func (c *Checker) ReadFulfillment(dispatchID, identityID string) (instant.Fulfil
 	}
 	var bookingID, bookingState sql.NullString
 	err = c.db.QueryRowContext(ctx, `
-        SELECT d.state, b.id::text, b.state
+        SELECT d.state, b.id::text, b.state, COALESCE(apgic_instant_booking_payment_verified(b.id),false)
         FROM instant_dispatches d
         LEFT JOIN instant_booking_links link ON link.dispatch_id=d.id
         LEFT JOIN bookings b ON b.id=link.booking_id
         WHERE d.id=$1::uuid AND d.client_identity_id=$2::uuid`,
-		dispatchID, identityID).Scan(&result.DispatchState, &bookingID, &bookingState)
+		dispatchID, identityID).Scan(&result.DispatchState, &bookingID, &bookingState, &result.PaymentVerified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return instant.Fulfillment{}, instant.ErrNotFound
 	}
@@ -42,15 +42,7 @@ func (c *Checker) ReadFulfillment(dispatchID, identityID string) (instant.Fulfil
 	if bookingID.Valid && bookingState.Valid {
 		result.BookingID = bookingID.String
 		result.BookingState = bookingState.String
-		var paid bool
-		err = c.db.QueryRowContext(ctx,
-			"SELECT apgic_instant_booking_payment_verified($1::uuid)",
-			result.BookingID).Scan(&paid)
-		if err != nil {
-			return instant.Fulfillment{}, fmt.Errorf("read R2 payment evidence: %w", err)
-		}
-		result.PaymentVerified = paid
-		if paid {
+		if result.PaymentVerified {
 			result.NextAction = instant.ActionConsultationGate
 		} else {
 			result.NextAction = instant.ActionAwaitProvider

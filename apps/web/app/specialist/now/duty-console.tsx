@@ -1,34 +1,19 @@
 "use client";
-import {useCallback,useEffect,useState} from "react";
-type Offer={id:string;topic_id:string;price_minor:number;currency:string;state:string};
-type Presence={state:string;offer_id?:string;available_until?:string};
-type Dispatch={id:string;state:string;topic_id?:string;price_minor?:number;currency?:string;expires_at?:string;next_action:string};
-async function request<T>(path:string,method="GET",body?:unknown):Promise<T>{
- const r=await fetch("/v1"+path,{method,credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
- const v=await r.json();if(!r.ok)throw new Error(v.message_safe||v.code||"Ошибка сервиса");return v as T;
-}
+import {useEffect,useRef,useState} from "react";
+import {createInstantOperationScope,instantSessionLost,loadInstantSpecialistView,updateInstantPresence,answerInstantDispatch,type InstantSpecialistView} from "../../../../../packages/contracts/src/instant-journey";
 export function DutyConsole(){
- const [offers,setOffers]=useState<Offer[]>([]);const [selected,setSelected]=useState("");
- const [presence,setPresence]=useState<Presence|null>(null);const [inbox,setInbox]=useState<Dispatch[]>([]);
- const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [message,setMessage]=useState("");
- const refresh=useCallback(async()=>{
-  const [p,m]=await Promise.all([request<Presence>("/instant/presence"),request<{dispatches:Dispatch[]}>("/instant/inbox")]);
-  setPresence(p);setInbox(m.dispatches||[]);
- },[]);
- useEffect(()=>{
-  (async()=>{try{const data=await request<{offers:Offer[]}>("/specialist/offers");setOffers(data.offers||[]);setSelected(data.offers?.find(x=>x.state==="ACTIVE")?.id||"");await refresh();}catch(e){setError(e instanceof Error?e.message:"Ошибка");}})();
- },[refresh]);
- useEffect(()=>{const timer=window.setInterval(()=>{void refresh().catch(e=>setError(e instanceof Error?e.message:"Ошибка"));},3000);return()=>window.clearInterval(timer);},[refresh]);
- async function toggle(available:boolean){
-  setBusy(true);setError("");setMessage("");
-  try{setPresence(await request<Presence>("/instant/presence","PUT",{available,offer_id:available?selected:""}));setMessage(available?"Дежурство включено на 10 минут. Продлевайте его при необходимости.":"Дежурство выключено.");}
-  catch(e){setError(e instanceof Error?e.message:"Ошибка");}finally{setBusy(false);}
- }
- async function answer(id:string,accept:boolean){
-  setBusy(true);setError("");
-  try{const next=await request<Dispatch>("/instant/dispatches/"+id+"/answer","POST",{accept});setMessage(next.state==="ACCEPTED"?"Предложение принято. Оплата ещё не подтверждена, консультация не началась.":"Предложение отклонено.");await refresh();}
-  catch(e){setError(e instanceof Error?e.message:"Ошибка");}finally{setBusy(false);}
- }
+ const [view,setView]=useState<InstantSpecialistView|null>(null),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
+ const scope=useRef(createInstantOperationScope()).current,owner=useRef("");
+ const config=()=>({baseURL:window.location.origin});
+ const presence=view?.presence,offers=view?.offers??[],inbox=view?.inbox??[];
+ function apply(value:InstantSpecialistView){if(owner.current&&owner.current!==value.presence.specialist_identity_id){scope.invalidate();owner.current="";setView(null);setSelected("");setBusy(false);setError("Аккаунт изменился.");return;}
+  owner.current=value.presence.specialist_identity_id;setView(value);setError("");setSelected(old=>value.offers.some(o=>o.id===old&&o.state==="ACTIVE")?old:value.offers.find(o=>o.id===value.presence.offer_id&&o.state==="ACTIVE")?.id??value.offers.find(o=>o.state==="ACTIVE")?.id??"");}
+ function unavailable(e:unknown){setView(null);setSelected("");setMessage("");if(instantSessionLost(e)){scope.invalidate();owner.current="";setBusy(false);}setError(e instanceof Error?e.message:"Дежурство не подтверждено.");}
+ async function refresh(){const current=scope.read();if(!current)return;try{const v=await loadInstantSpecialistView(config(),current);if(current())apply(v);}catch(e){if(current())unavailable(e);}finally{scope.finishRead(current);}}
+ useEffect(()=>{scope.invalidate();void refresh();const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void refresh();},3000);return()=>{scope.invalidate();window.clearInterval(timer);};},[scope]);
+ async function run(op:(current:()=>boolean)=>Promise<void>){const current=scope.write();if(!current||!view){if(current)scope.finish(current);return;}setBusy(true);setMessage("");setError("");try{await op(current);}catch(e){if(current())unavailable(e);}finally{if(current()){scope.finish(current);setBusy(false);}}}
+ function toggle(available:boolean){void run(async current=>{const v=await updateInstantPresence(selected,available,owner.current,config(),current);if(current()){apply(v);if(current())setMessage(available?"Дежурство включено на 10 минут.":"Дежурство выключено.");}});}
+ function answer(id:string,accept:boolean){void run(async current=>{const v=await answerInstantDispatch(id,accept,owner.current,config(),current);if(current()){apply(v);if(current())setMessage(accept?"Предложение принято. Запись и оплата проверяются отдельно.":"Предложение отклонено.");}});}
  return <div style={{maxWidth:690}}>
   <section style={{padding:20,border:"1px solid #bbb",borderRadius:12,marginTop:18}}>
    <h2>Моя доступность</h2>
@@ -39,8 +24,8 @@ export function DutyConsole(){
    </select>
    {!offers.some(o=>o.state==="ACTIVE")&&<p>Сначала создайте проверенный профиль, опубликуйте продукт и добавьте платное предложение в профессиональном кабинете.</p>}
    <div style={{display:"flex",flexWrap:"wrap",gap:12,marginTop:16}}>
-    <button type="button" disabled={busy||!selected} onClick={()=>toggle(true)}>🟢 Принимать сейчас</button>
-    <button type="button" disabled={busy} onClick={()=>toggle(false)}>Выйти из дежурства</button>
+    <button type="button" disabled={busy||!selected||!view} onClick={()=>toggle(true)}>🟢 Принимать сейчас</button>
+    <button type="button" disabled={busy||!view} onClick={()=>toggle(false)}>Выйти из дежурства</button>
    </div>
   </section>
   <section style={{padding:20,border:"1px solid #bbb",borderRadius:12,marginTop:18}}>
