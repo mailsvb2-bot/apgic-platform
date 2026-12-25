@@ -387,6 +387,20 @@ jobs:
             psql -h 127.0.0.1 -U apgic -d apgic_live_commercial_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres|TestVerifiedLiveEventCaptureAndLateRefundPostgres)$' -count=1 -v)
+      - name: Prove signed consultation purchase history and verified refund readback
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_consultation_purchase_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          # Never let synthetic cancellation/refund fixtures reach shared outbox.
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_consultation_purchase_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_consultation_purchase_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_consultation_purchase_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestLiveConsultationPurchaseRefund$' -count=1 -v)
       - name: Prove signed direct-course capture and concurrent entitlement recovery
         shell: bash
         env:

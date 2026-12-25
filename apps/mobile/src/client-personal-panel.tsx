@@ -8,7 +8,7 @@ import ClientDeletionRequest from "./client-deletion-request.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,
+  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal.ts";
@@ -144,6 +144,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       {view.upcoming.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name}</Text><Text>{new Date(x.starts_at).toLocaleString("ru-RU")}</Text>
         <Text>{personalBookingLabel[x.state]}</Text>
+        {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {personalConsultationMayOpen(x,false)?
           <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)}
             style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
@@ -154,6 +155,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
+        {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}</Text>:null}
         {personalConsultationMayOpen(x,true)?<Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Отклик о завершённой консультации</Text></Pressable>:null}
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,true)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} reviewOnly onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}

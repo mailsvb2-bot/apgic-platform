@@ -37,16 +37,29 @@ func ValidatePreferences(p Preferences) error {
 }
 
 type Booking struct {
-	ID                   string    `json:"booking_id"`
-	State                string    `json:"state"`
-	StartsAt             time.Time `json:"starts_at"`
-	EndsAt               time.Time `json:"ends_at"`
-	SpecialistName       string    `json:"specialist_name"`
-	SpecialistProfession string    `json:"specialist_profession"`
-	ConsultationState    *string   `json:"consultation_state,omitempty"`
-	OrderID              *string   `json:"order_id,omitempty"`
-	ClientProgress       *string   `json:"client_progress,omitempty"`
-	MatchSatisfaction    *int      `json:"match_satisfaction,omitempty"`
+	ID                   string                `json:"booking_id"`
+	State                string                `json:"state"`
+	StartsAt             time.Time             `json:"starts_at"`
+	EndsAt               time.Time             `json:"ends_at"`
+	SpecialistName       string                `json:"specialist_name"`
+	SpecialistProfession string                `json:"specialist_profession"`
+	ConsultationState    *string               `json:"consultation_state,omitempty"`
+	OrderID              *string               `json:"order_id,omitempty"`
+	Purchase             *ConsultationPurchase `json:"consultation_purchase,omitempty"`
+	ClientProgress       *string               `json:"client_progress,omitempty"`
+	MatchSatisfaction    *int                  `json:"match_satisfaction,omitempty"`
+}
+
+// ConsultationPurchase is a read-only projection of the existing booked order.
+// Attempt and refund states are independent from signed financial evidence.
+type ConsultationPurchase struct {
+	AmountMinor            int64  `json:"amount_minor"`
+	Currency               string `json:"currency"`
+	AttemptState           string `json:"attempt_state"`
+	PaymentVerified        bool   `json:"payment_verified"`
+	RefundState            string `json:"refund_state"`
+	RefundVerifiedMinor    *int64 `json:"refund_verified_minor,omitempty"`
+	RequiresReconciliation bool   `json:"requires_reconciliation"`
 }
 
 type Request struct {

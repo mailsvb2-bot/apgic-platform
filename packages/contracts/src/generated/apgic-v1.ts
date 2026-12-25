@@ -263,6 +263,7 @@ export interface ClientInstallationList {
 export interface ClientPersonalBooking {
   booking_id: string;
   client_progress?: "IMPROVED" | "UNCHANGED" | "WORSE" | "UNSURE";
+  consultation_purchase?: ConsultationPurchase;
   consultation_state?: "SCHEDULED" | "READY" | "IN_PROGRESS" | "RECOVERING" | "TECHNICAL_FAILURE" | "COMPLETED";
   ends_at: string;
   match_satisfaction?: number;
@@ -367,6 +368,16 @@ export interface ConsultationJoinGrant {
   join_uri: string;
   provider_instance_id: string;
   reason_code: string;
+}
+
+export interface ConsultationPurchase {
+  amount_minor: number;
+  attempt_state: "NOT_STARTED" | "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  currency: string;
+  payment_verified: boolean;
+  refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  refund_verified_minor?: number;
+  requires_reconciliation: boolean;
 }
 
 export interface ConsultationReadySnapshot {

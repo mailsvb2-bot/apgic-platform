@@ -2724,6 +2724,18 @@ components:
         booking_id: { type: string, format: uuid }
         progress_code: { type: string, enum: [IMPROVED, UNCHANGED, WORSE, UNSURE] }
         match_satisfaction: { type: integer, minimum: 1, maximum: 5 }
+    ConsultationPurchase:
+      type: object
+      additionalProperties: false
+      required: [amount_minor, currency, attempt_state, payment_verified, refund_state, requires_reconciliation]
+      properties:
+        amount_minor: { type: integer, minimum: 1 }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        attempt_state: { type: string, enum: [NOT_STARTED, CREATED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        payment_verified: { type: boolean }
+        refund_state: { type: string, enum: [NOT_REQUESTED, REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        refund_verified_minor: { type: integer, minimum: 1 }
+        requires_reconciliation: { type: boolean }
     ClientPersonalBooking:
       type: object
       additionalProperties: false
@@ -2739,6 +2751,7 @@ components:
         specialist_profession: { type: string }
         consultation_state: { type: string, enum: [SCHEDULED, READY, IN_PROGRESS, RECOVERING, TECHNICAL_FAILURE, COMPLETED] }
         order_id: { type: string, format: uuid }
+        consultation_purchase: { $ref: '#/components/schemas/ConsultationPurchase' }
     ClientPersonalPreferences:
       type: object
       additionalProperties: false

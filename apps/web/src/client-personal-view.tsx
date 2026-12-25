@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -72,6 +72,7 @@ function BookingList({items,zone,onSaved,onSessionLost,onRescheduled,onReschedul
         <span className="personal-state">{personalBookingLabel[item.state]}</span>
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
+      {item.consultation_purchase?<div aria-label="Оплата консультации">{consultationPurchaseSummary(item.consultation_purchase).map(line=><p key={line}>{line}</p>)}</div>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
       {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} labelContext={item.specialist_name} startsAt={item.starts_at} endsAt={item.ends_at} onChanged={onRescheduled} onSessionLost={onSessionLost} onUnavailable={onRescheduleUnavailable}/>:null}
       {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}

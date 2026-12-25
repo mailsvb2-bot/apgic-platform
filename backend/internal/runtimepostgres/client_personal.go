@@ -48,16 +48,23 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 	if updated.Valid {
 		view.Preferences.UpdatedAt = &updated.Time
 	}
-	const bookingColumns = `SELECT b.id::text,b.state,b.starts_at,b.ends_at,
+	bookingColumns := `SELECT b.id::text,b.state,b.starts_at,b.ends_at,
         COALESCE(sp.display_name,'Специалист'),COALESCE(sp.profession_code,''),
-        cs.state,o.id::text,ci.progress_code,ci.match_satisfaction
+        cs.state,o.id::text,ci.progress_code,ci.match_satisfaction,
+        CASE WHEN bs.tenant_scope='specialist/live' AND o.id IS NOT NULL THEN o.amount_minor END,
+        o.currency,COALESCE(pa.state,'NOT_STARTED'),
+        COALESCE((` + liveConsultationCapturedSQL + `),false),
+        COALESCE(refund.state,'NOT_REQUESTED'),
+        CASE WHEN (` + liveConsultationRefundVerifiedSQL + `) THEN refund.amount_minor END
         FROM bookings b
         JOIN booking_slots bs ON bs.id=b.slot_id
         LEFT JOIN specialist_profiles sp ON sp.identity_id=bs.specialist_identity_id
         LEFT JOIN consultation_sessions cs ON cs.booking_id=b.id AND cs.client_identity_id=b.client_identity_id
         LEFT JOIN orders o ON o.booking_id=b.id
+        LEFT JOIN LATERAL (SELECT * FROM payment_attempts WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) pa ON true
+        LEFT JOIN LATERAL (SELECT * FROM refund_requests WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) refund ON true
         LEFT JOIN client_personal_check_ins ci ON ci.booking_id=b.id AND ci.client_identity_id=b.client_identity_id
-        WHERE b.client_identity_id=$1::uuid`
+        WHERE b.client_identity_id=$1::uuid AND NOT apgic_account_restricted(b.client_identity_id)`
 	upcoming, err := tx.QueryContext(ctx, bookingColumns+` AND b.starts_at >= $2 AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
         ORDER BY b.starts_at ASC,b.id ASC LIMIT 30`, identityID, now.UTC())
 	if err != nil {
@@ -128,7 +135,10 @@ func scanPersonalBookings(rows *sql.Rows) ([]clientpersonal.Booking, error) {
 		var consultationState, orderID sql.NullString
 		var progress sql.NullString
 		var satisfaction sql.NullInt16
-		if err := rows.Scan(&b.ID, &b.State, &b.StartsAt, &b.EndsAt, &b.SpecialistName, &b.SpecialistProfession, &consultationState, &orderID, &progress, &satisfaction); err != nil {
+		var amount, refundAmount sql.NullInt64
+		var currency sql.NullString
+		var purchase clientpersonal.ConsultationPurchase
+		if err := rows.Scan(&b.ID, &b.State, &b.StartsAt, &b.EndsAt, &b.SpecialistName, &b.SpecialistProfession, &consultationState, &orderID, &progress, &satisfaction, &amount, &currency, &purchase.AttemptState, &purchase.PaymentVerified, &purchase.RefundState, &refundAmount); err != nil {
 			return nil, fmt.Errorf("scan client booking: %w", err)
 		}
 		if consultationState.Valid {
@@ -136,6 +146,20 @@ func scanPersonalBookings(rows *sql.Rows) ([]clientpersonal.Booking, error) {
 		}
 		if orderID.Valid {
 			b.OrderID = &orderID.String
+		}
+		if amount.Valid {
+			if !currency.Valid || amount.Int64 <= 0 {
+				return nil, errors.New("invalid consultation purchase economics")
+			}
+			purchase.AmountMinor = amount.Int64
+			purchase.Currency = currency.String
+			if refundAmount.Valid && purchase.PaymentVerified {
+				purchase.RefundVerifiedMinor = &refundAmount.Int64
+			}
+			purchase.RequiresReconciliation = (purchase.AttemptState == "SUCCEEDED" && !purchase.PaymentVerified) ||
+				purchase.AttemptState == "AMBIGUOUS" || purchase.RefundState == "AMBIGUOUS" ||
+				(purchase.RefundState == "SUCCEEDED" && purchase.RefundVerifiedMinor == nil)
+			b.Purchase = &purchase
 		}
 		if progress.Valid {
 			b.ClientProgress = &progress.String

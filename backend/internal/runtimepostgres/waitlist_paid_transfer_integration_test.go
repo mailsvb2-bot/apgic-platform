@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/clientpersonal"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
@@ -34,7 +35,14 @@ func (f waitlistBankTransport) RoundTrip(r *http.Request) (*http.Response, error
 // request occurs. The live marketplace, checkout, capture, entitlement,
 // booking transfer, notification and signed HTTP owners are real PostgreSQL.
 func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
-	dsn := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL"), false)
+}
+
+func TestLiveConsultationPurchaseRefund(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL"), true)
+}
+
+func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool) {
 	if dsn == "" {
 		t.Skip("isolated specialist PostgreSQL integration URL is not configured")
 	}
@@ -137,7 +145,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("isolated-waitlist-client-session-key-000001")
-	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientSessionKey: key})
+	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientPersonal: store, ClientSessionKey: key})
 	newClient := func() (demand.Intent, *http.Cookie) {
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/help-intents", strings.NewReader(`{"free_text":"мне тревожно"}`)))
@@ -228,6 +236,47 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		return w
 	}
 
+	readPersonalPurchase := func(owner *http.Cookie, handler http.Handler, verified bool, state string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/v1/client/personal", nil)
+		if owner != nil {
+			r.AddCookie(owner)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if owner == nil {
+			if w.Code != 401 {
+				t.Fatalf("unauthenticated personal %d", w.Code)
+			}
+			return
+		}
+		var v clientpersonal.View
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("personal purchase %d %s", w.Code, w.Body.String())
+		}
+		if owner == foreignCookie {
+			if strings.Contains(w.Body.String(), orderID) || strings.Contains(w.Body.String(), booked.ID) {
+				t.Fatal("foreign purchase exposed")
+			}
+			return
+		}
+		for _, row := range append(v.Upcoming, v.History...) {
+			if row.ID != booked.ID {
+				continue
+			}
+			if row.OrderID == nil || *row.OrderID != orderID || row.Purchase == nil || row.Purchase.AmountMinor != offer.PriceMinor ||
+				row.Purchase.Currency != "RUB" || row.Purchase.PaymentVerified != verified || row.Purchase.AttemptState != state ||
+				row.Purchase.RefundState != "NOT_REQUESTED" || row.Purchase.RefundVerifiedMinor != nil || row.Purchase.RequiresReconciliation {
+				t.Fatalf("purchase readback %+v", row.Purchase)
+			}
+			return
+		}
+		t.Fatal("booked purchase missing")
+	}
+	readPersonalPurchase(nil, api, false, "")
+	readPersonalPurchase(foreignCookie, api, false, "")
+	readPersonalPurchase(cookie, api, false, "CREATED")
+
 	calendarPath := "/v1/bookings/" + booked.ID + "/calendar.ics"
 	for _, test := range []struct {
 		owner  *http.Cookie
@@ -299,10 +348,87 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restarted.Close()
+	readPersonalPurchase(cookie, api, true, "SUCCEEDED")
+	readPersonalPurchase(foreignCookie, api, false, "")
+	restartAPI := httpapi.New(httpapi.Options{ClientPersonal: restarted, ClientSessionKey: key})
+	readPersonalPurchase(cookie, restartAPI, true, "SUCCEEDED")
 	storedNotice, err := restarted.LiveBookingNotice(booked.ID, intent.ClientIdentityID)
 	if err != nil || storedNotice == nil || storedNotice.ID != fulfillment.Notice.ID {
 		t.Fatalf("restart notice differs %+v %v", storedNotice, err)
 	}
+	if refundProof {
+		// Exercise the existing undelivered-booking refund owner in an isolated
+		// database. No outgoing Cancel call: the SENT state is a synthetic fixture.
+		tx, e := store.db.BeginTx(ctx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = requestUndeliveredBankRefundsTx(ctx, tx, "", booked.ID, specialistIdentityID, "deletion-specialist-undelivered-v1", "SPECIALIST_ACCOUNT_DELETION", "CONFIRMED_SPECIALIST_ACCOUNT_DELETION", "deletion"); e != nil {
+			tx.Rollback()
+			t.Fatal(e)
+		}
+		if e = tx.Commit(); e != nil {
+			t.Fatal(e)
+		}
+		readRefund := func(handler http.Handler, expected string, verified bool) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodGet, "/v1/client/personal", nil)
+			r.AddCookie(cookie)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			detail := call(http.MethodGet, "/v1/bookings/"+booked.ID+"/order", "", cookie)
+			var order demand.OrderStatus
+			if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &order) != nil || order.PaymentState != "CAPTURED" || string(order.RefundState) != expected {
+				t.Fatalf("shared refund order readback %d %s", detail.Code, detail.Body.String())
+			}
+			var view clientpersonal.View
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+				t.Fatalf("refund history %d %s", w.Code, w.Body.String())
+			}
+			for _, row := range view.History {
+				if row.ID == booked.ID {
+					p := row.Purchase
+					if row.State != "CANCELLED" || p == nil || !p.PaymentVerified || p.RefundState != expected || p.RequiresReconciliation || (p.RefundVerifiedMinor != nil) != verified || (verified && *p.RefundVerifiedMinor != offer.PriceMinor) {
+						t.Fatalf("refund state %+v", p)
+					}
+					return
+				}
+			}
+			t.Fatal("cancelled consultation missing from history")
+		}
+		readRefund(restartAPI, "REQUESTED", false)
+		var refund string
+		if e = store.db.QueryRowContext(ctx, "SELECT id::text FROM refund_requests WHERE order_id=$1::uuid", orderID).Scan(&refund); e != nil {
+			t.Fatal(e)
+		}
+		exec("UPDATE refund_requests SET state='SENT',provider_reference=$2,updated_at=now() WHERE id=$1::uuid", refund, "tbank/"+terminal+"/123456")
+		readRefund(restartAPI, "SENT", false)
+		delete(fields, "Token")
+		fields["Status"] = "REFUNDED"
+		token, e = payments.TBankToken(fields, secret)
+		if e != nil {
+			t.Fatal(e)
+		}
+		fields["Token"] = token
+		signed, e = json.Marshal(fields)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = store.AcademyCommitBankRefund(ctx, orderID, signed, bank); e != nil {
+			t.Fatal(e)
+		}
+		if e = store.AcademyCommitBankRefund(ctx, orderID, signed, bank); e != nil {
+			t.Fatal(e)
+		}
+		readRefund(restartAPI, "SUCCEEDED", true)
+		var count int
+		if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM refund_effects WHERE refund_request_id=$1::uuid", refund).Scan(&count); e != nil || count != 1 {
+			t.Fatalf("refund replay %d %v", count, e)
+		}
+		readPersonalPurchase(foreignCookie, restartAPI, false, "")
+		return
+	}
+
 	orderPath := "/v1/bookings/" + booked.ID + "/order"
 	decodeOrder := func() *demand.OrderStatus {
 		w := call("GET", orderPath, "", cookie)
@@ -635,6 +761,7 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if final := decodeOrder(); *final != *original {
 		t.Fatal("concurrent transfers changed order")
 	}
+	readPersonalPurchase(cookie, restartAPI, true, "SUCCEEDED")
 	readParticipantSnapshot(cookie, actual)
 	readParticipantSnapshot(specialistCookie, actual)
 	readCalendar(cookie, actual, 2+len(moves))
