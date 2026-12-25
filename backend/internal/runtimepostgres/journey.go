@@ -870,14 +870,14 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 		return "", errors.New("organization-owned checkout requires organization product owner ref")
 	}
 
-	var slotID, specialistIdentityID string
+	var slotID, specialistIdentityID, holdState string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT h.slot_id::text, s.specialist_identity_id::text
+		`SELECT h.slot_id::text, s.specialist_identity_id::text,h.state
 		   FROM booking_holds h
 		   JOIN booking_slots s ON s.id = h.slot_id
-		  WHERE h.id = $1::uuid`,
+		  WHERE h.id = $1::uuid FOR UPDATE OF h`,
 		booked.HoldID,
-	).Scan(&slotID, &specialistIdentityID); err != nil {
+	).Scan(&slotID, &specialistIdentityID, &holdState); err != nil {
 		return "", fmt.Errorf("read checkout slot ownership: %w", err)
 	}
 
@@ -961,36 +961,53 @@ func (c *Checker) CreateCheckout(persistence demand.CheckoutPersistence) (string
 		return "", errors.New("checkout slot product mismatch")
 	}
 
+	// The R6 handoff already created one canonical HELD booking and consumed
+	// its hold. Lock that exact booking and validate its provenance before
+	// advancing the ordinary R2 checkout; do not create a second booking.
+	reuseDuty := holdState == "CONSUMED" && persistence.ProviderConfigID != ""
+	if reuseDuty {
+		var lockedID string
+		if err := tx.QueryRowContext(ctx, `SELECT id::text FROM bookings WHERE id=$1::uuid AND hold_id=$2::uuid FOR UPDATE`, booked.ID, booked.HoldID).Scan(&lockedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", demand.ErrHoldNotActive
+			}
+			return "", err
+		}
+	}
 	if persistence.ProviderConfigID != "" {
 		var valid bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM booking_holds h
 			JOIN booking_slots s ON s.id=h.slot_id
 			JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id
-			WHERE h.id=$1::uuid AND h.client_identity_id=$2::uuid AND h.state='ACTIVE'
-			AND h.expires_at>clock_timestamp() AND s.tenant_scope='specialist/live'
+			LEFT JOIN bookings b ON b.hold_id=h.id
+			LEFT JOIN instant_booking_links l ON l.booking_id=b.id
+			LEFT JOIN instant_dispatches d ON d.id=l.dispatch_id
+			WHERE h.id=$1::uuid AND h.client_identity_id=$2::uuid
+			AND ((h.state='ACTIVE' AND b.id IS NULL) OR (h.state='CONSUMED' AND b.id=$7::uuid AND `+dutyCheckoutLink+`))
+			AND h.expires_at>clock_timestamp() AND s.starts_at>clock_timestamp() AND NOT s.retired AND s.tenant_scope='specialist/live'
+			AND s.starts_at=$8 AND s.ends_at=$9 AND h.expires_at=$10
 			AND h.specialist_offer_id=offer.id AND offer.product_id=$3::uuid
 			AND offer.price_minor=$4 AND offer.currency=$5 AND apgic_live_offer_valid(offer.id)
-			AND $6='offer/'||offer.id::text AND NOT apgic_account_restricted(h.client_identity_id))`,
-			booked.HoldID, booked.ClientIdentityID, order.ProductID, order.AmountMinor, order.Currency, order.OfferRef).Scan(&valid); err != nil {
+			AND $6='offer/'||offer.id::text AND NOT apgic_account_restricted(h.client_identity_id)
+			AND NOT apgic_account_restricted(s.specialist_identity_id))`,
+			booked.HoldID, booked.ClientIdentityID, order.ProductID, order.AmountMinor, order.Currency, order.OfferRef, booked.ID, booked.StartsAt, booked.EndsAt, booked.HoldExpiresAt).Scan(&valid); err != nil {
 			return "", err
 		}
 		if !valid {
 			return "", demand.ErrHoldNotActive
 		}
 	}
-	var created bool
-	var reason string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT created, reason_code
-		 FROM apgic_create_booking_from_hold($1::uuid, $2::uuid, $3)`,
-		booked.ID,
-		booked.HoldID,
-		persistence.DecidedAt,
-	).Scan(&created, &reason); err != nil {
-		return "", fmt.Errorf("create canonical booking: %w", err)
-	}
-	if !created {
-		return reason, nil
+	if !reuseDuty {
+		var created bool
+		var reason string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT created, reason_code FROM apgic_create_booking_from_hold($1::uuid, $2::uuid, $3)`,
+			booked.ID, booked.HoldID, persistence.DecidedAt).Scan(&created, &reason); err != nil {
+			return "", fmt.Errorf("create canonical booking: %w", err)
+		}
+		if !created {
+			return reason, nil
+		}
 	}
 	if booked.State != booking.StateHeld {
 		result, err := tx.ExecContext(ctx,

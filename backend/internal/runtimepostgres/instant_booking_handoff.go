@@ -40,7 +40,7 @@ JOIN booking_slots s ON s.specialist_identity_id=d.specialist_identity_id
  AND s.specialist_offer_id=d.offer_id AND s.tenant_scope='specialist/live'
 WHERE d.id=$1::uuid AND d.client_identity_id=$2::uuid
   AND d.state='ACCEPTED' AND d.expires_at>clock_timestamp()
-  AND s.exclusive=true
+  AND s.exclusive=true AND NOT s.retired
   AND s.starts_at>clock_timestamp()+interval '5 minutes'
   AND s.starts_at<=clock_timestamp()+interval '30 minutes'
   AND apgic_live_offer_valid(d.offer_id)
@@ -98,6 +98,17 @@ func (c *Checker) PrepareCanonicalBooking(dispatchID, identityID, slotID string)
 	}
 	switch reason {
 	case "DUTY_BOOKING_LINKED", "DUTY_BOOKING_ALREADY_LINKED":
+		// A repeated handoff is idempotent only for the same selected slot.
+		var match bool
+		if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instant_booking_links l
+   JOIN bookings b ON b.id=l.booking_id JOIN instant_dispatches d ON d.id=l.dispatch_id
+   WHERE l.dispatch_id=$1::uuid AND d.client_identity_id=$2::uuid AND b.client_identity_id=$2::uuid AND b.slot_id=$3::uuid)`,
+			dispatchID, identityID, slotID).Scan(&match); err != nil {
+			return instant.Fulfillment{}, err
+		}
+		if !match {
+			return instant.Fulfillment{}, instant.ErrConflict
+		}
 		return c.ReadFulfillment(dispatchID, identityID)
 	case "DUTY_NOT_FOUND":
 		return instant.Fulfillment{}, instant.ErrNotFound
