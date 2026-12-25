@@ -23,21 +23,24 @@ type AcademyBankCaptureResult struct {
 	OrderID          string
 	PaymentAttemptID string
 	EntitlementID    string
+	RegistrationID   string
+	RefundRequested  bool
 	Applied          bool
 	Active           bool
 }
 
 type academyBankCaptureBasis struct {
-	AttemptID   string
-	Reference   string
-	BuyerID     string
-	ProductID   string
-	ProviderID  string
-	Beneficiary string
-	AmountMinor int64
-	State       string
-	BookingID   string
-	ConfigID    string
+	AttemptID       string
+	Reference       string
+	BuyerID         string
+	ProductID       string
+	ProviderID      string
+	Beneficiary     string
+	AmountMinor     int64
+	State           string
+	BookingID       string
+	LiveEventHoldID string
+	ConfigID        string
 }
 
 // AcademyCommitBankCapture requires an authentic signed bank CONFIRMED webhook
@@ -125,6 +128,18 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 			return AcademyBankCaptureResult{}, err
 		}
 	}
+	if basis.LiveEventHoldID != "" {
+		// Event then hold then payment attempt: same canonical order as
+		// seat cancellation and event lifecycle mutations.
+		var locked string
+		if err = tx.QueryRowContext(dbctx, `SELECT e.id::text FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id
+ WHERE h.id=$1::uuid FOR UPDATE OF e`, basis.LiveEventHoldID).Scan(&locked); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		if err = tx.QueryRowContext(dbctx, `SELECT id::text FROM live_event_seat_holds WHERE id=$1::uuid FOR UPDATE`, basis.LiveEventHoldID).Scan(&locked); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+	}
 	current, err := academyBankCaptureBasisTx(dbctx, tx, orderID, true)
 	if err != nil {
 		return AcademyBankCaptureResult{}, err
@@ -132,7 +147,7 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	if current.AttemptID != basis.AttemptID || current.Reference != basis.Reference ||
 		current.BuyerID != basis.BuyerID || current.ProductID != basis.ProductID ||
 		current.ProviderID != basis.ProviderID || current.AmountMinor != basis.AmountMinor ||
-		current.BookingID != basis.BookingID || current.ConfigID != basis.ConfigID || current.Beneficiary != basis.Beneficiary {
+		current.BookingID != basis.BookingID || current.LiveEventHoldID != basis.LiveEventHoldID || current.ConfigID != basis.ConfigID || current.Beneficiary != basis.Beneficiary {
 		return AcademyBankCaptureResult{}, academy.ErrConflict
 	}
 	// Delete evidence only within the transaction that proves/commits the
@@ -153,6 +168,12 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	}
 	outcome := AcademyBankCaptureResult{OrderID: orderID, PaymentAttemptID: current.AttemptID}
 	if current.State == "SUCCEEDED" {
+		if current.LiveEventHoldID != "" {
+			if err = readLiveCapturedOutcomeTx(dbctx, tx, orderID, &outcome); err != nil {
+				return AcademyBankCaptureResult{}, err
+			}
+			return outcome, tx.Commit()
+		}
 		if current.BookingID != "" {
 			var exists bool
 			err = tx.QueryRowContext(dbctx, `SELECT EXISTS(SELECT 1 FROM payment_effects e
@@ -263,6 +284,26 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 		effectID, receiptID, current.AttemptID, evidenceRef, ledgerID)
 	if err != nil {
 		return AcademyBankCaptureResult{}, fmt.Errorf("canonical bank effect: %w", err)
+	}
+	if current.LiveEventHoldID != "" {
+		// Record independent signed webhook + bank readback provenance before
+		// the registration SQL proof may consume this seat.
+		_, err = tx.ExecContext(dbctx, `INSERT INTO audit_records(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
+ VALUES($1::uuid,'provider/tbank','payment.live_event_capture_committed',$2,$3,
+ jsonb_build_object('order_id',$4::text,'attempt_id',$5::text,'hold_id',$6::text),
+ 'signed_webhook_and_bank_getstate_confirmed','live-event-tbank-capture-v1',$2)`, auditID, "order/"+orderID, "payment/"+current.AttemptID, orderID, current.AttemptID, current.LiveEventHoldID)
+		if err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		outcome, err = c.fulfillCapturedLiveEventTx(dbctx, tx, current, orderID, outcome)
+		if err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		if err = tx.Commit(); err != nil {
+			return AcademyBankCaptureResult{}, err
+		}
+		outcome.Applied = true
+		return outcome, nil
 	}
 	if current.BookingID != "" {
 		entry := ledger.Entry{ID: ledgerID, DebitAccountRef: "external-psp/tbank/" + terminal,
@@ -399,7 +440,7 @@ func (c *Checker) academyBankCaptureBasis(ctx context.Context, orderID string, l
 	var b academyBankCaptureBasis
 	err := c.db.QueryRowContext(ctx, academyBankCaptureSQL(false), orderID).Scan(
 		&b.AttemptID, &b.Reference, &b.BuyerID, &b.ProductID, &b.ProviderID,
-		&b.Beneficiary, &b.AmountMinor, &b.State, &b.BookingID, &b.ConfigID)
+		&b.Beneficiary, &b.AmountMinor, &b.State, &b.BookingID, &b.ConfigID, &b.LiveEventHoldID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academyBankCaptureBasis{}, academy.ErrDenied
 	}
@@ -410,7 +451,7 @@ func academyBankCaptureBasisTx(ctx context.Context, tx *sql.Tx, orderID string, 
 	var b academyBankCaptureBasis
 	err := tx.QueryRowContext(ctx, academyBankCaptureSQL(lock), orderID).Scan(
 		&b.AttemptID, &b.Reference, &b.BuyerID, &b.ProductID, &b.ProviderID,
-		&b.Beneficiary, &b.AmountMinor, &b.State, &b.BookingID, &b.ConfigID)
+		&b.Beneficiary, &b.AmountMinor, &b.State, &b.BookingID, &b.ConfigID, &b.LiveEventHoldID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academyBankCaptureBasis{}, academy.ErrDenied
 	}
@@ -421,7 +462,7 @@ func academyBankCaptureSQL(lock bool) string {
 	sqlText := `SELECT pa.id::text,COALESCE(pa.provider_reference,''),
  COALESCE(o.direct_buyer_identity_id,b.client_identity_id)::text,o.product_id::text,
  cfg.provider_instance_id::text,o.payout_beneficiary_ref,
- pa.amount_minor,pa.state,COALESCE(o.booking_id::text,''),cfg.id::text
+ pa.amount_minor,pa.state,COALESCE(o.booking_id::text,''),cfg.id::text,COALESCE(o.live_event_hold_id::text,'')
  FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
  LEFT JOIN bookings b ON b.id=o.booking_id
  LEFT JOIN booking_slots s ON s.id=b.slot_id

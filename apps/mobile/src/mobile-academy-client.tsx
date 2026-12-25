@@ -5,7 +5,7 @@ import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWit
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../packages/contracts/src/academy-completion.ts";
-import {bankOrderLabel,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankOrderLabel,bankFiscalReceiptLabel,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 import {nativeCoursePurchase,readNativeCoursePurchases} from "./mobile-academy-purchase.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
@@ -491,6 +491,7 @@ export function AcademySurface(){
    {purchases.orders.length===0?<Text>Покупок пока нет.</Text>:purchases.orders.map(row=><View key={row.order_id} style={{gap:6}}>
     <Text>{row.course_title} · {(row.amount_minor/100).toLocaleString("ru-RU")} ₽</Text>
     <Text>{bankOrderLabel(row)}</Text>
+    {bankFiscalReceiptLabel(row)?<Text>{bankFiscalReceiptLabel(row)}</Text>:null}
     {row.next_action==="CONTINUE_CHECKOUT"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,false,current))}><Text>Продолжить оплату</Text></Pressable>:null}
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,true,current))}><Text>Проверить состояние покупки</Text></Pressable>
    </View>)}

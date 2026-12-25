@@ -24,6 +24,7 @@ var (
 	ErrConflict            = errors.New("PERSONA_STATE_CONFLICT")
 	ErrIdempotency         = errors.New("PERSONA_IDEMPOTENCY_CONFLICT")
 	ErrBudgetExceeded      = errors.New("PERSONA_BUDGET_EXHAUSTED")
+	ErrPackageUnavailable  = errors.New("verified AI session package unavailable")
 	ErrConcurrencyExceeded = errors.New("PERSONA_CONCURRENT_LIMIT")
 )
 
@@ -73,6 +74,7 @@ type Session struct {
 	UserID              string     `json:"-"`
 	PersonaID           string     `json:"persona_id"`
 	ProviderInstanceID  string     `json:"-"`
+	PackageBound        bool       `json:"-"`
 	ProviderSessionRef  string     `json:"-"`
 	Purpose             string     `json:"session_purpose"`
 	PrivacyMode         string     `json:"privacy_mode"`

@@ -435,6 +435,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, http.StatusOK, report)
 	})
+	registerAcademySellerBankHistory(mux, store, sessions, sessionConfigErr)
 	registerAcademyCohorts(mux, store, sessions, sessionConfigErr)
 }
 

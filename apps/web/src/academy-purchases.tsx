@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 
-import {bankOrderLabel,requireBankHistory,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankOrderLabel,bankFiscalReceiptLabel,requireBankHistory,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 export {bankOrderLabel,type BankStatus} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 export async function readBankHistory(cursor="",signal?:AbortSignal):Promise<BankHistory>{
  const response=await fetch("/v1/academy/bank/orders"+(cursor?`?cursor=${encodeURIComponent(cursor)}`:""),{cache:"no-store",credentials:"same-origin",signal:signal??AbortSignal.timeout(10000)});
@@ -54,7 +54,7 @@ export function AcademyPurchaseHistory({expectedIdentity,onOrders,onSessionLost}
   {error?<p role="alert">{error}</p>:!history?<p role="status">Проверяем покупки на сервере…</p>:history.orders.length===0?<p>Покупок курсов пока нет.</p>:<ul>{history.orders.map(row=><li key={row.order_id}>
    <strong>{row.course_title}</strong><p>{(row.amount_minor/100).toLocaleString("ru-RU")} ₽ · {bankOrderLabel(row)}</p>
    {row.next_action==="OPEN_COURSE"||row.next_action==="CONTINUE_CHECKOUT"?<a href={`/academy?tab=catalog#course-${row.course_id}`}>{row.next_action==="OPEN_COURSE"?"Перейти к курсу":"Продолжить оплату"}</a>:null}
-   {row.payment_state==="SUCCEEDED"?<p>Фискальный чек в APGIC пока недоступен.</p>:null}
+   {bankFiscalReceiptLabel(row)?<p>{bankFiscalReceiptLabel(row)}</p>:null}
   </li>)}</ul>}
   {history?.next_cursor?<button type="button" disabled={more} onClick={()=>void loadMore()}>Предыдущие покупки</button>:null}
  </section>;

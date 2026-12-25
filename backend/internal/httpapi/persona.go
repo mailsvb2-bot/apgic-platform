@@ -128,6 +128,17 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 				"Сейчас аватар недоступен. Можно перейти к живому специалисту или попробовать позже.", true, nil)
 			return
 		}
+		if session.PackageBound && (result.Mode != "TEXT" || result.LaunchURL != "") {
+			// Paid units cover only the APGIC-controlled text exchange.
+			// Never disclose a direct provider lease bypassing revalidation.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			_ = provider.Close(cleanup, result.SessionRef)
+			_ = store.FailAvatar(cleanup, session.ID, identity)
+			writePersonaError(w, r, persona.ErrPackageUnavailable)
+			return
+		}
+
 		if err := store.ActivateAvatar(r.Context(), session.ID, identity, result.SessionRef, result.Mode); err != nil {
 			_ = provider.Close(r.Context(), result.SessionRef)
 			writePersonaError(w, r, err)
@@ -378,6 +389,9 @@ func writePersonaError(w http.ResponseWriter, r *http.Request, err error) {
 		writeDemandError(w, r, 404, "PERSONA_NOT_FOUND", "Аватар или сессия не найдены.", false, nil)
 	case errors.Is(err, persona.ErrIdempotency):
 		writeDemandError(w, r, 409, "PERSONA_IDEMPOTENCY_CONFLICT", "Повторный запрос уже обработан; создайте новый ключ для новой сессии.", false, nil)
+	case errors.Is(err, persona.ErrPackageUnavailable):
+		writeDemandError(w, r, 409, "PERSONA_PACKAGE_UNAVAILABLE", "Нет подтверждённого доступного пакета ИИ-сессий. Подбор живого специалиста остаётся доступен.", false, nil)
+
 	case errors.Is(err, persona.ErrBudgetExceeded):
 		writeDemandError(w, r, 429, "PERSONA_BUDGET_EXHAUSTED", "Лимит запусков ИИ-персонажа исчерпан. Вы можете обратиться к живому специалисту.", false, nil)
 	case errors.Is(err, persona.ErrConcurrencyExceeded):

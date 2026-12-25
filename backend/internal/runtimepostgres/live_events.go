@@ -238,6 +238,15 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	if !eligible {
 		return liveevents.Event{}, liveevents.ErrForbidden
 	}
+	if price > 0 && target == liveevents.Cancelled {
+		var captured bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=$1::uuid AND r.state='REGISTERED')`, eventID).Scan(&captured); err != nil {
+			return liveevents.Event{}, err
+		}
+		if captured {
+			return liveevents.Event{}, liveevents.ErrPaymentRequired
+		}
+	}
 	if price > 0 && target != liveevents.Cancelled && (target != liveevents.Published || !paidEnabled || !livePaidReservationsEnabled()) {
 		return liveevents.Event{}, liveevents.ErrPaymentRequired
 	}
@@ -393,11 +402,12 @@ func (c *Checker) MyLiveRegistration(ctx context.Context, actor, eventID string)
 		return nil, liveevents.ErrUnavailable
 	}
 	var out liveevents.Registration
-	err := c.db.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at
+	err := c.db.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,
+ (e.price_minor>0 AND apgic_live_registration_has_access(r.id))
  FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id
  WHERE r.event_id=$1::uuid AND r.identity_id=$2::uuid
  AND (e.state IN ('PUBLISHED','LIVE','COMPLETED') OR e.organizer_identity_id=$2::uuid)`, eventID, actor).
-		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt)
+		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &out.PaymentVerified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -417,10 +427,11 @@ func (c *Checker) CancelLiveRegistration(ctx context.Context, actor, eventID str
 	defer tx.Rollback()
 	var out liveevents.Registration
 	var org string
-	err = tx.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,e.organization_id::text
+	var price int64
+	err = tx.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,e.organization_id::text,e.price_minor
  FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id
  WHERE r.event_id=$1::uuid AND r.identity_id=$2::uuid AND e.starts_at>$3
- FOR UPDATE OF r`, eventID, actor, now).Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &org)
+ FOR UPDATE OF r`, eventID, actor, now).Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &org, &price)
 	if errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Registration{}, liveevents.ErrNotFound
 	}
@@ -432,6 +443,9 @@ func (c *Checker) CancelLiveRegistration(ctx context.Context, actor, eventID str
 			return out, err
 		}
 		return out, nil
+	}
+	if price > 0 {
+		return liveevents.Registration{}, liveevents.ErrPaymentRequired
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE live_event_registrations SET state='CANCELLED',cancelled_at=$2
  WHERE id=$1::uuid`, out.ID, now); err != nil {
@@ -456,7 +470,7 @@ func (c *Checker) LiveEventAccess(ctx context.Context, actor, eventID string, no
 	var proof sql.NullTime
 	var ready bool
 	err := c.db.QueryRowContext(ctx, `SELECT e.state,e.starts_at,e.ends_at,
- EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=$2::uuid AND r.state='REGISTERED'),
+ EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=$2::uuid AND apgic_live_registration_has_access(r.id) AND NOT EXISTS(SELECT 1 FROM live_event_bans b WHERE b.event_id=e.id AND b.identity_id=r.identity_id)),
  e.provider_proof_checked_at,
  EXISTS(SELECT 1 FROM connector_instances p WHERE p.id=e.provider_instance_id
  AND p.capability_class='COMMUNICATION_PROVIDER' AND p.status='ACTIVE')

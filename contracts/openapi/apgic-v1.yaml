@@ -52,6 +52,30 @@ paths:
         '403': { description: Owner or account authorization denied }
         '409': { description: Changed version or offer revision, or commercial prerequisites unavailable }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/author/bank/orders:
+    get:
+      operationId: getAcademySellerBankHistory
+      description: Signed course author and current commercial owner direct-bank history. No buyer identity, provider credentials, payment actions, fiscal proof or payout claim.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Private no-store verified course order history.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademySellerBankHistory' }
+        '400': { description: Invalid query }
+        '401': { description: Signed account required }
+        '403': { description: Account authorization denied }
+        '404': { description: Cursor not within commercial owner scope }
+        '503': { description: Canonical storage unavailable }
   /v1/academy/bank/orders:
     get:
       operationId: getAcademyBankOrderHistory
@@ -2236,6 +2260,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/ai-packages:
+    get:
+      operationId: listMyAIPackages
+      summary: Read owned verified non-transferable AI session package units
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store verified package service units, reservation and validity facts; no monetary wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIPackageHistory'
+        '400':
+          description: Invalid page bounds or cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted client session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Cursor not owned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Canonical package storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/finance/operations/discrepancies:
     get:
       operationId: listOpenFinanceDiscrepancies
@@ -2577,7 +2645,7 @@ components:
         blocking_reason: { type: string, enum: [CURRICULUM_NOT_READY, PAID_OFFER_REQUIRED, DELIVERY_NOT_READY, SELLER_NOT_APPROVED, PRODUCT_SCOPE_INACTIVE, PRODUCT_OWNER_UNSUPPORTED] }
     AcademyBankOrderStatus:
       type: object
-      required: [order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, next_action]
+      required: [order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, refund_verified, fiscal_receipt_state, next_action]
       properties:
         order_id: { type: string, format: uuid }
         course_id: { type: string, format: uuid }
@@ -2589,10 +2657,45 @@ components:
         provider_reference_recorded: { type: boolean }
         entitlement_active: { type: boolean }
         entitlement_id: { type: string, format: uuid }
+        refund_verified: { type: boolean }
+        fiscal_receipt_state: { type: string, enum: [NOT_VERIFIED] }
         refund_id: { type: string, format: uuid }
         refund_state: { type: string, enum: [REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
         requires_reconciliation: { type: boolean }
         next_action: { type: string, enum: [OPEN_COURSE, REFUNDED, WAIT_REFUND, CONTINUE_CHECKOUT, WAIT_ACCESS, PAYMENT_FAILED, CHECK_STATUS, RECONCILE] }
+    AcademySellerBankHistory:
+      type: object
+      required: [identity_id, scope, observed_at, orders]
+      properties:
+        identity_id: { type: string, format: uuid }
+        scope: { type: string, enum: [ACADEMY_DIRECT_BANK] }
+        observed_at: { type: string, format: date-time }
+        orders:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AcademySellerBankOrder' }
+        next_cursor: { type: string, format: uuid }
+    AcademySellerBankOrder:
+      type: object
+      required: [order_id, course_id, course_title, ordered_at, currency, amount_minor, order_commission_minor, commission_policy_version, payment_state, refund_state, requires_reconciliation, fiscal_receipt_state, payout_state]
+      properties:
+        order_id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        course_title: { type: string }
+        ordered_at: { type: string, format: date-time }
+        currency: { type: string, enum: [RUB] }
+        amount_minor: { type: integer, minimum: 1 }
+        order_commission_minor: { type: integer, minimum: 0 }
+        commission_policy_version: { type: string }
+        payment_state: { type: string, enum: [CREATED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        captured_minor: { type: integer, minimum: 1 }
+        captured_at: { type: string, format: date-time }
+        refund_state: { type: string, enum: [NOT_REQUESTED, REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        verified_refund_minor: { type: integer, minimum: 1 }
+        refund_confirmed_at: { type: string, format: date-time }
+        requires_reconciliation: { type: boolean }
+        fiscal_receipt_state: { type: string, enum: [NOT_VERIFIED] }
+        payout_state: { type: string, enum: [NOT_VERIFIED] }
     AcademyBankOrderHistory:
       type: object
       required: [identity_id, orders]
@@ -3976,6 +4079,32 @@ components:
             management_target: { type: string }
             billing_cancelled_by_apgic: { type: boolean }
             reason_code: { type: string }
+    AIPackageHistory:
+      type: object
+      additionalProperties: false
+      required: [scope, observed_at, items]
+      properties:
+        scope: { type: string, enum: [VERIFIED_AI_SESSION_PACKAGES] }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AIPackageItem'
+        next_cursor: { type: string, format: uuid }
+    AIPackageItem:
+      type: object
+      additionalProperties: false
+      required: [entitlement_id, product_id, captured_at, valid_until, state, purchased_units, consumed_units, reserved_units, available_units]
+      properties:
+        entitlement_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        captured_at: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        state: { type: string, enum: [ACTIVE, EXPIRED, REVOKED, RESTRICTED, UNVERIFIED] }
+        purchased_units: { type: integer }
+        consumed_units: { type: integer }
+        reserved_units: { type: integer }
+        available_units: { type: integer }
     FinanceDiscrepancyResolutionRequest:
       type: object
       additionalProperties: false

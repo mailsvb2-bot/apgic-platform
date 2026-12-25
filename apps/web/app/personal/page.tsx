@@ -1,3 +1,4 @@
+import {AIPackageHistoryView} from "../../src/ai-package-history";
 import {StoreSubscriptionHistoryView} from "../../src/store-subscription-history";
 import ClientPersonalView from "../../src/client-personal-view";
 
@@ -13,5 +14,6 @@ export default function PersonalPage(){
       <p>Ваши встречи, подтверждённая история и настройки — в одном месте.</p></div>
     <ClientPersonalView />
     <StoreSubscriptionHistoryView/>
+    <AIPackageHistoryView/>
   </main>;
 }

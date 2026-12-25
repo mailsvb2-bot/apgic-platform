@@ -19,6 +19,8 @@ type BankOrderStatus struct {
 	RefundID               string    `json:"refund_id,omitempty"`
 	RefundState            string    `json:"refund_state,omitempty"`
 	RequiresReconciliation bool      `json:"requires_reconciliation"`
+	RefundVerified         bool      `json:"refund_verified"`
+	FiscalReceiptState     string    `json:"fiscal_receipt_state"`
 }
 
 // History includes terminal orders explicitly; it is not an entitlement source.
@@ -32,8 +34,10 @@ type BankOrderHistory struct {
 // A lost SENT/PENDING redirect is never reconstructed or used to retry Init.
 func BankOrderNextAction(row BankOrderStatus) string {
 	switch {
-	case row.RefundState == "SUCCEEDED":
+	case row.RefundState == "SUCCEEDED" && row.RefundVerified:
 		return "REFUNDED"
+	case row.RefundState == "SUCCEEDED":
+		return "RECONCILE"
 	case row.RefundState == "REQUESTED" || row.RefundState == "SENT" || row.RefundState == "PENDING" || row.RefundState == "AMBIGUOUS":
 		return "WAIT_REFUND"
 	case row.PaymentState == "SUCCEEDED" && row.EntitlementActive:
@@ -50,3 +54,7 @@ func BankOrderNextAction(row BankOrderStatus) string {
 		return "CHECK_STATUS"
 	}
 }
+
+// A signed PSP webhook receipt and a fiscalization request are not a fiscal
+// document. No verified fiscal-document registry is available for this owner.
+const FiscalReceiptNotVerified = "NOT_VERIFIED"

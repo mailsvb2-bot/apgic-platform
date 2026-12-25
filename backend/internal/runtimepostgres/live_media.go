@@ -149,7 +149,7 @@ func (c *Checker) LiveMediaForJoin(ctx context.Context, actor, eventID string, n
  JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
  WHERE o.organization_id=e.organization_id AND o.identity_id=$2::uuid AND o.status='ACTIVE'),
  EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id
- AND r.identity_id=$2::uuid AND r.state='REGISTERED'
+ AND r.identity_id=$2::uuid AND apgic_live_registration_has_access(r.id)
  AND NOT EXISTS(SELECT 1 FROM live_event_bans b WHERE b.event_id=e.id AND b.identity_id=r.identity_id)),
  EXISTS(SELECT 1 FROM connector_instances p WHERE p.id=e.provider_instance_id AND p.status='ACTIVE'
  AND p.capability_class='COMMUNICATION_PROVIDER')
@@ -191,7 +191,7 @@ func (c *Checker) LiveMediaRegistered(ctx context.Context, actor, eventID string
 		return nil, err
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT identity_id::text FROM live_event_registrations
- WHERE event_id=$1::uuid AND state='REGISTERED'
+ WHERE event_id=$1::uuid AND apgic_live_registration_has_access(live_event_registrations.id)
  AND NOT EXISTS(SELECT 1 FROM live_event_bans b
  WHERE b.event_id=$1::uuid AND b.identity_id=live_event_registrations.identity_id)
  ORDER BY identity_id`, eventID)

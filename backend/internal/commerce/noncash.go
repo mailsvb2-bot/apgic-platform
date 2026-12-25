@@ -10,6 +10,7 @@ type NonCashUnitKind string
 
 const (
 	UnitCredits            NonCashUnitKind = "CREDITS"
+	UnitAISessions         NonCashUnitKind = "AI_SESSIONS"
 	UnitOrganizationBudget NonCashUnitKind = "ORGANIZATION_BUDGET"
 	UnitGrowthBudget       NonCashUnitKind = "GROWTH_BUDGET"
 )
@@ -49,7 +50,7 @@ func (e NonCashEntry) Validate() error {
 		return ErrInvalidNonCashEntry
 	}
 	switch e.UnitKind {
-	case UnitCredits, UnitOrganizationBudget, UnitGrowthBudget:
+	case UnitCredits, UnitOrganizationBudget, UnitGrowthBudget, UnitAISessions:
 	default:
 		return ErrInvalidNonCashEntry
 	}

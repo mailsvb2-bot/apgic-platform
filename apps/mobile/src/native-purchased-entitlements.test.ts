@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readNativeEntitlementHistory,nativeEntitlementFreshMS} from "./native-purchased-entitlements.ts";
+const identity="00000000-0000-4000-8000-000000000001",other="00000000-0000-4000-8000-000000000002";
+const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-owner"};
+const personal=(id=identity)=>({identity_id:id,as_of:"2026-12-25T13:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]});
+const timestamp="2026-12-25T13:00:00Z";
+const sub={scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:timestamp,items:[{entitlement_id:identity,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:timestamp,period_end_known:false,management:{entitlement_id:identity,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
+const pkg={scope:"VERIFIED_AI_SESSION_PACKAGES",observed_at:timestamp,items:[{entitlement_id:identity,product_id:other,captured_at:"2026-12-25T10:00:00Z",valid_until:"2026-12-25T13:00:10Z",state:"ACTIVE",purchased_units:3,reserved_units:1,consumed_units:1,available_units:1}]};
+const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status});
+test("native subscription and package views use current signed identity, canonical API, no writes or cache",async()=>{
+ for(const kind of ["subscriptions","ai-packages"] as const){
+  const paths:string[]=[];
+  const data=await readNativeEntitlementHistory(session,identity,kind,"",()=>true,async(url,init)=>{
+   const path=new URL(String(url)).pathname; paths.push(path);
+   assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+   assert.equal(init?.cache,"no-store");assert.equal(init?.credentials,"include");
+   assert.ok(!init?.method||init.method==="GET");
+   return reply(path==="/v1/client/personal"?personal():kind==="subscriptions"?sub:pkg);
+  });
+  assert.deepEqual(paths,["/v1/client/personal","/v1/finance/"+kind,"/v1/client/personal"]);
+  assert.equal(data.kind,kind);assert.equal(nativeEntitlementFreshMS(data),kind==="subscriptions"?60000:10000);
+ }
+});
+test("rejects account change before or after verified entitlement read",async()=>{
+ let count=0;
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async()=>{count++;return reply(personal(other));}),/SESSION_CHANGED/);
+ assert.equal(count,1);
+ let scopeReads=0;
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url)=>{
+  return reply(String(url).includes("/v1/client/personal")?personal(++scopeReads===1?identity:other):pkg);
+ }),/SESSION_CHANGED/);
+ assert.equal(scopeReads,2);
+});
+test("401 rejects private data and malformed finance response fails closed",async()=>{
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,401)),/SESSION_LOST/);
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url)=>reply(String(url).includes("/v1/client/personal")?personal():{...pkg,items:[{...pkg.items[0],available_units:999}]})),/AI_PACKAGE_HISTORY_INVALID/);
+});
+test("invalid cursor, stale view and timeout never return purchase data",async()=>{
+ const noRequest=async()=>{assert.fail("invalidated request escaped");};
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","../foreign",()=>true,noRequest),/SCOPE_INVALID/);
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>false,noRequest),/SCOPE_INVALID/);
+ let abort:AbortSignal|undefined;
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url,init)=>{
+  if(String(url).includes("/v1/client/personal"))return reply(personal());
+  abort=init?.signal??undefined;return new Promise<Response>(()=>{});
+ },20),/HISTORY_TIMEOUT/);
+ assert.equal(abort?.aborted,true);
+});

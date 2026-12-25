@@ -1,0 +1,12 @@
+# AI session package: canonical admission contract
+
+This is a non-transferable service-unit entitlement, not an internal wallet. No package is sold or activated by default.
+
+* A new explicit store policy rule must allow product type `AI_SESSION_PACKAGE`, with the exact store/surface and STORE_BILLING rail. An immutable `noncash_ai_package_terms` row records the product, policy snapshot, store/method, session count and term length **before** the purchase decision.
+* The existing Commerce purchase must snapshot `offer_ref=store-commerce/decision/<decision-id>`, `price_source_ref=noncash-package/terms/<terms-id>`, and `pricing_policy_version=noncash-package/<terms-id>`. The original verified store purchase must be ONE_TIME, exact same identity, product, store policy, payment route, successful CAPTURED effect and ledger evidence. Current public checkout paths do not emit these package-specific references. Ordinary Academy, consultation, event and promotional-credit purchases do not confer this right.
+* A newly reviewed immutable persona-model deployment may explicitly set `ai_package_product_id`. With NULL, existing free/safety paths remain unchanged. Paid package use is limited to APGIC-controlled TEXT sessions; no direct provider transport launch URL is released.
+* The existing avatar-session owner reserves one unexpired service unit on PENDING creation. The existing `noncash_entitlement_entries` ledger records one exact grant per verified purchase and one SPEND only upon provider-accepted activation. Failed/expired pending starts release their reservation; no compensating grant, monetary mutation, transfer or cash-out occurs. Repeated activation cannot write another spend.
+* Expiry derives from the exact capture time and immutable purchased duration, not a calendar guess. Revocation/refund/account restriction or expired access blocks new admissions and subsequent model turns. Human handoff remains outside package consumption.
+* Owner history is read-only, scoped by signed identity and verified purchase; no checkout, renewal, refund, provider call or model policy activation is performed by it.
+
+Production acceptance still requires an explicitly approved store package checkout creating the immutable references and actual provider verification. The supplied tests use isolated synthetic captured purchases and provider-accepted session facts, not a real purchase or model call.

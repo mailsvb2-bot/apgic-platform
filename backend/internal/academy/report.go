@@ -1,5 +1,7 @@
 package academy
 
+import "time"
+
 // AuthorReport is a privacy-safe, author-scoped read model over the canonical
 // Academy and Commerce records. It does not constitute a payout or net revenue.
 type AuthorReport struct {
@@ -37,3 +39,36 @@ type CapturedGrossEvidence struct {
 }
 
 const RevenueGrossOnly = "GROSS_CAPTURED_ONLY_NO_REFUND_COMMISSION_OR_PAYOUT_RECONCILIATION"
+
+// SellerBankOrderHistory is direct-bank course sales only (store purchases
+// remain in the existing verified gross report). No buyer identities, bank
+// references, logs, payment URLs or fiscal payloads enter this projection.
+type SellerBankOrderHistory struct {
+	IdentityID string            `json:"identity_id"`
+	Scope      string            `json:"scope"`
+	ObservedAt time.Time         `json:"observed_at"`
+	Orders     []SellerBankOrder `json:"orders"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+}
+type SellerBankOrder struct {
+	OrderID                 string     `json:"order_id"`
+	CourseID                string     `json:"course_id"`
+	CourseTitle             string     `json:"course_title"`
+	OrderedAt               time.Time  `json:"ordered_at"`
+	Currency                string     `json:"currency"`
+	AmountMinor             int64      `json:"amount_minor"`
+	OrderCommissionMinor    int64      `json:"order_commission_minor"`
+	CommissionPolicyVersion string     `json:"commission_policy_version"`
+	PaymentState            string     `json:"payment_state"`
+	CapturedMinor           *int64     `json:"captured_minor,omitempty"`
+	CapturedAt              *time.Time `json:"captured_at,omitempty"`
+	RefundState             string     `json:"refund_state"`
+	VerifiedRefundMinor     *int64     `json:"verified_refund_minor,omitempty"`
+	RefundConfirmedAt       *time.Time `json:"refund_confirmed_at,omitempty"`
+	RequiresReconciliation  bool       `json:"requires_reconciliation"`
+	FiscalReceiptState      string     `json:"fiscal_receipt_state"`
+	PayoutState             string     `json:"payout_state"`
+}
+
+const SellerDirectBankScope = "ACADEMY_DIRECT_BANK"
+const CoursePayoutNotVerified = "NOT_VERIFIED"

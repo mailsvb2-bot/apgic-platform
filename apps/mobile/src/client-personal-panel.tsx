@@ -5,6 +5,7 @@ import type {MediaObservation} from "./diagnostics-center.ts";
 import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
 import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
+import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 import {
   parseClientPersonalView,personalBookingLabel,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,
@@ -173,6 +174,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         <Text>{paging?"Загружаем историю…":"Показать более ранние записи"}</Text>
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
+      {(["subscriptions","ai-packages"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>)}
       <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
         maxLength={80} value={editing?.display_name??""}

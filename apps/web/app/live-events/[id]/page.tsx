@@ -3,8 +3,8 @@ import { use, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
-type SeatHold={id:string;state:string;expires_at:string;payment_available:false};
-type Registration={id:string;event_id:string;state:string;registered_at:string};
+type SeatHold={id:string;state:string;expires_at:string;payment_available:false;payment_status?:string;refund_status?:string};
+type Registration={id:string;event_id:string;state:string;registered_at:string;payment_verified?:boolean};
 type MediaGrant={join_url:string;expires_at:string;role:string};
 function messageFromError(value:unknown){return value instanceof Error?value.message:"Не удалось выполнить операцию."}
 async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
@@ -31,9 +31,9 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   try {
    const e=await api<LiveEvent>(path);setEvent(e);
    if(e.price_minor>0){
-    setRegistration(null);setRegistrationState("KNOWN");setSeatKnown(false);
+    setRegistration(null);setSeatKnown(false);
     const hold=await api<{hold:SeatHold|null}>(path+"/seat-hold");
-    setSeat(hold.hold);setSeatKnown(true);return;
+    setSeat(hold.hold);setSeatKnown(true);
    }
    const registrationResponse=await fetch(path+"/registration",{credentials:"include",cache:"no-store"});
    if(registrationResponse.ok){
@@ -91,20 +91,21 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     <p><strong>Завершение:</strong> {new Date(event.ends_at).toLocaleString("ru-RU")}</p>
     <p><strong>{event.price_minor>0?"Лимит мест:":"Свободно:"}</strong> {event.price_minor>0?event.capacity:`${Math.max(0,event.capacity-event.registered)} из ${event.capacity}`}</p>
     <p><strong>Стоимость:</strong> {event.price_minor===0?"Бесплатно":new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(event.price_minor/100)}</p>
-    {event.price_minor>0 && <section aria-label="Временный резерв">
+    {event.price_minor>0 && registration?.state!=="REGISTERED" && <section aria-label="Временный резерв">
       <p role="status">{event.commercial_status==="RESERVATION_ONLY"?"Временный резерв не является оплатой или регистрацией. Доступ в эфир не выдаётся.":"Резервирование и оплата недоступны."}</p>
+      {seatKnown && seat?.payment_status==="CAPTURED" && seat?.refund_status && seat.refund_status!=="NONE" && <p role="status">{seat.refund_status==="SUCCEEDED"?"Возврат по этому резерву подтверждён банком.":seat.refund_status==="REQUESTED"?"Полный возврат запрошен, банковское исполнение ещё не подтверждено.":"Статус возврата уточняется; деньги не считаются возвращёнными до подтверждения банка."}</p>}
       {seatKnown && seat?.state==="ACTIVE" && <><p>Ваш резерв до {new Date(seat.expires_at).toLocaleString("ru-RU")}. Оплата недоступна.</p><button disabled={busy} type="button" onClick={()=>void changeSeat(true)}>Снять резерв</button></>}
-      {seatKnown && seat?.state!=="ACTIVE" && event.state==="PUBLISHED" && event.commercial_status==="RESERVATION_ONLY" && <button type="button" disabled={busy||event.capacity<=event.registered+(event.reserved||0)} onClick={()=>void changeSeat(false)}>Временно зарезервировать место (до 10 минут, без оплаты)</button>}
+      {seatKnown && seat?.state!=="ACTIVE" && seat?.state!=="CONSUMED" && seat?.refund_status!=="REQUESTED" && seat?.payment_status!=="AWAITING_CONFIRMATION" && event.state==="PUBLISHED" && event.commercial_status==="RESERVATION_ONLY" && <button type="button" disabled={busy||event.capacity<=event.registered+(event.reserved||0)} onClick={()=>void changeSeat(false)}>Временно зарезервировать место (до 10 минут, без оплаты)</button>}
       {!seatKnown && <button type="button" disabled={busy} onClick={()=>void reload().catch(e=>setError(messageFromError(e)))}>Проверить мой резерв</button>}
     </section>}
     <p>Запись трансляции: {event.recording_available?"Предусмотрена с отдельным согласием":"не ведётся"}</p>
     {registrationState==="UNAVAILABLE"&&<div role="alert"><p>Статус участия не подтверждён. Повторная регистрация и вход в эфир заблокированы до проверки.</p><button type="button" disabled={busy} onClick={()=>{setError("");void reload().catch(e=>setError(messageFromError(e)))}}>Повторить проверку регистрации</button></div>}
     {registrationState==="CHECKING"&&<p role="status">Проверяем вашу регистрацию…</p>}
     {registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
-     <p role="status">Вы зарегистрированы.</p>
+     <p role="status">{event.price_minor>0?(registration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."):"Вы зарегистрированы."}</p>
      <div className="live-action-row">
-      <button type="button" disabled={busy} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>
-      <button type="button" disabled={busy} onClick={()=>void act("unregister")}>Отменить регистрацию</button>
+      <button type="button" disabled={busy||(event.price_minor>0&&!registration.payment_verified)} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>
+      {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void act("unregister")}>Отменить регистрацию</button>:<p>Отмена платной регистрации требует подтверждённого возврата. Автоматическая отмена пока недоступна.</p>}
      </div>
      {grant&&<p role="status">
       UCR подтвердил доступ до {new Date(grant.expires_at).toLocaleTimeString("ru-RU")}.{" "}

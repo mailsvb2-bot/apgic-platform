@@ -1,6 +1,6 @@
 // Canonical read-only interpretation of the existing Academy Commerce owner.
 // A redirect, browser return or local cache is never payment or access proof.
-export type BankStatus={order_id:string;course_id:string;course_title:string;ordered_at:string;amount_minor:number;currency:"RUB";payment_state:string;provider_reference_recorded:boolean;entitlement_active:boolean;entitlement_id?:string;refund_state?:string;refund_id?:string;requires_reconciliation:boolean;next_action:string};
+export type BankStatus={order_id:string;course_id:string;course_title:string;ordered_at:string;amount_minor:number;currency:"RUB";payment_state:string;provider_reference_recorded:boolean;entitlement_active:boolean;entitlement_id?:string;refund_state?:string;refund_id?:string;refund_verified?:boolean;fiscal_receipt_state?:"NOT_VERIFIED";requires_reconciliation:boolean;next_action:string};
 export type BankHistory={identity_id:string;orders:BankStatus[];next_cursor?:string};
 export type BankRedirect={order_id:string;payment_url:string;state:string};
 export const bankUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,7 +12,7 @@ export function bankPaymentURL(raw:string):string{
 const states=new Set(["CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"]);
 const refunds=new Set(["REQUESTED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"]);
 function nextAction(row:BankStatus):string{
- if(row.refund_state==="SUCCEEDED")return "REFUNDED";
+ if(row.refund_state==="SUCCEEDED")return row.refund_verified===true?"REFUNDED":"RECONCILE";
  if(["REQUESTED","SENT","PENDING","AMBIGUOUS"].includes(row.refund_state??""))return "WAIT_REFUND";
  if(row.payment_state==="SUCCEEDED"&&row.entitlement_active)return "OPEN_COURSE";
  if(row.requires_reconciliation)return "RECONCILE";
@@ -31,8 +31,10 @@ export function requireBankStatus(value:unknown,expectedCourse?:string,expectedO
  typeof row.requires_reconciliation!=="boolean"||(row.entitlement_id!==undefined&&!bankUUID.test(row.entitlement_id))||
  (row.refund_state!==undefined&&(!refunds.has(row.refund_state)||typeof row.refund_id!=="string"||!bankUUID.test(row.refund_id)))||
  (row.entitlement_active&&(row.payment_state!=="SUCCEEDED"||!row.entitlement_id||row.refund_state==="SUCCEEDED"))||
+ (row.refund_verified!==undefined&&typeof row.refund_verified!=="boolean")||(row.refund_verified===true&&row.refund_state!=="SUCCEEDED")||
+ (row.fiscal_receipt_state!==undefined&&row.fiscal_receipt_state!=="NOT_VERIFIED")||
  row.next_action!==nextAction(row))throw new Error("Заказ не подтверждён сервером.");
- return row;
+ return {...row,refund_verified:row.refund_verified===true,fiscal_receipt_state:"NOT_VERIFIED"};
 }
 export function requireBankHistory(value:unknown):BankHistory{
  const data=value as BankHistory;
@@ -53,4 +55,10 @@ export function bankOrderLabel(row:BankStatus){
  case "RECONCILE":return "Банк проверяет операцию. Не оформляйте повторную покупку.";
  default:return "Оплата не подтверждена. Проверяем состояние автоматически.";
  }
+}
+
+// Older clients may omit the field. Missing evidence is still unknown, never
+// a fiscal receipt. A PSP webhook digest or payment confirmation is not one.
+export function bankFiscalReceiptLabel(row:BankStatus):string|null{
+ return row.payment_state==="SUCCEEDED"?"Фискальный чек не подтверждён в APGIC. Подтверждение оплаты не заменяет фискальный чек.":null;
 }
