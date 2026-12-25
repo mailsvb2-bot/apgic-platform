@@ -167,6 +167,13 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	if terms.Revision != 1 || terms.AmountMinor != 825000 || terms.SessionUnits != 5 || !terms.Eligible {
 		t.Fatalf("terms %+v", terms)
 	}
+	// Every independent classification owner rejects the already prepared
+	// package product before it can create an ordinary checkout or slot.
+	for _, table := range []string{"specialist_bookable_offers", "academy_courses", "live_events", "noncash_ai_package_terms"} {
+		if _, e := c.db.ExecContext(ctx, "INSERT INTO "+table+"(product_id) VALUES($1::uuid)", product.ID); e == nil || !strings.Contains(e.Error(), "consultation package product cannot be classified") {
+			t.Fatalf("cross-classification %s bypass: %v", table, e)
+		}
+	}
 	var replay commerce.ConsultationPackageTerms
 	call(seller, "POST", orgPath, "terms-key-first", input(0, 825000), 201, &replay)
 	if replay.ID != terms.ID {
@@ -310,6 +317,31 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	if wins != 1 || conflicts != 1 {
 		t.Fatal("different-key package preparation race created parallel quotes")
 	}
+	// A genuine Academy course creation and package terms publication racing
+	// for one separate product may not both succeed.
+	raceProduct := draft("Concurrent product classification")
+	raceStart := make(chan struct{})
+	raceResults := make(chan error, 2)
+	go func() {
+		<-raceStart
+		_, e := c.ConfigureConsultationPackage(ctx, seller, org.ID, raceProduct.ID, "package-classification-race", commerce.ConsultationPackageTermsInput{SpecialistOfferID: offer.ID, SessionUnits: 2, ValidityDays: 30, AmountMinor: 330000, Currency: "RUB"})
+		raceResults <- e
+	}()
+	go func() {
+		<-raceStart
+		_, e := c.db.ExecContext(ctx, "INSERT INTO academy_courses(id,product_id,author_id,title) VALUES(gen_random_uuid(),$1::uuid,$2::uuid,'Synthetic classification race')", raceProduct.ID, seller)
+		raceResults <- e
+	}()
+	close(raceStart)
+	a, b := <-raceResults, <-raceResults
+	if (a == nil) == (b == nil) {
+		t.Fatalf("exactly one classification must succeed: %v / %v", a, b)
+	}
+	var classified int
+	if e := c.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM consultation_package_terms WHERE product_id=$1::uuid)+(SELECT count(*) FROM academy_courses WHERE product_id=$1::uuid)", raceProduct.ID).Scan(&classified); e != nil || classified != 1 {
+		t.Fatalf("classification result %d: %v", classified, e)
+	}
+
 	if _, err = c.PauseBookableOffer(seller, offer.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -321,4 +353,5 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	if after := count(); before != after {
 		t.Fatalf("preparation created commercial side effect %s -> %s", before, after)
 	}
+
 }

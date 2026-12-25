@@ -1,6 +1,6 @@
 import type {ConsultationPackageConfiguration,ConsultationPackageTerms,ConsultationPackagePreparation,ConsultationPackageView} from "./generated/apgic-v1";
 export const consultationPackageBlocked="BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
-export const consultationPackageMessage="Покупка и использование пакета недоступны: не подтверждены оплата и распределение стоимости услуг. Подготовка не создаёт заказ, оплату, резерв времени или право на консультацию.";
+export const consultationPackageMessage="Покупка и использование пакета недоступны: не подтверждены приём оплаты пакета, правила отмены и возврата, распределение цены между консультациями и учёт использования каждой консультации. Подготовка не создаёт заказ, оплату, резерв времени или право на консультацию.";
 export const consultationPackagePath="/v1/client/personal/consultation-packages";
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const isUUID=(value:unknown):value is string=>typeof value==="string"&&uuid.test(value);
