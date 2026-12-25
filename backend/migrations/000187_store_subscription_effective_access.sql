@@ -1,4 +1,3 @@
-BEGIN;
 -- Existing store event/projection authority. No new billing or entitlement owner.
 CREATE OR REPLACE FUNCTION apgic_apply_store_lifecycle_event(
   p_event_id uuid,
@@ -330,6 +329,3 @@ RETURNS boolean LANGUAGE sql STABLE AS $academy_entitlement_access$
        OR projection.entitlement_state<>'ACTIVE'))
  );
 $academy_entitlement_access$;
-
-
-COMMIT;
