@@ -2,14 +2,22 @@ package runtimepostgres
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persona"
 )
@@ -131,7 +139,7 @@ func expectPackage(t *testing.T, c *Checker, f aiPackageFixture, state string, u
 		t.Fatalf("package read %+v %v", history, err)
 	}
 	item := history.Items[0]
-	if item.EntitlementID != f.entitlement || item.State != state || item.ConsumedUnits != used || item.ReservedUnits != reserved || item.AvailableUnits != available {
+	if history.IdentityID != f.owner || history.CheckoutState != commerce.AIPackageCheckoutUnavailable || item.EntitlementID != f.entitlement || item.OrderID != f.order || item.AmountMinor != 10000 || item.Currency != "RUB" || item.StoreMethod != "APPLE_IAP" || item.VerifiedAt.Before(item.CapturedAt) || item.State != state || item.ConsumedUnits != used || item.ReservedUnits != reserved || item.AvailableUnits != available {
 		t.Fatalf("wrong package %+v want %s %d %d %d", item, state, used, reserved, available)
 	}
 }
@@ -165,6 +173,46 @@ func TestAIPackageVerifiedPurchaseReservationAndConsumption(t *testing.T) {
 
 	captureAIPackageFixture(t, c, f)
 	expectPackage(t, c, f, "ACTIVE", 0, 0, 1)
+	// Exact signed session -> HTTP -> real PG capture+order+entitlement facts.
+	// This exercises readback only, not a PSP purchase.
+	key := []byte(strings.Repeat("x", 40))
+	api := httpapi.New(httpapi.Options{Finance: c, ClientSessionKey: key})
+	read := func(actor, suffix string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/finance/ai-packages"+suffix, nil)
+		if actor != "" {
+			session, e := persistentid.New()
+			if e != nil {
+				t.Fatal(e)
+			}
+			payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, session, time.Now().Add(time.Hour).Unix())))
+			mac := hmac.New(sha256.New, key)
+			mac.Write([]byte(payload))
+			r.AddCookie(&http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))})
+		}
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := read("", ""); rec.Code != 401 {
+		t.Fatalf("anon %d", rec.Code)
+	}
+	for i := 0; i < 2; i++ {
+		rec := read(f.owner, "")
+		var result commerce.AIPackageHistory
+		if e := json.Unmarshal(rec.Body.Bytes(), &result); e != nil || rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || result.IdentityID != f.owner || len(result.Items) != 1 || result.Items[0].OrderID != f.order || result.Items[0].AmountMinor != 10000 {
+			t.Fatalf("signed purchase %d %s %v", rec.Code, rec.Body.String(), e)
+		}
+	}
+	if rec := read(f.seller, "?after="+f.entitlement); rec.Code != 404 || strings.Contains(rec.Body.String(), f.order) {
+		t.Fatalf("foreign cursor leaked %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := read(f.seller, ""); rec.Code != 200 || strings.Contains(rec.Body.String(), f.order) {
+		t.Fatalf("foreign seller leaked %d %s", rec.Code, rec.Body.String())
+	}
+	var immutableOrders, effects int
+	if e := c.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM orders WHERE id=$1::uuid),(SELECT count(*) FROM payment_effects WHERE attempt_id=$2::uuid)", f.order, f.attempt).Scan(&immutableOrders, &effects); e != nil || immutableOrders != 1 || effects != 1 {
+		t.Fatalf("read generated purchase: %d %d %v", immutableOrders, effects, e)
+	}
 	if _, err = beginPackage(t, c, f, financeTestClientID, "foreign-package-1"); !errors.Is(err, persona.ErrPackageUnavailable) {
 		t.Fatalf("foreign purchase gave access %v", err)
 	}

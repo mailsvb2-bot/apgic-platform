@@ -6,11 +6,13 @@ export function requireAIPackageHistory(raw:unknown,limit:number):AIPackageHisto
   const invalid=()=>new Error("AI_PACKAGE_HISTORY_INVALID");
   if(!raw||typeof raw!=="object")throw invalid();
   const data=raw as Partial<AIPackageHistory>;
-  if(data.scope!=="VERIFIED_AI_SESSION_PACKAGES"||!time(data.observed_at)||!Array.isArray(data.items)||data.items.length>limit)throw invalid();
+  if(data.scope!=="VERIFIED_AI_SESSION_PACKAGES"||data.checkout_state!=="STORE_CHECKOUT_UNAVAILABLE"||typeof data.identity_id!=="string"||!uuid.test(data.identity_id)||!time(data.observed_at)||!Array.isArray(data.items)||data.items.length>limit)throw invalid();
   const ids=new Set<string>();
   for(const item of data.items){
     if(!item||!uuid.test(item.entitlement_id)||ids.has(item.entitlement_id)||!uuid.test(item.product_id)
-      ||!time(item.captured_at)||!time(item.valid_until)||Date.parse(item.valid_until)<=Date.parse(item.captured_at)
+      ||typeof item.order_id!=="string"||!uuid.test(item.order_id)||!Number.isSafeInteger(item.amount_minor)||item.amount_minor<=0
+      ||typeof item.currency!=="string"||!/^[A-Z]{3}$/.test(item.currency)||!["APPLE_IAP","GOOGLE_PLAY_BILLING"].includes(item.store_method)
+      ||!time(item.captured_at)||!time(item.verified_at)||Date.parse(item.verified_at)<Date.parse(item.captured_at)||Date.parse(item.verified_at)>Date.parse(data.observed_at)||!time(item.valid_until)||Date.parse(item.valid_until)<=Date.parse(item.captured_at)
       ||!["ACTIVE","EXPIRED","REVOKED","RESTRICTED","UNVERIFIED"].includes(item.state)
       ||!units(item.purchased_units)||item.purchased_units===0||!units(item.consumed_units)||!units(item.reserved_units)||!units(item.available_units)
       ||item.consumed_units+item.reserved_units>item.purchased_units

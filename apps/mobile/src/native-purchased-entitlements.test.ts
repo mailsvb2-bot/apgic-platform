@@ -6,7 +6,7 @@ const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-
 const personal=(id=identity)=>({identity_id:id,as_of:"2026-12-25T13:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]});
 const timestamp="2026-12-25T13:00:00Z";
 const sub={scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:timestamp,items:[{entitlement_id:identity,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:timestamp,period_end_known:false,management:{entitlement_id:identity,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
-const pkg={scope:"VERIFIED_AI_SESSION_PACKAGES",observed_at:timestamp,items:[{entitlement_id:identity,product_id:other,captured_at:"2026-12-25T10:00:00Z",valid_until:"2026-12-25T13:00:10Z",state:"ACTIVE",purchased_units:3,reserved_units:1,consumed_units:1,available_units:1}]};
+const pkg={scope:"VERIFIED_AI_SESSION_PACKAGES",identity_id:identity,checkout_state:"STORE_CHECKOUT_UNAVAILABLE",observed_at:timestamp,items:[{entitlement_id:identity,product_id:other,order_id:"00000000-0000-4000-8000-000000000003",amount_minor:10000,currency:"RUB",store_method:"APPLE_IAP",verified_at:"2026-12-25T10:00:01Z",captured_at:"2026-12-25T10:00:00Z",valid_until:"2026-12-25T13:00:10Z",state:"ACTIVE",purchased_units:3,reserved_units:1,consumed_units:1,available_units:1}]};
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status});
 test("native subscription and package views use current signed identity, canonical API, no writes or cache",async()=>{
  for(const kind of ["subscriptions","ai-packages"] as const){
@@ -31,6 +31,7 @@ test("rejects account change before or after verified entitlement read",async()=
   return reply(String(url).includes("/v1/client/personal")?personal(++scopeReads===1?identity:other):pkg);
  }),/SESSION_CHANGED/);
  assert.equal(scopeReads,2);
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url)=>reply(String(url).includes("/v1/client/personal")?personal():{...pkg,identity_id:other})),/SESSION_CHANGED/);
 });
 test("401 rejects private data and malformed finance response fails closed",async()=>{
  await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,401)),/SESSION_LOST/);

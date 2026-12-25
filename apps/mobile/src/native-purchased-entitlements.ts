@@ -29,7 +29,9 @@ export async function readNativeEntitlementHistory(session:PersonalSession,ident
   const payload=await response.json();
   if(!current())throw new Error("ENTITLEMENT_SESSION_CHANGED");
   if(kind==="subscriptions")return {kind,page:requireStoreSubscriptionHistory(payload,nativeEntitlementPageLimit)} as const;
-  return {kind,page:requireAIPackageHistory(payload,nativeEntitlementPageLimit)} as const;
+  const page=requireAIPackageHistory(payload,nativeEntitlementPageLimit);
+  if(page.identity_id!==identity)throw new Error("ENTITLEMENT_SESSION_CHANGED");
+  return {kind,page} as const;
  };
  try{
   const verified=await Promise.race([read(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("ENTITLEMENT_HISTORY_TIMEOUT"));},timeoutMS);})]);

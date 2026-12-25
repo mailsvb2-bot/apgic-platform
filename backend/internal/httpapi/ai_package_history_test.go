@@ -12,8 +12,9 @@ import (
 
 type testAIPackageHistoryStore struct {
 	testFinanceStore
-	owner string
-	calls int
+	owner         string
+	calls         int
+	foreignResult bool
 }
 
 func (s *testAIPackageHistoryStore) ReadAIPackageHistory(_ context.Context, owner, after string, limit int) (commerce.AIPackageHistory, error) {
@@ -22,7 +23,10 @@ func (s *testAIPackageHistoryStore) ReadAIPackageHistory(_ context.Context, owne
 	if after == "foreign" {
 		return commerce.AIPackageHistory{}, commerce.ErrAIPackageHistoryCursor
 	}
-	return commerce.AIPackageHistory{Scope: "VERIFIED_AI_SESSION_PACKAGES", Items: []commerce.AIPackageItem{}, ObservedAt: time.Now()}, nil
+	if s.foreignResult {
+		owner = "00000000-0000-4000-8000-000000000099"
+	}
+	return commerce.AIPackageHistory{Scope: "VERIFIED_AI_SESSION_PACKAGES", IdentityID: owner, CheckoutState: commerce.AIPackageCheckoutUnavailable, Items: []commerce.AIPackageItem{}, ObservedAt: time.Now()}, nil
 }
 func TestAIPackageHistoryRequiresTrustedOwner(t *testing.T) {
 	key := []byte(strings.Repeat("x", 32))
@@ -62,5 +66,9 @@ func TestAIPackageHistoryRequiresTrustedOwner(t *testing.T) {
 	}
 	if rec := read(handler, "?limit=20", true); rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || s.owner != owner || s.calls != 2 || !strings.Contains(rec.Body.String(), `"items":[]`) {
 		t.Fatalf("valid page %d %s", rec.Code, rec.Body.String())
+	}
+	s.foreignResult = true
+	if rec := read(handler, "", true); rec.Code != 503 || strings.Contains(rec.Body.String(), "00000000-0000-4000-8000-000000000099") {
+		t.Fatalf("foreign adapter result leaked: %d %s", rec.Code, rec.Body.String())
 	}
 }

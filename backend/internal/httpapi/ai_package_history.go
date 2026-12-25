@@ -61,6 +61,18 @@ func registerAIPackageHistory(mux *http.ServeMux, store FinanceStore, sessions *
 			writeDemandError(w, r, 503, "AI_PACKAGE_HISTORY_UNAVAILABLE", "История пакетов недоступна.", true, nil)
 			return
 		}
+		if data.IdentityID != owner || data.CheckoutState != commerce.AIPackageCheckoutUnavailable {
+			writeDemandError(w, r, 503, "AI_PACKAGE_HISTORY_UNAVAILABLE", "История пакетов недоступна.", true, nil)
+			return
+		}
+		current, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if current != owner {
+			writeDemandError(w, r, 403, "AI_PACKAGE_SCOPE_CHANGED", "Сессия клиента изменилась.", false, nil)
+			return
+		}
 		writeJSON(w, 200, data)
 	})
 }

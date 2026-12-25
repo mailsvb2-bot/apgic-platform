@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
+import {formatFinanceMinor} from "../../../packages/contracts/src/finance-money.ts";
 import {nativeEntitlementFreshMS,readNativeEntitlementHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
 const labels:Record<string,string>={INITIAL_PURCHASE:"Покупка подтверждена",ACTIVE:"Действует",GRACE:"Льготный период",HOLD:"Приостановлена",EXPIRED:"Срок истёк",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется проверка",RESTRICTED:"Действуют ограничения аккаунта",UNVERIFIED:"Не подтверждено"};
 export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCookie,identity,onSessionLost}:{kind:NativeEntitlementKind;baseURL:string;sessionCookie?:string;identity:string;onSessionLost:()=>void}){
@@ -41,6 +42,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
     {item.management.action==="MANAGE_EXTERNALLY"?<Pressable accessibilityRole="link" disabled={busy} onPress={()=>void load({entitlement:item.entitlement_id,target:item.management.management_target})}><Text>Управлять в исходном магазине</Text></Pressable>:<Text>Путь управления не подтверждён.</Text>}
    </View>):result.page.items.map(item=><View key={item.entitlement_id} style={{gap:4}}>
     <Text>{labels[item.state]}. Действует до {new Date(item.valid_until).toLocaleString("ru-RU")}.</Text>
+    <Text>Исходный заказ: {formatFinanceMinor(item.amount_minor,item.currency)} · {item.store_method==="APPLE_IAP"?"App Store":"Google Play"}. Не текущая цена и не сумма возврата.</Text>
     <Text>Приобретено {item.purchased_units}; использовано {item.consumed_units}; в резерве {item.reserved_units}; доступно {item.available_units} сессий.</Text>
    </View>)}
    <Pressable accessibilityRole="button" disabled={busy||path.current.length<2} onPress={()=>{path.current.pop();void load();}}><Text>Предыдущая страница</Text></Pressable>

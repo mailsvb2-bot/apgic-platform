@@ -2263,7 +2263,7 @@ paths:
   /v1/finance/ai-packages:
     get:
       operationId: listMyAIPackages
-      summary: Read owned verified non-transferable AI session package units
+      summary: Read owned verified AI session packages and immutable original purchase prices
       security:
         - ClientSession: []
       parameters:
@@ -2275,7 +2275,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200':
-          description: No-store verified package service units, reservation and validity facts; no monetary wallet
+          description: No-store original order price, package units and validity facts; no new checkout or monetary wallet
           content:
             application/json:
               schema:
@@ -4150,8 +4150,10 @@ components:
     AIPackageHistory:
       type: object
       additionalProperties: false
-      required: [scope, observed_at, items]
+      required: [scope, observed_at, identity_id, checkout_state, items]
       properties:
+        identity_id: { type: string, format: uuid }
+        checkout_state: { type: string, enum: [STORE_CHECKOUT_UNAVAILABLE] }
         scope: { type: string, enum: [VERIFIED_AI_SESSION_PACKAGES] }
         observed_at: { type: string, format: date-time }
         items:
@@ -4162,8 +4164,13 @@ components:
     AIPackageItem:
       type: object
       additionalProperties: false
-      required: [entitlement_id, product_id, captured_at, valid_until, state, purchased_units, consumed_units, reserved_units, available_units]
+      required: [entitlement_id, product_id, order_id, amount_minor, currency, store_method, verified_at, captured_at, valid_until, state, purchased_units, consumed_units, reserved_units, available_units]
       properties:
+        order_id: { type: string, format: uuid }
+        amount_minor: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        store_method: { type: string, enum: [APPLE_IAP, GOOGLE_PLAY_BILLING] }
+        verified_at: { type: string, format: date-time }
         entitlement_id: { type: string, format: uuid }
         product_id: { type: string, format: uuid }
         captured_at: { type: string, format: date-time }
