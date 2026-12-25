@@ -331,6 +331,15 @@ jobs:
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r3_consultation_outcome_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r9_live_events_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r4_store_lifecycle_invariants.sql
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestStoreSubscriptionOwnerLifecycleExpiryAndReplay|TestStoreSubscriptionConcurrentEventsAndRestart)$' -count=1 -v)
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/httpapi -run '^TestStoreSubscriptionHistorySignedPostgres$' -count=1 -v)
+          # Preserve the already-migrated canonical fixture snapshot, but keep
+          # synthetic package purchases/consumptions out of shared CI outboxes.
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_ai_package_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_ai_package_ci'" EXIT
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ai_package_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestAIPackageVerifiedPurchaseReservationAndConsumption|TestAIPackageExpiryBeforeProviderAcceptanceDoesNotConsume|TestAIPackageRevocationBeforeActivationAndFreePath)$' -count=1 -v)
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_ai_package_ci'
+          trap - EXIT
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r2_refund_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_journey.sql

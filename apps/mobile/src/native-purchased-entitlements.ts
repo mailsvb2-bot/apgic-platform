@@ -1,4 +1,4 @@
-import {readPersonalBookingScope,type PersonalSession} from "./client-personal-session.ts";
+import {readPersonalBookingScope,readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 import {requireStoreSubscriptionHistory} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {requireAIPackageHistory} from "../../../packages/contracts/src/ai-package-history.ts";
 import type {StoreSubscriptionHistory,AIPackageHistory} from "../../../packages/contracts/src/generated/apgic-v1";
@@ -19,16 +19,17 @@ export async function readNativeEntitlementHistory(session:PersonalSession,ident
  let timer:ReturnType<typeof setTimeout>|undefined;
  const read=async()=>{
   if(!current())throw new Error("ENTITLEMENT_SESSION_CHANGED");
-  const url=new URL("/v1/finance/"+kind,session.baseURL);
-  url.searchParams.set("limit",String(nativeEntitlementPageLimit));if(after)url.searchParams.set("after",after);
-  const headers=new Headers({Accept:"application/json"});if(session.sessionCookie)headers.set("Cookie",session.sessionCookie);
-  const response=await send(url.href,{method:"GET",credentials:"include",cache:"no-store",headers,signal:controller.signal});
+  const query=new URLSearchParams({limit:String(nativeEntitlementPageLimit)});if(after)query.set("after",after);
+  const response=await readPersonalSessionJSON(session,"/v1/finance/"+kind+"?"+query,{method:"GET",signal:controller.signal},current,send);
   if(!current())throw new Error("ENTITLEMENT_SESSION_CHANGED");
   if(response.status===401||response.status===403)throw new Error("PERSONAL_SCOPE_SESSION_LOST");
   if(!response.ok)throw new Error("ENTITLEMENT_HISTORY_UNAVAILABLE");
-  const payload=await response.json();
-  if(!current())throw new Error("ENTITLEMENT_SESSION_CHANGED");
-  if(kind==="subscriptions")return {kind,page:requireStoreSubscriptionHistory(payload,nativeEntitlementPageLimit)} as const;
+  const payload=response.value;
+  if(kind==="subscriptions"){
+   const page=requireStoreSubscriptionHistory(payload,nativeEntitlementPageLimit);
+   if(page.identity_id!==identity)throw new Error("ENTITLEMENT_SESSION_CHANGED");
+   return {kind,page} as const;
+  }
   const page=requireAIPackageHistory(payload,nativeEntitlementPageLimit);
   if(page.identity_id!==identity)throw new Error("ENTITLEMENT_SESSION_CHANGED");
   return {kind,page} as const;
@@ -40,7 +41,7 @@ export async function readNativeEntitlementHistory(session:PersonalSession,ident
  }finally{if(timer!==undefined)clearTimeout(timer);}
 }
 export function nativeEntitlementFreshMS(value:NativeEntitlementHistory):number{
- if(value.kind==="subscriptions")return 60_000;
+ if(value.kind==="subscriptions")return 5_000;
  const page=value.page;
- return Math.min(60_000,...page.items.filter(item=>item.state==="ACTIVE").map(item=>Math.max(0,Date.parse(item.valid_until)-Date.parse(page.observed_at))));
+ return Math.min(5_000,...page.items.filter(item=>item.state==="ACTIVE").map(item=>Math.max(0,Date.parse(item.valid_until)-Date.parse(page.observed_at))));
 }

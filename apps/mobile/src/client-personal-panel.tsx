@@ -50,6 +50,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }
   },[baseURL,sessionCookie]);
   useLayoutEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
+  const revokeSession=useCallback(()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
   const revalidateBookingScope=async(bookingID:string)=>{
     const generation=epoch.current,identity=view?.identity_id;
     if(!identity)return;
@@ -176,7 +177,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         <Text>{paging?"Загружаем историю…":"Показать более ранние записи"}</Text>
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
-      {(["subscriptions","ai-packages"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>)}
+      {(["subscriptions","ai-packages"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
       <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
         maxLength={80} value={editing?.display_name??""}

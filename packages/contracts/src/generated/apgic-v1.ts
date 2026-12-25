@@ -1048,6 +1048,7 @@ export interface Status {
 }
 
 export interface StoreSubscriptionHistory {
+  identity_id: string;
   items: Array<StoreSubscriptionItem>;
   next_cursor?: string;
   observed_at: string;

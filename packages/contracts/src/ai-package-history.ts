@@ -14,6 +14,7 @@ export function requireAIPackageHistory(raw:unknown,limit:number):AIPackageHisto
       ||typeof item.currency!=="string"||!/^[A-Z]{3}$/.test(item.currency)||!["APPLE_IAP","GOOGLE_PLAY_BILLING"].includes(item.store_method)
       ||!time(item.captured_at)||!time(item.verified_at)||Date.parse(item.verified_at)<Date.parse(item.captured_at)||Date.parse(item.verified_at)>Date.parse(data.observed_at)||!time(item.valid_until)||Date.parse(item.valid_until)<=Date.parse(item.captured_at)
       ||!["ACTIVE","EXPIRED","REVOKED","RESTRICTED","UNVERIFIED"].includes(item.state)
+      ||(item.state==="ACTIVE"&&Date.parse(item.valid_until)<=Date.parse(data.observed_at))
       ||!units(item.purchased_units)||item.purchased_units===0||!units(item.consumed_units)||!units(item.reserved_units)||!units(item.available_units)
       ||item.consumed_units+item.reserved_units>item.purchased_units
       ||item.available_units!==(item.state==="ACTIVE"?item.purchased_units-item.consumed_units-item.reserved_units:0))throw invalid();

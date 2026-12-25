@@ -4,10 +4,12 @@ const timestamp=(value:unknown):value is string=>typeof value==="string"&&Number
 const states=["INITIAL_PURCHASE","ACTIVE","GRACE","HOLD","EXPIRED","REVOKED","REVIEW_REQUIRED","UNVERIFIED"];
 const managementTargets=["https://apps.apple.com/account/subscriptions","https://play.google.com/store/account/subscriptions"];
 const allowedStates=["INITIAL_PURCHASE","ACTIVE","GRACE"];
-export function requireStoreSubscriptionHistory(raw:unknown,limit:number):StoreSubscriptionHistory{
+export function requireStoreSubscriptionHistory(raw:unknown,limit:number,expectedIdentity?:string):StoreSubscriptionHistory{
  const invalid=()=>new Error("SUBSCRIPTION_HISTORY_INVALID");
  if(!raw||typeof raw!=="object")throw invalid();
  const data=raw as Partial<StoreSubscriptionHistory>;
+ if(typeof data.identity_id!=="string"||!uuid.test(data.identity_id))throw invalid();
+ if(expectedIdentity!==undefined&&data.identity_id!==expectedIdentity)throw new Error("SUBSCRIPTION_SESSION_CHANGED");
  if(data.scope!=="EXTERNAL_STORE_SUBSCRIPTIONS"||!timestamp(data.observed_at)||!Array.isArray(data.items)||data.items.length>limit)throw invalid();
  const ids=new Set<string>();
  for(const item of data.items){
@@ -26,3 +28,27 @@ export function requireStoreSubscriptionHistory(raw:unknown,limit:number):StoreS
  if(data.next_cursor!==undefined&&(!uuid.test(data.next_cursor)||data.items.length!==limit||data.next_cursor!==data.items.at(-1)?.entitlement_id))throw invalid();
  return data as StoreSubscriptionHistory;
 }
+
+// One read-only owner contract for web and native. Identity mismatch is not
+// a transport error and must invalidate the parent cabinet. A failed request
+// or malformed same-owner page clears only this independent projection.
+export type SubscriptionHistoryResponse={status:number;ok:boolean;value:unknown};
+export const subscriptionHistoryLimit=20;
+export const subscriptionHistoryRefreshMS=5000;
+export function subscriptionHistoryPath(after=""):string{
+ const query=new URLSearchParams({limit:String(subscriptionHistoryLimit)});
+ if(after){if(!uuid.test(after))throw new Error("SUBSCRIPTION_HISTORY_INVALID");query.set("after",after);}
+ return "/v1/finance/subscriptions?"+query;
+}
+export function subscriptionHistoryPage(response:SubscriptionHistoryResponse,expectedIdentity:string):StoreSubscriptionHistory{
+ if(response.status===401||response.status===403)throw new Error("SUBSCRIPTION_SESSION_CHANGED");
+ if(response.status===404)throw new Error("SUBSCRIPTION_CURSOR_NOT_FOUND");
+ if(!response.ok)throw new Error("SUBSCRIPTION_HISTORY_UNAVAILABLE");
+ return requireStoreSubscriptionHistory(response.value,subscriptionHistoryLimit,expectedIdentity);
+}
+export function subscriptionHistoryError(error:unknown):string{
+ const code=error instanceof Error?error.message:"";
+ return code==="SUBSCRIPTION_CURSOR_NOT_FOUND"?"Страница недоступна. Обновите список.":code==="SUBSCRIPTION_HISTORY_INVALID"?"Сервер вернул непроверенные сведения.":"Не удалось получить подтверждённые подписки.";
+}
+export const subscriptionStateLabels:Record<string,string>={INITIAL_PURCHASE:"Подтверждена первоначальная покупка",ACTIVE:"Действующая по последнему событию",GRACE:"Льготный период по последнему событию",HOLD:"Доступ приостановлен (удержание оплаты)",EXPIRED:"Подписка истекла",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется сверка",UNVERIFIED:"Право не подтверждено"};
+export const subscriptionPurchaseLabel=(state:string)=>["UNVERIFIED","REVIEW_REQUIRED"].includes(state)?"Запись о покупке":"Покупка подтверждена";

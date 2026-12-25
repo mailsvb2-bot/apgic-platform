@@ -5,7 +5,7 @@ const identity="00000000-0000-4000-8000-000000000001",other="00000000-0000-4000-
 const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-owner"};
 const personal=(id=identity)=>({identity_id:id,as_of:"2026-12-25T13:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]});
 const timestamp="2026-12-25T13:00:00Z";
-const sub={scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:timestamp,items:[{entitlement_id:identity,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:timestamp,period_end_known:false,management:{entitlement_id:identity,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
+const sub={identity_id:identity,scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:timestamp,items:[{entitlement_id:identity,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:timestamp,period_end_known:false,management:{entitlement_id:identity,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
 const pkg={scope:"VERIFIED_AI_SESSION_PACKAGES",identity_id:identity,checkout_state:"STORE_CHECKOUT_UNAVAILABLE",observed_at:timestamp,items:[{entitlement_id:identity,product_id:other,order_id:"00000000-0000-4000-8000-000000000003",amount_minor:10000,currency:"RUB",store_method:"APPLE_IAP",verified_at:"2026-12-25T10:00:01Z",captured_at:"2026-12-25T10:00:00Z",valid_until:"2026-12-25T13:00:10Z",state:"ACTIVE",purchased_units:3,reserved_units:1,consumed_units:1,available_units:1}]};
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status});
 test("native subscription and package views use current signed identity, canonical API, no writes or cache",async()=>{
@@ -19,7 +19,7 @@ test("native subscription and package views use current signed identity, canonic
    return reply(path==="/v1/client/personal"?personal():kind==="subscriptions"?sub:pkg);
   });
   assert.deepEqual(paths,["/v1/client/personal","/v1/finance/"+kind,"/v1/client/personal"]);
-  assert.equal(data.kind,kind);assert.equal(nativeEntitlementFreshMS(data),kind==="subscriptions"?60000:10000);
+  assert.equal(data.kind,kind);assert.equal(nativeEntitlementFreshMS(data),5000);
  }
 });
 test("rejects account change before or after verified entitlement read",async()=>{
@@ -32,6 +32,7 @@ test("rejects account change before or after verified entitlement read",async()=
  }),/SESSION_CHANGED/);
  assert.equal(scopeReads,2);
  await assert.rejects(readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url)=>reply(String(url).includes("/v1/client/personal")?personal():{...pkg,identity_id:other})),/SESSION_CHANGED/);
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async(url)=>reply(String(url).includes("/v1/client/personal")?personal():{...sub,identity_id:other})),/SESSION_CHANGED/);
 });
 test("401 rejects private data and malformed finance response fails closed",async()=>{
  await assert.rejects(readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,401)),/SESSION_LOST/);
@@ -47,4 +48,14 @@ test("invalid cursor, stale view and timeout never return purchase data",async()
   abort=init?.signal??undefined;return new Promise<Response>(()=>{});
  },20),/HISTORY_TIMEOUT/);
  assert.equal(abort?.aborted,true);
+});
+
+test("both purchase projections stay bounded to the next owner proof, never beyond package term",async()=>{
+ const near={...pkg,items:[{...pkg.items[0],valid_until:"2026-12-25T13:00:02Z"}]};
+ const value=await readNativeEntitlementHistory(session,identity,"ai-packages","",()=>true,async(url)=>reply(String(url).includes("/v1/client/personal")?personal():near));
+ assert.equal(nativeEntitlementFreshMS(value),2000);
+ for(const kind of ["subscriptions","ai-packages"] as const){
+  for(const status of [401,403])await assert.rejects(readNativeEntitlementHistory(session,identity,kind,"",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,status)),/SESSION_LOST/);
+  await assert.rejects(readNativeEntitlementHistory(session,identity,kind,"",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,503)),/HISTORY_UNAVAILABLE/);
+ }
 });

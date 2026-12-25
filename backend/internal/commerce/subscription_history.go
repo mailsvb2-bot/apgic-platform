@@ -8,6 +8,7 @@ import (
 // StoreSubscriptionHistory is a current projection of verified store rights.
 // It does not expose an internal balance, initiate renewal, or cancel billing.
 type StoreSubscriptionHistory struct {
+	IdentityID string                  `json:"identity_id"`
 	Scope      string                  `json:"scope"`
 	ObservedAt time.Time               `json:"observed_at"`
 	Items      []StoreSubscriptionItem `json:"items"`

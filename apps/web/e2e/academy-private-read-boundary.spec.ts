@@ -18,6 +18,7 @@ test("a slow public catalog cannot block an independently confirmed private auth
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:draft.version_id,modules:[],lessons:[]};
   else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
   else throw Error("unmocked academy path: "+path);
@@ -41,6 +42,7 @@ for(const change of ["REVOKED","WRONG_VERSION","MISSING_VERSION"] as const) test
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:revoked?[]:[draft.id]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/learn")){data={lessons:[lesson]};revoked=true;}
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/appeals"))data={appeals:[]};
@@ -71,6 +73,7 @@ test("navigation away from a delayed learner read cannot reopen its private cont
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/learn")){learnStarted();await gate;data={lessons:[lesson]};}
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/appeals"))data={appeals:[]};
@@ -100,6 +103,7 @@ for(const [status,code] of [[401,"CLIENT_SESSION_REQUIRED"],[402,"ACADEMY_ENTITL
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/learn"))data={lessons:[lesson]};
   else if(path.endsWith("/attempts"))return route.fulfill({status,json:{code}});
   else if(path.endsWith("/appeals"))data={appeals:[]};
@@ -131,6 +135,7 @@ for(const change of ["REVOKED","WRONG_VERSION","SESSION_EXPIRED","TIMEOUT"] as c
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[draft.id]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/learn"))data={lessons:[lesson]};
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/appeals"))data={appeals:[]};
@@ -163,6 +168,7 @@ for(const change of ["401","403","VERSION","BODY","TIMEOUT"] as const) test(`aut
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
   else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
   else if(path.endsWith("/outline")){
    reads++;

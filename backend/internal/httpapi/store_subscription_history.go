@@ -57,8 +57,16 @@ func registerStoreSubscriptionHistory(mux *http.ServeMux, store FinanceStore, se
 			writeDemandError(w, r, http.StatusNotFound, "SUBSCRIPTION_HISTORY_CURSOR_NOT_FOUND", "Страница подписок не найдена.", false, nil)
 			return
 		}
-		if err != nil {
+		if err != nil || out.IdentityID != owner {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "SUBSCRIPTION_HISTORY_UNAVAILABLE", "История подписок недоступна.", true, nil)
+			return
+		}
+		current, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if current != owner {
+			writeDemandError(w, r, http.StatusForbidden, "SUBSCRIPTION_SCOPE_CHANGED", "Сессия клиента изменилась.", false, nil)
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
