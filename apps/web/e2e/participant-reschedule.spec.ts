@@ -30,7 +30,7 @@ test("client and specialist agree on exact minute without changing order or comm
   });
  }
  const specialist=await context.newPage();await page.clock.install();await specialist.clock.install();await wire(page,"client");await wire(specialist,"specialist");
- await page.goto("/personal");await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
+ await page.goto("/personal");const toggle=page.getByRole("button",{name:/^Перенести консультацию \/ предложения: Ирина/});await expect(toggle).toHaveAttribute("aria-expanded","false");await toggle.focus();await page.keyboard.press("Enter");await expect(page.getByRole("button",{name:/^Скрыть предложения: Ирина/})).toHaveAttribute("aria-expanded","true");
  await expect(page.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
  const first=new Date(start.getTime()+60000);
  await page.getByLabel("Новая дата и время").fill(local(first));await page.getByRole("button",{name:"Предложить перенос"}).click();
@@ -41,9 +41,9 @@ test("client and specialist agree on exact minute without changing order or comm
  const section=specialist.getByRole("region",{name:"Календарь и записи специалиста"});
  await section.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
  await expect(section.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
- conflict=true;await section.getByRole("button",{name:"Согласиться"}).click();
- await expect(section.getByRole("alert").filter({hasText:"Время недоступно"})).toBeVisible();expect(actual).toBe(start.toISOString());
- conflict=false;loseDecision=true;await section.getByRole("button",{name:"Согласиться"}).click();await expect.poll(()=>actual).toBe(first.toISOString());
+ conflict=true;const accept=section.getByRole("button",{name:/^Согласиться: .+ → /});await accept.focus();await specialist.keyboard.press("Enter");
+ await expect(section.getByRole("alert").filter({hasText:"Время недоступно"})).toBeVisible();expect(actual).toBe(start.toISOString());await expect(accept).toBeFocused();
+ conflict=false;loseDecision=true;await specialist.keyboard.press("Enter");await expect.poll(()=>actual).toBe(first.toISOString());await expect(section.getByLabel("Месяц")).toBeFocused();
  // The initiating client did not click Accept or reload: a fresh read of
  // the actual booking must move their outer calendar automatically.
  await page.clock.fastForward(61000);await expect(page.locator('time[datetime="'+first.toISOString()+'"]')).toBeVisible();
@@ -52,10 +52,10 @@ test("client and specialist agree on exact minute without changing order or comm
  await section.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
  await section.getByLabel("Новая дата и время").fill(local(earlier));await section.getByRole("button",{name:"Предложить перенос"}).click();
  await expect(section.getByText("Ожидает согласования",{exact:false})).toBeVisible();expect(actual).toBe(first.toISOString());
- await expect(page.getByRole("button",{name:"Скрыть предложения"})).toBeVisible();await page.getByRole("button",{name:"Обновить предложения"}).click();await page.getByRole("button",{name:"Согласиться"}).click();
+ await expect(page.getByRole("button",{name:"Скрыть предложения"})).toBeVisible();await page.getByRole("button",{name:"Обновить предложения"}).click();const clientAccept=page.getByRole("button",{name:/^Согласиться: Ирина.+ → /});await clientAccept.focus();await page.keyboard.press("Enter");
  await expect.poll(()=>actual).toBe(earlier.toISOString());expect(acceptances).toBe(2);
  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
- await expect(page.locator('time[datetime="'+earlier.toISOString()+'"]')).toBeVisible();
+ await expect(page.locator('time[datetime="'+earlier.toISOString()+'"]')).toBeVisible();await expect(page.getByRole("button",{name:/^Скрыть предложения: Ирина/})).toBeFocused();
  // Specialist initiator also converges, rather than reverting to the
  // historical accepted row for the first move.
  await specialist.clock.fastForward(61000);

@@ -335,7 +335,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
       await page.getByRole("button",{name:"Найти более раннюю консультацию"}).click();
       await expect(page.getByText("Без повторной оплаты")).toBeVisible();
     }
-    await page.getByRole("button",{name:"Перенести запись",exact:true}).click();
+    await page.getByRole("button",{name:/^Перенести запись:/}).click();
     if(outcome==="confirmed"){
       // The paid transfer already committed, but its final order readback is
       // deliberately suspended. The calendar poll observes the new start in
@@ -344,7 +344,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
       await page.clock.fastForward(61000);
       await expect(page.locator('time[datetime="'+newStart+'"]')).toBeVisible();
       await expect(page.getByRole("textbox",{name:"Как к вам обращаться"})).toHaveValue("Черновик");
-      await expect(page.getByRole("button",{name:"Перенести запись",exact:true})).toBeDisabled();
+      await expect(page.getByRole("button",{name:/^Перенести запись:/})).toBeDisabled();
       expect(posted).toBe(1);late();
       await expect(page).toHaveURL(new RegExp(`/bookings/${booking}$`));
       await expect(page.getByText("Запись подтверждена").first()).toBeVisible();
@@ -363,7 +363,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
     }else{
       await expect(page.getByRole("alert").filter({hasText:"Операция не подтверждена"})).toBeVisible();
       await expect(page).toHaveURL(/\/personal$/);
-      await expect(page.getByRole("button",{name:"Перенести запись",exact:true})).toHaveCount(0);
+      await expect(page.getByRole("button",{name:/^Перенести запись:/})).toHaveCount(0);
     }
     expect(posted).toBe(1);expect(checkout).toBe(0);
   });
@@ -482,3 +482,34 @@ for(const outcome of ["different-account","session-revoked","authority-unavailab
   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
  });
 }
+
+test("keyboard waitlist actions identify the exact request and preserve intentional focus",async({page})=>{
+ const until=new Date(Date.now()+86400000).toISOString();
+ const entries=[
+  {request:{id:"wait-one",mode:"SPECIFIC",before:until},specialist_name:"Первый специалист",candidates:[]},
+  {request:{id:"wait-two",mode:"SPECIFIC",before:until},specialist_name:"Второй специалист",candidates:[]},
+ ];
+ let release:()=>void=()=>{},removed:string[]=[],received=0;
+ await page.route("**/v1/client/personal",r=>r.fulfill({json:{...makeView(),upcoming:[]}}));
+ await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:entries.filter(e=>!removed.includes(e.request.id))}}));
+ await page.route("**/v1/client/waitlist/*",async r=>{
+  expect(r.request().method()).toBe("DELETE");
+  const id=r.request().url().split("/").at(-1)!;
+  await new Promise<void>(resolve=>{release=resolve;received++;});
+  removed.push(id);await r.fulfill({status:204});
+ });
+ await page.goto("/personal");
+ const first=page.getByRole("button",{name:/^Прекратить ожидание: Первый специалист/});
+ const second=page.getByRole("button",{name:/^Прекратить ожидание: Второй специалист/});
+ const refresh=page.getByRole("button",{name:"Проверить лист ожидания"});
+ await first.focus();await page.keyboard.press("Enter");
+ await expect(first).toBeDisabled();await expect.poll(()=>received).toBe(1);
+ release();await expect(first).toHaveCount(0);await expect(refresh).toBeFocused();
+ await second.focus();await page.keyboard.press("Enter");await expect(second).toBeDisabled();
+ const unrelated=page.getByRole("textbox",{name:"Как к вам обращаться"});
+ await unrelated.focus();
+ await expect(unrelated).toBeFocused();
+ await expect.poll(()=>received).toBe(2);
+ release();await expect(second).toHaveCount(0);await expect(unrelated).toBeFocused();
+ expect(removed).toEqual(["wait-one","wait-two"]);
+});
