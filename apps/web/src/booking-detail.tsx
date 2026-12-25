@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import ConsultationResultView from "./consultation-result";
 import ConsultationJourney from "./consultation-journey";
 import ConsultationHistory from "./consultation-history";
+import {BookingCalendarExportLink} from "./booking-calendar-export";
 
 import type { BookingStatus, OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 import {requireOwnedBookingStatus, requireOwnedOrderForBooking} from "../../../packages/contracts/src/booking-status";
@@ -129,6 +130,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           ) : null}
           {booking.starts_at ? <p>Начало: {new Date(booking.starts_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.ends_at ? <p>Окончание: {new Date(booking.ends_at).toLocaleString("ru-RU")}.</p> : null}
+          {booking.state==="CONFIRMED"&&booking.ends_at&&Date.parse(booking.ends_at)>Date.now()?<p><BookingCalendarExportLink bookingID={bookingID}/></p>:null}
           {booking.state === "HELD" || booking.state === "PENDING_PAYMENT" ?
             <p>Это ещё не подтверждённая консультация. Не совершайте повторную оплату без проверки заказа.</p> : null}
           {(booking.state === "CONFIRMED" || booking.state === "COMPLETED") ? (

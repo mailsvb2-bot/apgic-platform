@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {BookingCalendarExportLink} from "./booking-calendar-export";
 import {localMinuteToISO,parseRescheduleRequest,parseRescheduleSnapshot,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleRequest,type RescheduleSnapshot,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
 export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChanged,onSessionLost,onUnavailable}:{bookingID:string;startsAt:string;endsAt:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost?:()=>void;onUnavailable?:(bookingID:string)=>void}){
@@ -93,6 +94,7 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,onChan
  }
  return <div className="consultation-reschedule">
   <button type="button" disabled={busy} onClick={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</button>{incoming>0&&<strong role="status"> На согласование: {incoming}</strong>}
+  {snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.ends_at)>Date.now()&&<p><BookingCalendarExportLink bookingID={bookingID}/></p>}
   {!open&&error&&<p role="status">{error}</p>}
   {open&&<section aria-label="Согласование переноса консультации">
   {snapshot?<p role="status">Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</p>:<p>Актуальное время записи не подтверждено.</p>}

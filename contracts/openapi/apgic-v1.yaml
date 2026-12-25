@@ -1686,6 +1686,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/bookings/{id}/calendar.ics:
+    get:
+      operationId: exportBookingCalendar
+      summary: Download a private, current, confirmed consultation calendar snapshot
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: One private VEVENT with stable UID and applied schedule revision, no external sync
+          content:
+            text/calendar:
+              schema: { type: string }
+        '400': { description: Invalid booking identifier }
+        '401': { description: Signed session required }
+        '404': { description: Unknown or foreign booking }
+        '409': { description: No currently exportable confirmed appointment }
+        '503': { description: Canonical owner unavailable }
   /v1/bookings/{id}/reschedule-requests:
     get:
       operationId: listBookingRescheduleRequests

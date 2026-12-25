@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/calendar"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
@@ -84,6 +85,29 @@ func (c *Checker) readRescheduleRequest(ctx context.Context, actor, bookingID, i
 	return scanRescheduleRequest(c.db.QueryRowContext(ctx, participantRequestProjection+" AND q.id=$3::uuid", actor, bookingID, id))
 }
 
+const participantAppointmentSource = ` FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
+ WHERE b.id=$2::uuid AND $1::uuid IN (b.client_identity_id,s.specialist_identity_id)
+ AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted($1::uuid)`
+
+// ReadBookingCalendarExport uses the same canonical participant authority as
+// the signed appointment/proposals view. One statement binds the appointment
+// and all applied revisions, independent of external calendar availability.
+func (c *Checker) ReadBookingCalendarExport(ctx context.Context, actor, bookingID string) (calendar.BookingExport, error) {
+	var out calendar.BookingExport
+	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) {
+		return out, specialist.ErrSlotInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	err := c.db.QueryRowContext(ctx, `SELECT b.id::text,b.state,b.starts_at,b.ends_at,b.updated_at,
+ (SELECT count(*) FROM booking_reschedules rev WHERE rev.booking_id=b.id)`+participantAppointmentSource, actor, bookingID).
+		Scan(&out.BookingID, &out.State, &out.StartsAt, &out.EndsAt, &out.UpdatedAt, &out.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.BookingExport{}, specialist.ErrOfferNotAuthorized
+	}
+	return out, err
+}
+
 func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, bookingID string) (specialist.RescheduleSnapshot, error) {
 	var out specialist.RescheduleSnapshot
 	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) {
@@ -98,9 +122,7 @@ func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, book
 		return out, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `SELECT b.id::text,b.state,b.starts_at,b.ends_at FROM bookings b JOIN booking_slots s ON s.id=b.slot_id
- WHERE b.id=$2::uuid AND $1::uuid IN (b.client_identity_id,s.specialist_identity_id)
- AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted($1::uuid)`, actor, bookingID).Scan(&out.Booking.BookingID, &out.Booking.State, &out.Booking.StartsAt, &out.Booking.EndsAt)
+	err = tx.QueryRowContext(ctx, `SELECT b.id::text,b.state,b.starts_at,b.ends_at`+participantAppointmentSource, actor, bookingID).Scan(&out.Booking.BookingID, &out.Booking.State, &out.Booking.StartsAt, &out.Booking.EndsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, specialist.ErrOfferNotAuthorized
 	}
