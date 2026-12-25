@@ -53,6 +53,13 @@ def main() -> None:
         'refusing deployment: managed migration contains transaction control',
         'deploy/staging/apply-staging-migrations.sh',
         '=== Reconcile migration ledger ===',
+        'umask 022',
+        'install -d -m 0755 bin',
+        'chmod 0755 bin/apgic-api bin/apgic-event-gateway bin/apgic-outbox-worker bin/apgic-finance-worker',
+        'chmod 0700 bin/apgic-finance-mfa-admin',
+        'chmod 0700 bin/apgic-specialist-moderator-admin',
+        'find -P .next -type d -exec chmod 0755 {} +',
+        'find -P .next -type f -exec chmod a+rX {} +',
         'go build -o bin/apgic-api ./cmd/api',
         'go build -o bin/apgic-outbox-worker ./cmd/outbox-worker',
         'go build -o bin/apgic-finance-worker ./cmd/finance-worker',
@@ -93,6 +100,9 @@ def main() -> None:
     ):
         require(text, needle)
 
+    ordered(text, 'umask 022', 'go build -o bin/apgic-api ./cmd/api')
+    ordered(text, 'chmod 0755 bin/apgic-api bin/apgic-event-gateway bin/apgic-outbox-worker bin/apgic-finance-worker', 'systemctl restart apgic-api-staging.service')
+    ordered(text, 'find -P .next -type f -exec chmod a+rX {} +', 'systemctl restart apgic-web-staging.service')
     ordered(text, 'flock -n 9', 'APGIC_MOBILE_POLICY_VERSION is required')
     ordered(text, 'APGIC_MOBILE_POLICY_VERSION is required', 'APGIC_OUTBOX_WORKER_ENABLED')
     ordered(text, 'APGIC_OUTBOX_WORKER_ENABLED', 'git fetch origin main')

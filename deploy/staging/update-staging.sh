@@ -222,25 +222,39 @@ if [[ "${APGIC_UPDATE_REEXEC:-0}" != "1" ]]; then
   APGIC_UPDATE_REEXEC=1 exec bash "$REPO_ROOT/deploy/staging/update-staging.sh" "$TARGET_SHA"
 fi
 
-echo "=== Build API, event gateway, outbox worker and finance worker ==="
-cd "$REPO_ROOT/backend"
-mkdir -p bin
-go build -o bin/apgic-api ./cmd/api
-go build -o bin/apgic-event-gateway ./cmd/event-gateway
-go build -o bin/apgic-outbox-worker ./cmd/outbox-worker
-go build -o bin/apgic-finance-worker ./cmd/finance-worker
-go build -o bin/apgic-finance-mfa-admin ./cmd/finance-mfa-admin
-go build -o bin/apgic-specialist-moderator-admin ./cmd/specialist-moderator-admin
-chmod 0700 bin/apgic-specialist-moderator-admin
+# Runtime artifacts are consumed by DynamicUser services, not by the root
+# deploy operator. A restrictive caller umask must not make a successful build
+# unexecutable. Isolate the artifact umask from secrets, logs and migrations.
+(
+  umask 022
+  echo "=== Build API, event gateway, outbox worker and finance worker ==="
+  cd "$REPO_ROOT/backend"
+  install -d -m 0755 bin
+  go build -o bin/apgic-api ./cmd/api
+  go build -o bin/apgic-event-gateway ./cmd/event-gateway
+  go build -o bin/apgic-outbox-worker ./cmd/outbox-worker
+  go build -o bin/apgic-finance-worker ./cmd/finance-worker
+  go build -o bin/apgic-finance-mfa-admin ./cmd/finance-mfa-admin
+  go build -o bin/apgic-specialist-moderator-admin ./cmd/specialist-moderator-admin
+  chmod 0755 bin/apgic-api bin/apgic-event-gateway bin/apgic-outbox-worker bin/apgic-finance-worker
+  chmod 0700 bin/apgic-finance-mfa-admin
+  chmod 0700 bin/apgic-specialist-moderator-admin
 
-echo "=== Build Web ==="
-cd "$REPO_ROOT/apps/web"
-npm install --ignore-scripts --no-audit --no-fund --package-lock=false
-npm run build
+  echo "=== Build Web ==="
+  cd "$REPO_ROOT/apps/web"
+  npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+  npm run build
 
-# Next.js may rewrite the tracked next-env.d.ts during build. Deployment
-# artifacts must never make the canonical checkout diverge from GitHub.
-git restore -- next-env.d.ts
+  # Next.js may rewrite the tracked next-env.d.ts during build. Deployment
+  # artifacts must never make the canonical checkout diverge from GitHub.
+  git restore -- next-env.d.ts
+
+  # The Next build directory is generated and must be readable by the web
+  # service, including pre-existing artifacts created under a stricter mask.
+  find -P .next -type d -exec chmod 0755 {} +
+  find -P .next -type f -exec chmod a+rX {} +
+  test -s .next/BUILD_ID
+)
 
 cd "$REPO_ROOT"
 
