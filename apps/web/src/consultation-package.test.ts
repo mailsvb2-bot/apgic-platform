@@ -18,3 +18,13 @@ test("signed package owner, terms product and unknown/error state remain distinc
  assert.throws(()=>requireConsultationPackageConfiguration(owner,c,a));
  assert.throws(()=>requireConsultationPackageConfiguration(owner,b,c),/SESSION_CHANGED/);
 });
+
+test("package planning amounts are explicitly configured exact sums, never financial authority",async()=>{
+ const {validConsultationPackagePlan,consultationPackagePlanningLabel,requireConsultationPackageTerms}=await import("../../../packages/contracts/src/consultation-package.ts");
+ assert.equal(validConsultationPackagePlan([150000,160000,170000,170000,175000],5,825000),true);
+ for(const invalid of [[],[825000],[0,160000,170000,170000,325000],[150000,160000,170000,170000,175001],[150000,160000,170000,170000,175000.1]])assert.equal(validConsultationPackagePlan(invalid,5,825000),false);
+ assert.match(consultationPackagePlanningLabel(requireConsultationPackageTerms(terms)),/не задан/);
+ const planned=requireConsultationPackageTerms({...terms,planned_unit_amounts_minor:[150000,160000,170000,170000,175000]});
+ assert.match(consultationPackagePlanningLabel(planned),/не подтверждение оплаты/);
+ assert.throws(()=>requireConsultationPackageTerms({...terms,planned_unit_amounts_minor:[1,2,3,4,5]}),/INVALID/);
+});

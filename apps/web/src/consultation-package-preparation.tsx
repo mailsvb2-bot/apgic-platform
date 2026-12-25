@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {ConsultationPackageView,ConsultationPackageTerms,ConsultationPackagePreparation} from "../../../packages/contracts/src/generated/apgic-v1";
-import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation} from "../../../packages/contracts/src/consultation-package";
+import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePlanningLabel,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation} from "../../../packages/contracts/src/consultation-package";
 
 export function ConsultationPackagePreparationView({identity,onSessionLost}:{identity:string;onSessionLost:()=>void}){
  const [view,setView]=useState<ConsultationPackageView|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -48,8 +48,8 @@ export function ConsultationPackagePreparationView({identity,onSessionLost}:{ide
  return <section className="personal-section" aria-label="Пакеты консультаций"><h2>Пакеты консультаций</h2><p>{consultationPackageMessage}</p>
   <button type="button" disabled={busy} onClick={()=>{opened.current=true;void load();}}>Проверить пакеты консультаций</button>
   {error&&<p role="alert">{error}</p>}
-  {view&&<><h3>Подтверждённые условия предложения</h3>{!view.offers.length?<p>Нет настроенных предложений.</p>:<ul>{view.offers.map(t=><li key={t.id}><strong>{t.product_name}</strong><p>{t.service_name}: {consultationPackagePresentation(t)}</p>
+  {view&&<><h3>Подтверждённые условия предложения</h3>{!view.offers.length?<p>Нет настроенных предложений.</p>:<ul>{view.offers.map(t=><li key={t.id}><strong>{t.product_name}</strong><p>{t.service_name}: {consultationPackagePresentation(t)} · {consultationPackagePlanningLabel(t)}</p>
    <button type="button" disabled={busy||view.preparations.some(p=>p.terms.product_id===t.product_id&&["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state))} onClick={()=>void load({terms:t})}>Подготовить без оплаты: {t.product_name}</button></li>)}</ul>}
-   <h3>Моя подготовка</h3>{!view.preparations.length?<p>Нет сохранённых подготовок.</p>:<ul>{view.preparations.map(p=><li key={p.id}><strong>{p.terms.product_name}</strong><p>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)}</p><p>До {new Date(p.expires_at).toLocaleString("ru-RU")} · заказ и запись не созданы.</p>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?<button type="button" disabled={busy} onClick={()=>void load({cancel:p})}>Отменить подготовку: {p.terms.product_name}</button>:null}</li>)}</ul>}</>}
+   <h3>Моя подготовка</h3>{!view.preparations.length?<p>Нет сохранённых подготовок.</p>:<ul>{view.preparations.map(p=><li key={p.id}><strong>{p.terms.product_name}</strong><p>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</p><p>До {new Date(p.expires_at).toLocaleString("ru-RU")} · заказ и запись не созданы.</p>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?<button type="button" disabled={busy} onClick={()=>void load({cancel:p})}>Отменить подготовку: {p.terms.product_name}</button>:null}</li>)}</ul>}</>}
  </section>;
 }

@@ -162,9 +162,12 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	input := func(rev, amount int) string {
 		return fmt.Sprintf(`{"specialist_offer_id":%q,"expected_revision":%d,"session_units":5,"validity_days":90,"amount_minor":%d,"currency":"RUB"}`, offer.ID, rev, amount)
 	}
+	plannedInput := strings.TrimSuffix(input(0, 825000), "}") + `,"planned_unit_amounts_minor":[150000,160000,170000,170000,175000]}`
+	badPlan := strings.Replace(plannedInput, "175000", "175001", 1)
+	call(seller, "POST", orgPath, "invalid-plan-key", badPlan, 400, nil)
 	var terms commerce.ConsultationPackageTerms
-	call(seller, "POST", orgPath, "terms-key-first", input(0, 825000), 201, &terms)
-	if terms.Revision != 1 || terms.AmountMinor != 825000 || terms.SessionUnits != 5 || !terms.Eligible {
+	call(seller, "POST", orgPath, "terms-key-first", plannedInput, 201, &terms)
+	if terms.Revision != 1 || terms.AmountMinor != 825000 || terms.SessionUnits != 5 || !terms.Eligible || len(terms.PlannedUnitAmountsMinor) != 5 || terms.PlannedUnitAmountsMinor[4] != 175000 {
 		t.Fatalf("terms %+v", terms)
 	}
 	// Every independent classification owner rejects the already prepared
@@ -174,12 +177,19 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 			t.Fatalf("cross-classification %s bypass: %v", table, e)
 		}
 	}
+	// Direct SQL cannot manufacture a different allocation plan for the
+	// same package total. Existing legitimate revision remains immutable.
+	if _, e := c.db.ExecContext(ctx, `INSERT INTO consultation_package_terms(id,product_id,specialist_offer_id,revision,session_units,validity_days,amount_minor,currency,configured_by,idempotency_key,planned_unit_amounts_minor)
+	 VALUES(gen_random_uuid(),$1::uuid,$2::uuid,2,5,90,825000,'RUB',$3::uuid,'invalid-direct-plan','[1,1,1,1,1]'::jsonb)`, product.ID, offer.ID, seller); e == nil || !strings.Contains(e.Error(), "consultation_package_plan_exact") {
+		t.Fatalf("invalid direct planning allocation accepted: %v", e)
+	}
 	var replay commerce.ConsultationPackageTerms
-	call(seller, "POST", orgPath, "terms-key-first", input(0, 825000), 201, &replay)
+	call(seller, "POST", orgPath, "terms-key-first", plannedInput, 201, &replay)
 	if replay.ID != terms.ID {
 		t.Fatal("term replay minted revision")
 	}
 	call(seller, "POST", orgPath, "terms-key-first", input(0, 825001), 409, nil)
+	call(seller, "POST", orgPath, "terms-key-first", strings.Replace(strings.Replace(plannedInput, "150000", "149999", 1), "175000", "175001", 1), 409, nil)
 	call(foreign, "POST", orgPath, "foreign-terms-key", input(1, 830000), 403, nil)
 	if _, err = c.db.ExecContext(ctx, `UPDATE consultation_package_terms SET amount_minor=1 WHERE id=$1::uuid`, terms.ID); err == nil {
 		t.Fatal("immutable configured price changed")
@@ -189,7 +199,7 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	}
 	var view commerce.ConsultationPackageView
 	call(buyer, "GET", clientPath, "", "", 200, &view)
-	if len(view.Offers) != 1 || view.Offers[0].ID != terms.ID || len(view.Preparations) != 0 || view.IdentityID != buyer || view.CheckoutState != commerce.ConsultationPackageCheckoutBlocked {
+	if len(view.Offers) != 1 || view.Offers[0].ID != terms.ID || len(view.Offers[0].PlannedUnitAmountsMinor) != 5 || len(view.Preparations) != 0 || view.IdentityID != buyer || view.CheckoutState != commerce.ConsultationPackageCheckoutBlocked {
 		t.Fatalf("buyer view %+v", view)
 	}
 	body := fmt.Sprintf(`{"terms_id":%q}`, terms.ID)
@@ -223,7 +233,7 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 		}
 		prep = p
 	}
-	if prep.ID == "" || prep.OrderCreated || prep.ServiceAccess || prep.State != "PREPARED" || prep.Terms.AmountMinor != 825000 || prep.CheckoutState != commerce.ConsultationPackageCheckoutBlocked {
+	if prep.ID == "" || prep.OrderCreated || prep.ServiceAccess || prep.State != "PREPARED" || prep.Terms.AmountMinor != 825000 || len(prep.Terms.PlannedUnitAmountsMinor) != 5 || prep.Terms.PlannedUnitAmountsMinor[4] != 175000 || prep.CheckoutState != commerce.ConsultationPackageCheckoutBlocked {
 		t.Fatalf("prep %+v", prep)
 	}
 	call(buyer, "POST", prepPath, "prepare-second-key", body, 409, nil)
@@ -237,8 +247,12 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	}
 	var next commerce.ConsultationPackageTerms
 	call(seller, "POST", orgPath, "terms-key-second", input(1, 900000), 201, &next)
+	if next.PlannedUnitAmountsMinor != nil {
+		t.Fatal("old plan silently copied into new terms")
+	}
+	view = commerce.ConsultationPackageView{}
 	call(buyer, "GET", clientPath, "", "", 200, &view)
-	if len(view.Preparations) != 1 || view.Preparations[0].Terms.AmountMinor != 825000 || view.Preparations[0].State != "STALE_TERMS" || view.Offers[0].AmountMinor != 900000 {
+	if len(view.Preparations) != 1 || view.Preparations[0].Terms.AmountMinor != 825000 || len(view.Preparations[0].Terms.PlannedUnitAmountsMinor) != 5 || view.Preparations[0].Terms.PlannedUnitAmountsMinor[4] != 175000 || view.Preparations[0].State != "STALE_TERMS" || view.Offers[0].AmountMinor != 900000 {
 		t.Fatalf("immutable original quote %+v", view)
 	}
 	var cancelled commerce.ConsultationPackagePreparation

@@ -3,7 +3,9 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
@@ -13,14 +15,18 @@ import (
 // order, reserve a consultation slot, grant a service, charge or settle money.
 const consultationPackageTermColumns = `t.id::text,t.product_id::text,p.name,t.specialist_offer_id::text,service.name,
  t.revision,t.session_units,t.validity_days,t.amount_minor,t.currency,t.created_at,
- apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id)`
+ apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id),coalesce(t.planned_unit_amounts_minor::text,'null')`
 const consultationPackageTermJoin = ` JOIN products p ON p.id=t.product_id
  JOIN specialist_bookable_offers offer ON offer.id=t.specialist_offer_id
  JOIN products service ON service.id=offer.product_id `
 
 func scanConsultationPackageTerms(row interface{ Scan(...any) error }) (commerce.ConsultationPackageTerms, error) {
 	var t commerce.ConsultationPackageTerms
-	err := row.Scan(&t.ID, &t.ProductID, &t.ProductName, &t.SpecialistOfferID, &t.ServiceName, &t.Revision, &t.SessionUnits, &t.ValidityDays, &t.AmountMinor, &t.Currency, &t.CreatedAt, &t.Eligible)
+	var plan string
+	err := row.Scan(&t.ID, &t.ProductID, &t.ProductName, &t.SpecialistOfferID, &t.ServiceName, &t.Revision, &t.SessionUnits, &t.ValidityDays, &t.AmountMinor, &t.Currency, &t.CreatedAt, &t.Eligible, &plan)
+	if err == nil {
+		err = json.Unmarshal([]byte(plan), &t.PlannedUnitAmountsMinor)
+	}
 	return t, err
 }
 func consultationPackageTx(ctx context.Context, c *Checker) (*sql.Tx, error) {
@@ -47,8 +53,24 @@ func consultationPackageOwner(ctx context.Context, tx *sql.Tx, actor, org, produ
 	}
 	return err
 }
+func validConsultationPackagePlan(plan []int64, units int, total int64) bool {
+	if plan == nil {
+		return true
+	}
+	if len(plan) != units {
+		return false
+	}
+	var sum int64
+	for _, amount := range plan {
+		if amount <= 0 || amount > total-sum {
+			return false
+		}
+		sum += amount
+	}
+	return sum == total
+}
 func validConsultationPackageTerms(input commerce.ConsultationPackageTermsInput, key string) bool {
-	return financeUUIDPattern.MatchString(input.SpecialistOfferID) && input.ExpectedRevision >= 0 && input.ExpectedRevision < (1<<62) && input.SessionUnits >= 1 && input.SessionUnits <= 1000 && input.ValidityDays >= 1 && input.ValidityDays <= 365 && input.AmountMinor > 0 && input.AmountMinor <= 10000000000 && input.Currency == "RUB" && commerce.ValidConsultationPackageKey(key)
+	return financeUUIDPattern.MatchString(input.SpecialistOfferID) && input.ExpectedRevision >= 0 && input.ExpectedRevision < (1<<62) && input.SessionUnits >= 1 && input.SessionUnits <= 1000 && input.ValidityDays >= 1 && input.ValidityDays <= 365 && input.AmountMinor > 0 && input.AmountMinor <= 10000000000 && input.Currency == "RUB" && commerce.ValidConsultationPackageKey(key) && validConsultationPackagePlan(input.PlannedUnitAmountsMinor, input.SessionUnits, input.AmountMinor)
 }
 func (c *Checker) ConfigureConsultationPackage(ctx context.Context, actor, org, product, key string, input commerce.ConsultationPackageTermsInput) (commerce.ConsultationPackageTerms, error) {
 	if !validConsultationPackageTerms(input, key) {
@@ -64,7 +86,7 @@ func (c *Checker) ConfigureConsultationPackage(ctx context.Context, actor, org, 
 	}
 	saved, err := scanConsultationPackageTerms(tx.QueryRowContext(ctx, `SELECT `+consultationPackageTermColumns+` FROM consultation_package_terms t `+consultationPackageTermJoin+` WHERE t.product_id=$1::uuid AND t.configured_by=$2::uuid AND t.idempotency_key=$3`, product, actor, key))
 	if err == nil {
-		if saved.SpecialistOfferID != input.SpecialistOfferID || saved.Revision != input.ExpectedRevision+1 || saved.SessionUnits != input.SessionUnits || saved.ValidityDays != input.ValidityDays || saved.AmountMinor != input.AmountMinor || saved.Currency != input.Currency {
+		if saved.SpecialistOfferID != input.SpecialistOfferID || saved.Revision != input.ExpectedRevision+1 || saved.SessionUnits != input.SessionUnits || saved.ValidityDays != input.ValidityDays || saved.AmountMinor != input.AmountMinor || saved.Currency != input.Currency || !slices.Equal(saved.PlannedUnitAmountsMinor, input.PlannedUnitAmountsMinor) {
 			return commerce.ConsultationPackageTerms{}, commerce.ErrConsultationPackageConflict
 		}
 		return saved, tx.Commit()
@@ -85,7 +107,15 @@ func (c *Checker) ConfigureConsultationPackage(ctx context.Context, actor, org, 
 	if err != nil {
 		return commerce.ConsultationPackageTerms{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO consultation_package_terms(id,product_id,specialist_offer_id,revision,session_units,validity_days,amount_minor,currency,configured_by,idempotency_key) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::uuid,$10)`, id, product, input.SpecialistOfferID, revision+1, input.SessionUnits, input.ValidityDays, input.AmountMinor, input.Currency, actor, key)
+	var planned any
+	if input.PlannedUnitAmountsMinor != nil {
+		encoded, e := json.Marshal(input.PlannedUnitAmountsMinor)
+		if e != nil {
+			return commerce.ConsultationPackageTerms{}, e
+		}
+		planned = string(encoded)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO consultation_package_terms(id,product_id,specialist_offer_id,revision,session_units,validity_days,amount_minor,currency,configured_by,idempotency_key,planned_unit_amounts_minor) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::uuid,$10,$11::jsonb)`, id, product, input.SpecialistOfferID, revision+1, input.SessionUnits, input.ValidityDays, input.AmountMinor, input.Currency, actor, key, planned)
 	if err != nil {
 		return commerce.ConsultationPackageTerms{}, err
 	}
@@ -139,7 +169,11 @@ const consultationPackagePrepJoin = ` FROM consultation_package_preparations q J
 func scanConsultationPackagePrep(row interface{ Scan(...any) error }) (commerce.ConsultationPackagePreparation, error) {
 	out := commerce.ConsultationPackagePreparation{CheckoutState: commerce.ConsultationPackageCheckoutBlocked}
 	t := &out.Terms
-	err := row.Scan(&out.ID, &out.BuyerIdentityID, &out.State, &out.ExpiresAt, &t.ID, &t.ProductID, &t.ProductName, &t.SpecialistOfferID, &t.ServiceName, &t.Revision, &t.SessionUnits, &t.ValidityDays, &t.AmountMinor, &t.Currency, &t.CreatedAt, &t.Eligible)
+	var plan string
+	err := row.Scan(&out.ID, &out.BuyerIdentityID, &out.State, &out.ExpiresAt, &t.ID, &t.ProductID, &t.ProductName, &t.SpecialistOfferID, &t.ServiceName, &t.Revision, &t.SessionUnits, &t.ValidityDays, &t.AmountMinor, &t.Currency, &t.CreatedAt, &t.Eligible, &plan)
+	if err == nil {
+		err = json.Unmarshal([]byte(plan), &t.PlannedUnitAmountsMinor)
+	}
 	return out, err
 }
 func consultationPackageBuyer(ctx context.Context, tx *sql.Tx, actor string) error {

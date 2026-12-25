@@ -1,7 +1,7 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
 import type {ConsultationPackageView,ConsultationPackageTerms,ConsultationPackagePreparation} from "../../../packages/contracts/src/generated/apgic-v1.ts";
-import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation} from "../../../packages/contracts/src/consultation-package.ts";
+import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePlanningLabel,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation} from "../../../packages/contracts/src/consultation-package.ts";
 import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 
 export default function NativeConsultationPackagePreparation({baseURL,sessionCookie,identity,onSessionLost}:PersonalSession&{identity:string;onSessionLost:()=>void}){
@@ -46,7 +46,7 @@ export default function NativeConsultationPackagePreparation({baseURL,sessionCoo
  return <View style={{gap:8}} accessibilityLabel="Пакеты консультаций"><Text style={{fontWeight:"700"}}>Пакеты консультаций</Text><Text>{consultationPackageMessage}</Text>
   {button("Проверить пакеты консультаций",()=>{opened.current=true;void load();},busy)}
   {error?<Text accessibilityRole="alert">{error}</Text>:null}
-  {view?<><Text>Подтверждённые условия предложения</Text>{!view.offers.length?<Text>Нет настроенных предложений.</Text>:view.offers.map(t=><View key={t.id} style={{gap:4}}><Text>{t.product_name}</Text><Text>{t.service_name}: {consultationPackagePresentation(t)}</Text>{button("Подготовить без оплаты: "+t.product_name,()=>void load({terms:t}),busy||view.preparations.some(p=>p.terms.product_id===t.product_id&&["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)))}</View>)}
-   <Text>Моя подготовка</Text>{!view.preparations.length?<Text>Нет сохранённых подготовок.</Text>:view.preparations.map(p=><View key={p.id} style={{gap:4}}><Text>{p.terms.product_name}</Text><Text>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)}</Text><Text>Заказ и запись не созданы.</Text>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?button("Отменить подготовку: "+p.terms.product_name,()=>void load({cancel:p}),busy):null}</View>)}</>:null}
+  {view?<><Text>Подтверждённые условия предложения</Text>{!view.offers.length?<Text>Нет настроенных предложений.</Text>:view.offers.map(t=><View key={t.id} style={{gap:4}}><Text>{t.product_name}</Text><Text>{t.service_name}: {consultationPackagePresentation(t)} · {consultationPackagePlanningLabel(t)}</Text>{button("Подготовить без оплаты: "+t.product_name,()=>void load({terms:t}),busy||view.preparations.some(p=>p.terms.product_id===t.product_id&&["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)))}</View>)}
+   <Text>Моя подготовка</Text>{!view.preparations.length?<Text>Нет сохранённых подготовок.</Text>:view.preparations.map(p=><View key={p.id} style={{gap:4}}><Text>{p.terms.product_name}</Text><Text>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</Text><Text>Заказ и запись не созданы.</Text>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?button("Отменить подготовку: "+p.terms.product_name,()=>void load({cancel:p}),busy):null}</View>)}</>:null}
  </View>;
 }

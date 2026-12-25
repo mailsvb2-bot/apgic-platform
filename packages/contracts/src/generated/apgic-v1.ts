@@ -408,6 +408,7 @@ export interface ConsultationPackageTerms {
   currency: "RUB";
   eligible: boolean;
   id: string;
+  planned_unit_amounts_minor?: Array<number>;
   product_id: string;
   product_name: string;
   revision: number;
@@ -421,6 +422,7 @@ export interface ConsultationPackageTermsInput {
   amount_minor: number;
   currency: "RUB";
   expected_revision: number;
+  planned_unit_amounts_minor?: Array<number>;
   session_units: number;
   specialist_offer_id: string;
   validity_days: number;

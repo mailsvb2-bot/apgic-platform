@@ -8,9 +8,18 @@ const int=(value:unknown,min:number,max:number):value is number=>typeof value===
 const time=(x:unknown)=>typeof x==="string"&&Number.isFinite(Date.parse(x));
 const invalid=()=>new Error("CONSULTATION_PACKAGE_RESPONSE_INVALID");
 const owner=(value:unknown,expected:string)=>{if(!isUUID(value))throw invalid();if(value!==expected)throw new Error("CONSULTATION_PACKAGE_SESSION_CHANGED");};
+export function validConsultationPackagePlan(plan:unknown,units:number,total:number):plan is number[]{
+ return Array.isArray(plan)&&plan.length===units&&plan.every(v=>int(v,1,10000000000))&&plan.reduce((sum,v)=>sum+v,0)===total;
+}
+export function consultationPackagePlanningLabel(t:ConsultationPackageTerms):string{
+ return t.planned_unit_amounts_minor
+  ? "План распределения цены сохранён; это не подтверждение оплаты, возврата, списания консультаций или расчёта со специалистом."
+  : "План распределения цены по консультациям не задан.";
+}
 export function requireConsultationPackageTerms(value:unknown):ConsultationPackageTerms{
  const t=value as ConsultationPackageTerms;
  if(!t||!isUUID(t.id)||!isUUID(t.product_id)||!isUUID(t.specialist_offer_id)||typeof t.product_name!=="string"||!t.product_name||typeof t.service_name!=="string"||!t.service_name||!int(t.revision,1,Number.MAX_SAFE_INTEGER)||!int(t.session_units,1,1000)||!int(t.validity_days,1,365)||!int(t.amount_minor,1,10000000000)||t.currency!=="RUB"||!time(t.created_at)||typeof t.eligible!=="boolean")throw invalid();
+ if(t.planned_unit_amounts_minor!==undefined&&!validConsultationPackagePlan(t.planned_unit_amounts_minor,t.session_units,t.amount_minor))throw invalid();
  return t;
 }
 export function requireConsultationPackagePreparation(value:unknown,expectedIdentity:string):ConsultationPackagePreparation{

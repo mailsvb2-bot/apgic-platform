@@ -17,26 +17,28 @@ var consultationPackageKey = regexp.MustCompile(`^[A-Za-z0-9._~-]{8,128}$`)
 func ValidConsultationPackageKey(key string) bool { return consultationPackageKey.MatchString(key) }
 
 type ConsultationPackageTermsInput struct {
-	SpecialistOfferID string `json:"specialist_offer_id"`
-	ExpectedRevision  int64  `json:"expected_revision"`
-	SessionUnits      int    `json:"session_units"`
-	ValidityDays      int    `json:"validity_days"`
-	AmountMinor       int64  `json:"amount_minor"`
-	Currency          string `json:"currency"`
+	SpecialistOfferID       string  `json:"specialist_offer_id"`
+	ExpectedRevision        int64   `json:"expected_revision"`
+	SessionUnits            int     `json:"session_units"`
+	ValidityDays            int     `json:"validity_days"`
+	AmountMinor             int64   `json:"amount_minor"`
+	Currency                string  `json:"currency"`
+	PlannedUnitAmountsMinor []int64 `json:"planned_unit_amounts_minor,omitempty"`
 }
 type ConsultationPackageTerms struct {
-	ID                string    `json:"id"`
-	ProductID         string    `json:"product_id"`
-	ProductName       string    `json:"product_name"`
-	SpecialistOfferID string    `json:"specialist_offer_id"`
-	ServiceName       string    `json:"service_name"`
-	Revision          int64     `json:"revision"`
-	SessionUnits      int       `json:"session_units"`
-	ValidityDays      int       `json:"validity_days"`
-	AmountMinor       int64     `json:"amount_minor"`
-	Currency          string    `json:"currency"`
-	CreatedAt         time.Time `json:"created_at"`
-	Eligible          bool      `json:"eligible"`
+	ID                      string    `json:"id"`
+	ProductID               string    `json:"product_id"`
+	ProductName             string    `json:"product_name"`
+	SpecialistOfferID       string    `json:"specialist_offer_id"`
+	ServiceName             string    `json:"service_name"`
+	Revision                int64     `json:"revision"`
+	SessionUnits            int       `json:"session_units"`
+	ValidityDays            int       `json:"validity_days"`
+	AmountMinor             int64     `json:"amount_minor"`
+	Currency                string    `json:"currency"`
+	CreatedAt               time.Time `json:"created_at"`
+	Eligible                bool      `json:"eligible"`
+	PlannedUnitAmountsMinor []int64   `json:"planned_unit_amounts_minor,omitempty"`
 }
 type ConsultationPackageOffer struct {
 	ID          string `json:"id"`
