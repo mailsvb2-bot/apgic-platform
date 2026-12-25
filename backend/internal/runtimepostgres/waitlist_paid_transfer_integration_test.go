@@ -218,6 +218,28 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil || reason != "BOOK_CREATED" {
 		t.Fatalf("canonical checkout: %s %v", reason, err)
 	}
+	call := func(method, path, body string, owner *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if owner != nil {
+			r.AddCookie(owner)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+
+	calendarPath := "/v1/bookings/" + booked.ID + "/calendar.ics"
+	for _, test := range []struct {
+		owner  *http.Cookie
+		status int
+	}{
+		{nil, 401}, {cookie, 409}, {foreignCookie, 404},
+	} {
+		resp := call("GET", calendarPath, "", test.owner)
+		if resp.Code != test.status || strings.Contains(resp.Body.String(), "BEGIN:VCALENDAR") || resp.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("unpaid/unauthorized calendar: %d %s", resp.Code, resp.Body.String())
+		}
+	}
 	attempt, err := persistentid.FromRef("payment-attempt", orderID)
 	if err != nil {
 		t.Fatal(err)
@@ -260,13 +282,6 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil || !capture.Applied || calls != 1 {
 		t.Fatalf("signed synthetic capture: %+v calls=%d err=%v", capture, calls, err)
 	}
-	call := func(method, path, body string, owner *http.Cookie) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.AddCookie(owner)
-		w := httptest.NewRecorder()
-		api.ServeHTTP(w, r)
-		return w
-	}
 	orderPath := "/v1/bookings/" + booked.ID + "/order"
 	decodeOrder := func() *demand.OrderStatus {
 		w := call("GET", orderPath, "", cookie)
@@ -276,6 +291,32 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		}
 		return &out
 	}
+	var calendarUID string
+	readCalendar := func(owner *http.Cookie, want time.Time, revision int) string {
+		t.Helper()
+		w := call("GET", calendarPath, "", owner)
+		body := w.Body.String()
+		if w.Code != 200 || w.Header().Get("Content-Type") != "text/calendar; charset=utf-8" || w.Header().Get("Cache-Control") != "private, no-store" ||
+			w.Header().Get("Content-Disposition") != "attachment; filename=apgic-appointment.ics" ||
+			!strings.Contains(body, "DTSTART:"+want.UTC().Format("20060102T150405Z")+"\r\n") ||
+			!strings.Contains(body, "DTEND:"+want.Add(source.EndsAt.Sub(source.StartsAt)).UTC().Format("20060102T150405Z")+"\r\n") ||
+			!strings.Contains(body, fmt.Sprintf("SEQUENCE:%d\r\n", revision)) ||
+			strings.Contains(body, booked.ID) || strings.Contains(body, orderID) || strings.Contains(body, specialistIdentityID) {
+			t.Fatalf("calendar export mismatch %d %s", w.Code, body)
+		}
+		for _, line := range strings.Split(body, "\r\n") {
+			if strings.HasPrefix(line, "UID:") {
+				if calendarUID != "" && calendarUID != line {
+					t.Fatal("changing calendar UID across a canonical schedule revision or participants")
+				}
+				calendarUID = line
+				return body
+			}
+		}
+		t.Fatal("calendar UID missing")
+		return ""
+	}
+	readCalendar(cookie, source.StartsAt, 0)
 	original := decodeOrder()
 	if original.BookingState != "CONFIRMED" || original.PaymentState != "CAPTURED" || original.OrderID != orderID {
 		t.Fatalf("order before transfer: %+v", original)
@@ -373,6 +414,10 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	}
 	readParticipantSnapshot(cookie, target.StartsAt)
 	readParticipantSnapshot(specialistCookie, target.StartsAt)
+	if readCalendar(cookie, target.StartsAt, 1) != readCalendar(specialistCookie, target.StartsAt, 1) {
+		t.Fatal("participant calendar exports diverged")
+	}
+
 	// One confirmed daily consultation does not count twice during its own move.
 	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 1}); err != nil {
 		t.Fatal(err)
@@ -410,6 +455,9 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 		}
 		readParticipantSnapshot(proposer, current)
 		readParticipantSnapshot(approver, current)
+		readCalendar(proposer, current, 1+i)
+		readCalendar(approver, current, 1+i)
+
 		if w = decide(proposer, op, "ACCEPTED"); w.Code == 200 {
 			t.Fatal("proposer self-approved")
 		}
@@ -444,6 +492,8 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 				t.Fatal("remote acceptance missing from canonical appointment snapshot")
 			}
 		}
+		readCalendar(proposer, next, 2+i)
+		readCalendar(approver, next, 2+i)
 		if final := decodeOrder(); *final != *original {
 			t.Fatalf("order changed %+v", final)
 		}
@@ -566,6 +616,9 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	}
 	readParticipantSnapshot(cookie, actual)
 	readParticipantSnapshot(specialistCookie, actual)
+	readCalendar(cookie, actual, 2+len(moves))
+	readCalendar(specialistCookie, actual, 2+len(moves))
+
 	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 2+len(moves) {
 		t.Fatalf("concurrent revision count %d %v", revisions, err)
 	}

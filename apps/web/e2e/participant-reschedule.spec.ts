@@ -31,6 +31,7 @@ test("client and specialist agree on exact minute without changing order or comm
  }
  const specialist=await context.newPage();await page.clock.install();await specialist.clock.install();await wire(page,"client");await wire(specialist,"specialist");
  await page.goto("/personal");await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
+ await expect(page.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
  const first=new Date(start.getTime()+60000);
  await page.getByLabel("Новая дата и время").fill(local(first));await page.getByRole("button",{name:"Предложить перенос"}).click();
  await expect(page.getByText("Ожидает согласования",{exact:false})).toBeVisible();
@@ -39,6 +40,7 @@ test("client and specialist agree on exact minute without changing order or comm
  await specialist.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();
  const section=specialist.getByRole("region",{name:"Календарь и записи специалиста"});
  await section.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
+ await expect(section.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
  conflict=true;await section.getByRole("button",{name:"Согласиться"}).click();
  await expect(section.getByRole("alert").filter({hasText:"Время недоступно"})).toBeVisible();expect(actual).toBe(start.toISOString());
  conflict=false;loseDecision=true;await section.getByRole("button",{name:"Согласиться"}).click();await expect.poll(()=>actual).toBe(first.toISOString());

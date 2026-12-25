@@ -1750,15 +1750,27 @@ requirements:
   - APGIC-BOOK-002
   implementation_refs:
   - backend/internal/calendar/sync.go
+  - backend/internal/calendar/booking_export.go
+  - backend/internal/runtimepostgres/participant_reschedule.go
+  - backend/internal/httpapi/booking_reschedule_requests.go
+  - apps/web/src/booking-calendar-export.tsx
+  - apps/mobile/src/native-reschedule-panel.tsx
   - backend/migrations/000011_r2_transaction_edge.sql
   contract_refs:
   - contracts/jsonschema/transaction-edge-v1.schema.json
   - packages/contracts/src/r2-transaction-edge.ts
+  - contracts/openapi/apgic-v1.yaml
+  - packages/contracts/src/booking-calendar-export.ts
   test_refs:
   - backend/internal/calendar/sync_test.go
+  - backend/internal/calendar/booking_export_test.go
+  - backend/internal/runtimepostgres/waitlist_paid_transfer_integration_test.go
+  - apps/web/e2e/booking-calendar-export.spec.ts
+  - apps/mobile/src/booking-calendar-export.test.ts
   - backend/migrations/ci_r2_transaction_edge_invariants.sql
   - backend/ci/restore_drill.sh
-  evidence_refs: []
+  evidence_refs:
+  - docs/traceability/R2-calendar-booking-export.md
   acceptance:
     given: внешний calendar временно недоступен
     when: Booking подтверждается/изменяется

@@ -1,6 +1,8 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
-import {AppState,Pressable,Text,TextInput,View} from "react-native";
+import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {localMinuteToISO,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {bookingCalendarPagePath} from "../../../packages/contracts/src/booking-calendar-export.ts";
+import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
 
 const action={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
@@ -68,6 +70,9 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  return <View style={{gap:7,paddingVertical:8}}>
   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
   {incoming>0&&<Text accessibilityRole="summary">На согласование: {incoming}</Text>}
+  {snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.ends_at)>Date.now()&&<Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{
+   if(!current())return;await Linking.openURL(canonicalAPGICOrigin+bookingCalendarPagePath(bookingID));
+  })}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
   {!open&&error&&<Text accessibilityRole="summary">{error}</Text>}
   {open&&<>
    {snapshot?<Text>Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}

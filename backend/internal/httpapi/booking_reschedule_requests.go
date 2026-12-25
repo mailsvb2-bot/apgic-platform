@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/calendar"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -53,6 +54,34 @@ func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Stor
 			writeSpecialistFailure(w, r, err)
 		}
 	}
+	mux.HandleFunc("GET /v1/bookings/{id}/calendar.ics", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		exporter, ok := owner.(interface {
+			ReadBookingCalendarExport(context.Context, string, string) (calendar.BookingExport, error)
+		})
+		if !ok {
+			writeSpecialistError(w, r, 503, "CALENDAR_UNAVAILABLE", "Экспорт календаря недоступен.")
+			return
+		}
+		snapshot, err := exporter.ReadBookingCalendarExport(r.Context(), actor, r.PathValue("id"))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		payload, err := calendar.RenderBookingICS(snapshot, time.Now().UTC())
+		if err != nil {
+			writeSpecialistError(w, r, 409, "CALENDAR_NOT_EXPORTABLE", "Экспорт доступен для действующей подтверждённой записи.")
+			return
+		}
+		w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=apgic-appointment.ics")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, payload)
+	})
 	mux.HandleFunc("GET /v1/bookings/{id}/reschedule-requests", func(w http.ResponseWriter, r *http.Request) {
 		owner, actor, ok := auth(w, r)
 		if !ok {
