@@ -3,12 +3,13 @@ import {useState} from "react";
 import {SpecialistOnboarding,type SpecialistOnboardingSection} from "./onboarding";
 import {SpecialistWorkspaceCalendar} from "./workspace-calendar";
 import {SpecialistAcademyWorkspace} from "./academy-workspace";
+import {SpecialistFinanceHistoryView} from "./finance-history";
 import {SpecialistConsultationAccess} from "./consultation-access";
 import {GrowthWorkspace} from "./growth/workspace";
 import {DutyConsole} from "./now/duty-console";
 import "./specialist-dashboard.css";
 
-type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy"|"growth"|"duty"|"events"|"overview";
+type Section=SpecialistOnboardingSection|"calendar"|"consultations"|"academy"|"growth"|"duty"|"events"|"overview"|"finance";
 const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
  {id:"overview",title:"Обзор практики",symbol:"▤",hint:"Записи, доступность и финансовые статусы"},
  {id:"profile",title:"Профиль",symbol:"◯",hint:"Имя и профессия"},
@@ -19,6 +20,7 @@ const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
  {id:"offers",title:"Услуги и цены",symbol:"▦",hint:"Продукты и время"},
  {id:"calendar",title:"Расписание",symbol:"▦",hint:"Записи и слоты"},
  {id:"consultations",title:"Консультации",symbol:"▷",hint:"Рабочее место"},
+ {id:"finance",title:"Расчёты и выплаты",symbol:"₽",hint:"История консультационных заказов"},
  {id:"academy",title:"Курсы и ученики",symbol:"◈",hint:"Академия"},
  {id:"growth",title:"Привлечение клиентов",symbol:"↗",hint:"Ссылки, спрос и аналитика"},
  {id:"duty",title:"Принимать сейчас",symbol:"●",hint:"Дежурства и предложения"},
@@ -72,6 +74,7 @@ export function SpecialistDashboard(){
      {section==="overview"&&<SpecialistWorkspaceCalendar overview onOpenCalendar={()=>navigate("calendar")} onOpenGrowth={()=>navigate("growth")}/>}
      {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
      {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/></section>}
+     {section==="finance"&&<SpecialistFinanceHistoryView/>}
      {section==="academy"&&<SpecialistAcademyWorkspace/>}
      {section==="growth"&&<section className="panel"><GrowthWorkspace/></section>}
      {section==="duty"&&<section className="panel"><DutyConsole/></section>}

@@ -18,6 +18,8 @@ test("author saves paid price; learner cannot fake bank payment; free course can
    if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[course]};
    else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
+   else if(path==="/v1/academy/bank/orders")data={identity_id:courseID,orders:[]};
+   else if(path===`/v1/academy/courses/${courseID}/checkout/status`){status=404;data={code:"ACADEMY_NOT_FOUND"};}
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
    else if(path==="/v1/academy/review/attempts")data={attempts:[]};
    else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
@@ -115,4 +117,36 @@ test("R8 confirmed free enrollment survives lesson-read outage without duplicate
  await expect(page.getByRole("heading",{name:"Моё обучение",exact:true})).toBeVisible();
  await expect(page.getByRole("button",{name:"Продолжить"})).toBeVisible();
  expect(enrolPosts).toBe(1);
+});
+
+
+test("durable academy purchase recovers on fresh browser and automatic status refresh without duplicate checkout",async({page})=>{
+ const buyer="44444444-4444-4444-8444-444444444444",order="55555555-5555-4555-8555-555555555555";
+ const course={id:courseID,product_id:courseID,version_id:versionID,version_no:1,title:"Покупка тестового курса",description:"Практика",state:"PUBLISHED",access_mode:"PAID",price_minor:10000,currency:"RUB"};
+ let stage="SENT",mutations=0,reads=0;
+ const status=()=>({order_id:order,course_id:courseID,course_title:course.title,ordered_at:"2026-01-01T00:00:00Z",amount_minor:10000,currency:"RUB",payment_state:stage,provider_reference_recorded:true,entitlement_active:stage==="SUCCEEDED",...(stage==="SUCCEEDED"?{entitlement_id:"00000000-0000-0000-0000-000000000075"}:{}),requires_reconciliation:false,next_action:stage==="SUCCEEDED"?"OPEN_COURSE":"CHECK_STATUS"});
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname;let data:unknown={};
+  if(route.request().method()==="POST"){mutations++;return route.fulfill({status:409,json:{code:"TEST_UNEXPECTED_MUTATION"}})}
+  if(path==="/v1/academy/courses")data={courses:[course]};
+  else if(path==="/v1/academy/my-courses")data={courses:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:stage==="SUCCEEDED"?[courseID]:[]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){reads++;data={identity_id:buyer,orders:[status()]};}
+  else if(path.endsWith("/checkout/status"))data=status();
+  else if(path.endsWith("/review/attempts"))data={attempts:[]};
+  else if(path.endsWith("/author/cohorts"))data={cohorts:[]};
+  else if(path.endsWith("/author/report"))data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  return route.fulfill({json:data});
+ });
+ await page.goto("/academy?tab=catalog");
+ const card=page.locator(`#course-${courseID}`);
+ await expect(card.getByText("Оплата не подтверждена. Проверяем состояние автоматически.")).toBeVisible();
+ await expect(card.getByRole("button",{name:"Купить курс"})).toHaveCount(0);
+ await page.evaluate(()=>sessionStorage.clear());await page.reload();
+ await expect(card.getByText("Оплата не подтверждена. Проверяем состояние автоматически.")).toBeVisible();
+ stage="SUCCEEDED";
+ await expect(card.getByRole("button",{name:"Начать обучение"})).toBeVisible({timeout:15000});
+ expect(mutations).toBe(0);expect(reads).toBeGreaterThanOrEqual(2);
 });

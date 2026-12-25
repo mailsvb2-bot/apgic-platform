@@ -282,6 +282,27 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	if err != nil || !capture.Applied || calls != 1 {
 		t.Fatalf("signed synthetic capture: %+v calls=%d err=%v", capture, calls, err)
 	}
+	// The confirmation intent is atomic with capture, survives a new Checker,
+	// and is read through the authenticated existing fulfillment endpoint.
+	noticeReply := call("GET", "/v1/bookings/"+booked.ID+"/fulfillment", "", cookie)
+	var fulfillment struct {
+		Notice *demand.BookingNotice `json:"notice"`
+	}
+	if noticeReply.Code != 200 || json.Unmarshal(noticeReply.Body.Bytes(), &fulfillment) != nil || fulfillment.Notice == nil || fulfillment.Notice.Purpose != "BOOKING_CONFIRMED" || !fulfillment.Notice.Transactional {
+		t.Fatalf("durable booking notice not exposed: %d %.500s", noticeReply.Code, noticeReply.Body.String())
+	}
+	if forbidden := call("GET", "/v1/bookings/"+booked.ID+"/fulfillment", "", foreignCookie); forbidden.Code != 404 {
+		t.Fatalf("foreign fulfillment notice exposed: %d", forbidden.Code)
+	}
+	restarted, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	storedNotice, err := restarted.LiveBookingNotice(booked.ID, intent.ClientIdentityID)
+	if err != nil || storedNotice == nil || storedNotice.ID != fulfillment.Notice.ID {
+		t.Fatalf("restart notice differs %+v %v", storedNotice, err)
+	}
 	orderPath := "/v1/bookings/" + booked.ID + "/order"
 	decodeOrder := func() *demand.OrderStatus {
 		w := call("GET", orderPath, "", cookie)

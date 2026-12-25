@@ -222,6 +222,10 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 				liveError(w, r, liveevents.ErrConflict)
 				return
 			}
+			if current.PriceMinor > 0 && transition.target != liveevents.Cancelled {
+				liveError(w, r, liveevents.ErrPaymentRequired)
+				return
+			}
 			// Draft cancellation is purely APGIC business state. Published/live
 			// transitions require successful UCR media lifecycle acknowledgment.
 			if !(transition.target == liveevents.Cancelled && current.State == liveevents.Draft) {

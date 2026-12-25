@@ -4,6 +4,7 @@ package liveevents
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -46,6 +47,7 @@ type DraftInput struct {
 	EndsAt      time.Time `json:"ends_at"`
 	Capacity    int       `json:"capacity"`
 	PriceMinor  int64     `json:"price_minor"`
+	ProductID   string    `json:"product_id,omitempty"`
 	Currency    string    `json:"currency"`
 }
 type Event struct {
@@ -61,6 +63,8 @@ type Event struct {
 	Registered          int       `json:"registered"`
 	State               State     `json:"state"`
 	PriceMinor          int64     `json:"price_minor"`
+	ProductID           string    `json:"product_id,omitempty"`
+	CommercialStatus    string    `json:"commercial_status"`
 	Currency            string    `json:"currency"`
 	RecordingAvailable  bool      `json:"recording_available"`
 }
@@ -77,6 +81,8 @@ type Access struct {
 	ProviderReady bool   `json:"provider_ready"`
 	// Never return fabricated SFU credentials or expose the provider service secret.
 }
+
+var commercialProductID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func NormalizeDraft(input DraftInput, now time.Time) (DraftInput, error) {
 	input.Title = strings.TrimSpace(input.Title)
@@ -96,8 +102,15 @@ func NormalizeDraft(input DraftInput, now time.Time) (DraftInput, error) {
 	}
 	// Monetary registration MUST go through a verified PSP/Order/Entitlement flow.
 	// No fake capture, "paid" flag, locally held money or default commission.
-	if input.PriceMinor != 0 {
+	input.ProductID = strings.TrimSpace(input.ProductID)
+	if input.PriceMinor < 0 || input.PriceMinor > 10000000000 {
+		return DraftInput{}, ErrInvalid
+	}
+	if input.PriceMinor > 0 && !commercialProductID.MatchString(input.ProductID) {
 		return DraftInput{}, ErrPaymentRequired
+	}
+	if input.PriceMinor == 0 && input.ProductID != "" {
+		return DraftInput{}, ErrInvalid
 	}
 	if input.Currency != "" && input.Currency != "RUB" {
 		return DraftInput{}, ErrInvalid

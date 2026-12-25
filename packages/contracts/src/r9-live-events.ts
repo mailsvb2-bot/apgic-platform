@@ -6,6 +6,8 @@ export type LiveEvent = {
  format:LiveEventFormat;starts_at:string;ends_at:string;capacity:number;
  registered:number;state:LiveEventState;price_minor:number;currency:string;
  recording_available:boolean;
+ product_id?:string;
+ commercial_status?:"FREE_REGISTRATION"|"PAYMENT_NOT_CONFIGURED";
 };
 export type LiveRegistration = {
  id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;

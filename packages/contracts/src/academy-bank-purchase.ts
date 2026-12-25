@@ -1,0 +1,56 @@
+// Canonical read-only interpretation of the existing Academy Commerce owner.
+// A redirect, browser return or local cache is never payment or access proof.
+export type BankStatus={order_id:string;course_id:string;course_title:string;ordered_at:string;amount_minor:number;currency:"RUB";payment_state:string;provider_reference_recorded:boolean;entitlement_active:boolean;entitlement_id?:string;refund_state?:string;refund_id?:string;requires_reconciliation:boolean;next_action:string};
+export type BankHistory={identity_id:string;orders:BankStatus[];next_cursor?:string};
+export type BankRedirect={order_id:string;payment_url:string;state:string};
+export const bankUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function bankPaymentURL(raw:string):string{
+ const url=new URL(raw);
+ if(url.protocol!=="https:"||url.username||url.password||url.port||url.hash||!/(^|\.)(tbank|tinkoff)\.ru$/i.test(url.hostname))throw new Error("Некорректная банковская ссылка.");
+ return url.href;
+}
+const states=new Set(["CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"]);
+const refunds=new Set(["REQUESTED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"]);
+function nextAction(row:BankStatus):string{
+ if(row.refund_state==="SUCCEEDED")return "REFUNDED";
+ if(["REQUESTED","SENT","PENDING","AMBIGUOUS"].includes(row.refund_state??""))return "WAIT_REFUND";
+ if(row.payment_state==="SUCCEEDED"&&row.entitlement_active)return "OPEN_COURSE";
+ if(row.requires_reconciliation)return "RECONCILE";
+ if(row.payment_state==="CREATED"&&!row.provider_reference_recorded)return "CONTINUE_CHECKOUT";
+ if(row.payment_state==="SUCCEEDED")return "WAIT_ACCESS";
+ if(row.payment_state==="FAILED_TERMINAL")return "PAYMENT_FAILED";
+ return "CHECK_STATUS";
+}
+export function requireBankStatus(value:unknown,expectedCourse?:string,expectedOrder?:string):BankStatus{
+ const row=value as BankStatus;
+ if(!row||typeof row.order_id!=="string"||!bankUUID.test(row.order_id)||typeof row.course_id!=="string"||!bankUUID.test(row.course_id)||
+ (expectedCourse&&row.course_id!==expectedCourse)||(expectedOrder&&row.order_id!==expectedOrder)||
+ typeof row.course_title!=="string"||typeof row.ordered_at!=="string"||!Number.isFinite(Date.parse(row.ordered_at))||
+ !Number.isSafeInteger(row.amount_minor)||row.amount_minor<=0||row.currency!=="RUB"||!states.has(row.payment_state)||
+ typeof row.provider_reference_recorded!=="boolean"||typeof row.entitlement_active!=="boolean"||
+ typeof row.requires_reconciliation!=="boolean"||(row.entitlement_id!==undefined&&!bankUUID.test(row.entitlement_id))||
+ (row.refund_state!==undefined&&(!refunds.has(row.refund_state)||typeof row.refund_id!=="string"||!bankUUID.test(row.refund_id)))||
+ (row.entitlement_active&&(row.payment_state!=="SUCCEEDED"||!row.entitlement_id||row.refund_state==="SUCCEEDED"))||
+ row.next_action!==nextAction(row))throw new Error("Заказ не подтверждён сервером.");
+ return row;
+}
+export function requireBankHistory(value:unknown):BankHistory{
+ const data=value as BankHistory;
+ if(!data||typeof data.identity_id!=="string"||!bankUUID.test(data.identity_id)||!Array.isArray(data.orders)||data.orders.length>50||
+ (data.next_cursor!==undefined&&(!bankUUID.test(data.next_cursor)||data.orders.at(-1)?.order_id!==data.next_cursor)))throw new Error("История покупок не подтверждена сервером.");
+ const orders=data.orders.map(row=>requireBankStatus(row));
+ if(new Set(orders.map(row=>row.order_id)).size!==orders.length||new Set(orders.map(row=>row.course_id)).size!==orders.length)throw new Error("История покупок неоднозначна.");
+ return {...data,orders};
+}
+export function bankOrderLabel(row:BankStatus){
+ switch(row.next_action){
+ case "OPEN_COURSE":return "Покупка подтверждена сервером. Откройте обучение.";
+ case "REFUNDED":return "Возврат подтверждён. Повторная оплата недоступна.";
+ case "WAIT_REFUND":return "Ожидается подтверждение возврата.";
+ case "CONTINUE_CHECKOUT":return "Заказ создан. Можно продолжить оплату.";
+ case "WAIT_ACCESS":return "Оплата подтверждена; доступ ещё не подтверждён.";
+ case "PAYMENT_FAILED":return "Оплата завершилась без подтверждения. Новая оплата не создаётся автоматически.";
+ case "RECONCILE":return "Банк проверяет операцию. Не оформляйте повторную покупку.";
+ default:return "Оплата не подтверждена. Проверяем состояние автоматически.";
+ }
+}

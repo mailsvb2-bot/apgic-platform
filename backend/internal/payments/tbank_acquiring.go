@@ -68,24 +68,43 @@ func (a *TBankAcquiring) TerminalKey() string {
 }
 
 // Bank returns a payment form URL only. Success=true is NOT a captured payment.
-func (a *TBankAcquiring) Init(ctx context.Context, order TBankInitRequest) (TBankInitResult, error) {
-	if a == nil || a.client == nil || ctx == nil || !tbankOrderPattern.MatchString(order.OrderID) ||
+// ValidateTBankInitRequest is the exact read-only adapter preflight. The
+// Commerce owner calls it before an irreversible SENT reservation, so a
+// changed fiscal amount or invalid callback cannot strand an unstarted order.
+func ValidateTBankInitRequest(order TBankInitRequest) error {
+	_, err := validatedTBankInitReceipt(order)
+	return err
+}
+
+func validatedTBankInitReceipt(order TBankInitRequest) (map[string]any, error) {
+	if !tbankOrderPattern.MatchString(order.OrderID) ||
 		order.AmountMinor <= 0 || order.AmountMinor > 10000000000 ||
 		len(order.Description) == 0 || len(order.Description) > 140 ||
 		len(order.Receipt) == 0 || len(order.Receipt) > 8192 || !json.Valid(order.Receipt) ||
 		strings.ContainsAny(order.Description, "\r\n") {
-		return TBankInitResult{}, ErrTBankInit
+		return nil, ErrTBankInit
 	}
 	var receipt map[string]any
 	if json.Unmarshal(order.Receipt, &receipt) != nil || len(receipt) == 0 ||
 		!validateTBankReceipt(order.Receipt, order.AmountMinor) {
-		return TBankInitResult{}, ErrTBankInit
+		return nil, ErrTBankInit
 	}
 	callback, err := url.Parse(order.NotificationURL)
 	if err != nil || callback.Scheme != "https" || callback.Host != "apgic.ru" ||
 		callback.User != nil || callback.RawQuery != "" || callback.Fragment != "" ||
 		callback.Path != "/v1/payments/tbank/notification" {
+		return nil, ErrTBankInit
+	}
+	return receipt, nil
+}
+
+func (a *TBankAcquiring) Init(ctx context.Context, order TBankInitRequest) (TBankInitResult, error) {
+	if a == nil || a.client == nil || ctx == nil {
 		return TBankInitResult{}, ErrTBankInit
+	}
+	receipt, err := validatedTBankInitReceipt(order)
+	if err != nil {
+		return TBankInitResult{}, err
 	}
 	fields := map[string]any{
 		"TerminalKey": a.terminalKey, "Amount": order.AmountMinor, "OrderId": order.OrderID,

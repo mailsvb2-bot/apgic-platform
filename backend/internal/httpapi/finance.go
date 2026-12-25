@@ -19,6 +19,7 @@ type FinanceStore interface {
 }
 
 func registerFinance(mux *http.ServeMux, store FinanceStore, keys connector.WebhookPublicKeyResolver, sessions *clientSessionManager, sessionConfigErr error) {
+	registerSpecialistFinanceHistory(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("POST /v1/finance-provider-webhooks", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_PROVIDER_NOT_CONFIGURED", "Финансовые события провайдера не настроены.", false, nil)

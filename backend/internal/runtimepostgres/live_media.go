@@ -34,6 +34,9 @@ func (c *Checker) LiveMediaSetupEvent(ctx context.Context, actor, eventID string
 	if err != nil {
 		return liveevents.Event{}, err
 	}
+	if event.PriceMinor > 0 {
+		return liveevents.Event{}, liveevents.ErrPaymentRequired
+	}
 	// Organizer identity must never appear in public API responses. This
 	// internal owner-scoped request is solely for UCR Owner materialization.
 	event.OrganizerIdentityID = actor

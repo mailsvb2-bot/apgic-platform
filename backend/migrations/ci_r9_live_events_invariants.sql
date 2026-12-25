@@ -58,7 +58,7 @@ SELECT pg_temp.r9_must_reject($r9_stmt$
  VALUES('91919191-0000-4000-8000-000000000032','91919191-0000-4000-8000-000000000010',
  '91919191-0000-4000-8000-000000000001','No unverified payment','WEBINAR',
  now()+interval '3 days',now()+interval '3 days 1 hour',2,100)
-$r9_stmt$, 'live_events_price_minor_check');
+$r9_stmt$, 'live event paid draft requires its own published organization product');
 
 INSERT INTO live_events(id,organization_id,organizer_identity_id,title,description,format,starts_at,ends_at,capacity)
  VALUES('91919191-0000-4000-8000-000000000030',

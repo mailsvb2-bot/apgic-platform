@@ -170,13 +170,16 @@ func TestLiveBookingsDoNotMintConformanceCommunicationCredentials(t *testing.T) 
 	}
 	// Even a captured booking inside the permitted join window must not be
 	// handed the fake 'comm-external' provider as a real credential issuer.
+	// Its in-memory conformance notification must not appear as a durable
+	// production notification either. The actual signed PostgreSQL booking
+	// journey proves the positive durable intent separately.
 	now = slots[0].StartsAt.Add(-10 * time.Minute)
 	service.liveSupplyMode = true
 	notice, join, err := service.Fulfillment(hold.BookingID, intent.ClientIdentityID)
 	if err != nil || join == nil || join.Decision != "DENY" ||
 		join.ReasonCode != "COMM_PROVIDER_UNAVAILABLE" || join.ProviderInstanceID != "" ||
-		notice == nil {
-		t.Fatalf("live service leaked conformance join: notice=%#v join=%#v err=%v", notice, join, err)
+		notice != nil {
+		t.Fatalf("live service leaked conformance join or notice: notice=%#v join=%#v err=%v", notice, join, err)
 	}
 	if view, err := service.RecordSessionPresence(hold.BookingID); !errors.Is(err, ErrConsultNotReady) || view != nil {
 		t.Fatalf("live service created synthetic session: %#v err=%v", view, err)

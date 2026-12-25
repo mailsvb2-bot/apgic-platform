@@ -41,6 +41,7 @@ func TestRequiredCanonicalTablesAndIndexesAreStable(t *testing.T) {
 		"bank_refund_notification_recovery":  true,
 		"bank_refund_readback_schedule":      true,
 		"bank_capture_notification_recovery": true,
+		"bank_capture_readback_schedule":     true,
 		"bank_reference_recovery":            true,
 		"bank_deal_bindings":                 true,
 		"finance_settlement_instructions":    true, "finance_provider_evidence": true,

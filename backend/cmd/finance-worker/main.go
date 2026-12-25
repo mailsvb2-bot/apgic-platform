@@ -87,6 +87,13 @@ func main() {
 		}
 	})
 	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
+		recovered, recoveryErr := storage.RecoverAcademyEntitlements(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-entitlement-recovery", recovered, recoveryErr, false)
+		if recoveryErr != nil && ctx.Err() == nil {
+			log.Printf("APGIC Academy entitlement recovery incomplete: processed=%d", recovered)
+		}
+	})
+	loops.Start(ctx, cfg.pollInterval, func(ctx context.Context) {
 		recovered, recoveryErr := storage.RecoverBankReferences(ctx, cfg.batchSize)
 		recordObservation(ctx, storage, "finance-bank-reference-recovery", recovered, recoveryErr, false)
 		if recoveryErr != nil && ctx.Err() == nil {
@@ -98,6 +105,13 @@ func main() {
 		recordObservation(ctx, storage, "finance-refund-readback", count, err, false)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("APGIC refund readback incomplete: confirmed=%d", count)
+		}
+	})
+	loops.Start(ctx, time.Minute, func(ctx context.Context) {
+		count, err := storage.ObserveUnconfirmedBankCaptures(ctx, cfg.batchSize)
+		recordObservation(ctx, storage, "finance-capture-readback", count, err, false)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("APGIC capture readback incomplete: confirmed=%d", count)
 		}
 	})
 	loops.Start(ctx, time.Minute, func(ctx context.Context) {
