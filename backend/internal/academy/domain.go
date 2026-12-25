@@ -49,6 +49,22 @@ type CourseOffer struct {
 	Revision   int64  `json:"revision"`
 }
 
+// CommercialPublication is the signed author readback of the existing
+// Course and Commerce product. It never indicates a payment or qualification.
+type CommercialPublication struct {
+	CourseID       string `json:"course_id"`
+	ProductID      string `json:"product_id"`
+	VersionID      string `json:"version_id,omitempty"`
+	VersionNo      int    `json:"version_no,omitempty"`
+	OfferRevision  int64  `json:"offer_revision"`
+	PriceMinor     int64  `json:"price_minor"`
+	Currency       string `json:"currency"`
+	ProductState   string `json:"product_state"`
+	SellerApproved bool   `json:"seller_approved"`
+	CanPublish     bool   `json:"can_publish"`
+	BlockingReason string `json:"blocking_reason,omitempty"`
+}
+
 // OriginalRightsDeclaration is only an authenticated author's declaration;
 // it does not independently verify ownership or a third-party content license.
 type OriginalRightsDeclaration struct {

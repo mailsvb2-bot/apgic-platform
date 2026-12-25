@@ -1,3 +1,4 @@
+import {StoreSubscriptionHistoryView} from "../../src/store-subscription-history";
 import ClientPersonalView from "../../src/client-personal-view";
 
 export const dynamic="force-dynamic";
@@ -11,5 +12,6 @@ export default function PersonalPage(){
     <div className="personal-heading"><p className="eyebrow">APGIC Personal</p><h1>Мой кабинет</h1>
       <p>Ваши встречи, подтверждённая история и настройки — в одном месте.</p></div>
     <ClientPersonalView />
+    <StoreSubscriptionHistoryView/>
   </main>;
 }

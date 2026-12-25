@@ -45,27 +45,54 @@ func (c *Checker) claimBankInit(buyer, orderID, attemptID, terminal string, cons
 		if err != nil {
 			return err
 		}
-		var binding string
-		err = tx.QueryRowContext(ctx, `SELECT seller.id::text
-			FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
-			JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
-			JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
-			JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
-			JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
-			AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
-			WHERE o.id=$1::uuid AND pa.id=$2::uuid AND seller.terminal_key=$3
-			AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
-			AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
-			AND EXISTS (SELECT 1 FROM payment_provider_health_snapshots h
-			WHERE h.id=(SELECT x.id FROM payment_provider_health_snapshots x WHERE x.provider_config_id=cfg.id ORDER BY x.observed_at DESC,x.created_at DESC,x.id DESC LIMIT 1)
-			AND h.health='HEALTHY' AND h.guardrail_action='ALLOW_NEW_ATTEMPTS' AND h.observed_at BETWEEN now()-interval '10 minutes' AND now())
-			FOR SHARE OF seller,ci`, orderID, attemptID, terminal).Scan(&binding)
+		if terminal == "" {
+			return academy.ErrDenied
+		}
+	}
+	if !consultation {
+		var author, productID string
+		err = tx.QueryRowContext(ctx, `SELECT c.author_id::text,o.product_id::text
+         FROM orders o JOIN academy_courses c ON c.product_id=o.product_id AND o.offer_ref='academy/course/'||c.id::text
+         JOIN products p ON p.id=o.product_id AND p.status='PUBLISHED'
+         WHERE o.id=$1::uuid AND o.direct_buyer_identity_id=$2::uuid AND o.booking_id IS NULL`, orderID, buyer).Scan(&author, &productID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return academy.ErrDenied
 		}
 		if err != nil {
 			return err
 		}
+		if err = academyCommercialParties(ctx, tx, buyer, author); err != nil {
+			return err
+		}
+		var scopeActive bool
+		if err = tx.QueryRowContext(ctx, `SELECT apgic_lock_product_scope($1::uuid)`, productID).Scan(&scopeActive); err != nil {
+			return err
+		}
+		if !scopeActive {
+			return academy.ErrDenied
+		}
+	}
+	// Recheck the exact approved seller binding inside the one-shot claim.
+	// A revocation committing before this lock denies new external Init.
+	var binding string
+	err = tx.QueryRowContext(ctx, `SELECT seller.id::text
+            FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
+            JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+            JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
+            JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+            JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
+            AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
+            WHERE o.id=$1::uuid AND pa.id=$2::uuid AND ($3='' OR seller.terminal_key=$3)
+            AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND cfg.effective_from<=now() AND ci.status='ACTIVE'
+            AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
+            AND EXISTS(SELECT 1 FROM payment_provider_health_snapshots h WHERE h.id=(SELECT x.id FROM payment_provider_health_snapshots x WHERE x.provider_config_id=cfg.id ORDER BY x.observed_at DESC,x.created_at DESC,x.id DESC LIMIT 1)
+              AND h.health='HEALTHY' AND h.guardrail_action='ALLOW_NEW_ATTEMPTS' AND h.observed_at BETWEEN now()-interval '10 minutes' AND now())
+            FOR SHARE OF seller,cfg,ci`, orderID, attemptID, terminal).Scan(&binding)
+	if errors.Is(err, sql.ErrNoRows) {
+		return academy.ErrDenied
+	}
+	if err != nil {
+		return err
 	}
 	var state string
 	var prior sql.NullString

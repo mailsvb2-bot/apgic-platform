@@ -58,6 +58,53 @@ type academyCourseOfferStore interface {
 }
 
 func registerAcademyCourseOffers(mux *http.ServeMux, store academyStore, sessions *clientSessionManager, sessionErr error) {
+	type publicationStore interface {
+		AcademyCommercialPublication(string, string) (academy.CommercialPublication, error)
+		AcademyPublishCommercialOffer(string, string, string, int64) (academy.CommercialPublication, error)
+	}
+	mux.HandleFunc("GET /v1/academy/courses/{courseID}/commercial-publication", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		actor, ok := academyIdentity(w, r, sessions, sessionErr)
+		if !ok {
+			return
+		}
+		owner, ok := store.(publicationStore)
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		state, err := owner.AcademyCommercialPublication(actor, r.PathValue("courseID"))
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, state)
+	})
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/commercial-publication", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		actor, ok := academyIdentity(w, r, sessions, sessionErr)
+		if !ok {
+			return
+		}
+		owner, ok := store.(publicationStore)
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		var input struct {
+			VersionID     string `json:"expected_version_id"`
+			OfferRevision int64  `json:"expected_offer_revision"`
+		}
+		if !academyRead(w, r, &input) {
+			return
+		}
+		state, err := owner.AcademyPublishCommercialOffer(actor, r.PathValue("courseID"), input.VersionID, input.OfferRevision)
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, state)
+	})
 	mux.HandleFunc("POST /v1/academy/courses/{courseID}/offer", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionErr)
 		if !ok {

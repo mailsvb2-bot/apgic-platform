@@ -19,6 +19,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
    else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/bank/orders")data={identity_id:courseID,orders:[]};
+   else if(path===`/v1/academy/courses/${courseID}/commercial-publication`)data={course_id:courseID,product_id:courseID,version_id:versionID,version_no:1,offer_revision:1,price_minor:course.price_minor,currency:"RUB",product_state:"PUBLISHED",seller_approved:false,can_publish:false,blocking_reason:"SELLER_NOT_APPROVED"};
    else if(path===`/v1/academy/courses/${courseID}/checkout/status`){status=404;data={code:"ACADEMY_NOT_FOUND"};}
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
    else if(path==="/v1/academy/review/attempts")data={attempts:[]};
@@ -51,7 +52,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
  await offer.getByRole("spinbutton",{name:"Цена курса в рублях"}).fill("2499");
  await offer.getByRole("button",{name:"Сохранить"}).click();
  await expect(offer.locator(".academy-offer-current strong")).toContainText(/Платный.*2.499/);
- await expect(offer.getByRole("status")).toContainText("Сохранено: 2");
+ await expect(offer.getByRole("status",{name:"Результат сохранения цены"})).toContainText("Сохранено: 2");
  const saveColor=await offer.getByRole("button",{name:"Сохранить"}).evaluate(el=>getComputedStyle(el).backgroundColor);
  const channel=saveColor.match(/\d+/g)?.map(Number)||[];
  expect(channel).toHaveLength(3);
@@ -69,7 +70,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
  await page.getByRole("button",{name:"Открыть редактор"}).click();
  await offer.getByLabel(/Открытый/).check();
  await offer.getByRole("button",{name:"Сохранить"}).click();
- await expect(offer.getByRole("status")).toContainText("Сохранено: курс доступен бесплатно.");
+ await expect(offer.getByRole("status",{name:"Результат сохранения цены"})).toContainText("Сохранено: курс доступен бесплатно.");
  await page.getByRole("button",{name:"Каталог",exact:true}).click();
  await expect(card.getByText(/Бесплатно/)).toBeVisible();
  await card.getByRole("button",{name:"Начать бесплатно"}).click();
@@ -149,4 +150,46 @@ test("durable academy purchase recovers on fresh browser and automatic status re
  stage="SUCCEEDED";
  await expect(card.getByRole("button",{name:"Начать обучение"})).toBeVisible({timeout:15000});
  expect(mutations).toBe(0);expect(reads).toBeGreaterThanOrEqual(2);
+});
+
+
+test("saving paid price does not publish Commerce; explicit author action verifies product before catalog exposure",async({page})=>{
+ let course={id:courseID,version_id:versionID,version_no:1,product_id:courseID,title:"Отдельная продажа курса",description:"Учебная программа",state:"PUBLISHED",access_mode:"PAID",price_minor:259900,currency:"RUB"};
+ let published=false,seller=false,mutations=0,checked=0;
+ const current=()=>({course_id:courseID,product_id:courseID,version_id:versionID,version_no:1,offer_revision:2,price_minor:course.price_minor,currency:"RUB",product_state:published?"PUBLISHED":"DRAFT",seller_approved:seller,can_publish:seller&&!published,...(!seller?{blocking_reason:"SELLER_NOT_APPROVED"}:{})});
+ await page.route("**/v1/academy/**",async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();let data:unknown={};
+  if(method==="POST"&&path.endsWith("/commercial-publication")){
+   mutations++;expect(route.request().postDataJSON()).toEqual({expected_version_id:versionID,expected_offer_revision:2});
+   if(!seller)return route.fulfill({status:409,json:{code:"ACADEMY_STATE_CONFLICT"}});
+   published=true;return route.fulfill({json:current()});
+  }
+  if(method==="POST")return route.fulfill({status:409,json:{code:"UNEXPECTED_MUTATION"}});
+  if(path==="/v1/academy/courses")data={courses:published?[course]:[]};
+  else if(path==="/v1/academy/my-courses")data={courses:[course]};
+  else if(path.endsWith("/commercial-publication")){checked++;data=current();}
+  else if(path.endsWith("/outline"))data={state:"PUBLISHED",version_id:versionID,modules:[],lessons:[]};
+  else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
+  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders")data={identity_id:courseID,orders:[]};
+  else if(path.endsWith("/review/attempts"))data={attempts:[]};
+  else if(path.endsWith("/author/report"))data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
+  else if(path.endsWith("/cohorts"))data={cohorts:[]};
+  return route.fulfill({json:data});
+ });
+ await page.goto("/academy?tab=courses");await page.getByRole("button",{name:"Открыть редактор"}).click();
+ const region=page.getByRole("region",{name:"Коммерческая публикация курса"});
+ await expect(region.getByText(/подтверждённое оператором подключение продавца/)).toBeVisible();
+ await expect(region.getByRole("button",{name:"Опубликовать платное предложение"})).toHaveCount(0);
+ seller=true;await region.getByRole("button",{name:"Проверить состояние продажи"}).click();
+ await expect(region.getByRole("button",{name:"Опубликовать платное предложение"})).toBeVisible();
+ const unsaved=page.getByRole("spinbutton",{name:"Цена курса в рублях"});
+ await unsaved.fill("9999");await expect(region.getByRole("button",{name:"Опубликовать платное предложение"})).toBeDisabled();
+ await unsaved.fill("2599");
+ await region.getByRole("button",{name:"Опубликовать платное предложение"}).click();
+ await expect(region.getByText(/Платное предложение опубликовано/)).toBeVisible();
+ expect(mutations).toBe(1);expect(checked).toBeGreaterThanOrEqual(3);
+ await page.getByRole("button",{name:"Каталог",exact:true}).click();
+ await expect(page.locator(`#course-${courseID}`)).toBeVisible();
 });

@@ -7,7 +7,10 @@ export type LiveEvent = {
  registered:number;state:LiveEventState;price_minor:number;currency:string;
  recording_available:boolean;
  product_id?:string;
- commercial_status?:"FREE_REGISTRATION"|"PAYMENT_NOT_CONFIGURED";
+ commercial_status?:"FREE_REGISTRATION"|"PAYMENT_NOT_CONFIGURED"|"RESERVATION_ONLY";
+ reserved?:number;
+ paid_reservations_enabled?:boolean;
+ reservation_release_available?:boolean;
 };
 export type LiveRegistration = {
  id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;

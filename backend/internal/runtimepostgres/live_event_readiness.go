@@ -29,6 +29,10 @@ func (c *Checker) LiveEventsReady(ctx context.Context) error {
   AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.live_events'::regclass AND attname='product_id' AND NOT attisdropped)
   AND to_regprocedure('public.apgic_live_event_commercial_guard()') IS NOT NULL
   AND to_regprocedure('public.apgic_live_event_no_free_paid_registration()') IS NOT NULL
+  AND to_regclass('public.live_event_seat_holds') IS NOT NULL
+  AND to_regprocedure('public.apgic_live_event_seat_hold_guard()') IS NOT NULL
+  AND to_regprocedure('public.apgic_live_event_payment_attempt_closed()') IS NOT NULL
+  AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.orders'::regclass AND attname='live_event_hold_id' AND NOT attisdropped)
   AND to_regprocedure('public.apgic_r9_event_guard()') IS NOT NULL
   AND to_regprocedure('public.apgic_r9_registration_guard()') IS NOT NULL
   AND to_regprocedure('public.apgic_r9_attendance_guard()') IS NOT NULL

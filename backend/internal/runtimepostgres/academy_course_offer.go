@@ -106,6 +106,8 @@ func (c *Checker) AcademyCheckoutOffer(courseID string) (academy.CourseOffer, er
  JOIN products p ON p.id=c.product_id
  JOIN commerce_product_access_terms terms ON terms.product_id=c.product_id
  WHERE c.id=$1::uuid AND c.state='PUBLISHED'
+ AND NOT apgic_account_restricted(c.author_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=c.author_id AND state<>'REQUESTED')
  AND EXISTS(SELECT 1 FROM academy_course_versions v
             WHERE v.course_id=c.id AND v.state='PUBLISHED'
               AND v.version_no=(SELECT MAX(newest.version_no)

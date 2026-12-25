@@ -20,7 +20,10 @@ type LiveEvent = {
   recording_available: boolean;
   price_minor: number;
   product_id?: string;
-  commercial_status?: "PAYMENT_NOT_CONFIGURED"|"FREE_REGISTRATION";
+  commercial_status?: "PAYMENT_NOT_CONFIGURED"|"FREE_REGISTRATION"|"RESERVATION_ONLY";
+  paid_reservations_enabled?: boolean;
+  reservation_release_available?: boolean;
+  reserved?: number;
 };
 const transitions: Partial<Record<EventState, { action: string; label: string }>> = {
   DRAFT: { action: "publish", label: "Опубликовать" },
@@ -207,18 +210,20 @@ export default function ManageLiveEvents() {
       <h2>Ваши мероприятия</h2>
       {items.length === 0 && <p>Пока нет сохранённых мероприятий.</p>}
       <ul className="live-events-grid">{items.map(item => {
-        const blocked = item.price_minor > 0;
-        const next = blocked ? undefined : transitions[item.state];
+        const paidEvent = item.price_minor > 0;
+        const blocked = paidEvent && !item.paid_reservations_enabled;
+        const next = blocked || (paidEvent && item.state !== "DRAFT") ? undefined : transitions[item.state];
         return <li key={item.id} className="live-event-card">
           <h3><Link href={`/live-events/${encodeURIComponent(item.id)}`}>{item.title}</Link></h3>
           <p>Состояние: <strong>{item.state}</strong></p>
           <p>Начало: {new Date(item.starts_at).toLocaleString("ru-RU")}</p>
           <p>Зарегистрировано: {item.registered} из {item.capacity}</p>
-          {blocked && <p role="status">Стоимость: {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(item.price_minor/100)}. Оплата и резервирование мест ещё не подключены. Черновик виден только владельцу организации.</p>}
+          {paidEvent && <p role="status">Стоимость: {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(item.price_minor/100)}. {blocked?"Оплата и резервирование недоступны.":"Только временное резервирование мест; оплата, регистрация и эфир недоступны."} Резервов: {item.reserved||0}.</p>}
           <div className="live-action-row">
+            {blocked && item.state==="DRAFT" && item.reservation_release_available && <button type="button" disabled={busy} onClick={()=>void change(item,"enable-reservation-only")}>Разрешить только временное резервирование (без оплаты)</button>}
             {!blocked && (item.state==="DRAFT"||item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void prepareMedia(item)}>Проверить и привязать UCR-комнату</button>}
-            {(item.state==="PUBLISHED"||item.state==="LIVE") &&
+            {!paidEvent && (item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void hostJoin(item)}>Войти ведущим</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE"||item.state==="COMPLETED") &&
              <button type="button" disabled={busy} onClick={()=>void syncVerifiedAttendance(item)}>Обновить посещаемость из UCR</button>}

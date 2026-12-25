@@ -4,6 +4,54 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/courses/{courseID}/commercial-publication:
+    parameters:
+      - name: courseID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getAcademyCommercialPublication
+      description: Signed author and canonical product-owner readback. Separate from curriculum release, payment, and specialist qualification.
+      security:
+        - ClientSession: []
+      responses:
+        '200':
+          description: Current Commerce product, published version, offer revision and operator seller approval.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyCommercialPublication' }
+        '401': { description: Signed author required }
+        '403': { description: Owner or account authorization denied }
+        '404': { description: Course not found }
+        '503': { description: Canonical storage unavailable }
+    post:
+      operationId: publishAcademyCommercialOffer
+      description: Explicitly publish the one identity-owned paid Commerce product only after current author rights, delivery, price and operator seller approval have been confirmed. No bank call, enrollment, or qualification grant. Replays preserve the product and audit.
+      security:
+        - ClientSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version_id, expected_offer_revision]
+              properties:
+                expected_version_id: { type: string, format: uuid }
+                expected_offer_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Current canonical Commerce publication state, not bank readiness.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyCommercialPublication' }
+        '400': { description: Invalid confirmation fields }
+        '401': { description: Signed author required }
+        '403': { description: Owner or account authorization denied }
+        '409': { description: Changed version or offer revision, or commercial prerequisites unavailable }
+        '503': { description: Canonical storage unavailable }
   /v1/academy/bank/orders:
     get:
       operationId: getAcademyBankOrderHistory
@@ -2143,6 +2191,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/subscriptions:
+    get:
+      operationId: listMyStoreSubscriptions
+      summary: Read verified owner-scoped external store subscription rights
+      description: Returns observed provider lifecycle and original store management target. No renewals, billing cancellation or guessed expiry.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store subscription history snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoreSubscriptionHistory'
+        '400':
+          description: Invalid page bounds or cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted client session is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Cursor is not owned by the session identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Canonical subscription storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/finance/operations/discrepancies:
     get:
       operationId: listOpenFinanceDiscrepancies
@@ -2467,6 +2560,21 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    AcademyCommercialPublication:
+      type: object
+      required: [course_id, product_id, offer_revision, price_minor, currency, product_state, seller_approved, can_publish]
+      properties:
+        course_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        version_no: { type: integer, minimum: 1 }
+        offer_revision: { type: integer, minimum: 0 }
+        price_minor: { type: integer, minimum: 0 }
+        currency: { type: string, enum: [RUB] }
+        product_state: { type: string, enum: [DRAFT, PUBLISHED] }
+        seller_approved: { type: boolean }
+        can_publish: { type: boolean }
+        blocking_reason: { type: string, enum: [CURRICULUM_NOT_READY, PAID_OFFER_REQUIRED, DELIVERY_NOT_READY, SELLER_NOT_APPROVED, PRODUCT_SCOPE_INACTIVE, PRODUCT_OWNER_UNSUPPORTED] }
     AcademyBankOrderStatus:
       type: object
       required: [order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, next_action]
@@ -3830,6 +3938,44 @@ components:
           type: string
           pattern: '^[0-9]+$'
           description: Confirmed refund effect sum in the order currency, not an available balance.
+    StoreSubscriptionHistory:
+      type: object
+      additionalProperties: false
+      required: [scope, observed_at, items]
+      properties:
+        scope: { type: string, enum: [EXTERNAL_STORE_SUBSCRIPTIONS] }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoreSubscriptionItem'
+        next_cursor: { type: string, format: uuid }
+    StoreSubscriptionItem:
+      type: object
+      additionalProperties: false
+      required: [entitlement_id, product_ref, access_state, access_allowed, purchase_recorded_at, period_end_known, management]
+      properties:
+        entitlement_id: { type: string, format: uuid }
+        product_ref: { type: string }
+        access_state:
+          type: string
+          enum: [INITIAL_PURCHASE, ACTIVE, GRACE, HOLD, EXPIRED, REVOKED, REVIEW_REQUIRED, UNVERIFIED]
+        access_allowed: { type: boolean }
+        purchase_recorded_at: { type: string, format: date-time }
+        provider_observed_at: { type: string, format: date-time }
+        period_end_known:
+          type: boolean
+          description: False until authoritative provider term end exists; no assumed expiration or next charge.
+        management:
+          type: object
+          additionalProperties: false
+          required: [entitlement_id, action, management_target, billing_cancelled_by_apgic, reason_code]
+          properties:
+            entitlement_id: { type: string }
+            action: { type: string, enum: [MANAGE_EXTERNALLY, CONFIG_REQUIRED] }
+            management_target: { type: string }
+            billing_cancelled_by_apgic: { type: boolean }
+            reason_code: { type: string }
     FinanceDiscrepancyResolutionRequest:
       type: object
       additionalProperties: false

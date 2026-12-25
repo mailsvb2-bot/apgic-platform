@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
-type LiveEvent = { id: string; title: string; description: string; format: string; starts_at: string; ends_at: string; capacity: number; registered: number; state: string; price_minor: number; };
+type LiveEvent = { id: string; title: string; description: string; format: string; starts_at: string; ends_at: string; capacity: number; registered: number; state: string; price_minor: number; commercial_status?:string; reserved?:number; };
 const formatNames: Record<string,string>={ WEBINAR:"Вебинар",GROUP:"Групповая встреча",WORKSHOP:"Мастер-класс",QA:"Вопросы и ответы",CONFERENCE:"Конференция" };
 export default function LiveEventsPage(){
  const [items,setItems]=useState<LiveEvent[]>([]);
@@ -31,7 +31,7 @@ export default function LiveEventsPage(){
     <p>{e.description}</p>
     <p><strong>Начало:</strong> {new Date(e.starts_at).toLocaleString("ru-RU")}</p>
     <p><strong>Мест:</strong> {e.registered} из {e.capacity}</p>
-    <p><strong>Участие:</strong> {e.price_minor===0?"Бесплатно":"Уточняется"}</p>
+    <p><strong>Участие:</strong> {e.price_minor===0?"Бесплатно":`${new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(e.price_minor/100)} · ${e.commercial_status==="RESERVATION_ONLY"?"только временный резерв, без оплаты":"оплата недоступна"}`}</p>
     <Link className="button-link primary-action" href={`/live-events/${encodeURIComponent(e.id)}`}>Подробнее</Link>
    </li>)}</ul>
   </section>

@@ -51,22 +51,25 @@ type DraftInput struct {
 	Currency    string    `json:"currency"`
 }
 type Event struct {
-	ID                  string    `json:"id"`
-	OrganizationID      string    `json:"organization_id"`
-	OrganizerIdentityID string    `json:"organizer_identity_id,omitempty"`
-	Title               string    `json:"title"`
-	Description         string    `json:"description"`
-	Format              Format    `json:"format"`
-	StartsAt            time.Time `json:"starts_at"`
-	EndsAt              time.Time `json:"ends_at"`
-	Capacity            int       `json:"capacity"`
-	Registered          int       `json:"registered"`
-	State               State     `json:"state"`
-	PriceMinor          int64     `json:"price_minor"`
-	ProductID           string    `json:"product_id,omitempty"`
-	CommercialStatus    string    `json:"commercial_status"`
-	Currency            string    `json:"currency"`
-	RecordingAvailable  bool      `json:"recording_available"`
+	ID                          string    `json:"id"`
+	OrganizationID              string    `json:"organization_id"`
+	OrganizerIdentityID         string    `json:"organizer_identity_id,omitempty"`
+	Title                       string    `json:"title"`
+	Description                 string    `json:"description"`
+	Format                      Format    `json:"format"`
+	StartsAt                    time.Time `json:"starts_at"`
+	EndsAt                      time.Time `json:"ends_at"`
+	Capacity                    int       `json:"capacity"`
+	Registered                  int       `json:"registered"`
+	State                       State     `json:"state"`
+	PriceMinor                  int64     `json:"price_minor"`
+	ProductID                   string    `json:"product_id,omitempty"`
+	CommercialStatus            string    `json:"commercial_status"`
+	Reserved                    int       `json:"reserved"`
+	PaidReservationsEnabled     bool      `json:"paid_reservations_enabled"`
+	ReservationReleaseAvailable bool      `json:"reservation_release_available"`
+	Currency                    string    `json:"currency"`
+	RecordingAvailable          bool      `json:"recording_available"`
 }
 type Registration struct {
 	ID           string    `json:"id"`
@@ -150,3 +153,19 @@ func CanJoin(state State, registered bool, at, starts, ends time.Time, capabilit
 	}
 	return Access{Allowed: true, ReasonCode: "LIVE_JOIN_ELIGIBLE", ProviderReady: true}
 }
+
+// SeatHold is a time-limited capacity reservation, not access or payment.
+type SeatHold struct {
+	ID               string    `json:"id"`
+	EventID          string    `json:"event_id"`
+	ProductID        string    `json:"product_id"`
+	PriceMinor       int64     `json:"price_minor"`
+	Currency         string    `json:"currency"`
+	State            string    `json:"state"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	PaymentAvailable bool      `json:"payment_available"`
+}
+
+var seatReservationKey = regexp.MustCompile(`^[A-Za-z0-9._~-]{16,128}$`)
+
+func ValidSeatReservationKey(key string) bool { return seatReservationKey.MatchString(key) }

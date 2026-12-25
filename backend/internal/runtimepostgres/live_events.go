@@ -28,7 +28,8 @@ func liveEventByID(ctx context.Context, query interface {
 	err := query.QueryRowContext(ctx, `SELECT e.id::text,e.organization_id::text,e.organizer_identity_id::text,
  e.title,e.description,e.format,e.starts_at,e.ends_at,e.capacity,e.state,e.price_minor,e.currency,
  e.recording_available,COALESCE(e.product_id::text,''),
- CASE WHEN e.price_minor>0 THEN 'PAYMENT_NOT_CONFIGURED' ELSE 'FREE_REGISTRATION' END,
+ CASE WHEN e.price_minor>0 AND e.paid_reservations_enabled THEN 'RESERVATION_ONLY' WHEN e.price_minor>0 THEN 'PAYMENT_NOT_CONFIGURED' ELSE 'FREE_REGISTRATION' END,
+ e.paid_reservations_enabled,(SELECT count(*) FROM live_event_seat_holds h WHERE h.event_id=e.id AND h.state='ACTIVE' AND h.expires_at>clock_timestamp()),
  (SELECT count(*) FROM live_event_registrations r WHERE r.event_id=e.id AND r.state='REGISTERED')
  FROM live_events e WHERE e.id=$1::uuid AND
  (e.state IN ('PUBLISHED','LIVE','COMPLETED') OR EXISTS
@@ -39,7 +40,7 @@ func liveEventByID(ctx context.Context, query interface {
  AND NOT apgic_account_restricted(o.identity_id)))`, id, actor).Scan(
 		&event.ID, &event.OrganizationID, &event.OrganizerIdentityID, &event.Title, &event.Description,
 		&event.Format, &event.StartsAt, &event.EndsAt, &event.Capacity, &event.State,
-		&event.PriceMinor, &event.Currency, &event.RecordingAvailable, &event.ProductID, &event.CommercialStatus, &event.Registered)
+		&event.PriceMinor, &event.Currency, &event.RecordingAvailable, &event.ProductID, &event.CommercialStatus, &event.PaidReservationsEnabled, &event.Reserved, &event.Registered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Event{}, liveevents.ErrNotFound
 	}
@@ -50,6 +51,11 @@ func liveEventByID(ctx context.Context, query interface {
 	// Owners authorize mutations through the organization boundary, not through
 	// a personal organizer identifier in a read response.
 	event.OrganizerIdentityID = ""
+	event.ReservationReleaseAvailable = livePaidReservationsEnabled()
+	if event.PriceMinor > 0 && !livePaidReservationsEnabled() {
+		event.CommercialStatus = "PAYMENT_NOT_CONFIGURED"
+		event.PaidReservationsEnabled = false
+	}
 	return event, nil
 }
 func (c *Checker) LiveEvent(ctx context.Context, eventID, actor string) (liveevents.Event, error) {
@@ -211,17 +217,18 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	defer tx.Rollback()
 	var old liveevents.State
 	var price int64
+	var paidEnabled bool
 	var org string
 	var start, end time.Time
 	var provider sql.NullString
 	var proof sql.NullTime
 	var eligible bool
 	err = tx.QueryRowContext(ctx, `SELECT e.state,e.organization_id::text,e.starts_at,e.ends_at,
- e.provider_instance_id::text,e.provider_proof_checked_at,e.price_minor,
+ e.provider_instance_id::text,e.provider_proof_checked_at,e.price_minor,e.paid_reservations_enabled,
  EXISTS(SELECT 1 FROM organization_ownerships o WHERE o.organization_id=e.organization_id
  AND o.identity_id=$2::uuid AND o.status='ACTIVE')
  FROM live_events e WHERE e.id=$1::uuid FOR UPDATE OF e`, eventID, actor).
-		Scan(&old, &org, &start, &end, &provider, &proof, &price, &eligible)
+		Scan(&old, &org, &start, &end, &provider, &proof, &price, &paidEnabled, &eligible)
 	if errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Event{}, liveevents.ErrNotFound
 	}
@@ -231,7 +238,7 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	if !eligible {
 		return liveevents.Event{}, liveevents.ErrForbidden
 	}
-	if price > 0 && target != liveevents.Cancelled {
+	if price > 0 && target != liveevents.Cancelled && (target != liveevents.Published || !paidEnabled || !livePaidReservationsEnabled()) {
 		return liveevents.Event{}, liveevents.ErrPaymentRequired
 	}
 	if target == liveevents.Published {
@@ -302,6 +309,9 @@ func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, 
 		return liveevents.Registration{}, err
 	}
 	if price > 0 {
+		if state == liveevents.Published {
+			return liveevents.Registration{}, liveevents.ErrPaymentRequired
+		}
 		return liveevents.Registration{}, liveevents.ErrNotFound
 	}
 	if !liveevents.CanRegister(state, now, start) {

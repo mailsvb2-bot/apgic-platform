@@ -126,3 +126,16 @@ func TestStoreLifecycleCannotCrossProviderOrSubscription(t *testing.T) {
 		t.Fatalf("cross-provider store lifecycle must fail, got %v", err)
 	}
 }
+
+func TestNonFinancialStoreEventCannotRestoreEndedAccess(t *testing.T) {
+	for _, state := range []SubscriptionState{SubscriptionHold, SubscriptionExpired, SubscriptionRevoked} {
+		current := StoreLifecycleProjection{State: state, LastSequence: 1}
+		if _, err := ReconcileStoreLifecycle(current, storeEvent(2, StoreEventGraceStarted), map[string]struct{}{}); !errors.Is(err, ErrInvalidStoreLifecycleEvent) {
+			t.Fatalf("unpaid grace restored state %s: %v", state, err)
+		}
+		renewed, err := ReconcileStoreLifecycle(current, storeEvent(2, StoreEventRenewal), map[string]struct{}{})
+		if err != nil || !renewed.Applied || renewed.Projection.State != SubscriptionActive {
+			t.Fatalf("verified renewal failed from %s: %+v %v", state, renewed, err)
+		}
+	}
+}

@@ -501,6 +501,8 @@ func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
   SELECT id,version_no FROM academy_course_versions
   WHERE course_id=c.id AND state='PUBLISHED' ORDER BY version_no DESC LIMIT 1
  )v ON true WHERE c.state='PUBLISHED' AND terms.access_mode IN ('FREE','PAID')
+ AND (terms.access_mode='FREE' OR (p.status='PUBLISHED' AND NOT apgic_account_restricted(c.author_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=c.author_id AND state<>'REQUESTED')))
  AND apgic_product_scope_active(p.id)
  ORDER BY c.title,c.id LIMIT 100`)
 	if err != nil {

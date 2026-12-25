@@ -80,6 +80,16 @@ func (c *Checker) AcademyPrepareBankAttempt(buyer, courseID, idempotency string,
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,887013))`, buyer+"/"+courseID); err != nil {
 		return AcademyBankAttempt{}, err
 	}
+	var author string
+	if err = tx.QueryRowContext(ctx, `SELECT author_id::text FROM academy_courses WHERE id=$1::uuid`, courseID).Scan(&author); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return AcademyBankAttempt{}, academy.ErrState
+		}
+		return AcademyBankAttempt{}, err
+	}
+	if err = academyCommercialParties(ctx, tx, buyer, author); err != nil {
+		return AcademyBankAttempt{}, err
+	}
 	var existing AcademyBankAttempt
 	err = tx.QueryRowContext(ctx, `SELECT o.id::text,pa.id::text,route.provider_config_id::text,
  o.product_id::text,substring(o.offer_ref from 16),o.direct_buyer_identity_id::text,
