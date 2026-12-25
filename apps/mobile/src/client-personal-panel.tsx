@@ -3,6 +3,7 @@ import {Platform,Pressable,Text,TextInput,View} from "react-native";
 import NativeConsultationAccess from "./native-consultation-access.tsx";
 import type {MediaObservation} from "./diagnostics-center.ts";
 import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
+import NativeConsultationPackagePreparation from "./native-consultation-package-preparation.tsx";
 import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
@@ -177,6 +178,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         <Text>{paging?"Загружаем историю…":"Показать более ранние записи"}</Text>
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
+      <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       {(["subscriptions","ai-packages"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
       <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"

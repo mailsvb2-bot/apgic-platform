@@ -12,6 +12,7 @@ import ClientWaitlist from "./client-waitlist";
 import BookingReschedulePanel from "./booking-reschedule-panel";
 import {AcademyPurchaseHistory} from "./academy-purchases";
 import {StoreSubscriptionHistoryView} from "./store-subscription-history";
+import {ConsultationPackagePreparationView} from "./consultation-package-preparation";
 import {AIPackageHistoryView} from "./ai-package-history";
 import type {RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
@@ -214,6 +215,7 @@ export default function ClientPersonalView(){
       <AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
       <ClientWaitlist key={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>

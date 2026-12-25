@@ -32,6 +32,7 @@ func registerOrganizationProducts(
 	sessionConfigErr error,
 	now func() time.Time,
 ) {
+	registerConsultationPackageConfiguration(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/organizations/{organizationID}/products", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeProductRuntimeError(w, r, http.StatusServiceUnavailable, "PRODUCT_STORE_UNAVAILABLE", "Контур продуктов временно недоступен.")

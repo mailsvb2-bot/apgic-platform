@@ -177,6 +177,59 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/client/personal/consultation-packages:
+    get:
+      operationId: getClientConsultationPackagePreparations
+      description: Signed owner readback of explicit package terms and nonbinding preparations. Payment, slot reservation and service access are unavailable.
+      security: [{ ClientSession: [] }]
+      responses:
+        '200':
+          description: Current actor and bounded package history.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPackageView' }
+        '401': { description: Signed identity required. }
+        '503': { description: Canonical owner unavailable. }
+  /v1/client/personal/consultation-packages/{productID}/preparation:
+    post:
+      operationId: prepareClientConsultationPackage
+      description: Explicit nonbinding preparation; does not create an order, payment, booking, or service rights.
+      security: [{ ClientSession: [] }]
+      parameters:
+        - { name: productID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-APGIC-Request, in: header, required: true, schema: { type: string, enum: [consultation-package-v1] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [terms_id]
+              properties:
+                terms_id: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Original immutable terms and preparation state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
+        '409': { description: Changed terms or existing active preparation. }
+  /v1/client/personal/consultation-packages/preparations/{preparationID}:
+    delete:
+      operationId: cancelClientConsultationPackagePreparation
+      security: [{ ClientSession: [] }]
+      parameters:
+        - { name: preparationID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-APGIC-Request, in: header, required: true, schema: { type: string, enum: [consultation-package-v1] } }
+      responses:
+        '200':
+          description: Cancelled or already terminal nonbinding preparation, no refund claims.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
+        '404': { description: Preparation not owned or not found. }
   /v1/client/personal/check-ins:
     post:
       operationId: postClientPersonalCheckIn
@@ -944,6 +997,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/{organizationID}/products/{productID}/consultation-package-terms:
+    parameters:
+      - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: productID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getConsultationPackageConfiguration
+      security: [{ ClientSession: [] }]
+      responses:
+        '200':
+          description: Signed organization product owner and current configuration, eligible existing consultation offers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPackageConfiguration' }
+        '403': { description: Current owner authority required. }
+    post:
+      operationId: configureConsultationPackageTerms
+      security: [{ ClientSession: [] }]
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-APGIC-Request, in: header, required: true, schema: { type: string, enum: [consultation-package-v1] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConsultationPackageTermsInput' }
+      responses:
+        '201':
+          description: Explicit owner-authored terms revision, no purchase or payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPackageTerms' }
+        '409': { description: Changed revision or ineligible canonical offer. }
   /v1/organizations/{organizationID}/products/{productID}/publish:
     post:
       operationId: publishOrganizationProduct
@@ -4109,6 +4194,83 @@ components:
           type: string
           pattern: '^[0-9]+$'
           description: Confirmed refund effect sum in the order currency, not an available balance.
+    ConsultationPackageTermsInput:
+      type: object
+      additionalProperties: false
+      required: [specialist_offer_id, expected_revision, session_units, validity_days, amount_minor, currency]
+      properties:
+        specialist_offer_id: { type: string, format: uuid }
+        expected_revision: { type: integer, minimum: 0 }
+        session_units: { type: integer, minimum: 1, maximum: 1000 }
+        validity_days: { type: integer, minimum: 1, maximum: 365 }
+        amount_minor: { type: integer, minimum: 1, maximum: 10000000000 }
+        currency: { type: string, enum: [RUB] }
+    ConsultationPackageTerms:
+      type: object
+      additionalProperties: false
+      required: [id, product_id, product_name, specialist_offer_id, service_name, revision, session_units, validity_days, amount_minor, currency, created_at, eligible]
+      properties:
+        id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        product_name: { type: string }
+        specialist_offer_id: { type: string, format: uuid }
+        service_name: { type: string }
+        revision: { type: integer, minimum: 1 }
+        session_units: { type: integer, minimum: 1, maximum: 1000 }
+        validity_days: { type: integer, minimum: 1, maximum: 365 }
+        amount_minor: { type: integer, minimum: 1, maximum: 10000000000 }
+        currency: { type: string, enum: [RUB] }
+        created_at: { type: string, format: date-time }
+        eligible: { type: boolean }
+    ConsultationPackageOffer:
+      type: object
+      additionalProperties: false
+      required: [id, service_name, topic_id]
+      properties:
+        id: { type: string, format: uuid }
+        service_name: { type: string }
+        topic_id: { type: string }
+    ConsultationPackageConfiguration:
+      type: object
+      additionalProperties: false
+      required: [identity_id, product_id, eligible_offers, checkout_state]
+      properties:
+        identity_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        terms: { $ref: '#/components/schemas/ConsultationPackageTerms' }
+        eligible_offers:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ConsultationPackageOffer' }
+        checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
+    ConsultationPackagePreparation:
+      type: object
+      additionalProperties: false
+      required: [id, identity_id, terms, state, expires_at, checkout_state, order_created, service_access]
+      properties:
+        id: { type: string, format: uuid }
+        identity_id: { type: string, format: uuid }
+        terms: { $ref: '#/components/schemas/ConsultationPackageTerms' }
+        state: { type: string, enum: [PREPARED, CANCELLED, EXPIRED, STALE_TERMS, BLOCKED] }
+        expires_at: { type: string, format: date-time }
+        checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
+        order_created: { type: boolean, enum: [false] }
+        service_access: { type: boolean, enum: [false] }
+    ConsultationPackageView:
+      type: object
+      additionalProperties: false
+      required: [identity_id, checkout_state, offers, preparations]
+      properties:
+        identity_id: { type: string, format: uuid }
+        checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
+        offers:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ConsultationPackageTerms' }
+        preparations:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
     StoreSubscriptionHistory:
       type: object
       additionalProperties: false

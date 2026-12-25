@@ -85,3 +85,17 @@ test("native subscription read is exact, signed, current-owner-bound and read-on
  for(const status of [401,403]){const revoked=await readPersonalSessionJSON(session,path,{},()=>true,async()=>new Response(null,{status}));assert.throws(()=>subscriptionHistoryPage(revoked,owner),/SUBSCRIPTION_SESSION_CHANGED/);}
  const unavailable=await readPersonalSessionJSON(session,path,{},()=>true,async()=>new Response(null,{status:503}));assert.throws(()=>subscriptionHistoryPage(unavailable,owner),/SUBSCRIPTION_HISTORY_UNAVAILABLE/);
 });
+
+test("native consultation package preparation uses the signed client owner and never claims payment or service access",async()=>{
+ const {consultationPackagePath,consultationPackageBlocked,consultationPackageReadback,requireConsultationPackagePreparation}=await import("../../../packages/contracts/src/consultation-package.ts");
+ const actor="00000000-0000-4000-8000-000000000001",product="00000000-0000-4000-8000-000000000002",offer="00000000-0000-4000-8000-000000000003";
+ const terms={id:actor,product_id:product,product_name:"Пакет",specialist_offer_id:offer,service_name:"Консультация",revision:1,session_units:5,validity_days:90,amount_minor:825000,currency:"RUB",created_at:"2026-12-25T13:00:00Z",eligible:true};
+ const preparation={id:offer,identity_id:actor,terms,state:"PREPARED",expires_at:"2026-12-25T13:10:00Z",checkout_state:consultationPackageBlocked,order_created:false,service_access:false};
+ const view={identity_id:actor,checkout_state:consultationPackageBlocked,offers:[terms],preparations:[preparation]};
+ const reply=await readPersonalSessionJSON(session,consultationPackagePath,{},()=>true,async(url,init)=>{assert.equal(url,session.baseURL+consultationPackagePath);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);return new Response(JSON.stringify(view));});
+ assert.equal(consultationPackageReadback(reply.status,reply.value,actor).preparations[0].service_access,false);
+ const prepared=await readPersonalSessionJSON(session,consultationPackagePath+`/${product}/preparation`,{method:"POST",headers:{"Idempotency-Key":"synthetic-package-key","X-APGIC-Request":"consultation-package-v1"},body:JSON.stringify({terms_id:actor})},()=>true,async(url,init)=>{assert.equal(url,session.baseURL+consultationPackagePath+`/${product}/preparation`);assert.equal(new Headers(init?.headers).get("X-APGIC-Request"),"consultation-package-v1");return new Response(JSON.stringify(preparation),{status:201});});
+ assert.equal(requireConsultationPackagePreparation(prepared.value,actor).order_created,false);
+ assert.throws(()=>requireConsultationPackagePreparation({...preparation,identity_id:product},actor),/SESSION_CHANGED/);
+ assert.throws(()=>requireConsultationPackagePreparation({...preparation,service_access:true},actor),/INVALID/);
+});

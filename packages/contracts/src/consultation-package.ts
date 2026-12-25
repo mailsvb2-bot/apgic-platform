@@ -1,0 +1,48 @@
+import type {ConsultationPackageConfiguration,ConsultationPackageTerms,ConsultationPackagePreparation,ConsultationPackageView} from "./generated/apgic-v1";
+export const consultationPackageBlocked="BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+export const consultationPackageMessage="Покупка и использование пакета недоступны: не подтверждены оплата и распределение стоимости услуг. Подготовка не создаёт заказ, оплату, резерв времени или право на консультацию.";
+export const consultationPackagePath="/v1/client/personal/consultation-packages";
+const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const isUUID=(value:unknown):value is string=>typeof value==="string"&&uuid.test(value);
+const int=(value:unknown,min:number,max:number):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=min&&value<=max;
+const time=(x:unknown)=>typeof x==="string"&&Number.isFinite(Date.parse(x));
+const invalid=()=>new Error("CONSULTATION_PACKAGE_RESPONSE_INVALID");
+const owner=(value:unknown,expected:string)=>{if(!isUUID(value))throw invalid();if(value!==expected)throw new Error("CONSULTATION_PACKAGE_SESSION_CHANGED");};
+export function requireConsultationPackageTerms(value:unknown):ConsultationPackageTerms{
+ const t=value as ConsultationPackageTerms;
+ if(!t||!isUUID(t.id)||!isUUID(t.product_id)||!isUUID(t.specialist_offer_id)||typeof t.product_name!=="string"||!t.product_name||typeof t.service_name!=="string"||!t.service_name||!int(t.revision,1,Number.MAX_SAFE_INTEGER)||!int(t.session_units,1,1000)||!int(t.validity_days,1,365)||!int(t.amount_minor,1,10000000000)||t.currency!=="RUB"||!time(t.created_at)||typeof t.eligible!=="boolean")throw invalid();
+ return t;
+}
+export function requireConsultationPackagePreparation(value:unknown,expectedIdentity:string):ConsultationPackagePreparation{
+ const p=value as ConsultationPackagePreparation;
+ if(!p)throw invalid();owner(p.identity_id,expectedIdentity);
+ if(!isUUID(p.id)||!time(p.expires_at)||p.checkout_state!==consultationPackageBlocked||p.order_created!==false||p.service_access!==false||!["PREPARED","CANCELLED","EXPIRED","STALE_TERMS","BLOCKED"].includes(p.state))throw invalid();
+ requireConsultationPackageTerms(p.terms);return p;
+}
+export function requireConsultationPackageView(value:unknown,expectedIdentity:string):ConsultationPackageView{
+ const v=value as ConsultationPackageView;if(!v)throw invalid();owner(v.identity_id,expectedIdentity);
+ if(v.checkout_state!==consultationPackageBlocked||!Array.isArray(v.offers)||v.offers.length>50||!Array.isArray(v.preparations)||v.preparations.length>50)throw invalid();
+ for(const row of v.offers){requireConsultationPackageTerms(row);if(!row.eligible)throw invalid();}
+ for(const row of v.preparations)requireConsultationPackagePreparation(row,expectedIdentity);
+ const active=v.preparations.filter(x=>["PREPARED","STALE_TERMS","BLOCKED"].includes(x.state));
+ if(new Set(v.offers.map(x=>x.product_id)).size!==v.offers.length||new Set(v.preparations.map(x=>x.id)).size!==v.preparations.length||new Set(active.map(x=>x.terms.product_id)).size!==active.length)throw invalid();return v;
+}
+export function requireConsultationPackageConfiguration(value:unknown,expectedProduct:string,expectedIdentity?:string):ConsultationPackageConfiguration{
+ const v=value as ConsultationPackageConfiguration;if(!v||!isUUID(v.identity_id)||v.product_id!==expectedProduct||v.checkout_state!==consultationPackageBlocked||!Array.isArray(v.eligible_offers)||v.eligible_offers.length>50)throw invalid();
+ if(expectedIdentity)owner(v.identity_id,expectedIdentity);
+ for(const o of v.eligible_offers)if(!o||!isUUID(o.id)||typeof o.service_name!=="string"||!o.service_name||typeof o.topic_id!=="string"||!o.topic_id)throw invalid();
+ if(new Set(v.eligible_offers.map(o=>o.id)).size!==v.eligible_offers.length)throw invalid();
+ if(v.terms!==undefined){const t=requireConsultationPackageTerms(v.terms);if(t.product_id!==expectedProduct)throw invalid();}return v;
+}
+export function consultationPackageReadback(status:number,value:unknown,identity:string):ConsultationPackageView{
+ if(status===401||status===403)throw new Error("CONSULTATION_PACKAGE_SESSION_CHANGED");
+ if(status!==200)throw new Error("CONSULTATION_PACKAGE_UNAVAILABLE");
+ return requireConsultationPackageView(value,identity);
+}
+export function consultationPackagePresentation(t:ConsultationPackageTerms):string{
+ return `${t.session_units} консультаций · ${(t.amount_minor/100).toLocaleString("ru-RU")} ₽ · срок ${t.validity_days} дн. после подтверждённой оплаты (пока недоступна)`;
+}
+export const consultationPackagePreparationLabel:Record<ConsultationPackagePreparation["state"],string>={PREPARED:"Подготовлено без оплаты",CANCELLED:"Отменено",EXPIRED:"Срок подготовки истёк",STALE_TERMS:"Условия изменились; исходная цена сохранена",BLOCKED:"Предложение недоступно"};
+export function consultationPackageIdempotencyKey(termsID:string):string{
+ if(!isUUID(termsID))throw invalid();return `package-${termsID}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import {ConsultationPackageConfigurationPanel} from "../../src/consultation-package-configuration";
 
 type Direction = {
   id: string;
@@ -421,7 +422,7 @@ export function OrganizationWorkspace() {
                           Опубликовать
                         </button>
                       ) : (
-                        <span className="product-published">Опубликован</span>
+                        <><span className="product-published">Опубликован</span><ConsultationPackageConfigurationPanel key={organization.id+":"+product.id} organizationID={organization.id} productID={product.id}/></>
                       )}
                     </li>
                   ))}

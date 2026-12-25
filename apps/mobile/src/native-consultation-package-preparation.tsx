@@ -1,0 +1,52 @@
+import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
+import {AppState,Pressable,Text,View} from "react-native";
+import type {ConsultationPackageView,ConsultationPackageTerms,ConsultationPackagePreparation} from "../../../packages/contracts/src/generated/apgic-v1.ts";
+import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation} from "../../../packages/contracts/src/consultation-package.ts";
+import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
+
+export default function NativeConsultationPackagePreparation({baseURL,sessionCookie,identity,onSessionLost}:PersonalSession&{identity:string;onSessionLost:()=>void}){
+ const [view,setView]=useState<ConsultationPackageView|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const active=useRef<AbortController|null>(null),opened=useRef(false),keys=useRef(new Map<string,string>());
+ const clear=useCallback(()=>{active.current?.abort();active.current=null;setView(null);setBusy(false);},[]);
+ const load=useCallback(async(command?:{terms:ConsultationPackageTerms}|{cancel:ConsultationPackagePreparation})=>{
+  if(active.current||AppState.currentState!=="active")return;setBusy(true);setError("");setView(null);
+  const controller=new AbortController();active.current=controller;const current=()=>active.current===controller&&!controller.signal.aborted&&AppState.currentState==="active";
+  const request=(path:string,init:RequestInit={})=>readPersonalSessionJSON({baseURL,sessionCookie},path,{...init,signal:controller.signal},current);
+  let timeout:ReturnType<typeof setTimeout>|undefined;
+  const verify=async()=>{
+   if(command){
+    const terms="terms" in command?command.terms:null,cancel="cancel" in command?command.cancel:null;
+    const id=terms?terms.id:cancel!.id;
+    const key=terms?(keys.current.get(id)??consultationPackageIdempotencyKey(id)):"";
+    if(terms)keys.current.set(id,key);
+    try{
+     const resp=await request(consultationPackagePath+(terms?`/${terms.product_id}/preparation`:`/preparations/${cancel!.id}`),{method:terms?"POST":"DELETE",headers:{"X-APGIC-Request":"consultation-package-v1","Content-Type":"application/json",...(terms?{"Idempotency-Key":key}:{})},...(terms?{body:JSON.stringify({terms_id:id})}:{})});
+     if(resp.status===401||resp.status===403)throw new Error("CONSULTATION_PACKAGE_SESSION_CHANGED");
+     if(!resp.ok)throw new Error("CONSULTATION_PACKAGE_UNAVAILABLE");
+     const confirmed=requireConsultationPackagePreparation(resp.value,identity);
+     if(terms&&confirmed.terms.id!==terms.id||cancel&&confirmed.id!==cancel.id)throw new Error("CONSULTATION_PACKAGE_RESPONSE_INVALID");
+    }catch(cause){if(!current())throw cause;if(cause instanceof Error&&cause.message==="CONSULTATION_PACKAGE_SESSION_CHANGED")throw cause;setError("Действие не подтверждено. Проверяем текущее состояние без повторного заказа.");}
+   }
+   const response=await request(consultationPackagePath);
+   return consultationPackageReadback(response.status,response.value,identity);
+  };
+  try{
+   const fresh=await Promise.race([verify(),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error("CONSULTATION_PACKAGE_TIMEOUT")),8000);})]);
+   if(current()){setView(fresh);for(const prep of fresh.preparations)if(prep.state==="CANCELLED"||prep.state==="EXPIRED")keys.current.delete(prep.terms.id);}
+  }catch(cause){if(!current())return;if(cause instanceof Error&&cause.message==="CONSULTATION_PACKAGE_SESSION_CHANGED"){opened.current=false;clear();onSessionLost();return;}setError("Не удалось подтвердить предложения пакетов. Повторите проверку.");}
+  finally{if(timeout!==undefined)clearTimeout(timeout);if(active.current===controller){controller.abort();active.current=null;setBusy(false);}}
+ },[baseURL,sessionCookie,identity,onSessionLost,clear]);
+ useLayoutEffect(()=>{
+  opened.current=false;keys.current.clear();clear();setError("");
+  const listener=AppState.addEventListener("change",state=>{clear();if(state==="active"&&opened.current)void load();});
+  const timer=setInterval(()=>{if(opened.current&&AppState.currentState==="active")void load();},5000);
+  return()=>{listener.remove();clearInterval(timer);active.current?.abort();active.current=null;};
+ },[clear,load]);
+ const button=(label:string,action:()=>void,disabled=false)=><Pressable accessibilityRole="button" disabled={disabled} accessibilityState={{disabled}} onPress={action} style={{padding:12,borderWidth:1,borderRadius:8,minHeight:48}}><Text>{label}</Text></Pressable>;
+ return <View style={{gap:8}} accessibilityLabel="Пакеты консультаций"><Text style={{fontWeight:"700"}}>Пакеты консультаций</Text><Text>{consultationPackageMessage}</Text>
+  {button("Проверить пакеты консультаций",()=>{opened.current=true;void load();},busy)}
+  {error?<Text accessibilityRole="alert">{error}</Text>:null}
+  {view?<><Text>Подтверждённые условия предложения</Text>{!view.offers.length?<Text>Нет настроенных предложений.</Text>:view.offers.map(t=><View key={t.id} style={{gap:4}}><Text>{t.product_name}</Text><Text>{t.service_name}: {consultationPackagePresentation(t)}</Text>{button("Подготовить без оплаты: "+t.product_name,()=>void load({terms:t}),busy||view.preparations.some(p=>p.terms.product_id===t.product_id&&["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)))}</View>)}
+   <Text>Моя подготовка</Text>{!view.preparations.length?<Text>Нет сохранённых подготовок.</Text>:view.preparations.map(p=><View key={p.id} style={{gap:4}}><Text>{p.terms.product_name}</Text><Text>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)}</Text><Text>Заказ и запись не созданы.</Text>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?button("Отменить подготовку: "+p.terms.product_name,()=>void load({cancel:p}),busy):null}</View>)}</>:null}
+ </View>;
+}
