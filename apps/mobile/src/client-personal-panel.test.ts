@@ -28,3 +28,12 @@ test("signed current appointment changes exactly its time without destroying his
  assert.equal(reconcilePersonalAppointment(view,{...moved,booking_id:"123e4567-e89b-42d3-a456-426614174004"}),view);
  assert.equal(reconcilePersonalAppointment(view,{...moved,state:"CANCELLED"}),view);
 });
+
+test("native personal history distinguishes verified refund notice from provider delivery",async()=>{
+ const {consultationPurchaseSummary}=await import("../../../packages/contracts/src/client-personal.ts");
+ const row={booking_id:"123e4567-e89b-42d3-a456-426614174001",state:"CANCELLED",starts_at:"2026-10-12T10:00:00Z",ends_at:"2026-10-12T11:00:00Z",specialist_name:"Specialist",specialist_profession:"PSYCHOLOGIST",order_id:"123e4567-e89b-42d3-a456-426614174002",consultation_purchase:{amount_minor:190000,currency:"RUB",attempt_state:"SUCCEEDED",payment_verified:true,refund_state:"SUCCEEDED",refund_verified_minor:190000,requires_reconciliation:false,refund_notification_state:"INTENT_CREATED_TRANSPORT_BLOCKED"}};
+ const view={identity_id:"123e4567-e89b-42d3-a456-426614174000",as_of:"2026-10-12T12:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[row],requests:[]};
+ const purchase=parseClientPersonalView(view).history[0].consultation_purchase!;
+ assert.match(consultationPurchaseSummary(purchase).join(" "),/внешняя доставка не подключена/);
+ assert.throws(()=>parseClientPersonalView({...view,history:[{...row,consultation_purchase:{...row.consultation_purchase,refund_notification_state:"DELIVERED"}}]}),/INVALID/);
+});

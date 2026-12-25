@@ -53,13 +53,14 @@ type Booking struct {
 // ConsultationPurchase is a read-only projection of the existing booked order.
 // Attempt and refund states are independent from signed financial evidence.
 type ConsultationPurchase struct {
-	AmountMinor            int64  `json:"amount_minor"`
-	Currency               string `json:"currency"`
-	AttemptState           string `json:"attempt_state"`
-	PaymentVerified        bool   `json:"payment_verified"`
-	RefundState            string `json:"refund_state"`
-	RefundVerifiedMinor    *int64 `json:"refund_verified_minor,omitempty"`
-	RequiresReconciliation bool   `json:"requires_reconciliation"`
+	AmountMinor             int64  `json:"amount_minor"`
+	Currency                string `json:"currency"`
+	AttemptState            string `json:"attempt_state"`
+	PaymentVerified         bool   `json:"payment_verified"`
+	RefundState             string `json:"refund_state"`
+	RefundVerifiedMinor     *int64 `json:"refund_verified_minor,omitempty"`
+	RefundNotificationState string `json:"refund_notification_state,omitempty"`
+	RequiresReconciliation  bool   `json:"requires_reconciliation"`
 }
 
 type Request struct {

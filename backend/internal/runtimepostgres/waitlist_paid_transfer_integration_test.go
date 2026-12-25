@@ -388,7 +388,7 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 			for _, row := range view.History {
 				if row.ID == booked.ID {
 					p := row.Purchase
-					if row.State != "CANCELLED" || p == nil || !p.PaymentVerified || p.RefundState != expected || p.RequiresReconciliation || (p.RefundVerifiedMinor != nil) != verified || (verified && *p.RefundVerifiedMinor != offer.PriceMinor) {
+					if row.State != "CANCELLED" || p == nil || !p.PaymentVerified || p.RefundState != expected || p.RequiresReconciliation || (p.RefundVerifiedMinor != nil) != verified || (verified && (*p.RefundVerifiedMinor != offer.PriceMinor || p.RefundNotificationState != "INTENT_CREATED_TRANSPORT_BLOCKED")) || (!verified && p.RefundNotificationState != "") {
 						t.Fatalf("refund state %+v", p)
 					}
 					return
@@ -400,6 +400,16 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		var refund string
 		if e = store.db.QueryRowContext(ctx, "SELECT id::text FROM refund_requests WHERE order_id=$1::uuid", orderID).Scan(&refund); e != nil {
 			t.Fatal(e)
+		}
+		// A pending refund is not notification evidence.
+		exec("SELECT apgic_record_live_refund_notice($1::uuid)", refund)
+		var early int
+		if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM notification_intents WHERE refund_request_id=$1::uuid", refund).Scan(&early); e != nil || early != 0 {
+			t.Fatalf("pending refund notice %d %v", early, e)
+		}
+		if _, e = store.db.ExecContext(ctx, `INSERT INTO notification_intents(id,booking_id,refund_request_id,purpose,idempotency_key,transactional,data_class,channel_policy_version,created_at)
+		 VALUES(gen_random_uuid(),$1::uuid,$2::uuid,'BOOKING_REFUND_CONFIRMED','forged-refund-intent',true,'TRANSACTIONAL_BOOKING','notification-v1',now())`, booked.ID, refund); e == nil || !strings.Contains(e.Error(), "refund notification requires") {
+			t.Fatalf("forged refund intent: %v", e)
 		}
 		exec("UPDATE refund_requests SET state='SENT',provider_reference=$2,updated_at=now() WHERE id=$1::uuid", refund, "tbank/"+terminal+"/123456")
 		readRefund(restartAPI, "SENT", false)
@@ -424,6 +434,43 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		var count int
 		if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM refund_effects WHERE refund_request_id=$1::uuid", refund).Scan(&count); e != nil || count != 1 {
 			t.Fatalf("refund replay %d %v", count, e)
+		}
+		// Historical replay through the same owner converges on one intent; no
+		// external delivery can be admitted before a certified transport.
+		exec("SELECT apgic_record_live_refund_notice($1::uuid)", refund)
+		var noticeID string
+		var intents, deliveries int
+		if e = store.db.QueryRowContext(ctx, `SELECT count(*),min(i.id::text),(SELECT count(*) FROM notification_deliveries d JOIN notification_intents n ON n.id=d.intent_id WHERE n.refund_request_id=$1::uuid)
+		 FROM notification_intents i WHERE i.refund_request_id=$1::uuid AND i.booking_id=$2::uuid AND i.purpose='BOOKING_REFUND_CONFIRMED'`, refund, booked.ID).Scan(&intents, &noticeID, &deliveries); e != nil || intents != 1 || deliveries != 0 {
+			t.Fatalf("refund notice intents=%d deliveries=%d %v", intents, deliveries, e)
+		}
+		if _, e = store.db.ExecContext(ctx, "INSERT INTO notification_deliveries(intent_id) VALUES($1::uuid)", noticeID); e == nil || !strings.Contains(e.Error(), "refund notification transport is not configured") {
+			t.Fatalf("uncertified refund delivery admitted %v", e)
+		}
+		admin := id()
+		exec("INSERT INTO identities(id) VALUES($1::uuid)", admin)
+		if _, e = store.PlatformAdminRecords(ctx, admin, "notifications", ""); e == nil {
+			t.Fatal("ungranted admin read")
+		}
+		if e = store.SetPlatformAdminGrant(ctx, admin, "ci-operator", "synthetic-refund-notice", false); e != nil {
+			t.Fatal(e)
+		}
+		raw, e := store.PlatformAdminRecords(ctx, admin, "notifications", "")
+		if e != nil || !strings.Contains(string(raw), noticeID) || !strings.Contains(string(raw), "TRANSPORT_NOT_CONFIGURED") || !strings.Contains(string(raw), "refund:"+refund) {
+			t.Fatalf("admin notice read %s %v", raw, e)
+		}
+		operations, e := store.PlatformAdminOperations(ctx, admin, "")
+		var stats struct {
+			Counts map[string]int `json:"counts"`
+		}
+		if e != nil || json.Unmarshal(operations, &stats) != nil || stats.Counts["refund_notices_transport_blocked"] != 1 {
+			t.Fatalf("admin refund notice count %s %v", operations, e)
+		}
+		if e = store.SetPlatformAdminGrant(ctx, admin, "ci-operator", "synthetic-refund-notice-revoke", true); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = store.PlatformAdminRecords(ctx, admin, "notifications", ""); e == nil {
+			t.Fatal("revoked admin read")
 		}
 		readPersonalPurchase(foreignCookie, restartAPI, false, "")
 		return

@@ -36,4 +36,8 @@ test("commercial history requires real order and rejects fabricated confirmed pa
   assert.match(consultationPurchaseSummary(refund).join(" "),/исполнение не подтверждено/);
   const refunded=read({...order,consultation_purchase:{...purchase,refund_state:"SUCCEEDED",refund_verified_minor:190000}}).upcoming[0].consultation_purchase!;
   assert.match(consultationPurchaseSummary(refunded).join(" "),/Возврат подтверждён/);
+  const notice=read({...order,consultation_purchase:{...purchase,refund_state:"SUCCEEDED",refund_verified_minor:190000,refund_notification_state:"INTENT_CREATED_TRANSPORT_BLOCKED"}}).upcoming[0].consultation_purchase!;
+  assert.match(consultationPurchaseSummary(notice).join(" "),/внешняя доставка не подключена/);
+  assert.throws(()=>read({...order,consultation_purchase:{...purchase,refund_state:"REQUESTED",refund_notification_state:"INTENT_CREATED_TRANSPORT_BLOCKED"}}),/INVALID/);
+  assert.throws(()=>read({...order,consultation_purchase:{...purchase,refund_state:"SUCCEEDED",refund_verified_minor:190000,refund_notification_state:"DELIVERED"}}),/INVALID/);
 });

@@ -159,3 +159,28 @@ test("exact payout readback remains available after disappearing from the queue 
  await expect(lookup.getByText("Нет полномочий.",{exact:true})).toBeVisible();
  await expect(lookup.getByText("789111",{exact:true})).toHaveCount(0);
 });
+
+test("operator sees blocked refund notification transport separately and loses record on revoked access",async({page})=>{
+ let revoked=false;
+ await page.route("**/v1/admin/overview",r=>r.fulfill({json:{users:2}}));
+ await page.route("**/v1/admin/operations**",r=>r.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{refund_notices_transport_blocked:1,notification_unconfirmed:0}}}));
+ await page.route("**/v1/admin/records/**",r=>{
+  const kind=new URL(r.request().url()).pathname.split("/").pop();
+  if(kind!=="notifications")return r.fulfill({json:{items:[],next_cursor:""}});
+  if(revoked)return r.fulfill({status:403,json:{}});
+  return r.fulfill({json:{items:[{id:"123e4567-e89b-42d3-a456-426614174030",status:"TRANSPORT_NOT_CONFIGURED",action:"BOOKING_REFUND_CONFIRMED",resource_ref:"refund:123e4567-e89b-42d3-a456-426614174031",created_at:"2026-12-01T10:00:00Z"}],next_cursor:""}});
+ });
+ await page.goto("/admin");
+ await page.getByRole("button",{name:"Мониторинг",exact:true}).click();
+ await expect(page.getByText("Уведомления о возвратах без подключённой доставки",{exact:true}).locator("..").locator("dd")).toHaveText("1");
+ await expect(page.getByText("Неподтверждённые уведомления",{exact:true}).locator("..").locator("dd")).toHaveText("0");
+ const registry=page.getByRole("region",{name:"Реестры платформы"});
+ await registry.getByLabel("Раздел").selectOption("notifications");
+ await expect(registry.getByText("Уведомление зарегистрировано; доставка не подключена")).toBeVisible();
+ await expect(registry.getByText(/BOOKING_REFUND_CONFIRMED/)).toBeVisible();
+ await expect(registry.getByRole("button",{name:"Приоритетный повтор"})).toHaveCount(0);
+ revoked=true;
+ await registry.getByRole("button",{name:"Обновить",exact:true}).click();
+ await expect(registry.getByText("Нет полномочий администратора платформы.")).toBeVisible();
+ await expect(registry.getByText(/BOOKING_REFUND_CONFIRMED/)).toHaveCount(0);
+});

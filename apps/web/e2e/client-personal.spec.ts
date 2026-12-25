@@ -554,3 +554,12 @@ for(const scenario of ["foreign-owner","revoked-session","unavailable","malforme
   }
  });
 }
+
+test("verified refund displays durable notice and explicitly blocks external delivery",async({page})=>{
+ const row={...makeView().upcoming[0],state:"CANCELLED",order_id:"123e4567-e89b-42d3-a456-426614174020",consultation_purchase:{amount_minor:190000,currency:"RUB",attempt_state:"SUCCEEDED",payment_verified:true,refund_state:"SUCCEEDED",refund_verified_minor:190000,refund_notification_state:"INTENT_CREATED_TRANSPORT_BLOCKED",requires_reconciliation:false}};
+ await page.route("**/v1/client/personal",r=>r.fulfill({json:{...makeView(true),upcoming:[],history:[row]}}));
+ await page.goto("/personal");
+ await expect(page.getByText(/Возврат подтверждён:/)).toBeVisible();
+ await expect(page.getByText(/Уведомление о возврате зарегистрировано, внешняя доставка не подключена/)).toBeVisible();
+ await expect(page.getByText(/Уведомление доставлено/)).toHaveCount(0);
+});

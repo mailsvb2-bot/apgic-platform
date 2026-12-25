@@ -2875,6 +2875,7 @@ components:
         payment_verified: { type: boolean }
         refund_state: { type: string, enum: [NOT_REQUESTED, REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
         refund_verified_minor: { type: integer, minimum: 1 }
+        refund_notification_state: { type: string, enum: [INTENT_CREATED_TRANSPORT_BLOCKED, NOT_RECORDED], description: Internal refund notice evidence only, not a provider delivery. }
         requires_reconciliation: { type: boolean }
     ClientPersonalBooking:
       type: object

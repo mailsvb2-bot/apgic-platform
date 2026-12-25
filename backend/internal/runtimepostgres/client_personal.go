@@ -55,7 +55,10 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
         o.currency,COALESCE(pa.state,'NOT_STARTED'),
         COALESCE((` + liveConsultationCapturedSQL + `),false),
         COALESCE(refund.state,'NOT_REQUESTED'),
-        CASE WHEN (` + liveConsultationRefundVerifiedSQL + `) THEN refund.amount_minor END
+        CASE WHEN (` + liveConsultationRefundVerifiedSQL + `) THEN refund.amount_minor END,
+        EXISTS(SELECT 1 FROM notification_intents n WHERE n.refund_request_id=refund.id
+         AND n.booking_id=b.id AND n.recipient_identity_id=b.client_identity_id AND n.purpose='BOOKING_REFUND_CONFIRMED'
+         AND n.channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb)
         FROM bookings b
         JOIN booking_slots bs ON bs.id=b.slot_id
         LEFT JOIN specialist_profiles sp ON sp.identity_id=bs.specialist_identity_id
@@ -138,7 +141,8 @@ func scanPersonalBookings(rows *sql.Rows) ([]clientpersonal.Booking, error) {
 		var amount, refundAmount sql.NullInt64
 		var currency sql.NullString
 		var purchase clientpersonal.ConsultationPurchase
-		if err := rows.Scan(&b.ID, &b.State, &b.StartsAt, &b.EndsAt, &b.SpecialistName, &b.SpecialistProfession, &consultationState, &orderID, &progress, &satisfaction, &amount, &currency, &purchase.AttemptState, &purchase.PaymentVerified, &purchase.RefundState, &refundAmount); err != nil {
+		var refundNotice bool
+		if err := rows.Scan(&b.ID, &b.State, &b.StartsAt, &b.EndsAt, &b.SpecialistName, &b.SpecialistProfession, &consultationState, &orderID, &progress, &satisfaction, &amount, &currency, &purchase.AttemptState, &purchase.PaymentVerified, &purchase.RefundState, &refundAmount, &refundNotice); err != nil {
 			return nil, fmt.Errorf("scan client booking: %w", err)
 		}
 		if consultationState.Valid {
@@ -155,6 +159,11 @@ func scanPersonalBookings(rows *sql.Rows) ([]clientpersonal.Booking, error) {
 			purchase.Currency = currency.String
 			if refundAmount.Valid && purchase.PaymentVerified {
 				purchase.RefundVerifiedMinor = &refundAmount.Int64
+				if refundNotice {
+					purchase.RefundNotificationState = "INTENT_CREATED_TRANSPORT_BLOCKED"
+				} else {
+					purchase.RefundNotificationState = "NOT_RECORDED"
+				}
 			}
 			purchase.RequiresReconciliation = (purchase.AttemptState == "SUCCEEDED" && !purchase.PaymentVerified) ||
 				purchase.AttemptState == "AMBIGUOUS" || purchase.RefundState == "AMBIGUOUS" ||

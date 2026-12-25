@@ -15,6 +15,7 @@ export type ConsultationPurchase = {
   payment_verified:boolean;
   refund_state:typeof purchaseRefundStates[number];
   refund_verified_minor?:number;
+  refund_notification_state?:"INTENT_CREATED_TRANSPORT_BLOCKED"|"NOT_RECORDED";
   requires_reconciliation:boolean;
 };
 function validPurchase(p: ConsultationPurchase): boolean {
@@ -25,6 +26,7 @@ function validPurchase(p: ConsultationPurchase): boolean {
     (!p.payment_verified||p.attempt_state==="SUCCEEDED")&&
     (p.refund_verified_minor===undefined||(p.payment_verified&&p.refund_state==="SUCCEEDED"&&
       Number.isSafeInteger(p.refund_verified_minor)&&p.refund_verified_minor>0&&p.refund_verified_minor<=p.amount_minor))&&
+    (p.refund_notification_state===undefined||(p.refund_verified_minor!==undefined&&["INTENT_CREATED_TRANSPORT_BLOCKED","NOT_RECORDED"].includes(p.refund_notification_state)))&&
     (!((p.attempt_state==="SUCCEEDED"&&!p.payment_verified)||p.attempt_state==="AMBIGUOUS"||
       p.refund_state==="AMBIGUOUS"||(p.refund_state==="SUCCEEDED"&&p.refund_verified_minor===undefined))||p.requires_reconciliation);
 }
@@ -39,6 +41,7 @@ export function consultationPurchaseSummary(p:ConsultationPurchase):string[] {
     p.refund_state==="AMBIGUOUS"||p.refund_state==="SUCCEEDED"?"Возврат требует сверки":
     "Возврат запрошен, исполнение не подтверждено";
   return ["Стоимость заказа: "+money(p.amount_minor),payment,...(refund?[refund]:[]),
+    ...(p.refund_notification_state==="INTENT_CREATED_TRANSPORT_BLOCKED"?["Уведомление о возврате зарегистрировано, внешняя доставка не подключена."]:p.refund_notification_state==="NOT_RECORDED"?["Отдельное уведомление о возврате не зарегистрировано."]:[]),
     ...(p.payment_verified?["Фискальный чек в APGIC не подтверждён."]:[])];
 }
 export type ClientPersonalBooking = {

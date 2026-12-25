@@ -440,6 +440,7 @@ export interface ConsultationPurchase {
   attempt_state: "NOT_STARTED" | "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
   currency: string;
   payment_verified: boolean;
+  refund_notification_state?: "INTENT_CREATED_TRANSPORT_BLOCKED" | "NOT_RECORDED";
   refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
   refund_verified_minor?: number;
   requires_reconciliation: boolean;
