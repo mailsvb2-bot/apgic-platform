@@ -36,7 +36,7 @@ func (c *Checker) ReadStoreSubscriptionHistory(ctx context.Context, owner, after
 }
 
 func readStoreSubscriptionHistoryTx(ctx context.Context, tx *sql.Tx, owner, after string, limit int) (commerce.StoreSubscriptionHistory, error) {
-	out := commerce.StoreSubscriptionHistory{Scope: "EXTERNAL_STORE_SUBSCRIPTIONS", Items: []commerce.StoreSubscriptionItem{}}
+	out := commerce.StoreSubscriptionHistory{IdentityID: owner, Scope: "EXTERNAL_STORE_SUBSCRIPTIONS", Items: []commerce.StoreSubscriptionItem{}}
 	if after != "" {
 		var exists bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM store_entitlements e JOIN store_transaction_verifications v ON v.id=e.verification_id

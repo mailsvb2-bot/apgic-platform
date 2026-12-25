@@ -22,6 +22,9 @@ func readFixtureSubscription(t *testing.T, ctx context.Context, tx *sql.Tx, want
 	if err != nil {
 		t.Fatal(err)
 	}
+	if page.IdentityID != subscriptionFixtureUser {
+		t.Fatal("subscription history owner missing or changed")
+	}
 	var found bool
 	for _, item := range page.Items {
 		if item.EntitlementID != subscriptionFixtureEntitlement {
@@ -71,6 +74,9 @@ func TestStoreSubscriptionOwnerLifecycleExpiryAndReplay(t *testing.T) {
 	other, err := readStoreSubscriptionHistoryTx(ctx, tx, financeTestClientID, "", 20)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if other.IdentityID != financeTestClientID {
+		t.Fatal("empty or foreign account page lost owner identity")
 	}
 	for _, item := range other.Items {
 		if item.EntitlementID == subscriptionFixtureEntitlement {
@@ -220,6 +226,9 @@ func TestStoreSubscriptionConcurrentEventsAndRestart(t *testing.T) {
 	page, err := reopened.ReadStoreSubscriptionHistory(ctx, subscriptionFixtureUser, "", 20)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if page.IdentityID != subscriptionFixtureUser {
+		t.Fatal("reopened page owner mismatch")
 	}
 	found := false
 	for _, item := range page.Items {

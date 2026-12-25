@@ -3941,8 +3941,9 @@ components:
     StoreSubscriptionHistory:
       type: object
       additionalProperties: false
-      required: [scope, observed_at, items]
+      required: [identity_id, scope, observed_at, items]
       properties:
+        identity_id: { type: string, format: uuid, description: Current authenticated owner of this read-only projection. }
         scope: { type: string, enum: [EXTERNAL_STORE_SUBSCRIPTIONS] }
         observed_at: { type: string, format: date-time }
         items:

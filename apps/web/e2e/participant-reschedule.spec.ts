@@ -8,6 +8,10 @@ test("client and specialist agree on exact minute without changing order or comm
  const ends=(s:string)=>new Date(Date.parse(s)+50*60000).toISOString();
  async function wire(p:Page,role:string){
   await p.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:[]}}));
+  await p.route("**/v1/academy/bank/orders",r=>{
+   expect(r.request().method()).toBe("GET");
+   return r.fulfill({json:{identity_id:identity,orders:[]}});
+  });
   await p.route("**/v1/client/personal",r=>r.fulfill({json:{identity_id:identity,as_of:new Date().toISOString(),preferences:{display_name:"Тест",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),specialist_name:"Ирина",specialist_profession:"PSYCHOLOGIST"}],history:[],requests:[]}}));
   await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{slot_id:"live-slot",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}]}}));
   const row=()=>({id:proposalID,booking_id:booking,original_start:original,original_end:ends(original),proposed_start:proposal,created_at:start.toISOString(),mine:role===proposer,state});
