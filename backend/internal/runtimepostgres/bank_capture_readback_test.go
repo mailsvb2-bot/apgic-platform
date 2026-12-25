@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
@@ -153,6 +154,72 @@ func TestBankCaptureMissingNotificationReadbackIsNotCapture(t *testing.T) {
 	if n, err := observeUnconfirmedBankCaptures(ctx, tx, 1, resolver); n != 0 || err != nil || calls != 2 {
 		t.Fatalf("duplicate confirmed polling: %d %v calls=%d", n, err, calls)
 	}
+
+	// The exact finance-operator read is independent of the bounded admin queue.
+	const actor = "00000000-0000-0000-0000-00000000b001"
+	const grant = "00000000-0000-0000-0000-0000000f4493"
+	const auditID = "00000000-0000-0000-0000-0000000f4494"
+	const session = "session:synthetic-finance-operator"
+	mustExec(t, tx, `INSERT INTO finance_operator_grants(id,identity_id,capability,granted_by,grant_ref,granted_at)
+ VALUES('`+grant+`','`+actor+`','FINANCE_DISCREPANCY_RESOLVE','test','synthetic',clock_timestamp()-interval '1 hour');
+ INSERT INTO finance_operator_mfa_factors(identity_id,encrypted_secret,provisioned_by,approval_ref,provisioned_at)
+ VALUES('`+actor+`',decode(repeat('00',40),'hex'),'test','synthetic',clock_timestamp()-interval '1 hour');
+ INSERT INTO audit_records (id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,occurred_at)
+ VALUES('`+auditID+`','`+actor+`','authorization.decision','apgic/finance-operations',
+ 'tenant/apgic/finance-operations/resource/capture-attempt/`+attempt+`',
+ jsonb_build_object('decision','ALLOW','action','finance.capture.readback','risk','HIGH_RISK','security_evidence',
+ jsonb_build_object('principal_id','`+actor+`','session_ref','`+session+`','method','TOTP','decision','ALLOW','step_up_at',clock_timestamp()-interval '30 seconds')),
+ 'AUTH_PERMISSION_GRANTED','authz-policy-v1',clock_timestamp())`)
+	exact := func() finance.CaptureReadback {
+		t.Helper()
+		v, err := financeCaptureReadbackTx(ctx, tx, actor, grant, session, auditID, attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if _, err := financeCaptureReadbackTx(ctx, tx, actor, grant, session, auditID, attempt); !errors.Is(err, finance.ErrOperatorNotGranted) {
+		t.Fatalf("missing MFA verification audit: %v", err)
+	}
+	mustExec(t, tx, `INSERT INTO audit_records (id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,occurred_at)
+ VALUES('00000000-0000-0000-0000-0000000f4496','`+actor+`','finance.mfa.verify','apgic/finance-operations',
+ 'identity/`+actor+`','{"factor":"TOTP","verified":true}'::jsonb,'verified factor for `+session+`','finance-mfa-v1',clock_timestamp()-interval '30 seconds')`)
+	if v := exact(); v.CaptureProof != "NOT_PROVEN" || v.ObservationStatus != "BANK_CONFIRMED_AT_OBSERVATION" || v.BankObservedConfirmedAt == nil || v.CapturedAt != nil {
+		t.Fatalf("GetState painted as capture: %+v", v)
+	}
+	if _, err := financeCaptureReadbackTx(ctx, tx, actor, grant, "session:foreign", auditID, attempt); !errors.Is(err, finance.ErrOperatorNotGranted) {
+		t.Fatalf("foreign session: %v", err)
+	}
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, `UPDATE finance_operator_mfa_factors SET revoked_at=clock_timestamp() WHERE identity_id='`+actor+`'`)
+		if _, err := financeCaptureReadbackTx(ctx, tx, actor, grant, session, auditID, attempt); !errors.Is(err, finance.ErrOperatorNotGranted) {
+			t.Fatalf("revoked MFA: %v", err)
+		}
+	})
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, `INSERT INTO finance_operator_grant_revocations(id,grant_id,revoked_by,reason,revoked_at)
+  VALUES('00000000-0000-0000-0000-0000000f4495','`+grant+`','test','synthetic',clock_timestamp())`)
+		if _, err := financeCaptureReadbackTx(ctx, tx, actor, grant, session, auditID, attempt); !errors.Is(err, finance.ErrOperatorNotGranted) {
+			t.Fatalf("revoked grant: %v", err)
+		}
+	})
+	withSavepoint(t, tx, func() {
+		mustExec(t, tx, `INSERT INTO bank_capture_notification_recovery(attempt_id,signed_payload)
+  VALUES('`+attempt+`',convert_to('synthetic signed recovery fixture','UTF8'))`)
+		if v := exact(); v.CaptureProof != "SIGNED_RECOVERY_QUEUED" || v.RecoveryReceivedAt == nil || v.CapturedAt != nil {
+			t.Fatalf("queued signed proof promoted: %+v", v)
+		}
+	})
+	withSavepoint(t, tx, func() {
+		_, rawTail, _ := strings.Cut(string(raw), "UPDATE payment_attempts SET state='SUCCEEDED'")
+		signedCapture, _, _ := strings.Cut("UPDATE payment_attempts SET state='SUCCEEDED'"+rawTail, "INSERT INTO consultation_sessions")
+		signedCapture = strings.ReplaceAll(signedCapture, "00000000-0000-0000-0000-00000000d002", "00000000-0000-0000-0000-0000000f4498")
+		signedCapture = strings.ReplaceAll(signedCapture, "now() + interval '6 minutes'", "clock_timestamp()")
+		mustExec(t, tx, signedCapture)
+		if v := exact(); v.CaptureProof != "SIGNED_CAPTURE_RECORDED" || v.CapturedAt == nil || v.ObservationStatus != "BANK_CONFIRMED_AT_OBSERVATION" {
+			t.Fatalf("signed capture not proven: %+v", v)
+		}
+	})
 	var paymentState string
 	var economicEffects int
 	if err := tx.QueryRowContext(ctx, "SELECT state,(SELECT count(*) FROM payment_effects WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1", attempt).Scan(&paymentState, &economicEffects); err != nil || paymentState != "SENT" || economicEffects != 0 {

@@ -2304,6 +2304,61 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/operations/capture-attempts/{attemptID}:
+    get:
+      operationId: readFinanceCaptureAttempt
+      summary: Read exact persisted T-Bank payment evidence independently of queue pagination
+      description: Requires an audited active finance operator grant and fresh TOTP for this signed session. Returns historical local diagnostic and canonical signed-capture evidence separately. Does not call the bank or authorize payment, access, refund or settlement.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: attemptID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store exact evidence snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceCaptureReadback'
+        '400':
+          description: Invalid attempt identifier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: No current operator authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Bank attempt not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '428':
+          description: Fresh TOTP step-up required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Evidence unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/finance/operations/discrepancies:
     get:
       operationId: listOpenFinanceDiscrepancies
@@ -4173,6 +4228,23 @@ components:
           type: array
           items: { type: string }
         created_at: { type: string, format: date-time }
+    FinanceCaptureReadback:
+      type: object
+      required: [attempt_id, order_id, attempt_state, observed_at, amount_minor, currency, capture_proof, observation_status, observation_attempts]
+      properties:
+        attempt_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        attempt_state: { type: string, enum: [CREATED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL] }
+        observed_at: { type: string, format: date-time }
+        amount_minor: { type: integer, format: int64, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        capture_proof: { type: string, enum: [SIGNED_CAPTURE_RECORDED, REVIEW_REQUIRED, SIGNED_RECOVERY_QUEUED, NOT_PROVEN] }
+        captured_at: { type: string, format: date-time }
+        recovery_received_at: { type: string, format: date-time }
+        observation_status: { type: string, enum: [BANK_CONFIRMED_AT_OBSERVATION, CHECKS_EXHAUSTED, CHECK_INTERRUPTED, NOT_CHECKED, CHECKING, BANK_CONFIGURATION_UNAVAILABLE, NO_CONFIRMED_READBACK] }
+        bank_observed_confirmed_at: { type: string, format: date-time }
+        observation_attempts: { type: integer, minimum: 0, maximum: 12 }
+        retry_after: { type: string, format: date-time }
     FinanceDiscrepancyReadback:
       type: object
       additionalProperties: false
