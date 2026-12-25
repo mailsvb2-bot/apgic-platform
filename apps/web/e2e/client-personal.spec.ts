@@ -5,6 +5,12 @@ test.beforeEach(async({page})=>{
   await page.route("**/v1/client/waitlist",route=>route.fulfill({
     status:200,contentType:"application/json",body:JSON.stringify({entries:[]}),
   }));
+  // The added signed read-only purchase projection is scoped to the same
+  // fixture owner. No unsigned fallback or cross-account success is allowed.
+  await page.route("**/v1/academy/bank/orders",route=>{
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({json:{identity_id:identity,orders:[]}});
+  });
 });
 
 const booking="123e4567-e89b-42d3-a456-426614174001";
@@ -513,3 +519,38 @@ test("keyboard waitlist actions identify the exact request and preserve intentio
  release();await expect(second).toHaveCount(0);await expect(unrelated).toBeFocused();
  expect(removed).toEqual(["wait-one","wait-two"]);
 });
+
+// The purchase projection must not undermine the owner/session boundary.
+for(const scenario of ["foreign-owner","revoked-session","unavailable","malformed-history"] as const){
+ test(`academy purchases share the signed cabinet boundary: ${scenario}`,async({page})=>{
+  const foreign="123e4567-e89b-42d3-a456-426614174099";
+  const order={order_id:"123e4567-e89b-42d3-a456-426614174088",course_id:"123e4567-e89b-42d3-a456-426614174087",course_title:"Приватная покупка курса",ordered_at:"2026-10-12T10:00:00Z",amount_minor:150000,currency:"RUB",payment_state:"CREATED",provider_reference_recorded:false,entitlement_active:false,requires_reconciliation:false,next_action:"CONTINUE_CHECKOUT"};
+  let responseChanged=false,reads=0;
+  await page.route("**/v1/client/personal",route=>route.fulfill({json:makeView()}));
+  await page.route("**/v1/academy/bank/orders",route=>{
+   expect(route.request().method()).toBe("GET");reads++;
+   if(!responseChanged)return route.fulfill({json:{identity_id:identity,orders:[order]}});
+   if(scenario==="revoked-session")return route.fulfill({status:401,json:{code:"CLIENT_SESSION_EXPIRED"}});
+   if(scenario==="unavailable")return route.fulfill({status:503,json:{message_safe:"История покупок недоступна."}});
+   if(scenario==="malformed-history")return route.fulfill({json:{identity_id:identity,orders:[{...order,amount_minor:-1}]}});
+   return route.fulfill({json:{identity_id:foreign,orders:[{...order,course_title:"Чужая покупка"}]}});
+  });
+  await page.goto("/personal");
+  await expect(page.getByText(order.course_title)).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
+  responseChanged=true;
+  const before=reads;
+  // Automatic/focus-refresh uses the same signed authority as initial read.
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  await expect.poll(()=>reads).toBeGreaterThan(before);
+  await expect(page.getByText(order.course_title)).toHaveCount(0);
+  await expect(page.getByText("Чужая покупка")).toHaveCount(0);
+  if(scenario==="foreign-owner"||scenario==="revoked-session"){
+   await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
+  }else{
+   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
+   await expect(page.getByRole("region",{name:"Мои покупки курсов"}).getByRole("alert")).toBeVisible();
+  }
+ });
+}

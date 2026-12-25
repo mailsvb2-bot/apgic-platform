@@ -24,6 +24,7 @@ for(const scenario of ["confirmed","lost","wrong-receipt","wrong-canonical","rev
    else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[enrollment.course_id]};
    else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+   else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
    else if(path.endsWith("/learn"))data={lessons:[{...lesson,completed:scenario!=="incomplete"}]};
    else if(path===completePath){
     posts++;completed=true;

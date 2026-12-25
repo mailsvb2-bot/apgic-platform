@@ -135,6 +135,10 @@ test("confirmed booking enables readiness, fail-closed room entry and verified p
   expect(outcomeCount).toBe(1);
   // The completed consultation must lead to the same owner's server-backed
   // personal history, not a browser-local success screen.
+  await page.route("**/v1/academy/bank/orders",route=>{
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({json:{identity_id:"00000000-0000-4000-8000-000000000902",orders:[]}});
+  });
   await page.route("**/v1/client/personal", async route => route.fulfill({
     status: 200, contentType: "application/json",
     body: JSON.stringify({
@@ -175,6 +179,10 @@ test("verified historical completion remains reachable when active payment entit
       completion_evidence_ref: "provider-signed/finished-911",
     }),
   }));
+  await page.route("**/v1/academy/bank/orders",route=>{
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({json:{identity_id:"00000000-0000-4000-8000-000000000912",orders:[]}});
+  });
   await page.route(`**/v1/client/personal`, route => route.fulfill({
     status: 200, contentType: "application/json",
     body: JSON.stringify({
