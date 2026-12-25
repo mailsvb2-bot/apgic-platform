@@ -6,7 +6,7 @@ import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
 
 const action={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
-export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,onChanged,onSessionLost,onUnavailable}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost:()=>void;onUnavailable?:(bookingID:string)=>void}){
+export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,labelContext,onChanged,onSessionLost,onUnavailable}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;labelContext?:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost:()=>void;onUnavailable?:(bookingID:string)=>void}){
  const [open,setOpen]=useState(false),[time,setTime]=useState(""),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const epoch=useRef(0),working=useRef(false),retry=useRef<{start:string;key:string}|null>(null);
  const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
@@ -15,6 +15,9 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
  const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;
  const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
+ const context=[labelContext,format(startsAt)].filter(Boolean).join(" · ");
+ const label=(action:string)=>action+": "+context;
+ const actions={ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"};
  function unavailable(cause:unknown){
   setSnapshot(null);
   const reason=cause instanceof Error?cause.message:"";
@@ -68,27 +71,27 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   if(result?.state!==decision||Date.parse(result.proposed_start)!==Date.parse(row.proposed_start))throw problem??new Error("Решение пока не подтверждено сервером.");
  };
  return <View style={{gap:7,paddingVertical:8}}>
-  <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
-  {incoming>0&&<Text accessibilityRole="summary">На согласование: {incoming}</Text>}
+  <Pressable accessibilityRole="button" accessibilityLabel={label(open?"Скрыть предложения":"Перенести консультацию / предложения")} accessibilityState={{expanded:open,disabled:busy,busy}} disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
+  {incoming>0&&<Text accessibilityRole="summary" accessibilityLiveRegion="polite">На согласование: {incoming}</Text>}
   {snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.ends_at)>Date.now()&&<Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{
    if(!current())return;await Linking.openURL(canonicalAPGICOrigin+bookingCalendarPagePath(bookingID));
   })}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
-  {!open&&error&&<Text accessibilityRole="summary">{error}</Text>}
+  {!open&&error&&<Text accessibilityRole="summary" accessibilityLiveRegion="polite">{error}</Text>}
   {open&&<>
-   {snapshot?<Text>Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}
+   {snapshot?<Text accessibilityLiveRegion="polite">Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}
    <Text>Новая дата и время (часовой пояс устройства). Запись и оплата сохраняются до согласия другой стороны. Перенос возможен до начала встречи с действующим защитным интервалом 15 минут.</Text>
-   <TextInput accessibilityLabel="Новая дата и время" placeholder="2027-01-15 14:37" value={time} onChangeText={setTime} style={{padding:12,borderWidth:1,borderRadius:8}}/>
-   <Pressable accessibilityRole="button" disabled={busy||!active} style={action} onPress={()=>void run(async current=>{
+   <TextInput accessibilityLabel={label("Новая дата и время")} placeholder="2027-01-15 14:37" value={time} onChangeText={setTime} style={{padding:12,borderWidth:1,borderRadius:8}}/>
+   <Pressable accessibilityRole="button" accessibilityLabel={label("Предложить перенос")} accessibilityState={{disabled:busy||!active,busy}} disabled={busy||!active} style={action} onPress={()=>void run(async current=>{
     const start=localMinuteToISO(time.trim().replace(" ","T"));
     if(retry.current?.start!==start){const key=await rescheduleKey(session,bookingID,current);if(!current())return;retry.current={start,key};}
     await proposeReschedule(session,bookingID,retry.current!.key,start,current);
     if(!current())return;retry.current=null;setTime("");await refresh(current);
    })}><Text>Предложить перенос</Text></Pressable>
-   <Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{await refresh(current);})}><Text>Обновить предложения</Text></Pressable>
-   {error&&<Text accessibilityRole="alert">{error}</Text>}
+   <Pressable accessibilityRole="button" accessibilityLabel={label("Обновить предложения")} accessibilityState={{disabled:busy,busy}} disabled={busy} style={action} onPress={()=>void run(async current=>{await refresh(current);})}><Text>Обновить предложения</Text></Pressable>
+   {error&&<Text accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>}
    {rows.map(row=><View key={row.id} style={{gap:5}}>
     <Text>{row.mine?"Ваше предложение":"Предложение второй стороны"}: {format(row.original_start)} → {format(row.proposed_start)}. {rescheduleLabels[row.state]}</Text>
-    {active&&row.state==="PENDING"&&(row.mine?["CANCELLED"] as const:["ACCEPTED","DECLINED"] as const).map(decision=><Pressable key={decision} accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(current=>decide(row,decision,current))}><Text>{{ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"}[decision]}</Text></Pressable>)}
+    {active&&row.state==="PENDING"&&(row.mine?["CANCELLED"] as const:["ACCEPTED","DECLINED"] as const).map(decision=><Pressable key={decision} accessibilityRole="button" accessibilityLabel={label(actions[decision])+"; "+format(row.original_start)+" → "+format(row.proposed_start)} accessibilityState={{disabled:busy,busy}} disabled={busy} style={action} onPress={()=>void run(current=>decide(row,decision,current))}><Text>{actions[decision]}</Text></Pressable>)}
    </View>)}
   </>}
  </View>;

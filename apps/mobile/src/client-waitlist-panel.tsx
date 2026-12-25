@@ -49,30 +49,33 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
     if(fresh.state!=="CONFIRMED")throw new Error("Запись не подтверждена.");
     if(active.current&&current())onChanged(bookingID);
   }
-  return <View accessibilityLabel="Лист ожидания" style={{gap:8}}>
-    <Text style={{fontWeight:"700"}}>Лист ожидания</Text>
-    <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(reload)}><Text>Проверить лист ожидания</Text></Pressable>
-    {bookings.filter(b=>b.state==="CONFIRMED"&&Date.parse(b.starts_at)>Date.now()).map(b=><Pressable key={b.booking_id} accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{const saved=await request("/v1/client/waitlist","POST",{mode:"EARLIER",booking_id:b.booking_id});if(saved?.mode!=="EARLIER"||saved.booking_id!==b.booking_id||!validConsultationBookingID(saved.id))throw new Error("Ожидание не подтверждено.");await reload();})}><Text>Найти более раннюю консультацию: {b.specialist_name}</Text></Pressable>)}
-    {entries?.length===0?<Text>Нет запросов ожидания.</Text>:null}
+  const format=(iso:string)=>new Date(iso).toLocaleString("ru-RU");
+  const entryLabel=(action:string,e:Entry)=>action+": "+(e.specialist_name??"Выбранная услуга")+" · до "+format(e.request.before);
+  return <View style={{gap:8}}>
+    <Text accessibilityRole="header" style={{fontWeight:"700"}}>Лист ожидания</Text>
+    <Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(reload)}><Text>Проверить лист ожидания</Text></Pressable>
+    {bookings.filter(b=>b.state==="CONFIRMED"&&Date.parse(b.starts_at)>Date.now()).map(b=><Pressable key={b.booking_id} accessibilityRole="button" accessibilityLabel={"Найти более раннюю консультацию: "+b.specialist_name+" · "+format(b.starts_at)} accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(async()=>{const saved=await request("/v1/client/waitlist","POST",{mode:"EARLIER",booking_id:b.booking_id});if(saved?.mode!=="EARLIER"||saved.booking_id!==b.booking_id||!validConsultationBookingID(saved.id))throw new Error("Ожидание не подтверждено.");await reload();})}><Text>Найти более раннюю консультацию: {b.specialist_name}</Text></Pressable>)}
+    {busy&&<Text accessibilityLiveRegion="polite">Проверяем лист ожидания…</Text>}
+    {entries?.length===0?<Text accessibilityLiveRegion="polite">Нет запросов ожидания.</Text>:null}
     {entries?.map(e=><View key={e.request.id} style={{gap:6}}>
       <Text>{e.request.mode==="EARLIER"?"Более ранняя консультация":e.specialist_name??"Выбранный специалист"}</Text>
       <Text>До {new Date(e.request.before).toLocaleString("ru-RU")}</Text>
-      {e.request.availability_notified_at&&e.candidates.length>0?<Text accessibilityRole="alert">Появилось подходящее время.</Text>:null}
-      {e.request.rescheduled?<View><Text>Перенос выполнен.</Text>{e.request.booking_id&&validConsultationBookingID(e.request.booking_id)?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(()=>openBooking(e.request.booking_id!))}><Text>Открыть перенесённую запись</Text></Pressable>:null}</View>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text>{e.hold.booking_state==="HELD"||e.hold.booking_state==="PENDING_PAYMENT"?<NativeConsultationCheckout key={e.hold.id} baseURL={baseURL} hold={e.hold} sessionCookie={sessionCookie} onSessionLost={onSessionLost} onConfirmed={()=>void run(()=>openBooking(e.hold!.booking_id))}/>:null}{e.hold.booking_state==="CONFIRMED"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{const current=authority.capture();const fresh=await readSpecificWaitlistHold(request,e.request.id,e.hold!,current);if(active.current&&current()){setEntries(fresh.entries);await openBooking(fresh.hold.booking_id);}})}><Text>Открыть запись</Text></Pressable>:null}</View>:waitlistStatus(e)==="EXPIRED"?<Text>Срок ожидания истёк.</Text>:waitlistStatus(e)==="UNAVAILABLE"?<Text>Выбранная услуга сейчас недоступна. Можно прекратить ожидание.</Text>:waitlistStatus(e)!=="AVAILABLE"?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
+      {e.request.availability_notified_at&&e.candidates.length>0?<Text accessibilityRole="alert" accessibilityLiveRegion="assertive">Появилось подходящее время.</Text>:null}
+      {e.request.rescheduled?<View><Text>Перенос выполнен.</Text>{e.request.booking_id&&validConsultationBookingID(e.request.booking_id)?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть перенесённую запись",e)} disabled={busy} onPress={()=>void run(()=>openBooking(e.request.booking_id!))}><Text>Открыть перенесённую запись</Text></Pressable>:null}</View>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text>{e.hold.booking_state==="HELD"||e.hold.booking_state==="PENDING_PAYMENT"?<NativeConsultationCheckout key={e.hold.id} baseURL={baseURL} hold={e.hold} sessionCookie={sessionCookie} onSessionLost={onSessionLost} onConfirmed={()=>void run(()=>openBooking(e.hold!.booking_id))}/>:null}{e.hold.booking_state==="CONFIRMED"?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть запись",e)} disabled={busy} onPress={()=>void run(async()=>{const current=authority.capture();const fresh=await readSpecificWaitlistHold(request,e.request.id,e.hold!,current);if(active.current&&current()){setEntries(fresh.entries);await openBooking(fresh.hold.booking_id);}})}><Text>Открыть запись</Text></Pressable>:null}</View>:waitlistStatus(e)==="EXPIRED"?<Text>Срок ожидания истёк.</Text>:waitlistStatus(e)==="UNAVAILABLE"?<Text>Выбранная услуга сейчас недоступна. Можно прекратить ожидание.</Text>:waitlistStatus(e)!=="AVAILABLE"?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
         <Text>{c.display_name} · {new Date(c.slot.starts_at).toLocaleString("ru-RU")}</Text>
-        {e.request.mode==="EARLIER"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{
+        {e.request.mode==="EARLIER"?<Pressable accessibilityRole="button" accessibilityLabel={"Перенести запись без повторной оплаты: "+c.display_name+" · "+format(c.slot.starts_at)} accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(async()=>{
           if(!e.request.booking_id)throw new Error("Запись отсутствует.");
           const current=authority.capture();
           const result=await confirmWaitlistTransfer({baseURL,sessionCookie},e.request.id,c.slot.id,e.request.booking_id,c.slot.starts_at,undefined,current);
           if(active.current&&current())onChanged(result.booking_id);
-        })}><Text>Перенести запись без повторной оплаты</Text></Pressable>:<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{
+        })}><Text>Перенести запись без повторной оплаты</Text></Pressable>:<Pressable accessibilityRole="button" accessibilityLabel={"Принять время · "+(c.price_minor/100).toLocaleString("ru-RU")+" ₽: "+c.display_name+" · "+format(c.slot.starts_at)} accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(async()=>{
           const current=authority.capture();
           const verified=await confirmSpecificWaitlistHold(request,e.request.id,c.slot.id,current);
           if(active.current&&current())setEntries(verified.entries);
         })}><Text>Принять время · {(c.price_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>}
       </View>)}
-      <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id),"DELETE");await reload();})}><Text>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel(e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание",e)} disabled={busy} onPress={()=>void run(async()=>{await request("/v1/client/waitlist/"+encodeURIComponent(e.request.id),"DELETE");await reload();})}><Text>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</Text></Pressable>
     </View>)}
-    {error?<Text accessibilityRole="alert">{error}</Text>:null}
+    {error?<Text accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>:null}
   </View>;
 }
