@@ -65,7 +65,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
   finally{setBusy(false)}
  }
  async function verifyAccess(){
-  if(!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_state==="CANCELLED"||registered?.event_id!==selected||registered.state!=="REGISTERED"||(events.find(event=>event.id===selected)?.price_minor!==0&&!registered.payment_verified))return;
+  if(!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_state==="CANCELLED"||registered?.event_id!==selected||registered.state!=="REGISTERED"||events.find(event=>event.id===selected)?.price_minor!==0)return;
   setBusy(true);setError("");
   try{
    const reply=await fetch(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/access`),{credentials:"include",cache:"no-store",headers:sessionCookie?{Cookie:sessionCookie}:{}});
@@ -95,7 +95,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
     <Text>Запись: {event.recording_available?"По согласованию":"не ведётся"}</Text>
     {visibleState==="CHECKING"?<ActivityIndicator accessibilityLabel="Проверяем регистрацию"/>:visibleState==="UNAVAILABLE"?<View><Text accessibilityRole="alert">Статус участия не подтверждён.</Text><Pressable accessibilityRole="button" onPress={()=>setReadRevision(n=>n+1)}><Text>Повторить проверку регистрации</Text></Pressable></View>:visibleRegistration?.event_state==="CANCELLED"?<Text accessibilityRole="summary">Мероприятие отменено. Доступ закрыт.</Text>:visibleRegistration?.state==="REGISTERED"?<>
      <Text accessibilityRole="summary">{event.price_minor===0?"Вы зарегистрированы.":visibleRegistration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."}</Text>
-     <Pressable accessibilityRole="button" disabled={busy||(event.price_minor>0&&!visibleRegistration.payment_verified)} style={styles.action} onPress={()=>void verifyAccess()}><Text>Проверить подключение</Text></Pressable>
+     {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Проверить подключение</Text></Pressable>:<Text>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</Text>}
      {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
      {access&&<Text accessibilityRole="summary">{access.reason_code==="LIVE_PROVIDER_TICKET_NOT_CONFIGURED"?"Сервис видеосвязи пока не выдал доступ.":access.reason_code}</Text>}
     </>:event.price_minor>0?<NativeLiveSeatPanel key={event.id} baseURL={baseURL} sessionCookie={sessionCookie} eventID={event.id} canReserve={event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"}/>:<Pressable accessibilityRole="button" disabled={busy||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}

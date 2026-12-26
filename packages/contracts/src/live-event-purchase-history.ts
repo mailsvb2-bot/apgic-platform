@@ -46,7 +46,7 @@ export function livePurchaseLines(item:LiveEventPurchaseItem):string[]{
  const refund:Record<string,string>={REQUESTED:"Возврат запрошен",SENT:"Запрос направлен, исполнение не подтверждено",PENDING:"Возврат ожидает подтверждения банка",AMBIGUOUS:"Статус возврата уточняется",SUCCEEDED:"Возврат подтверждён банком",FAILED_TERMINAL:"Возврат не исполнен",UNKNOWN:"Возврат не подтверждён"};
  return [formatFinanceMinor(item.price_minor,item.currency)+" · исходная стоимость",hold[item.state]+". "+event[item.event_state]+". "+payment[item.payment_status]+".",
   item.event_state==="CANCELLED"&&item.registration_state==="REGISTERED"?"Мероприятие отменено. Доступ закрыт. Регистрация ожидает подтверждённого возврата.":item.registration_state==="CANCELLED"&&item.refund_status==="SUCCEEDED"?"Регистрация отменена после подтверждённого возврата.":item.payment_verified?"Подтверждена оплата и регистрация. Возможность входа проверяется отдельно.":item.registration_state==="REGISTERED"?"Регистрация сохранена, право доступа не подтверждено.":"Подтверждённой регистрации нет.",
-  ...(item.refund_status==="NONE"?[]:[refund[item.refund_status]+"."]),...requireLiveEventNotices(item.notices).map(liveEventNoticeLine)];
+  ...(item.payment_verified&&["PUBLISHED","LIVE"].includes(item.event_state)?["Платный вход в эфир пока не настроен."]:[]),...(item.refund_status==="NONE"?[]:[refund[item.refund_status]+"."]),...requireLiveEventNotices(item.notices).map(liveEventNoticeLine)];
 }
 export function livePurchaseDetailsPath(item:LiveEventPurchaseItem):string|undefined{
  return ["PUBLISHED","LIVE","COMPLETED","CANCELLED"].includes(item.event_state)?"/live-events/"+encodeURIComponent(item.event_id):undefined;

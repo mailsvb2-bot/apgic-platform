@@ -33,3 +33,30 @@ export async function readNativeLiveRegistration(session:PersonalSession,eventID
   return value;
  })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("LIVE_REGISTRATION_TIMEOUT"));},timeoutMS)})]);}finally{if(timer!==undefined)clearTimeout(timer);}
 }
+
+/** Actual attendee grant only after signed current free registration readback.
+ * The canonical /join owner independently rejects all paid service admission.
+ * This function returns a short-lived URL; it never opens or persists it. */
+export async function readNativeFreeEventGrant(session:PersonalSession,eventID:string,registrationID:string,identity:string,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000):Promise<{join_url:string;expires_at:string}>{
+ const verify=async()=>{
+  const reg=await readNativeLiveRegistration(session,eventID,current,undefined,send,timeoutMS);
+  if(!reg||reg.identity_id!==identity||reg.id!==registrationID||reg.payment_verified===true||reg.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(reg.event_state??""))throw new Error("LIVE_FREE_ENTRY_UNAVAILABLE");
+ };
+ await verify();
+ const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const result=await Promise.race([(async()=>{
+   const headers=new Headers({Accept:"application/json","X-Live-Identity":identity});if(session.sessionCookie)headers.set("Cookie",session.sessionCookie);
+   const response=await send(new URL("/v1/live-events/"+eventID+"/join",session.baseURL).toString(),{method:"POST",headers,cache:"no-store",credentials:"include",redirect:"error",signal:controller.signal});
+   if(!current()||response.status===401||response.status===403)throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+   if(!response.ok)throw new Error("LIVE_FREE_ENTRY_UNAVAILABLE");
+   const value=await response.json() as {join_url:string;expires_at:string;role:string};
+   const url=new URL(value.join_url),expiry=Date.parse(value.expires_at);
+   if(value.role!=="attendee"||url.protocol!=="https:"||url.username||url.password||!new URLSearchParams(url.hash.slice(1)).get("ucr_join")
+     ||!Number.isFinite(expiry)||expiry<=Date.now()||expiry>Date.now()+5*60_000)throw new Error("LIVE_FREE_ENTRY_INVALID");
+   return {join_url:url.toString(),expires_at:value.expires_at};
+  })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("LIVE_FREE_ENTRY_TIMEOUT"));},timeoutMS)})]);
+  await verify();if(!current()||Date.parse(result.expires_at)<=Date.now())throw new Error("LIVE_FREE_ENTRY_UNAVAILABLE");
+  return result;
+ }finally{if(timer!==undefined)clearTimeout(timer);}
+}

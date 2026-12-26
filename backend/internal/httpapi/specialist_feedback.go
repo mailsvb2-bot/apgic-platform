@@ -60,6 +60,23 @@ func registerSpecialistFeedback(mux *http.ServeMux, store specialist.Store,
 func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionConfigErr error) {
 	reports, _ := store.(interface {
 		SubmitBookingServiceReport(context.Context, string, string, string) (string, error)
+		ReadBookingServiceReports(context.Context, string, string) (specialist.BookingServiceReportView, error)
+	})
+	mux.HandleFunc("GET /v1/client/bookings/{id}/service-reports", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if reports == nil {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "История обращений недоступна.")
+			return
+		}
+		view, err := reports.ReadBookingServiceReports(r.Context(), actor, r.PathValue("id"))
+		if bookingReportFailure(w, r, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	})
 	mux.HandleFunc("POST /v1/booking-service-reports", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -83,15 +100,34 @@ func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, s
 			return
 		}
 		id, err := reports.SubmitBookingServiceReport(r.Context(), actor, body.BookingID, body.Kind)
-		switch {
-		case errors.Is(err, specialist.ErrFeedbackInvalid):
-			writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
-		case errors.Is(err, specialist.ErrFeedbackNotEligible):
-			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна для обращения.")
-		case err != nil:
-			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось сохранить обращение.")
-		default:
-			writeJSON(w, http.StatusOK, map[string]string{"id": id, "state": "RECEIVED"})
+		if bookingReportFailure(w, r, err) {
+			return
 		}
+		// Do not return a stale RECEIVED after an immutable administrative decision.
+		view, err := reports.ReadBookingServiceReports(r.Context(), actor, body.BookingID)
+		if bookingReportFailure(w, r, err) {
+			return
+		}
+		for _, receipt := range view.Reports {
+			if receipt.ID == id {
+				writeJSON(w, http.StatusOK, receipt)
+				return
+			}
+		}
+		writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось подтвердить обращение.")
 	})
+}
+
+func bookingReportFailure(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, specialist.ErrFeedbackInvalid):
+		writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
+	case errors.Is(err, specialist.ErrFeedbackNotEligible):
+		writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна для обращения.")
+	case err != nil:
+		writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось подтвердить обращение.")
+	default:
+		return false
+	}
+	return true
 }

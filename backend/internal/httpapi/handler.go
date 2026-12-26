@@ -225,6 +225,7 @@ func New(options Options) http.Handler {
 	registerPersona(mux, options.PersonaStore, options.PersonaProvider, personaAPIConfig{Enabled: options.PersonaEnabled, ProviderInstanceID: options.PersonaProviderInstanceID, PolicyVersion: options.PersonaPolicyVersion}, sessions, sessionConfigErr)
 	registerSpecialist(mux, options.Specialists, sessions, sessionConfigErr)
 	registerBookingRescheduleRequests(mux, options.Specialists, sessions, sessionConfigErr)
+	registerClientReservationWithdrawal(mux, options.Specialists, sessions, sessionConfigErr)
 	registerSpecialistModeration(mux, options.Specialists, sessions, sessionConfigErr, options.Now, options.ModerationMFAKey)
 	registerPublicSpecialists(mux, options.Specialists, sessions, sessionConfigErr)
 	registerPublicSpecialistOffers(mux, options.Specialists)

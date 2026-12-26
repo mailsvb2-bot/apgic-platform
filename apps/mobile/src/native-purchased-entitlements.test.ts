@@ -106,3 +106,53 @@ test("native signed subscription notice is current and cannot assert external de
  await assert.rejects(read({...reg,identity_id:other}),/LIVE_REGISTRATION_INVALID/);
  await assert.rejects(read({...reg,notices:[{...notice,state:"DELIVERED"}]}),/LIVE_EVENT_NOTICE_INVALID/);
 });
+
+ test("free event owner history and grant use same signed API, never a foreign or stale capability",async()=>{
+ const {readNativeFreeEventGrant}=await import("./native-live-registration-client.ts");
+ const {freeLiveMayRequestEntry,freeLiveRegistrationLines}=await import("../../../packages/contracts/src/free-live-registration-history.ts");
+ const item={id:identity,event_id:other,title:"Свободный вебинар",starts_at:timestamp,ends_at:new Date(Date.parse(timestamp)+3600000).toISOString(),registered_at:timestamp,event_state:"PUBLISHED",registration_state:"REGISTERED"};
+ const page={identity_id:identity,observed_at:timestamp,items:[item]};
+ const read=async(raw:unknown)=>readNativeEntitlementHistory(session,identity,"free-live-event-registrations","",()=>true,async(url,init)=>{
+  const path=new URL(String(url)).pathname;assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+  return reply(path==="/v1/client/personal"?personal():raw);
+ });
+ const value=await read(page);assert.equal(value.kind,"free-live-event-registrations");
+ if(value.kind==="free-live-event-registrations"){assert.equal(freeLiveMayRequestEntry(value.page.items[0]),true);assert.ok(freeLiveRegistrationLines(value.page.items[0])[0].includes("зарегистрированы"))}
+ await assert.rejects(read({...page,identity_id:other}),/LIVE_FREE_HISTORY_SESSION_CHANGED/);
+ await assert.rejects(read({...page,items:[{...item,payment_status:"CAPTURED"}]}),/LIVE_FREE_HISTORY_INVALID/);
+ const reg={id:identity,event_id:other,identity_id:identity,state:"REGISTERED",registered_at:timestamp,event_state:"PUBLISHED"};
+ const grant={join_url:"https://join.invalid/room#ucr_join=synthetic",expires_at:new Date(Date.now()+60_000).toISOString(),role:"attendee"};
+ const request=async(value:unknown,changed=false)=>{
+  let reads=0,joins=0;
+  const output=await readNativeFreeEventGrant(session,other,identity,identity,()=>true,async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   if(path==="/v1/client/personal")return reply(personal());
+   assert.equal(new Headers(init?.headers).get("X-Live-Identity"),identity);
+   if(path.endsWith("/registration")){reads++;return reply(changed&&reads===2?{...reg,state:"CANCELLED"}:reg)}
+   assert.equal(path,"/v1/live-events/"+other+"/join");assert.equal(init?.method,"POST");joins++;return reply(value);
+  });
+  assert.equal(joins,1);return output;
+ };
+ assert.equal((await request(grant)).join_url,grant.join_url);
+ await assert.rejects(request({...grant,join_url:"javascript:alert(1)"}),/LIVE_FREE_ENTRY_INVALID/);
+ await assert.rejects(request({...grant,role:"host"}),/LIVE_FREE_ENTRY_INVALID/);
+ await assert.rejects(request(grant,true),/LIVE_FREE_ENTRY_UNAVAILABLE/);
+});
+
+test("signed seller checkout readiness is owner scoped and cannot fabricate payout or ready state",async()=>{
+ const {readNativeConsultationCheckoutReadiness}=await import("./native-consultation-checkout-readiness.ts");
+ const {consultationCheckoutReadinessLines}=await import("../../../packages/contracts/src/consultation-checkout-readiness.ts");
+ const item={offer_id:identity,product_id:other,topic_id:"anxiety",price_minor:190000,currency:"RUB",publication_state:"ELIGIBLE",binding_state:"APPROVED",route_state:"READY",configuration_state:"VERIFIED_LOCAL",checkout_enabled:true,webhook_enabled:true,checkout_state:"CONFIGURATION_READY",payout_state:"NOT_CONFIRMED"};
+ const page={identity_id:identity,observed_at:timestamp,items:[item]};
+ const read=async(raw:unknown)=>readNativeConsultationCheckoutReadiness(session,identity,"",()=>true,async(url,init)=>{
+  const path=new URL(String(url)).pathname;assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+  if(path==="/v1/client/personal")return reply(personal());
+  assert.equal(path,"/v1/specialist/offers/readiness");assert.equal(new Headers(init?.headers).get("X-Specialist-Identity"),identity);return reply(raw);
+ });
+ const fresh=await read(page);assert.equal(fresh.items[0].checkout_state,"CONFIGURATION_READY");
+ assert.ok(consultationCheckoutReadinessLines(fresh.items[0]).join(" ").includes("Готовность банковских выплат этим экраном не подтверждается"));
+ await assert.rejects(read({...page,identity_id:other}),/CONSULTATION_READINESS_SESSION_CHANGED/);
+ await assert.rejects(read({...page,items:[{...item,payout_state:"CONFIRMED"}]}),/CONSULTATION_READINESS_INVALID/);
+ await assert.rejects(read({...page,items:[{...item,route_state:"HEALTH_STALE"}]}),/CONSULTATION_READINESS_INVALID/);
+ await assert.rejects(read({...page,items:[{...item,terminal_key:"credential"}]}),/CONSULTATION_READINESS_INVALID/);
+});

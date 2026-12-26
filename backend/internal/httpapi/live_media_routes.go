@@ -33,7 +33,15 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Не настроены защищённые сессии.", false, nil)
 			return "", false
 		}
-		return trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return "", false
+		}
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
+			return "", false
+		}
+		return actor, true
 	}
 	check := func(w http.ResponseWriter, r *http.Request) (LiveMediaStore, bool) {
 		if store == nil || media == nil {
@@ -111,6 +119,17 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		}
 		service, ok := check(w, r)
 		if !ok {
+			return
+		}
+		// Do not let a PUBLISHED paid event reach external Enroll or Join.
+		// Canonical SQL separately denies both the host and paid attendees.
+		event, err := store.LiveEvent(r.Context(), r.PathValue("eventID"), actor)
+		if err != nil {
+			liveError(w, r, err)
+			return
+		}
+		if event.PriceMinor > 0 {
+			liveError(w, r, liveevents.ErrPaidServiceUnavailable)
 			return
 		}
 		room, role, err := service.LiveMediaForJoin(r.Context(), actor, r.PathValue("eventID"), now().UTC())

@@ -141,6 +141,60 @@ paths:
         '401': { description: Signed buyer required }
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
+  /v1/client/reservations:
+    get:
+      operationId: listClientReservations
+      description: Signed client reservations including actual pre-booking holds and recent terminal receipts. No payment action.
+      security: [{ ClientSession: [] }]
+      responses:
+        '200':
+          description: Owner-scoped bounded reservation list.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClientReservationList' }
+        '401': { description: Signed client required }
+        '404': { description: Owner scope unavailable }
+        '503': { description: Canonical storage unavailable }
+  /v1/client/reservations/{id}/withdrawal:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getClientReservationWithdrawal
+      description: Exact owner hold and optional booking revision, including review-required state for any order.
+      security: [{ ClientSession: [] }]
+      responses:
+        '200':
+          description: Canonical reservation and allowed action.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReservationWithdrawal' }
+        '400': { description: Invalid hold identifier }
+        '401': { description: Signed client required }
+        '404': { description: Foreign or missing hold }
+        '503': { description: Canonical storage unavailable }
+    post:
+      operationId: withdrawClientReservation
+      description: Withdraw own no-order pre-service live reservation with exact current revision. Never creates a refund, payment or booking.
+      security: [{ ClientSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReservationWithdrawalRequest' }
+      responses:
+        '200':
+          description: Durable terminal state or exact authorized replay.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReservationWithdrawal' }
+        '400': { description: Invalid revision or request }
+        '401': { description: Signed client required }
+        '404': { description: Foreign or missing hold }
+        '409': { description: Stale revision or requires separate review }
+        '503': { description: Canonical storage unavailable }
   /v1/client/personal:
     get:
       operationId: getClientPersonal
@@ -1132,6 +1186,49 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/specialist/offers/readiness:
+    get:
+      operationId: readMyConsultationCheckoutReadiness
+      description: "Signed specialist-owned consultation offer readiness. Diagnostic only: not bank approval, checkout permission or payout proof."
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Owner-scoped current readiness
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationCheckoutReadiness' }
+        '400': { description: Invalid read bounds or query }
+        '401': { description: Signed session required }
+        '403': { description: Current owner or cursor denied }
+        '503': { description: Readiness unavailable }
+  /v1/admin/consultation-checkout-readiness:
+    get:
+      operationId: readAdminConsultationCheckoutReadiness
+      description: Canonical offer diagnostics with audited platform-admin authorization. No mutation.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Audited platform-admin current readiness
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationCheckoutReadiness' }
+        '403': { description: Platform admin grant required }
   /v1/specialist/offers/{id}/slots:
     post:
       operationId: createSpecialistBookableSlot
@@ -2393,6 +2490,29 @@ paths:
         '401': { description: Trusted client session is required }
         '404': { description: Cursor is not owned by the session identity }
         '503': { description: History unavailable }
+  /v1/live-events/me/registrations:
+    get:
+      operationId: listMyFreeLiveEventRegistrations
+      description: Signed owner snapshot of existing free event registrations, including cancelled/completed events and current internal notices. No media grant or financial operation.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Owner-scoped current history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FreeLiveRegistrationHistory' }
+        '400': { description: Invalid page bounds or cursor }
+        '401': { description: Trusted client session is required }
+        '404': { description: Cursor is not owned by the session identity }
+        '503': { description: History unavailable }
   /v1/store-subscription-provider-webhooks:
     post:
       operationId: applyStoreSubscriptionProviderObservation
@@ -2957,6 +3077,36 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/AcademyBankOrderStatus' }
         next_cursor: { type: string, format: uuid }
+    ClientReservationList:
+      type: object
+      additionalProperties: false
+      required: [identity_id, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ReservationWithdrawal' }
+    ReservationWithdrawalRequest:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: string, minLength: 64, maxLength: 64 }
+    ReservationWithdrawal:
+      type: object
+      additionalProperties: false
+      required: [hold_id, booking_id, booking_materialized, state, starts_at, expires_at, can_withdraw, reason, revision]
+      properties:
+        hold_id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid }
+        booking_materialized: { type: boolean }
+        state: { type: string, enum: [HELD, PENDING_PAYMENT, CONFIRMED, CANCELLED, EXPIRED, COMPLETED, NO_SHOW] }
+        starts_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        can_withdraw: { type: boolean }
+        reason: { type: string, enum: [NO_ORDER, TERMINAL, REVIEW_REQUIRED, NOT_ELIGIBLE, TIME_ELAPSED] }
+        revision: { type: string, minLength: 64, maxLength: 64 }
     ClientPersonalCheckIn:
       type: object
       additionalProperties: false
@@ -3564,6 +3714,36 @@ components:
         offers:
           type: array
           items: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+    ConsultationCheckoutReadiness:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ConsultationCheckoutReadinessItem' }
+        next_cursor: { type: string, format: uuid }
+    ConsultationCheckoutReadinessItem:
+      type: object
+      additionalProperties: false
+      required: [offer_id, product_id, topic_id, price_minor, currency, publication_state, binding_state, route_state, configuration_state, checkout_enabled, webhook_enabled, checkout_state, payout_state]
+      properties:
+        offer_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        topic_id: { type: string }
+        price_minor: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        publication_state: { type: string, enum: [ELIGIBLE, PAUSED, NOT_ELIGIBLE] }
+        binding_state: { type: string, enum: [NOT_CHECKED, MISSING, REVOKED, APPROVED] }
+        route_state: { type: string, enum: [NOT_CHECKED, ROUTE_UNAVAILABLE, HEALTH_MISSING, HEALTH_STALE, HEALTH_BLOCKED, READY] }
+        configuration_state: { type: string, enum: [NOT_CHECKED, APPROVED_CONFIG_UNAVAILABLE, POLICY_MISMATCH, RECEIPT_INVALID, LOCAL_TRUST_UNAVAILABLE, VERIFIED_LOCAL] }
+        checkout_enabled: { type: boolean }
+        webhook_enabled: { type: boolean }
+        checkout_state: { type: string, enum: [BLOCKED, CONFIGURATION_READY] }
+        payout_state: { type: string, enum: [NOT_CONFIRMED] }
     SpecialistBookableOfferCreateRequest:
       type: object
       additionalProperties: false
@@ -4476,6 +4656,35 @@ components:
         payment_status: { type: string, enum: [NOT_STARTED, CAPTURED, AWAITING_CONFIRMATION, FAILED, UNKNOWN] }
         refund_status: { type: string, enum: [NONE, REQUESTED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL, UNKNOWN] }
         payment_verified: { type: boolean, description: Canonical registration proof; not a media token. }
+        notices:
+          type: array
+          maxItems: 12
+          items: { $ref: '#/components/schemas/LiveEventNotice' }
+    FreeLiveRegistrationHistory:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/FreeLiveRegistrationItem' }
+        next_cursor: { type: string, format: uuid }
+    FreeLiveRegistrationItem:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, title, starts_at, ends_at, event_state, registration_state, registered_at]
+      properties:
+        id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        title: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        event_state: { type: string, enum: [PUBLISHED, LIVE, COMPLETED, CANCELLED] }
+        registration_state: { type: string, enum: [REGISTERED, CANCELLED] }
+        registered_at: { type: string, format: date-time }
         notices:
           type: array
           maxItems: 12

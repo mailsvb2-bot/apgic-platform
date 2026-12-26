@@ -39,6 +39,9 @@ func (c *Checker) LiveEventsReady(ctx context.Context) error {
   AND to_regprocedure('public.apgic_r9_event_guard()') IS NOT NULL
   AND to_regprocedure('public.apgic_r9_registration_guard()') IS NOT NULL
   AND to_regprocedure('public.apgic_r9_attendance_guard()') IS NOT NULL
+ AND to_regprocedure('public.apgic_live_event_notices(uuid,uuid,uuid)') IS NOT NULL
+ AND to_regprocedure('public.apgic_live_event_notice_delivery_closed()') IS NOT NULL
+ AND to_regclass('public.live_event_free_registration_owner_cursor_idx') IS NOT NULL
 `).Scan(&migrated)
 	if err != nil {
 		return fmt.Errorf("R9 live events readiness query: %w", err)

@@ -277,6 +277,23 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	readPersonalPurchase(nil, api, false, "")
 	readPersonalPurchase(foreignCookie, api, false, "")
 	readPersonalPurchase(cookie, api, false, "CREATED")
+	denyClientWithdrawal := func(expected string) {
+		t.Helper()
+		path := "/v1/client/reservations/" + hold.ID + "/withdrawal"
+		read := call("GET", path, "", cookie)
+		var view specialist.ReservationWithdrawal
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &view) != nil || view.CanWithdraw || view.Reason != "REVIEW_REQUIRED" || view.State != expected {
+			t.Fatalf("ordered reservation withdrawal scope %d %s", read.Code, read.Body.String())
+		}
+		body := `{"revision":"` + view.Revision + `"}`
+		if result := call("POST", path, body, cookie); result.Code != 409 {
+			t.Fatalf("ordered reservation cancelled %d %s", result.Code, result.Body.String())
+		}
+		if result := call("GET", path, "", foreignCookie); result.Code != 404 {
+			t.Fatalf("foreign reservation scope %d", result.Code)
+		}
+	}
+	denyClientWithdrawal("PENDING_PAYMENT")
 
 	calendarPath := "/v1/bookings/" + booked.ID + "/calendar.ics"
 	for _, test := range []struct {
@@ -350,6 +367,7 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	}
 	defer restarted.Close()
 	readPersonalPurchase(cookie, api, true, "SUCCEEDED")
+	denyClientWithdrawal("CONFIRMED")
 	readPersonalPurchase(foreignCookie, api, false, "")
 	restartAPI := httpapi.New(httpapi.Options{ClientPersonal: restarted, ClientSessionKey: key})
 	readPersonalPurchase(cookie, restartAPI, true, "SUCCEEDED")

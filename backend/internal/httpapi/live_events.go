@@ -67,6 +67,8 @@ func liveError(w http.ResponseWriter, r *http.Request, err error) {
 		code, status, desc = "LIVE_EVENT_CONFLICT", 409, "Состояние мероприятия изменилось или действие уже недоступно."
 	case errors.Is(err, liveevents.ErrFull):
 		code, status, desc = "LIVE_EVENT_FULL", 409, "Свободных мест больше нет."
+	case errors.Is(err, liveevents.ErrPaidServiceUnavailable):
+		code, status, desc = "LIVE_PAID_SERVICE_NOT_CONFIGURED", 503, "Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом."
 	case errors.Is(err, liveevents.ErrPaymentRequired):
 		code, status, desc = "LIVE_PAYMENT_NOT_CONFIGURED", 503, "Платная регистрация недоступна без подтверждённого платёжного провайдера."
 	case errors.Is(err, liveevents.ErrUnavailable):
@@ -78,6 +80,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 	sessions *clientSessionManager, sessionConfigErr error, now func() time.Time, media liveevents.RealMediaProvider) {
 	registerLiveEventSeats(mux, store, sessions, sessionConfigErr)
 	registerLiveEventPurchaseHistory(mux, store, sessions, sessionConfigErr)
+	registerFreeLiveRegistrationHistory(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/organizations/{organizationID}/live-events/{eventID}/attendance", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			liveError(w, r, liveevents.ErrUnavailable)

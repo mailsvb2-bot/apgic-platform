@@ -1,5 +1,6 @@
 "use client";
 
+import ReservationWithdrawalPanel from "../src/reservation-withdrawal";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ResumeBooking from "../src/resume-booking";
@@ -1148,6 +1149,7 @@ export function Journey() {
           <p>Бронь {restoredHold.booking_id} · статус {restoredHold.booking_state}.</p>
           <p>Удержание до {when(restoredHold.expires_at)}.</p>
           <button type="button" onClick={refreshPreviousHold}>Проверить актуальный статус</button>
+          {!conformanceProviderEvents&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(restoredHold.booking_state)&&<ReservationWithdrawalPanel holdID={restoredHold.id} onChanged={()=>void refreshPreviousHold()} disabled={pending}/>}
           {restoration === "READY" && (restoredHold.booking_state === "HELD" || (!conformanceProviderEvents && restoredHold.booking_state === "PENDING_PAYMENT")) && Date.parse(restoredHold.expires_at) > Date.now() ? (
             <button type="button" disabled={pending} onClick={async () => {
               const previous = restoredHold;
@@ -1205,6 +1207,7 @@ export function Journey() {
           </div>
           <p className="meta">Бронь {hold.booking_id} в состоянии {hold.booking_state}. Удержание {hold.state} до {when(hold.expires_at)}.</p>
           {activeHoldUnverified ? <p role="alert">Актуальный статус на сервере не подтверждён. Показано последнее известное состояние; оно могло измениться. Повторите проверку.</p> : null}
+          {!conformanceProviderEvents&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(hold.booking_state)&&<ReservationWithdrawalPanel holdID={hold.id} onChanged={()=>void refreshActiveHold()} disabled={pending||checkingActiveHold}/>}
           <button type="button" onClick={refreshActiveHold} disabled={pending || checkingActiveHold}>{checkingActiveHold ? "Проверяем статус…" : "Проверить статус брони"}</button>
           {holdTimeExpired && (hold.booking_state !== "CONFIRMED" || activeHoldUnverified) ? (
             <p className="alert" role="alert">Указанное время удержания прошло. Статус брони на сервере необходимо проверить заново; не считайте запись подтверждённой.</p>

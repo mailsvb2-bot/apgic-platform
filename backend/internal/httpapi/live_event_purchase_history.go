@@ -12,9 +12,34 @@ import (
 type liveEventPurchaseHistoryReader interface {
 	ReadLiveEventPurchaseHistory(context.Context, string, string, int) (liveevents.PurchaseHistory, error)
 }
+type freeLiveRegistrationHistoryReader interface {
+	ReadFreeLiveRegistrationHistory(context.Context, string, string, int) (liveevents.FreeRegistrationHistory, error)
+}
 
 func registerLiveEventPurchaseHistory(mux *http.ServeMux, store LiveEventStore, sessions *clientSessionManager, sessionErr error) {
-	mux.HandleFunc("GET /v1/live-events/me/purchases", func(w http.ResponseWriter, r *http.Request) {
+	registerOwnedLiveHistory(mux, "GET /v1/live-events/me/purchases", sessions, sessionErr,
+		func(ctx context.Context, actor, after string, limit int) (liveevents.PurchaseHistory, error) {
+			if reader, ok := store.(liveEventPurchaseHistoryReader); ok {
+				return reader.ReadLiveEventPurchaseHistory(ctx, actor, after, limit)
+			}
+			return liveevents.PurchaseHistory{}, liveevents.ErrUnavailable
+		}, func(history liveevents.PurchaseHistory) string { return history.IdentityID })
+}
+func registerFreeLiveRegistrationHistory(mux *http.ServeMux, store LiveEventStore, sessions *clientSessionManager, sessionErr error) {
+	registerOwnedLiveHistory(mux, "GET /v1/live-events/me/registrations", sessions, sessionErr,
+		func(ctx context.Context, actor, after string, limit int) (liveevents.FreeRegistrationHistory, error) {
+			if reader, ok := store.(freeLiveRegistrationHistoryReader); ok {
+				return reader.ReadFreeLiveRegistrationHistory(ctx, actor, after, limit)
+			}
+			return liveevents.FreeRegistrationHistory{}, liveevents.ErrUnavailable
+		}, func(history liveevents.FreeRegistrationHistory) string { return history.IdentityID })
+}
+
+// Both paid and free views use exactly the same signed account, cursor,
+// no-store and post-read identity boundary; only the underlying canonical
+// projection differs. Neither endpoint has any mutation capability.
+func registerOwnedLiveHistory[T any](mux *http.ServeMux, path string, sessions *clientSessionManager, sessionErr error, read func(context.Context, string, string, int) (T, error), identity func(T) string) {
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		if sessions == nil || sessionErr != nil {
 			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Сессия клиента недоступна.", false, nil)
@@ -24,9 +49,8 @@ func registerLiveEventPurchaseHistory(mux *http.ServeMux, store LiveEventStore, 
 		if !ok {
 			return
 		}
-		reader, ok := store.(liveEventPurchaseHistoryReader)
-		if !ok {
-			liveError(w, r, liveevents.ErrUnavailable)
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
 		p, err := url.ParseQuery(r.URL.RawQuery)
@@ -48,12 +72,12 @@ func registerLiveEventPurchaseHistory(mux *http.ServeMux, store LiveEventStore, 
 			liveError(w, r, liveevents.ErrInvalid)
 			return
 		}
-		history, err := reader.ReadLiveEventPurchaseHistory(r.Context(), actor, p.Get("after"), limit)
+		history, err := read(r.Context(), actor, p.Get("after"), limit)
 		if err != nil {
 			liveError(w, r, err)
 			return
 		}
-		if history.IdentityID != actor {
+		if identity(history) != actor {
 			liveError(w, r, liveevents.ErrUnavailable)
 			return
 		}

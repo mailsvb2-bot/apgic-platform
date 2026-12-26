@@ -10,7 +10,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
-import {readNativeLiveRegistration} from "../../mobile/src/native-live-registration-client.ts";
+import {readNativeFreeEventGrant,readNativeLiveRegistration} from "../../mobile/src/native-live-registration-client.ts";
 import {readNativeLiveSeat,nativeLiveSeatKey} from "../../mobile/src/native-live-seat-client.ts";
 import {livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {readNativeEntitlementHistory} from "../../mobile/src/native-purchased-entitlements.ts";
@@ -38,7 +38,33 @@ try {
  if(organizer){
   const {event,owner,mode}=organizer;
   const open=async(cookie,viewport)=>{const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});const split=cookie.indexOf("=");await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);return context};
-  if(mode==="free-cancelled"){
+  if(mode==="free-history"){
+   const buyer=buyers[0],native=await readNativeEntitlementHistory({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"free-live-event-registrations","",()=>true);
+   assert.equal(native.kind,"free-live-event-registrations");assert.equal(native.page.items.length,2);
+   const active=native.page.items.find(i=>i.event_id===event);assert.equal(active.registration_state,"REGISTERED");assert.equal(active.id,organizer.registration);
+   const cancelled=native.page.items.find(i=>i.event_id===organizer.cancelled_event);assert.equal(cancelled.event_state,"CANCELLED");
+   const grant=await readNativeFreeEventGrant({baseURL:api,sessionCookie:buyer.cookie},event,active.id,buyer.identity,()=>true);
+   assert.equal(grant.join_url,"https://join.invalid/room#ucr_join=synthetic-local-grant");
+   console.log("REAL_NATIVE_FREE_HISTORY_AND_GRANT_OK");
+   for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+    const context=await open(buyer.cookie,viewport);try{
+     const page=await context.newPage();await page.goto(tlsBase+"/personal");
+     const panel=page.getByRole("region",{name:"Мои бесплатные мероприятия"});await panel.getByRole("button",{name:"Проверить мероприятия"}).click();
+     const activeLink=panel.locator('a[href="/live-events/'+event+'"]');await activeLink.waitFor();
+     await panel.getByText("Мероприятие отменено. Доступ закрыт.",{exact:true}).waitFor();
+     await activeLink.click();await page.getByText("Вы зарегистрированы.",{exact:true}).waitFor();
+     await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).click();
+     const entry=page.getByRole("link",{name:"Войти в групповую медиасессию"});await entry.waitFor();
+     assert.equal(await entry.getAttribute("href"),"https://join.invalid/room#ucr_join=synthetic-local-grant");
+     // Never visit the synthetic provider link.
+     await page.goto(tlsBase+"/personal");await panel.getByRole("button",{name:"Проверить мероприятия"}).click();
+     await panel.locator('a[href="/live-events/'+organizer.cancelled_event+'"]').click();
+     await page.getByText("Мероприятие отменено. Доступ к эфиру закрыт.",{exact:true}).waitFor();
+     assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
+     console.log("REAL_WEB_FREE_HISTORY_AND_GRANT_OK",viewport.width);
+    }finally{await context.close()}
+   }
+  }else if(mode==="free-cancelled"){
    const buyer=buyers[0],native=await readNativeLiveRegistration({baseURL:api,sessionCookie:buyer.cookie},event,()=>true);
    assert.equal(native.event_state,"CANCELLED");assert.deepEqual(native.notices.map(n=>n.purpose),["LIVE_EVENT_CANCELLED"]);assert.equal(native.notices[0].state,"TRANSPORT_NOT_CONFIGURED");
    console.log("REAL_NATIVE_FREE_EVENT_CANCEL_NOTICE_OK");
@@ -119,7 +145,8 @@ try {
         await link.click();
         await page.getByText("Подтверждена оплата и регистрация.",{exact:true}).waitFor();
         assert.equal(await page.getByRole("button",{name:"Отменить регистрацию"}).count(),0);
-        assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),1);
+        assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
+        await page.getByText("Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.",{exact:true}).waitFor();
        }
        if(index===1){
         await panel.getByText("Возврат подтверждён банком.").waitFor();

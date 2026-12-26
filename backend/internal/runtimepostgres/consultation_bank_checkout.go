@@ -5,14 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
-	"github.com/mailsvb2-bot/apgic-platform/backend/internal/legal"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
@@ -22,6 +19,8 @@ type liveCheckoutBasis struct {
 	config, terminal, digest, provider, currency                                            string
 	price                                                                                   int64
 	expires, starts, ends                                                                   time.Time
+	bank                                                                                    *payments.TBankAcquiring
+	receipt                                                                                 json.RawMessage
 }
 
 // Only the exact, still-payable canonical booking created by the Duty handoff
@@ -58,18 +57,17 @@ const liveCheckoutSourceSQL = `SELECT s.id::text,offer.id::text,p.id::text,
  AND NOT s.retired AND h.expires_at>clock_timestamp() AND s.starts_at>clock_timestamp()
  AND s.tenant_scope='specialist/live' AND apgic_live_offer_valid(offer.id)
  AND NOT apgic_account_restricted(h.client_identity_id) AND NOT apgic_account_restricted(s.specialist_identity_id)
- AND seller.revoked_at IS NULL AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
- AND ci.capability_class='PAYMENT_PROVIDER' AND ci.provider_kind='TBANK'
- AND cfg.effective_from<=now() AND 'RU'=ANY(cfg.jurisdiction_codes) AND 'RUB'=ANY(cfg.currencies)
- AND 'BANK_CARD'=ANY(cfg.method_codes) AND 'APGIC_PAYMENT_PROVIDER'=ANY(cfg.rail_codes)
- AND health.health='HEALTHY' AND health.guardrail_action='ALLOW_NEW_ATTEMPTS'
- AND health.observed_at BETWEEN now()-interval '10 minutes' AND now()`
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (h.client_identity_id,s.specialist_identity_id) AND d.state<>'REQUESTED')
+ AND ` + consultationBankRoutePredicate + `
+ AND ` + consultationBankHealthPredicate + ` AND health.observed_at<=now()`
 
 func (c *Checker) liveCheckoutSource(ctx context.Context, hold, buyer string) (liveCheckoutBasis, academyBankSellerSecret, error) {
+	return c.liveCheckoutSourceWithDeps(ctx, hold, buyer, defaultConsultationCheckoutDeps())
+}
+func (c *Checker) liveCheckoutSourceWithDeps(ctx context.Context, hold, buyer string, deps consultationCheckoutDeps) (liveCheckoutBasis, academyBankSellerSecret, error) {
 	var b liveCheckoutBasis
 	var seller academyBankSellerSecret
-	if c == nil || c.db == nil || os.Getenv("APGIC_TBANK_CONSULTATION_CHECKOUT_ENABLED") != "true" ||
-		os.Getenv("APGIC_ACADEMY_TBANK_WEBHOOK_ENABLED") != "true" {
+	if c == nil || c.db == nil || !deps.checkoutEnabled || !deps.webhookEnabled {
 		return b, seller, demand.ErrLivePaymentUnavailable
 	}
 	if !academyMediaUUID(hold) || !academyMediaUUID(buyer) {
@@ -84,10 +82,13 @@ func (c *Checker) liveCheckoutSource(ctx context.Context, hold, buyer string) (l
 	if err != nil {
 		return b, seller, err
 	}
-	seller, err = academyLoadApprovedBankSellerSecret(b.config, b.terminal, b.digest)
-	if err != nil || seller.CommercialOwnerRef != b.commercial || seller.PayoutBeneficiaryRef != b.beneficiary ||
-		seller.PlatformRole != "MARKETPLACE_INTERMEDIARY" || seller.PaymentRecipientRef == "" ||
-		seller.CommissionMinor < 0 || seller.CommissionMinor > b.price {
+	seller, err = deps.loadSeller(b.config, b.terminal, b.digest)
+	if err != nil || !consultationSellerPolicyMatches(seller, b.commercial, b.beneficiary, b.price) {
+		return b, seller, demand.ErrLivePaymentUnavailable
+	}
+	var state string
+	b.bank, b.receipt, state = consultationLocalBankPreflight(seller, b.terminal, b.price, deps.loadCA)
+	if state != "VERIFIED_LOCAL" {
 		return b, seller, demand.ErrLivePaymentUnavailable
 	}
 	return b, seller, nil
@@ -95,7 +96,7 @@ func (c *Checker) liveCheckoutSource(ctx context.Context, hold, buyer string) (l
 
 func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) ([]demand.CheckoutOption, error) {
 	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
-		os.Getenv("APGIC_TBANK_CONSULTATION_CHECKOUT_ENABLED") != "true" || os.Getenv("APGIC_ACADEMY_TBANK_WEBHOOK_ENABLED") != "true" {
+		!consultationCheckoutReleaseEnabled() {
 		return nil, demand.ErrLivePaymentUnavailable
 	}
 	attempt, instruction, terminal, digest, found, err := c.readExistingConsultationCheckout(ctx, hold, buyer)
@@ -106,7 +107,12 @@ func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) (
 		if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
 			return []demand.CheckoutOption{}, nil
 		}
-		if _, err := academyLoadApprovedBankSellerSecret(attempt.ProviderConfigID, terminal, digest); err != nil {
+		deps := defaultConsultationCheckoutDeps()
+		seller, err := deps.loadSeller(attempt.ProviderConfigID, terminal, digest)
+		if err != nil {
+			return nil, demand.ErrLivePaymentUnavailable
+		}
+		if _, _, state := consultationLocalBankPreflight(seller, terminal, attempt.AmountMinor, deps.loadCA); state != "VERIFIED_LOCAL" {
 			return nil, demand.ErrLivePaymentUnavailable
 		}
 		return []demand.CheckoutOption{{MethodCode: "BANK_CARD", RailCode: "APGIC_PAYMENT_PROVIDER",
@@ -128,7 +134,7 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 		return nil, demand.ErrMethodNotEligible
 	}
 	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
-		os.Getenv("APGIC_TBANK_CONSULTATION_CHECKOUT_ENABLED") != "true" || os.Getenv("APGIC_ACADEMY_TBANK_WEBHOOK_ENABLED") != "true" {
+		!consultationCheckoutReleaseEnabled() {
 		return nil, demand.ErrLivePaymentUnavailable
 	}
 	if amount <= 0 || currency != "RUB" {
@@ -144,22 +150,7 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 	if amount <= 0 || currency != "RUB" || b.price != amount || b.currency != currency {
 		return nil, demand.ErrEvidenceMismatch
 	}
-	root := os.Getenv("APGIC_TBANK_CA_BUNDLE_PATH")
-	if !filepath.IsAbs(root) {
-		return nil, demand.ErrLivePaymentUnavailable
-	}
-	roots, err := os.ReadFile(root)
-	if err != nil {
-		return nil, demand.ErrLivePaymentUnavailable
-	}
-	bank, err := payments.NewTBankAcquiringWithCABundle(b.terminal, seller.Password, roots)
-	if err != nil {
-		return nil, demand.ErrLivePaymentUnavailable
-	}
-	receipt, err := bankSellerReceipt(seller, b.price)
-	if err != nil {
-		return nil, err
-	}
+	bank, receipt := b.bank, b.receipt
 	now := time.Now().UTC()
 	bookingID := b.linkedBooking
 	if bookingID == "" {
@@ -183,11 +174,7 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 	if err = json.Unmarshal([]byte(b.authors), &authors); err != nil {
 		return nil, err
 	}
-	policy := legal.TransactionSnapshot{SellerOrServiceProviderID: seller.SellerRef,
-		CommercialOwnerID: seller.CommercialOwnerRef, PaymentRecipientID: seller.PaymentRecipientRef,
-		PlatformRole: seller.PlatformRole, FiscalResponsibilityID: seller.FiscalResponsibilityRef,
-		RefundResponsibilityID: seller.RefundResponsibilityRef, PayoutBeneficiaryID: seller.PayoutBeneficiaryRef,
-		PolicyVersion: seller.LegalPolicyVersion}
+	policy := consultationSellerLegal(seller)
 	if err = policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -226,7 +213,7 @@ func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method str
 	}
 	result, err := c.executePreparedBankInit(ctx, buyer, AcademyBankAttempt{OrderID: orderID, AttemptID: attempt,
 		ProviderConfigID: b.config, ProductID: b.product, BuyerID: buyer, AmountMinor: b.price, Currency: b.currency, State: "CREATED"},
-		receipt, seller.Description, "https://apgic.ru/v1/payments/tbank/notification", bank, true)
+		receipt, seller.Description, consultationBankCallback, bank, true)
 	if err != nil {
 		return nil, demand.ErrLivePaymentUnavailable
 	}
@@ -249,11 +236,14 @@ func (c *Checker) readExistingConsultationCheckout(ctx context.Context, hold, bu
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  JOIN commerce_bank_seller_bindings seller ON seller.product_owner_ref=o.product_owner_ref
  AND seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
- AND seller.approved_at<=pa.created_at AND seller.revoked_at IS NULL
+ AND seller.approved_at<=pa.created_at
+ JOIN LATERAL(SELECT health,guardrail_action,observed_at FROM payment_provider_health_snapshots WHERE provider_config_id=cfg.id ORDER BY observed_at DESC,created_at DESC,id DESC LIMIT 1) health ON true
  WHERE b.hold_id=$1::uuid AND b.client_identity_id=$2::uuid AND s.tenant_scope='specialist/live'
  AND b.state='PENDING_PAYMENT' AND b.hold_expires_at>clock_timestamp() AND b.starts_at>clock_timestamp()
- AND ci.provider_kind='TBANK' AND route.selected_method_code='BANK_CARD'
- AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND cfg.status='ACTIVE' AND ci.status='ACTIVE'
+ AND route.selected_method_code='BANK_CARD' AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER'
+ AND `+consultationBankRoutePredicate+` AND `+consultationBankHealthPredicate+` AND health.observed_at<=now()
+ AND NOT apgic_account_restricted(b.client_identity_id) AND NOT apgic_account_restricted(s.specialist_identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id IN (b.client_identity_id,s.specialist_identity_id) AND d.state<>'REQUESTED')
  ORDER BY pa.created_at DESC,pa.id DESC LIMIT 1`, hold, buyer).
 		Scan(&attempt.OrderID, &attempt.AttemptID, &attempt.ProviderConfigID, &attempt.ProductID,
 			&attempt.AmountMinor, &attempt.Currency, &attempt.State, &attempt.ProviderReference,
@@ -280,20 +270,17 @@ func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, b
 		return nil, true, demand.ErrEvidenceMismatch
 	}
 	attempt.BuyerID = buyer
-	seller, err := academyLoadApprovedBankSellerSecret(attempt.ProviderConfigID, terminal, digest)
+	deps := defaultConsultationCheckoutDeps()
+	seller, err := deps.loadSeller(attempt.ProviderConfigID, terminal, digest)
 	if err != nil {
 		return nil, true, demand.ErrLivePaymentUnavailable
 	}
-	bank, err := bankFromApprovedBinding(attempt.ProviderConfigID, terminal, digest)
-	if err != nil {
+	bank, receipt, state := consultationLocalBankPreflight(seller, terminal, amount, deps.loadCA)
+	if state != "VERIFIED_LOCAL" {
 		return nil, true, demand.ErrLivePaymentUnavailable
-	}
-	receipt, err := bankSellerReceipt(seller, amount)
-	if err != nil {
-		return nil, true, err
 	}
 	result, err := c.executePreparedBankInit(ctx, buyer, attempt, receipt, seller.Description,
-		"https://apgic.ru/v1/payments/tbank/notification", bank, true)
+		consultationBankCallback, bank, true)
 	if err != nil {
 		return nil, true, demand.ErrLivePaymentUnavailable
 	}
@@ -321,19 +308,15 @@ func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, b
 func (c *Checker) liveCheckoutRoutingTx(ctx context.Context, tx *sql.Tx, p demand.CheckoutPersistence) (string, string, []byte, []byte, error) {
 	var config, health string
 	var candidate, evidence []byte
-	err := tx.QueryRowContext(ctx, `SELECT cfg.id::text,h.id::text,
+	err := tx.QueryRowContext(ctx, `SELECT cfg.id::text,health.id::text,
  jsonb_build_array(jsonb_build_object('provider_config_id',cfg.id,'certification_evidence_refs',cfg.certification_evidence_refs,'eligible',true)),
- jsonb_build_object('health',h.health,'guardrail_action',h.guardrail_action,'evidence_refs',h.evidence_refs,'observed_at',h.observed_at)
+ jsonb_build_object('health',health.health,'guardrail_action',health.guardrail_action,'evidence_refs',health.evidence_refs,'observed_at',health.observed_at)
  FROM payment_provider_config_versions cfg JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
  JOIN commerce_bank_seller_bindings seller ON seller.provider_config_id=cfg.id AND seller.credential_version_ref=cfg.credential_version_ref
  JOIN LATERAL (SELECT * FROM payment_provider_health_snapshots WHERE provider_config_id=cfg.id
- ORDER BY observed_at DESC,created_at DESC,id DESC LIMIT 1) h ON true
- WHERE cfg.id=$1::uuid AND seller.product_owner_ref=$2 AND seller.revoked_at IS NULL
- AND cfg.status='ACTIVE' AND ci.status='ACTIVE' AND ci.capability_class='PAYMENT_PROVIDER' AND ci.provider_kind='TBANK'
- AND cfg.effective_from<=now() AND 'RU'=ANY(cfg.jurisdiction_codes) AND 'RUB'=ANY(cfg.currencies)
- AND 'BANK_CARD'=ANY(cfg.method_codes) AND 'APGIC_PAYMENT_PROVIDER'=ANY(cfg.rail_codes)
- AND h.health='HEALTHY' AND h.guardrail_action='ALLOW_NEW_ATTEMPTS'
- AND h.observed_at BETWEEN now()-interval '10 minutes' AND $3 FOR SHARE OF seller,ci`,
+ ORDER BY observed_at DESC,created_at DESC,id DESC LIMIT 1) health ON true
+ WHERE cfg.id=$1::uuid AND seller.product_owner_ref=$2 AND `+consultationBankRoutePredicate+`
+ AND `+consultationBankHealthPredicate+` AND health.observed_at<=$3 FOR SHARE OF seller,ci`,
 		p.ProviderConfigID, p.Order.ProductOwnerRef, p.DecidedAt).Scan(&config, &health, &candidate, &evidence)
 	return config, health, candidate, evidence, err
 }

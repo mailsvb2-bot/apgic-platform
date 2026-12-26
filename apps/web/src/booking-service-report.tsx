@@ -1,0 +1,43 @@
+"use client";
+import {useCallback,useEffect,useRef,useState} from "react";
+import {readBookingReportJourney,reportKinds,reportKindLabel,reportStateLabel,type ReportKind,type BookingServiceReportView} from "../../../packages/contracts/src/booking-service-report";
+export default function BookingServiceReport({bookingID}:{bookingID:string}){
+ const [kind,setKind]=useState<ReportKind>("COMPLAINT"),[view,setView]=useState<BookingServiceReportView|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const active=useRef<AbortController|null>(null),open=useRef(false),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const clear=useCallback(()=>{active.current?.abort();active.current=null;if(timer.current!==null){clearTimeout(timer.current);timer.current=null}setView(null);setBusy(false)},[]);
+ const load=useCallback(async(submit?:ReportKind)=>{
+  clear();setError("");setBusy(true);open.current=true;
+  const controller=new AbortController();active.current=controller;
+  const current=()=>active.current===controller&&!controller.signal.aborted;
+  const timeout=setTimeout(()=>controller.abort(),8000);
+  try{
+   const fresh=await readBookingReportJourney(bookingID,submit,async(path,init)=>{
+    if(!current())throw Error("SESSION_CHANGED");
+    const response=await fetch(path,{...init,credentials:"include",cache:"no-store",signal:controller.signal});
+    const value=response.ok?await response.json():null;
+    if(!current())throw Error("SESSION_CHANGED");
+    return {ok:response.ok,status:response.status,value};
+   });
+   if(!current())return;setView(fresh);
+   timer.current=setTimeout(()=>{clear();if(open.current&&document.visibilityState==="visible")void load()},5000);
+  }catch{if(active.current===controller)setError("Не удалось подтвердить обращение. Проверьте статус или повторите запрос.");}
+  finally{clearTimeout(timeout);if(active.current===controller){active.current=null;setBusy(false)}}
+ },[bookingID,clear]);
+ useEffect(()=>{
+  open.current=false;clear();setError("");
+  const refresh=()=>{clear();if(open.current&&document.visibilityState==="visible")void load()};
+  const reset=()=>{open.current=false;clear();setError("")};
+  document.addEventListener("visibilitychange",refresh);window.addEventListener("focus",refresh);window.addEventListener("pagehide",reset);window.addEventListener("apgic:client-session-established",reset);
+  return()=>{document.removeEventListener("visibilitychange",refresh);window.removeEventListener("focus",refresh);window.removeEventListener("pagehide",reset);window.removeEventListener("apgic:client-session-established",reset);clear()};
+ },[clear,load]);
+ return <section aria-label="Обращение по записи"><h3>Сообщить о проблеме</h3>
+  <p>Обращение не является автоматически подтверждённым нарушением. При непосредственной угрозе обращайтесь в местные экстренные службы.</p>
+  <button type="button" disabled={busy} onClick={()=>void load()}>Проверить обращения</button>
+  {view&&<><ul>{view.reports.map(r=><li key={r.id}><strong>{reportKindLabel[r.kind]}</strong><p role="status">{reportStateLabel[r.state]}</p><p>Номер обращения: {r.id}</p></li>)}</ul>
+   {view.reports.length===0&&<p>Обращений пока нет.</p>}
+   <label>Тип обращения <select value={kind} onChange={e=>setKind(e.target.value as ReportKind)} disabled={busy}>{reportKinds.map(k=><option key={k} value={k}>{reportKindLabel[k]}</option>)}</select></label>
+   <button type="button" disabled={busy||view.reports.some(r=>r.kind===kind)} onClick={()=>void load(kind)}>Зарегистрировать обращение</button>
+  </>}
+  {busy&&<p role="status">Проверяем…</p>}{error&&<p role="alert">{error}</p>}
+ </section>
+}

@@ -536,20 +536,24 @@ func (c *Checker) LiveEventAccess(ctx context.Context, actor, eventID string, no
 	var state liveevents.State
 	var start, end time.Time
 	var reg bool
+	var price int64
 	var proof sql.NullTime
 	var ready bool
-	err := c.db.QueryRowContext(ctx, `SELECT e.state,e.starts_at,e.ends_at,
- EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=$2::uuid AND apgic_live_registration_has_access(r.id) AND NOT EXISTS(SELECT 1 FROM live_event_bans b WHERE b.event_id=e.id AND b.identity_id=r.identity_id)),
+	err := c.db.QueryRowContext(ctx, `SELECT e.state,e.starts_at,e.ends_at,e.price_minor,
+ EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=$2::uuid AND apgic_live_registration_has_access(r.id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=r.identity_id AND d.state<>'REQUESTED') AND NOT EXISTS(SELECT 1 FROM live_event_bans b WHERE b.event_id=e.id AND b.identity_id=r.identity_id)),
  e.provider_proof_checked_at,
  EXISTS(SELECT 1 FROM connector_instances p WHERE p.id=e.provider_instance_id
  AND p.capability_class='COMMUNICATION_PROVIDER' AND p.status='ACTIVE')
- FROM live_events e WHERE e.id=$1::uuid AND e.state IN ('PUBLISHED','LIVE','COMPLETED')`, eventID, actor).
-		Scan(&state, &start, &end, &reg, &proof, &ready)
+ FROM live_events e JOIN organizations org ON org.id=e.organization_id AND org.status='ACTIVE' WHERE e.id=$1::uuid AND e.state IN ('PUBLISHED','LIVE','COMPLETED')`, eventID, actor).
+		Scan(&state, &start, &end, &price, &reg, &proof, &ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Access{}, liveevents.ErrNotFound
 	}
 	if err != nil {
 		return liveevents.Access{}, err
+	}
+	if price > 0 {
+		return liveevents.Access{ReasonCode: "LIVE_PAID_SERVICE_NOT_CONFIGURED"}, nil
 	}
 	ready = ready && proof.Valid && now.Sub(proof.Time) <= 5*time.Minute && !proof.Time.After(now.Add(time.Minute))
 	return liveevents.CanJoin(state, reg, now, start, end, ready), nil
