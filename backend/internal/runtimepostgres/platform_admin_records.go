@@ -160,7 +160,7 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CONFIRMED','BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST','BOOKING_REFUND_CONFIRMED','STORE_SUBSCRIPTION_GRACE','STORE_SUBSCRIPTION_HOLD','STORE_SUBSCRIPTION_EXPIRED','LIVE_EVENT_REGISTERED','LIVE_EVENT_REMINDER','LIVE_EVENT_CANCELLED','LIVE_EVENT_REFUND_REQUESTED','LIVE_EVENT_REFUND_CONFIRMED')`
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
-			FROM audit_records WHERE action LIKE 'platform.admin.%' OR action='client.booking.reschedule' OR (action='BOOKING_WITHDRAWAL' AND policy_version='platform-admin-undelivered-v1')`
+			FROM audit_records WHERE action LIKE 'platform.admin.%' OR action='client.booking.reschedule' OR (action='BOOKING_WITHDRAWAL' AND policy_version IN ('platform-admin-undelivered-v1','client-unfunded-withdrawal-v1'))`
 	case "deletions":
 		query = `SELECT id, jsonb_build_object('id',id,'status',state,'created_at',created_at,'updated_at',updated_at) AS item FROM delete_account_requests WHERE state NOT IN ('COMPLETED','PARTIALLY_RETAINED_WITH_REASON')`
 	default:

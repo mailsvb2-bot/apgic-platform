@@ -1,0 +1,93 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+	"io"
+	"net/http"
+)
+
+type clientReservationOwner interface {
+	ReadClientReservationWithdrawal(context.Context, string, string) (specialist.ReservationWithdrawal, error)
+	ListClientReservations(context.Context, string) ([]specialist.ReservationWithdrawal, error)
+	WithdrawClientReservation(context.Context, string, string, string) (specialist.ReservationWithdrawal, error)
+}
+
+func registerClientReservationWithdrawal(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionErr error) {
+	auth := func(w http.ResponseWriter, r *http.Request) (clientReservationOwner, string, bool) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		actor, ok := requiredClientSessionIdentity(w, r, sessions, sessionErr)
+		if !ok {
+			return nil, "", false
+		}
+		if len(r.URL.Query()) != 0 {
+			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
+			return nil, "", false
+		}
+		owner, ok := store.(clientReservationOwner)
+		if !ok {
+			writeSpecialistError(w, r, 503, "RESERVATION_UNAVAILABLE", "Резервирование недоступно.")
+			return nil, "", false
+		}
+		return owner, actor, true
+	}
+	fail := func(w http.ResponseWriter, r *http.Request, err error) bool {
+		switch {
+		case errors.Is(err, specialist.ErrOfferNotAuthorized):
+			writeSpecialistError(w, r, 404, "RESERVATION_NOT_FOUND", "Резервирование недоступно.")
+		case errors.Is(err, specialist.ErrSlotInvalid):
+			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
+		case errors.Is(err, specialist.ErrSlotConflict):
+			writeSpecialistError(w, r, 409, "RESERVATION_CONFLICT", "Резерв изменился или требует проверки администратором.")
+		case err != nil:
+			writeSpecialistError(w, r, 503, "RESERVATION_UNAVAILABLE", "Не удалось подтвердить состояние.")
+		default:
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/client/reservations", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		result, err := owner.ListClientReservations(r.Context(), actor)
+		if fail(w, r, err) {
+			return
+		}
+		writeJSON(w, 200, map[string]any{"identity_id": actor, "items": result})
+	})
+	mux.HandleFunc("GET /v1/client/reservations/{id}/withdrawal", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		result, err := owner.ReadClientReservationWithdrawal(r.Context(), actor, r.PathValue("id"))
+		if fail(w, r, err) {
+			return
+		}
+		writeJSON(w, 200, result)
+	})
+	mux.HandleFunc("POST /v1/client/reservations/{id}/withdrawal", func(w http.ResponseWriter, r *http.Request) {
+		owner, actor, ok := auth(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Revision string `json:"revision"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF {
+			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
+			return
+		}
+		result, err := owner.WithdrawClientReservation(r.Context(), actor, r.PathValue("id"), body.Revision)
+		if fail(w, r, err) {
+			return
+		}
+		writeJSON(w, 200, result)
+	})
+}

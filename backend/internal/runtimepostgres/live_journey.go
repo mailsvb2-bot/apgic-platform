@@ -64,6 +64,8 @@ func (c *Checker) LoadLiveJourney() (demand.JourneySnapshot, error) {
 			hold.BookingState = booking.State(canonicalState)
 		} else if hold.State == "EXPIRED" {
 			hold.BookingState = booking.StateExpired
+		} else if hold.State == "RELEASED" {
+			hold.BookingState = booking.StateCancelled
 		}
 		hold.ReasonCode = "BOOK_HOLD_ACQUIRED"
 		snapshot.Holds = append(snapshot.Holds, &hold)

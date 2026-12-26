@@ -3,6 +3,7 @@ import {useState} from "react";
 import {SpecialistOnboarding,type SpecialistOnboardingSection} from "./onboarding";
 import {SpecialistWorkspaceCalendar} from "./workspace-calendar";
 import {SpecialistAcademyWorkspace} from "./academy-workspace";
+import {ConsultationCheckoutReadinessView} from "../../src/consultation-checkout-readiness";
 import {SpecialistFinanceHistoryView} from "./finance-history";
 import {SpecialistConsultationAccess} from "./consultation-access";
 import {GrowthWorkspace} from "./growth/workspace";
@@ -74,7 +75,8 @@ export function SpecialistDashboard(){
      {section==="overview"&&<SpecialistWorkspaceCalendar overview onOpenCalendar={()=>navigate("calendar")} onOpenGrowth={()=>navigate("growth")}/>}
      {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
      {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/></section>}
-     {section==="finance"&&<SpecialistFinanceHistoryView/>}
+     {section==="offers"&&<ConsultationCheckoutReadinessView/>}
+     {section==="finance"&&<><ConsultationCheckoutReadinessView/><SpecialistFinanceHistoryView/></>}
      {section==="academy"&&<SpecialistAcademyWorkspace/>}
      {section==="growth"&&<section className="panel"><GrowthWorkspace/></section>}
      {section==="duty"&&<section className="panel"><DutyConsole/></section>}

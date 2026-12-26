@@ -9,6 +9,7 @@ import {
 import {loadClientPersonal,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
 import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
+import ReservationWithdrawalPanel from "./reservation-withdrawal";
 import BookingReschedulePanel from "./booking-reschedule-panel";
 import {AcademyPurchaseHistory} from "./academy-purchases";
 import {StoreSubscriptionHistoryView} from "./store-subscription-history";
@@ -216,8 +217,10 @@ export default function ClientPersonalView(){
       <AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <LiveEventPurchaseHistoryView key={`live-event-purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <LiveEventPurchaseHistoryView free key={`free-live-event-registrations-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
+      <ReservationWithdrawalPanel expectedIdentity={data.identity_id} key={data.identity_id+":reservations"} onChanged={r=>{if(r.booking_materialized)void reload()}}/>
       <ClientWaitlist key={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>

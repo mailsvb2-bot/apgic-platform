@@ -30,13 +30,14 @@ const (
 )
 
 var (
-	ErrInvalid         = errors.New("LIVE_EVENT_INVALID")
-	ErrForbidden       = errors.New("LIVE_EVENT_FORBIDDEN")
-	ErrNotFound        = errors.New("LIVE_EVENT_NOT_FOUND")
-	ErrConflict        = errors.New("LIVE_EVENT_CONFLICT")
-	ErrFull            = errors.New("LIVE_EVENT_FULL")
-	ErrUnavailable     = errors.New("LIVE_PROVIDER_UNAVAILABLE")
-	ErrPaymentRequired = errors.New("LIVE_PAYMENT_NOT_CONFIGURED")
+	ErrInvalid                = errors.New("LIVE_EVENT_INVALID")
+	ErrForbidden              = errors.New("LIVE_EVENT_FORBIDDEN")
+	ErrNotFound               = errors.New("LIVE_EVENT_NOT_FOUND")
+	ErrConflict               = errors.New("LIVE_EVENT_CONFLICT")
+	ErrFull                   = errors.New("LIVE_EVENT_FULL")
+	ErrUnavailable            = errors.New("LIVE_PROVIDER_UNAVAILABLE")
+	ErrPaymentRequired        = errors.New("LIVE_PAYMENT_NOT_CONFIGURED")
+	ErrPaidServiceUnavailable = errors.New("LIVE_PAID_SERVICE_NOT_CONFIGURED")
 )
 
 type DraftInput struct {

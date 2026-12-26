@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
+import NativeReservationWithdrawal from "./native-reservation-withdrawal.tsx";
 import {readOwnedOrderForBooking} from "./mobile-booking-client.ts";
 import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access.ts";
 import {validHold,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
@@ -26,6 +27,7 @@ export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,o
   try{
    const fresh=await request("/v1/slot-holds/"+encodeURIComponent(hold.id));
    if(!current())return;
+   if(fresh?.id===hold.id&&fresh?.booking_id===hold.booking_id&&["CANCELLED","EXPIRED"].includes(fresh.booking_state)){setMessage(fresh.booking_state==="CANCELLED"?"Резерв снят.":"Срок резерва истёк.");return;}
    if(!validHold(fresh)||fresh.id!==hold.id||fresh.booking_id!==hold.booking_id)throw new Error("Резерв не подтверждён.");
    if((fresh.booking_state==="HELD"||fresh.booking_state==="PENDING_PAYMENT")&&Date.parse(fresh.expires_at)>Date.now()){
     const data=await request("/v1/slot-holds/"+encodeURIComponent(hold.id)+"/checkout-options");
@@ -55,6 +57,7 @@ export default function NativeConsultationCheckout({baseURL,hold,sessionCookie,o
   finally{if(current()){lock.current=false;setBusy(false);}}
  }
  return <View style={{gap:8}}>
+  <NativeReservationWithdrawal holdID={hold.id} baseURL={baseURL} sessionCookie={sessionCookie} disabled={busy} onChanged={()=>{setOption(null);setConfirmed(false);void refresh();onChanged?.();}}/>
   {option?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void pay()}><Text>{option.resume_created?"Продолжить оплату":"Оплатить картой"} · {(option.amount_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>:null}
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refresh()}><Text>{busy?"Проверяем…":"Проверить оплату и запись"}</Text></Pressable>
   {confirmed&&onConfirmed?<Pressable accessibilityRole="button" disabled={busy} onPress={onConfirmed}><Text>Открыть подтверждённую запись</Text></Pressable>:null}

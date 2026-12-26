@@ -147,13 +147,12 @@ func (c *Checker) LiveMediaForJoin(ctx context.Context, actor, eventID string, n
 	defer tx.Rollback()
 	var out liveevents.MediaRoom
 	var price int64
-	var observed time.Time
 	var provider, conference, integration sql.NullString
 	var owner, registered bool
 	var providerActive bool
 	err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.organization_id::text,e.state,e.starts_at,e.ends_at,
  e.capacity,e.format,e.provider_instance_id::text,e.ucr_conference_id,e.ucr_integration_id,
- e.provider_proof_checked_at,e.price_minor,clock_timestamp(),
+ e.provider_proof_checked_at,e.price_minor,
  EXISTS(SELECT 1 FROM organization_ownerships o
  JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
  WHERE o.organization_id=e.organization_id AND o.identity_id=$2::uuid AND o.status='ACTIVE'),
@@ -163,9 +162,9 @@ func (c *Checker) LiveMediaForJoin(ctx context.Context, actor, eventID string, n
  EXISTS(SELECT 1 FROM connector_instances p WHERE p.id=e.provider_instance_id AND p.status='ACTIVE'
  AND p.capability_class='COMMUNICATION_PROVIDER')
  FROM live_events e JOIN organizations org ON org.id=e.organization_id AND org.status='ACTIVE'
- WHERE e.id=$1::uuid FOR SHARE OF e`, eventID, actor).
+ WHERE e.id=$1::uuid AND NOT apgic_account_restricted($2::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$2::uuid AND d.state<>'REQUESTED') FOR SHARE OF e`, eventID, actor).
 		Scan(&out.EventID, &out.OrganizationID, &out.State, &out.StartsAt, &out.EndsAt,
-			&out.Capacity, &out.Format, &provider, &conference, &integration, &out.ProviderReadyAt, &price, &observed, &owner, &registered, &providerActive)
+			&out.Capacity, &out.Format, &provider, &conference, &integration, &out.ProviderReadyAt, &price, &owner, &registered, &providerActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return liveevents.MediaRoom{}, "", liveevents.ErrNotFound
 	}
@@ -179,12 +178,15 @@ func (c *Checker) LiveMediaForJoin(ctx context.Context, actor, eventID string, n
 		return liveevents.MediaRoom{}, "", liveevents.ErrConflict
 	}
 	if price > 0 {
-		now = observed
+		// Paid registration proves a purchase, not authorized service delivery.
+		// The paid event lifecycle/settlement owner is still closed, including
+		// admission while state is PUBLISHED. No host priming or provider grant.
+		return liveevents.MediaRoom{}, "", liveevents.ErrPaidServiceUnavailable
 	}
 	if now.Before(out.StartsAt.Add(-15*time.Minute)) || !now.Before(out.EndsAt.Add(15*time.Minute)) {
 		return liveevents.MediaRoom{}, "", liveevents.ErrConflict
 	}
-	if !provider.Valid || !conference.Valid || !integration.Valid || !providerActive {
+	if !provider.Valid || !conference.Valid || !integration.Valid || !providerActive || out.ProviderReadyAt.IsZero() || now.Sub(out.ProviderReadyAt) > 5*time.Minute || out.ProviderReadyAt.After(now.Add(time.Minute)) {
 		return liveevents.MediaRoom{}, "", liveevents.ErrUnavailable
 	}
 	out.ProviderInstanceID = provider.String

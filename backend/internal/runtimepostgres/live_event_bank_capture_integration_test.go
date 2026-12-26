@@ -28,6 +28,46 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
+// Local MediaProvider double records exact calls; it cannot reach any external
+// service and its grant is never visited by the browser or native harness.
+type liveEventJourneyMedia struct {
+	joins    atomic.Int32
+	enrolls  atomic.Int32
+	joinHook func(string) error
+}
+
+func (m *liveEventJourneyMedia) Prepare(context.Context, liveevents.Event) (liveevents.MediaRoom, error) {
+	return liveevents.MediaRoom{}, liveevents.ErrUnavailable
+}
+func (m *liveEventJourneyMedia) Change(context.Context, liveevents.MediaRoom, liveevents.State) error {
+	return liveevents.ErrUnavailable
+}
+func (m *liveEventJourneyMedia) Enroll(_ context.Context, room liveevents.MediaRoom, identity, role string) error {
+	if room.EventID == "" || identity == "" || role != "attendee" {
+		return liveevents.ErrForbidden
+	}
+	m.enrolls.Add(1)
+	return nil
+}
+func (m *liveEventJourneyMedia) Join(_ context.Context, room liveevents.MediaRoom, identity, role string) (liveevents.MediaGrant, error) {
+	if room.EventID == "" || identity == "" || (role != "host" && role != "attendee") {
+		return liveevents.MediaGrant{}, liveevents.ErrForbidden
+	}
+	m.joins.Add(1)
+	if m.joinHook != nil {
+		if err := m.joinHook(identity); err != nil {
+			return liveevents.MediaGrant{}, err
+		}
+	}
+	return liveevents.MediaGrant{JoinURL: "https://join.invalid/room#ucr_join=synthetic-local-grant", ExpiresAt: time.Now().UTC().Add(time.Minute)}, nil
+}
+func (m *liveEventJourneyMedia) Moderate(context.Context, liveevents.MediaRoom, string, string) error {
+	return liveevents.ErrUnavailable
+}
+func (m *liveEventJourneyMedia) Attendance(context.Context, liveevents.MediaRoom, string) (liveevents.MediaParticipantFact, error) {
+	return liveevents.MediaParticipantFact{}, liveevents.ErrUnavailable
+}
+
 func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	dsn := os.Getenv("APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -220,8 +260,8 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if r, e := store.MyLiveRegistration(ctx, first, event.ID); e != nil || r == nil || r.ID != registration || !r.PaymentVerified {
 		t.Fatalf("registration read %+v %v", r, e)
 	}
-	if access, e := store.LiveEventAccess(ctx, first, event.ID, time.Now().UTC()); e != nil || !access.Allowed {
-		t.Fatalf("verified access %+v %v", access, e)
+	if access, e := store.LiveEventAccess(ctx, first, event.ID, time.Now().UTC()); e != nil || access.Allowed || access.ReasonCode != "LIVE_PAID_SERVICE_NOT_CONFIGURED" {
+		t.Fatalf("paid service must remain disabled despite verified registration %+v %v", access, e)
 	}
 	if access, e := store.LiveEventAccess(ctx, third, event.ID, time.Now().UTC()); e != nil || access.Allowed {
 		t.Fatalf("foreign access %+v %v", access, e)
@@ -381,7 +421,8 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	// An independent signed account must exist to exercise a real empty cabinet.
 	exec(`INSERT INTO identities(id) VALUES($1::uuid) ON CONFLICT(id) DO NOTHING`, third)
 	sessionKey := []byte(strings.Repeat("x", 48))
-	api := httpapi.New(httpapi.Options{ClientSessionKey: sessionKey, LiveEvents: store, LiveEventsEnabled: true, ClientPersonal: store, Organizations: store})
+	media := &liveEventJourneyMedia{}
+	api := httpapi.New(httpapi.Options{ClientSessionKey: sessionKey, LiveEvents: store, LiveEventsEnabled: true, ClientPersonal: store, Organizations: store, LiveMedia: media})
 	cookie := func(actor string) *http.Cookie {
 		payload := base64.RawURLEncoding.EncodeToString([]byte(actor + "|" + id() + "|" + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)))
 		data := "v2." + payload
@@ -427,6 +468,43 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 				t.Fatalf("notice absent %s %+v", purpose, item.Notices)
 			}
 		}
+	}
+	joinHTTP := func(actor, eventID, expected string, want int) map[string]any {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "https://localhost/v1/live-events/"+eventID+"/join", nil)
+		r.AddCookie(cookie(actor))
+		if expected != "" {
+			r.Header.Set("X-Live-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("join %d want %d %s", w.Code, want, w.Body.String())
+		}
+		var payload map[string]any
+		if want != 200 && strings.Contains(w.Body.String(), "join_url") {
+			t.Fatal("failed join leaked media capability")
+		}
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["join_url"] != "https://join.invalid/room#ucr_join=synthetic-local-grant" {
+				t.Fatal("unbound simulated grant")
+			}
+		}
+		return payload
+	}
+	// The paid PUBLISHED join window used to leak service despite the paid
+	// LIVE gate. Neither provider host priming nor attendee grant may run.
+	for _, actor := range []string{first, owner} {
+		if _, _, err := store.LiveMediaForJoin(ctx, actor, event.ID, time.Now().UTC()); !errors.Is(err, liveevents.ErrPaidServiceUnavailable) {
+			t.Fatalf("paid canonical join bypass %v", err)
+		}
+		joinHTTP(actor, event.ID, actor, 503)
+	}
+	if media.joins.Load() != 0 || media.enrolls.Load() != 0 {
+		t.Fatal("paid service reached provider")
 	}
 	historyPath := "/v1/live-events/me/purchases"
 	purchased := request(first, historyPath, 200)
@@ -845,6 +923,124 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		}
 		t.Logf("%s", output)
 	}
+	// Recover the free registrations across fresh signed sessions, including
+	// cancelled history and an actual eligible event. Media grant stays
+	// provider-owned and no external network is used by this fixture.
+	activeStart := time.Now().UTC().Add(10 * time.Minute)
+	active, err := store.CreateLiveEvent(ctx, owner, org.ID, id(), liveevents.DraftInput{Title: "Free entry fixture", Format: liveevents.Webinar, StartsAt: activeStart, EndsAt: activeStart.Add(time.Hour), Capacity: 3, Currency: "RUB"}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.BindLiveMedia(ctx, owner, active.ID, liveevents.MediaRoom{EventID: active.ID, OrganizationID: org.ID, ProviderInstanceID: mediaProvider, ConferenceID: "free-entry-" + id(), IntegrationID: "free-entry-int-" + id(), ProviderReadyAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ChangeLiveEvent(ctx, owner, active.ID, liveevents.Published, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	activeReg, err := store.RegisterLiveEvent(ctx, freeBuyer, active.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeHistoryPath := "/v1/live-events/me/registrations"
+	freeHistory := func(actor, path string, want int) liveevents.FreeRegistrationHistory {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "https://localhost"+path, nil)
+		if actor != "" {
+			r.AddCookie(cookie(actor))
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("free history HTTP %d want %d %s", w.Code, want, w.Body.String())
+		}
+		var result liveevents.FreeRegistrationHistory
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.IdentityID != actor {
+				t.Fatal("foreign owner history")
+			}
+		}
+		return result
+	}
+	all := freeHistory(freeBuyer, freeHistoryPath, 200)
+	if len(all.Items) != 2 {
+		t.Fatalf("free history %+v", all)
+	}
+	byEvent := map[string]liveevents.FreeRegistrationItem{}
+	for _, i := range all.Items {
+		byEvent[i.EventID] = i
+	}
+	if byEvent[free.ID].EventState != liveevents.Cancelled || byEvent[active.ID].EventState != liveevents.Published || byEvent[active.ID].ID != activeReg.ID {
+		t.Fatalf("free event recovery %+v", all)
+	}
+	if items := freeHistory(first, freeHistoryPath, 200).Items; len(items) != 0 {
+		t.Fatalf("paid purchase leaked into free history %+v", items)
+	}
+	freeHistory("", freeHistoryPath, 401)
+	freeHistory(first, freeHistoryPath+"?after="+activeReg.ID, 404)
+	freeHistory(freeBuyer, freeHistoryPath+"?identity_id="+first, 400)
+	firstPage := freeHistory(freeBuyer, freeHistoryPath+"?limit=1", 200)
+	if len(firstPage.Items) != 1 || firstPage.NextCursor == "" {
+		t.Fatalf("free cursor %+v", firstPage)
+	}
+	secondPage := freeHistory(freeBuyer, freeHistoryPath+"?limit=1&after="+firstPage.NextCursor, 200)
+	if len(secondPage.Items) != 1 || secondPage.NextCursor != "" || secondPage.Items[0].ID == firstPage.Items[0].ID {
+		t.Fatalf("free cursor %+v", secondPage)
+	}
+	joinHTTP(first, active.ID, first, 403)
+	joinHTTP(freeBuyer, active.ID, first, 403)
+	joinHTTP(freeBuyer, free.ID, freeBuyer, 409)
+	if media.joins.Load() != 0 || media.enrolls.Load() != 0 {
+		t.Fatal("unauthorized free path reached provider")
+	}
+	if grant := joinHTTP(owner, active.ID, owner, 200); grant["role"] != "host" {
+		t.Fatalf("host grant %+v", grant)
+	}
+	if grant := joinHTTP(freeBuyer, active.ID, freeBuyer, 200); grant["role"] != "attendee" {
+		t.Fatalf("attendee grant %+v", grant)
+	}
+	if media.joins.Load() != 2 || media.enrolls.Load() != 1 {
+		t.Fatalf("free canonical media calls joins=%d enrolls=%d", media.joins.Load(), media.enrolls.Load())
+	}
+	if os.Getenv("APGIC_RUN_LIVE_PURCHASE_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		c := cookie(freeBuyer)
+		payload, _ := json.Marshal([]map[string]string{{"identity": freeBuyer, "cookie": c.Name + "=" + c.Value}})
+		config, _ := json.Marshal(map[string]string{"event": active.ID, "cancelled_event": free.ID, "registration": activeReg.ID, "mode": "free-history"})
+		harness, err := filepath.Abs("../../../apps/web/e2e/live-event-purchase-real.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		defer stop()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_LIVE_HISTORY_TEST_ORIGIN="+server.URL, "APGIC_LIVE_HISTORY_TEST_BUYERS="+string(payload), "APGIC_LIVE_ORGANIZER_CANCEL_TEST="+string(config))
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("real free registration recovery/entry journey: %v %s", err, output)
+		}
+		t.Logf("%s", output)
+	}
+	if _, _, err := store.LiveMediaForJoin(ctx, freeBuyer, active.ID, time.Now().UTC().Add(6*time.Minute)); !errors.Is(err, liveevents.ErrUnavailable) {
+		t.Fatalf("stale free media readiness %v", err)
+	}
+	raceBuyer := id()
+	exec(`INSERT INTO identities(id) VALUES($1::uuid)`, raceBuyer)
+	if _, err := store.RegisterLiveEvent(ctx, raceBuyer, active.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	media.joinHook = func(identity string) error {
+		if identity == raceBuyer {
+			_, err := store.CancelLiveRegistration(ctx, raceBuyer, active.ID, time.Now().UTC())
+			return err
+		}
+		return nil
+	}
+	joinHTTP(raceBuyer, active.ID, raceBuyer, 403)
+	media.joinHook = nil
 	// Actual wall-clock expiry also maps to refund, never a resurrected seat.
 	expiresEvent := makeEvent(time.Now().UTC().Add(3 * time.Second))
 	expHold, expired := makeAttempt(expiresEvent, third, 12003)
@@ -854,6 +1050,8 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if e != nil || !expOut.RefundRequested || expOut.Active || expOut.RegistrationID != "" {
 		t.Fatalf("expired %+v %v", expOut, e)
 	}
+	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, freeBuyer, owner)
+	freeHistory(freeBuyer, freeHistoryPath, 403)
 	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, first, owner)
 	request(first, historyPath, 403)
 }

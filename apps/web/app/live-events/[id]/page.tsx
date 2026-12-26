@@ -92,6 +92,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   }catch(e){setError(messageFromError(e));await reload(expected).catch(()=>{})}finally{setBusy(false)}
  }
  async function requestMediaGrant(){
+  if(!event||event.price_minor>0||event.state==="CANCELLED"||registration?.state!=="REGISTERED")return;
   setBusy(true);setError("");setGrant(null);
   try{
    const response=await api<MediaGrant>(path+"/join","POST");
@@ -126,7 +127,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     {event.state!=="CANCELLED"&&registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
      <p role="status">{event.price_minor>0?(registration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."):"Вы зарегистрированы."}</p>
      <div className="live-action-row">
-      <button type="button" disabled={busy||(event.price_minor>0&&!registration.payment_verified)} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>
+      {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>:<p>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</p>}
       {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void act("unregister")}>Отменить регистрацию</button>:<p>Отмена платной регистрации требует подтверждённого возврата. Автоматическая отмена пока недоступна.</p>}
      </div>
      {grant&&<p role="status">

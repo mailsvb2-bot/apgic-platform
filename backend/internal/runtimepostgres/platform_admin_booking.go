@@ -90,6 +90,16 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 	default:
 		return errAdminCancellationUnavailable
 	}
+	if err = enqueueBookingCancellationProjectionTx(ctx, tx, bookingID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Existing booking cancellation projection; legacy idempotency names are
+// retained intentionally for both authorized callers to prevent duplicate work.
+func enqueueBookingCancellationProjectionTx(ctx context.Context, tx *sql.Tx, bookingID string) error {
+	var err error
 	// Calendar and participant notices are committed with the withdrawal.
 	if _, err = tx.ExecContext(ctx, "SELECT apgic_enqueue_cancelled_calendar($1::uuid)", bookingID); err != nil {
 		return err
@@ -119,5 +129,5 @@ func (c *Checker) AdminCancelFutureBooking(ctx context.Context, actor, bookingID
 		ON CONFLICT (idempotency_key) DO NOTHING`, specialistNotice, "admin-booking-cancelled-specialist:"+bookingID, bookingID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }

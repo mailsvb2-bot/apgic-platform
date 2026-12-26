@@ -29,14 +29,7 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 		return "", err
 	}
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b
-		JOIN booking_slots s ON s.id=b.slot_id
-		WHERE b.id=$1::uuid AND b.client_identity_id=$2::uuid
-		AND s.tenant_scope='specialist/live'
-		AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW','CANCELLED'))
-		AND NOT apgic_account_restricted($2::uuid)
-		AND NOT EXISTS(SELECT 1 FROM delete_account_requests
-			WHERE identity_id=$2::uuid AND state<>'REQUESTED')`, bookingID, actor).Scan(&allowed)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+bookingServiceReportScopeSQL+`)`, bookingID, actor).Scan(&allowed)
 	if err != nil {
 		return "", err
 	}
@@ -60,6 +53,61 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 		return "", err
 	}
 	return id, tx.Commit()
+}
+
+// A single owner scope for writes and receipt reads. Restricted accounts and
+// deletion-in-progress cannot retrieve reports through a historical booking.
+const bookingServiceReportScopeSQL = `SELECT b.id FROM bookings b
+ JOIN booking_slots s ON s.id=b.slot_id
+ WHERE b.id=$1::uuid AND b.client_identity_id=$2::uuid
+ AND s.tenant_scope='specialist/live'
+ AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW','CANCELLED')
+ AND NOT apgic_account_restricted($2::uuid)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests
+ WHERE identity_id=$2::uuid AND state<>'REQUESTED')`
+
+func (c *Checker) ReadBookingServiceReports(ctx context.Context, actor, bookingID string) (specialist.BookingServiceReportView, error) {
+	view := specialist.BookingServiceReportView{BookingID: bookingID, Reports: []specialist.BookingServiceReport{}}
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) {
+		return view, specialist.ErrFeedbackInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text,r.kind,COALESCE(d.outcome,'RECEIVED'),r.created_at,d.decided_at
+ FROM (`+bookingServiceReportScopeSQL+`) owned
+ LEFT JOIN booking_service_reports r ON r.booking_id=owned.id
+ LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id
+ ORDER BY r.created_at,r.id`, bookingID, actor)
+	if err != nil {
+		return view, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		found = true
+		var id, kind sql.NullString
+		var state string
+		var created, decided sql.NullTime
+		if err = rows.Scan(&id, &kind, &state, &created, &decided); err != nil {
+			return view, err
+		}
+		if !id.Valid {
+			continue
+		}
+		report := specialist.BookingServiceReport{ID: id.String, Kind: kind.String, State: state, CreatedAt: created.Time.UTC()}
+		if decided.Valid {
+			at := decided.Time.UTC()
+			report.DecidedAt = &at
+		}
+		view.Reports = append(view.Reports, report)
+	}
+	if err = rows.Err(); err != nil {
+		return view, err
+	}
+	if !found {
+		return view, specialist.ErrFeedbackNotEligible
+	}
+	return view, nil
 }
 
 func (c *Checker) ReviewBookingServiceReport(ctx context.Context, actor, reportID, outcome, reason, code string, key [32]byte, now time.Time) error {

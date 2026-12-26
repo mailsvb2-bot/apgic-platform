@@ -1,9 +1,10 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
-import type {LiveEventPurchaseHistory} from "../../../packages/contracts/src/generated/apgic-v1";
+import type {LiveEventPurchaseHistory,FreeLiveRegistrationHistory} from "../../../packages/contracts/src/generated/apgic-v1";
 import {livePurchasePath,requireLiveEventPurchaseHistory,livePurchaseRefreshMS,livePurchaseLines,livePurchaseDetailsPath,livePurchaseDetailsLabel} from "../../../packages/contracts/src/live-event-purchase-history";
-export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost}:{expectedIdentity:string;onSessionLost:()=>void}){
- const [page,setPage]=useState<LiveEventPurchaseHistory|null>(null);
+import {freeLiveHistoryPath,requireFreeLiveRegistrationHistory,freeLiveRegistrationLines,freeLiveDetailsPath} from "../../../packages/contracts/src/free-live-registration-history";
+export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost,free=false}:{expectedIdentity:string;onSessionLost:()=>void;free?:boolean}){
+ const [page,setPage]=useState<LiveEventPurchaseHistory|FreeLiveRegistrationHistory|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const path=useRef<string[]>([""]);
@@ -19,21 +20,21 @@ export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost}:{e
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
    const response=await Promise.race([
-    (async()=>{const res=await fetch(livePurchasePath(path.current.at(-1)),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});return {status:res.status,ok:res.ok,value:res.ok?await res.json():null};})(),
+    (async()=>{const res=await fetch(free?freeLiveHistoryPath(path.current.at(-1)):livePurchasePath(path.current.at(-1)),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});return {status:res.status,ok:res.ok,value:res.ok?await res.json():null};})(),
     new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("LIVE_PURCHASE_TIMEOUT")),5000);}),
    ]);
    if(!current())return;
    if(response.status===401||response.status===403)throw new Error("LIVE_PURCHASE_SESSION_CHANGED");
    if(response.status===404){path.current=[""];throw new Error("LIVE_PURCHASE_UNAVAILABLE");}
    if(!response.ok)throw new Error("LIVE_PURCHASE_UNAVAILABLE");
-   const result=requireLiveEventPurchaseHistory(response.value,expectedIdentity);
+   const result=free?requireFreeLiveRegistrationHistory(response.value,expectedIdentity):requireLiveEventPurchaseHistory(response.value,expectedIdentity);
    if(current())setPage(result);
   }catch(cause){
    if(!current())return;
-   if(cause instanceof Error&&cause.message==="LIVE_PURCHASE_SESSION_CHANGED"){opened.current=false;clear();onSessionLost();return;}
+   if(cause instanceof Error&&["LIVE_PURCHASE_SESSION_CHANGED","LIVE_FREE_HISTORY_SESSION_CHANGED"].includes(cause.message)){opened.current=false;clear();onSessionLost();return;}
    setError("Не удалось подтвердить историю мероприятий на сервере. Обновите список.");
   }finally{if(timer!==undefined)clearTimeout(timer);if(active.current===controller){controller.abort();active.current=null;setBusy(false);}}
- },[clear,expectedIdentity,onSessionLost]);
+ },[clear,expectedIdentity,onSessionLost,free]);
  useEffect(()=>{
   opened.current=false;path.current=[""];clear();setError("");
   const revalidate=()=>{clear();if(opened.current&&document.visibilityState==="visible")void load();};
@@ -43,17 +44,17 @@ export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost}:{e
   const timer=setInterval(refresh,livePurchaseRefreshMS);
   return ()=>{document.removeEventListener("visibilitychange",revalidate);window.removeEventListener("focus",revalidate);window.removeEventListener("pagehide",changed);window.removeEventListener("apgic:client-session-established",changed);clearInterval(timer);active.current?.abort();active.current=null;};
  },[clear,load]);
- return <section className="panel" aria-label="Мои платные мероприятия">
-  <h2>Мои платные мероприятия</h2>
-  <p>Ваши резервы, оплата, регистрация и возвраты. Право на вход проверяется отдельно; этот раздел не выполняет финансовых операций.</p>
+ return <section className="panel" aria-label={free?"Мои бесплатные мероприятия":"Мои платные мероприятия"}>
+  <h2>{free?"Мои бесплатные мероприятия":"Мои платные мероприятия"}</h2>
+  <p>{free?"Ваши регистрации и уведомления, включая отменённые и завершённые мероприятия. Вход проверяется отдельно.":"Ваши резервы, оплата, регистрация и возвраты. Платный вход пока не настроен; этот раздел не выполняет финансовых операций."}</p>
   <button type="button" disabled={busy} onClick={()=>{opened.current=true;path.current=[""];void load();}}>{busy?"Проверяем…":"Проверить мероприятия"}</button>
   {error&&<p role="alert">{error}</p>}
   {page&&<>
    <p role="status">Проверено в APGIC: {new Date(page.observed_at).toLocaleString("ru-RU")}</p>
-   {page.items.length===0?<p>Нет платных резервов на этой странице.</p>:<ul>{page.items.map(item=><li key={item.id}>
+   {page.items.length===0?<p>{free?"Нет бесплатных регистраций на этой странице.":"Нет платных резервов на этой странице."}</p>:<ul>{page.items.map(item=><li key={item.id}>
     <h3>{item.title}</h3><time dateTime={item.starts_at}>{new Date(item.starts_at).toLocaleString("ru-RU")}</time>
-    {livePurchaseLines(item).map(line=><p key={line}>{line}</p>)}
-    {livePurchaseDetailsPath(item)&&<a href={livePurchaseDetailsPath(item)}>{livePurchaseDetailsLabel(item)}</a>}
+    {("payment_status" in item?livePurchaseLines(item):freeLiveRegistrationLines(item)).map((line,i)=><p key={line+i}>{line}</p>)}
+    {("payment_status" in item?livePurchaseDetailsPath(item):freeLiveDetailsPath(item))&&<a href={"payment_status" in item?livePurchaseDetailsPath(item):freeLiveDetailsPath(item)}>{"payment_status" in item?livePurchaseDetailsLabel(item):"Открыть мероприятие"}</a>}
    </li>)}</ul>}
    <nav aria-label="Страницы мероприятий">
     <button type="button" disabled={path.current.length<2||busy} onClick={()=>{path.current.pop();void load();}}>Предыдущая</button>

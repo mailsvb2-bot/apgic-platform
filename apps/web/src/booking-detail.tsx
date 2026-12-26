@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import ConsultationResultView from "./consultation-result";
 import ConsultationJourney from "./consultation-journey";
 import ConsultationHistory from "./consultation-history";
+import BookingServiceReport from "./booking-service-report";
+import ReservationWithdrawalPanel from "./reservation-withdrawal";
 import {BookingCalendarExportLink} from "./booking-calendar-export";
 
 import type { BookingStatus, OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
@@ -131,6 +133,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           {booking.starts_at ? <p>Начало: {new Date(booking.starts_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.ends_at ? <p>Окончание: {new Date(booking.ends_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.state==="CONFIRMED"&&booking.ends_at&&Date.parse(booking.ends_at)>Date.now()?<p><BookingCalendarExportLink bookingID={bookingID}/></p>:null}
+          {["HELD","PENDING_PAYMENT","CONFIRMED"].includes(booking.state)&&<ReservationWithdrawalPanel holdID={booking.hold_id} onChanged={()=>setRetry(v=>v+1)}/>}
           {booking.state === "HELD" || booking.state === "PENDING_PAYMENT" ?
             <p>Это ещё не подтверждённая консультация. Не совершайте повторную оплату без проверки заказа.</p> : null}
           {(booking.state === "CONFIRMED" || booking.state === "COMPLETED") ? (
@@ -154,28 +157,4 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
       <p><a href="/">Вернуться на главную</a></p>
     </main>
   );
-}
-
-function BookingServiceReport({bookingID}:{bookingID:string}) {
-  const [kind,setKind]=useState("COMPLAINT");
-  const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState("");
-  async function submit(){
-    if(busy)return;
-    setBusy(true);setMessage("");
-    try{
-      const response=await fetch("/v1/booking-service-reports",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({booking_id:bookingID,kind})});
-      if(!response.ok)throw new Error("Не удалось зарегистрировать обращение.");
-      const result=await response.json();
-      if(result.state!=="RECEIVED"||!result.id)throw new Error("Регистрация не подтверждена.");
-      setMessage("Обращение зарегистрировано: "+result.id);
-    }catch{setMessage("Регистрация не подтверждена. Можно повторить запрос.");}
-    finally{setBusy(false);}
-  }
-  return <section aria-label="Обращение по записи"><h3>Сообщить о проблеме</h3>
-    <p>Обращение не является автоматически подтверждённым нарушением. При непосредственной угрозе обращайтесь в местные экстренные службы.</p>
-    <label>Тип обращения <select value={kind} onChange={e=>setKind(e.target.value)} disabled={busy}><option value="COMPLAINT">Жалоба на услугу</option><option value="SAFETY_REPORT">Проблема безопасности</option></select></label>
-    <button type="button" disabled={busy} onClick={()=>void submit()}>Зарегистрировать обращение</button>
-    {message&&<p role="status">{message}</p>}
-  </section>;
 }

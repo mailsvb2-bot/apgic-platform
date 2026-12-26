@@ -1,5 +1,6 @@
 "use client";
 
+import {ConsultationCheckoutReadinessView} from "../../src/consultation-checkout-readiness";
 import {useEffect,useRef,useState} from "react";
 import {describePayout,describeSettlement,reconciliationLabels,requireFinanceOrderStatus} from "../../../../packages/contracts/src/finance-order-status";
 import type {FinanceOrderStatus} from "../../../../packages/contracts/src/generated/apgic-v1";
@@ -118,7 +119,7 @@ export function OperationsPanel(){
   void load();const timer=setInterval(()=>{if(document.visibilityState==="visible")void load();},60000);
   return ()=>{clearInterval(timer);controller.abort();};
  },[revision,payoutAfter]);
- return <section aria-label="Мониторинг и аварийные операции"><h2>Мониторинг и аварийные операции</h2>
+ return <section aria-label="Мониторинг и аварийные операции"><h2>Мониторинг и аварийные операции</h2><ConsultationCheckoutReadinessView admin/>
  <button onClick={()=>setRevision(n=>n+1)}>Обновить мониторинг</button>
  {error&&<p role="alert">{error}</p>}
  {!snapshot&&!error&&<p role="status">Загрузка мониторинга…</p>}
