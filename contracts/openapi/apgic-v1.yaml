@@ -2300,6 +2300,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/live-events/me/purchases:
+    get:
+      operationId: listMyLiveEventPurchases
+      description: Signed buyer snapshot of existing paid seat holds, payment, refund and registration evidence. Does not grant media access or authorize payment.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Owner-scoped current history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveEventPurchaseHistory' }
+        '400': { description: Invalid page bounds or cursor }
+        '401': { description: Trusted client session is required }
+        '404': { description: Cursor is not owned by the session identity }
+        '503': { description: History unavailable }
   /v1/finance/subscriptions:
     get:
       operationId: listMyStoreSubscriptions
@@ -4284,6 +4307,39 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
+    LiveEventPurchaseHistory:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/LiveEventPurchaseItem' }
+        next_cursor: { type: string, format: uuid }
+    LiveEventPurchaseItem:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, product_id, title, price_minor, currency, state, expires_at, starts_at, event_state, registration_state,
+                 payment_available, payment_status, refund_status, payment_verified]
+      properties:
+        id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        title: { type: string }
+        price_minor: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        state: { type: string, enum: [ACTIVE, CONSUMED, EXPIRED, CANCELLED] }
+        expires_at: { type: string, format: date-time }
+        starts_at: { type: string, format: date-time }
+        event_state: { type: string, enum: [DRAFT, PUBLISHED, LIVE, COMPLETED, CANCELLED] }
+        registration_state: { type: string, enum: [NONE, REGISTERED, CANCELLED] }
+        payment_available: { type: boolean, description: Always false on this read-only projection. }
+        payment_status: { type: string, enum: [NOT_STARTED, CAPTURED, AWAITING_CONFIRMATION, FAILED, UNKNOWN] }
+        refund_status: { type: string, enum: [NONE, REQUESTED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL, UNKNOWN] }
+        payment_verified: { type: boolean, description: Canonical registration proof; not a media token. }
     StoreSubscriptionHistory:
       type: object
       additionalProperties: false

@@ -179,7 +179,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
       <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
-      {(["subscriptions","ai-packages"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
+      {(["subscriptions","ai-packages","live-event-purchases"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
       <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
         maxLength={80} value={editing?.display_name??""}

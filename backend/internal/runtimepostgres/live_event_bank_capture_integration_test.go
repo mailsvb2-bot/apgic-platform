@@ -2,12 +2,19 @@ package runtimepostgres
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	execCommand "os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +22,7 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
@@ -281,6 +289,109 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if current, e := store.MyLiveEventSeat(ctx, second, event.ID); e != nil || current == nil || current.RefundStatus != "SUCCEEDED" {
 		t.Fatalf("buyer refund readback %+v %v", current, e)
 	}
+	// Recover the actual persisted signed capture and independently observed
+	// refund from a fresh signed HTTP session, not a local browser cache.
+	// An independent signed account must exist to exercise a real empty cabinet.
+	exec(`INSERT INTO identities(id) VALUES($1::uuid) ON CONFLICT(id) DO NOTHING`, third)
+	sessionKey := []byte(strings.Repeat("x", 48))
+	api := httpapi.New(httpapi.Options{ClientSessionKey: sessionKey, LiveEvents: store, LiveEventsEnabled: true, ClientPersonal: store})
+	cookie := func(actor string) *http.Cookie {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(actor + "|" + id() + "|" + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)))
+		data := "v2." + payload
+		mac := hmac.New(sha256.New, sessionKey)
+		_, _ = mac.Write([]byte(data))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: data + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	request := func(actor, path string, want int) liveevents.PurchaseHistory {
+		req := httptest.NewRequest(http.MethodGet, "https://localhost"+path, nil)
+		if actor != "" {
+			req.AddCookie(cookie(actor))
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, req)
+		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("history status=%d want=%d %s", w.Code, want, w.Body.String())
+		}
+		var page liveevents.PurchaseHistory
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			if page.IdentityID != actor {
+				t.Fatalf("owner %s", page.IdentityID)
+			}
+		}
+		return page
+	}
+	historyPath := "/v1/live-events/me/purchases"
+	purchased := request(first, historyPath, 200)
+	if len(purchased.Items) != 1 || purchased.Items[0].ID != hold.ID || purchased.Items[0].PaymentStatus != "CAPTURED" || !purchased.Items[0].PaymentVerified ||
+		purchased.Items[0].RegistrationState != "REGISTERED" || purchased.Items[0].PriceMinor != attempt.AmountMinor || purchased.Items[0].PaymentAvailable {
+		t.Fatalf("purchase history %+v", purchased)
+	}
+	refunded := request(second, historyPath, 200)
+	if len(refunded.Items) != 1 || refunded.Items[0].ID != lateHold.ID || refunded.Items[0].RefundStatus != "SUCCEEDED" || refunded.Items[0].RegistrationState != "NONE" || refunded.Items[0].PaymentVerified {
+		t.Fatalf("refund history %+v", refunded)
+	}
+	if page := request(third, historyPath, 200); len(page.Items) != 0 {
+		t.Fatalf("foreign history %+v", page)
+	}
+	request("", historyPath, 401)
+	request(second, historyPath+"?after="+hold.ID, 404)
+	request(first, historyPath+"?identity_id="+second, 400)
+	request(first, historyPath+"?limit=1&limit=2", 400)
+	// Optional real browser/native API proof runs only with the isolated
+	// fixture database and explicit local harness flag.
+	if os.Getenv("APGIC_RUN_LIVE_PURCHASE_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		type testBuyer struct {
+			Identity string `json:"identity"`
+			Cookie   string `json:"cookie"`
+			Hold     string `json:"hold"`
+			Event    string `json:"event"`
+		}
+		buyers := []testBuyer{{first, cookie(first).Name + "=" + cookie(first).Value, hold.ID, event.ID}, {second, cookie(second).Name + "=" + cookie(second).Value, lateHold.ID, event.ID}, {third, cookie(third).Name + "=" + cookie(third).Value, "", ""}}
+		payload, e := json.Marshal(buyers)
+		if e != nil {
+			t.Fatal(e)
+		}
+		harness, e := filepath.Abs("../../../apps/web/e2e/live-event-purchase-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_LIVE_HISTORY_TEST_ORIGIN="+server.URL, "APGIC_LIVE_HISTORY_TEST_BUYERS="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real history journey: %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	// Signed owner may recover a different, earlier reservation without
+	// creating another order or deriving payment from present product price.
+	secondEvent := makeEvent(time.Now().UTC().Add(20 * time.Minute))
+	otherHold, e := store.ReserveLiveEventSeat(ctx, first, secondEvent.ID, id())
+	if e != nil {
+		t.Fatal(e)
+	}
+	page1 := request(first, historyPath+"?limit=1", 200)
+	if len(page1.Items) != 1 || page1.NextCursor == "" {
+		t.Fatalf("first page %+v", page1)
+	}
+	page2 := request(first, historyPath+"?limit=1&after="+page1.NextCursor, 200)
+	if len(page2.Items) != 1 || page2.NextCursor != "" || page1.Items[0].ID == page2.Items[0].ID {
+		t.Fatalf("second page %+v", page2)
+	}
+	unpaid := page1.Items[0]
+	if unpaid.ID != otherHold.ID {
+		unpaid = page2.Items[0]
+	}
+	if unpaid.ID != otherHold.ID || unpaid.PaymentVerified || unpaid.PaymentStatus != "NOT_STARTED" || unpaid.RegistrationState != "NONE" {
+		t.Fatalf("unpaid %+v", unpaid)
+	}
 	// Actual wall-clock expiry also maps to refund, never a resurrected seat.
 	expiresEvent := makeEvent(time.Now().UTC().Add(3 * time.Second))
 	expHold, expired := makeAttempt(expiresEvent, third, 12003)
@@ -290,4 +401,6 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if e != nil || !expOut.RefundRequested || expOut.Active || expOut.RegistrationID != "" {
 		t.Fatalf("expired %+v %v", expOut, e)
 	}
+	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, first, owner)
+	request(first, historyPath, 403)
 }

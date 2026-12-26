@@ -16,6 +16,8 @@ export function LiveEventsPanel({baseURL,enabled}:Props){
  const [events,setEvents]=useState<LiveEvent[]>([]);
  const [selected,setSelected]=useState<string|null>(null);
  const [registered,setRegistered]=useState<LiveRegistration|null>(null);
+ const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
+ const [readRevision,setReadRevision]=useState(0);
  const [access,setAccess]=useState<LiveAccessEligibility|null>(null);
  const [loading,setLoading]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -32,14 +34,26 @@ export function LiveEventsPanel({baseURL,enabled}:Props){
  },[baseURL,enabled]);
  useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
-  if(!selected||!enabled){setRegistered(null);return}
+  setRegistered(null);setRegistrationState("CHECKING");setAccess(null);
+  if(!selected||!enabled)return;
   let alive=true;
-  jsonRequest<LiveRegistration>(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/registration`))
-   .then(x=>{if(alive)setRegistered(x)}).catch(()=>{if(alive)setRegistered(null)});
+  const read=async()=>{
+   try{
+    const response=await fetch(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/registration`),{credentials:"include",cache:"no-store"});
+    if(!alive)return;
+    if(response.status===404){setRegistrationState("KNOWN");return}
+    if(!response.ok)throw new Error("LIVE_REGISTRATION_UNAVAILABLE");
+    const result:LiveRegistration=await response.json();
+    if(!alive)return;
+    if(result?.event_id!==selected||!["REGISTERED","CANCELLED"].includes(result.state))throw new Error("LIVE_REGISTRATION_INVALID");
+    setRegistered(result);setRegistrationState("KNOWN");
+   }catch{if(alive){setRegistered(null);setRegistrationState("UNAVAILABLE")}}
+  };
+  void read();
   return ()=>{alive=false}
- },[baseURL,selected,enabled]);
+ },[baseURL,selected,enabled,readRevision]);
  async function change(method:"registrations"|"unregister"){
-  if(!selected)return;
+  if(!selected||registrationState!=="KNOWN"||events.find(event=>event.id===selected)?.price_minor!==0)return;
   setBusy(true);setMessage("");setError("");
   try{
    const record=await jsonRequest<LiveRegistration>(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/${method}`),"POST");
@@ -50,7 +64,7 @@ export function LiveEventsPanel({baseURL,enabled}:Props){
   finally{setBusy(false)}
  }
  async function verifyAccess(){
-  if(!selected)return;
+  if(!selected||registrationState!=="KNOWN"||registered?.event_id!==selected||registered.state!=="REGISTERED"||(events.find(event=>event.id===selected)?.price_minor!==0&&!registered.payment_verified))return;
   setBusy(true);setError("");
   try{
    const response=await jsonRequest<LiveAccessEligibility>(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/access`));
@@ -62,23 +76,24 @@ export function LiveEventsPanel({baseURL,enabled}:Props){
  const event=events.find(x=>x.id===selected);
  return <View style={styles.root} accessibilityLabel="native-r9-live-events">
   <Text style={styles.title} accessibilityRole="header">Группы и прямые эфиры</Text>
-  <Text>Участие без оплаты. Видеосервис подключается только после подтверждения готовности.</Text>
+  <Text>Встречи бывают бесплатными и платными. Закрытая коммерческая операция не выдаёт доступ в эфир. Видеосервис подключается только после подтверждения готовности.</Text>
   {loading&&<ActivityIndicator accessibilityLabel="Загрузка мероприятий"/>}
   {error!==""&&<Text accessibilityRole="alert">{error}</Text>}
   {!loading&&!error&&events.length===0&&<Text>Пока нет опубликованных мероприятий.</Text>}
   {events.map(item=><Pressable key={item.id} accessibilityRole="button" style={styles.action}
-   accessibilityLabel={`Выбрать мероприятие ${item.title}`} onPress={()=>{setSelected(item.id);setAccess(null)}}>
+   accessibilityLabel={`Выбрать мероприятие ${item.title}`} disabled={busy} onPress={()=>{setSelected(item.id);setMessage("");setRegistered(null);setRegistrationState("CHECKING");setAccess(null);setReadRevision(n=>n+1)}}>
    <Text style={styles.strong}>{item.title}</Text>
    <Text>{new Date(item.starts_at).toLocaleString("ru-RU")} · {item.registered}/{item.capacity}</Text>
   </Pressable>)}
   {event&&<View style={styles.detail}><Text style={styles.strong}>{event.title}</Text><Text>{event.description}</Text>
+    <Text>Участие: {event.price_minor===0?"Бесплатно":(event.price_minor/100).toLocaleString("ru-RU")+" "+event.currency}</Text>
     <Text>Запись: {event.recording_available?"По согласованию":"не ведётся"}</Text>
-    {registered?.state==="REGISTERED"?<>
-     <Text accessibilityRole="summary">Вы зарегистрированы.</Text>
-     <Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Проверить подключение</Text></Pressable>
-     <Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>
+    {registrationState==="CHECKING"?<ActivityIndicator accessibilityLabel="Проверяем регистрацию"/>:registrationState==="UNAVAILABLE"?<View><Text accessibilityRole="alert">Статус участия не подтверждён.</Text><Pressable accessibilityRole="button" onPress={()=>setReadRevision(n=>n+1)}><Text>Повторить проверку регистрации</Text></Pressable></View>:registered?.state==="REGISTERED"?<>
+     <Text accessibilityRole="summary">{event.price_minor===0?"Вы зарегистрированы.":registered.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."}</Text>
+     <Pressable accessibilityRole="button" disabled={busy||(event.price_minor>0&&!registered.payment_verified)} style={styles.action} onPress={()=>void verifyAccess()}><Text>Проверить подключение</Text></Pressable>
+     {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
      {access&&<Text accessibilityRole="summary">{access.reason_code==="LIVE_PROVIDER_TICKET_NOT_CONFIGURED"?"Сервис видеосвязи пока не выдал доступ.":access.reason_code}</Text>}
-    </>:<Pressable accessibilityRole="button" disabled={busy||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
+    </>:event.price_minor>0?<Text>Оплата здесь недоступна. История ваших платных резервов — в личном кабинете.</Text>:<Pressable accessibilityRole="button" disabled={busy||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
    {message!==""&&<Text accessibilityRole="summary">{message}</Text>}
   </View>}
  </View>;

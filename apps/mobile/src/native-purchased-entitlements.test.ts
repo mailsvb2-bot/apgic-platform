@@ -59,3 +59,22 @@ test("both purchase projections stay bounded to the next owner proof, never beyo
   await assert.rejects(readNativeEntitlementHistory(session,identity,kind,"",()=>true,async(url)=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,503)),/HISTORY_UNAVAILABLE/);
  }
 });
+
+test("native paid live event history preserves canonical owner, payment and refund distinction",async()=>{
+ const accepted={identity_id:identity,observed_at:timestamp,items:[{id:identity,event_id:other,product_id:other,title:"Подтверждённый вебинар",price_minor:52000,currency:"RUB",state:"CONSUMED",expires_at:timestamp,payment_available:false,payment_status:"CAPTURED",refund_status:"NONE",registration_state:"REGISTERED",payment_verified:true,event_state:"PUBLISHED",starts_at:timestamp}]};
+ const paths:string[]=[];
+ const data=await readNativeEntitlementHistory(session,identity,"live-event-purchases","",()=>true,async(url,init)=>{
+   const path=new URL(String(url)).pathname;paths.push(path);
+   assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+   assert.equal(init?.cache,"no-store"); assert.ok(!init?.method||init.method==="GET");
+   return reply(path==="/v1/client/personal"?personal():accepted);
+ });
+ assert.deepEqual(paths,["/v1/client/personal","/v1/live-events/me/purchases","/v1/client/personal"]);
+ assert.equal(data.kind,"live-event-purchases");assert.equal(nativeEntitlementFreshMS(data),5000);
+ const acceptedResponse=async(page:unknown)=>readNativeEntitlementHistory(session,identity,"live-event-purchases","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():page));
+ await assert.rejects(acceptedResponse({...accepted,identity_id:other}),/SESSION_CHANGED/);
+ await assert.rejects(acceptedResponse({...accepted,items:[{...accepted.items[0],refund_status:"REQUESTED"}]}),/LIVE_PURCHASE_INVALID/);
+ let scopeReads=0;
+ await assert.rejects(readNativeEntitlementHistory(session,identity,"live-event-purchases","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++scopeReads===1?identity:other):accepted)),/SESSION_CHANGED/);
+ assert.equal(scopeReads,2);
+});

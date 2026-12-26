@@ -169,13 +169,7 @@ func (c *Checker) ReserveLiveEventSeat(ctx context.Context, actor, eventID, key 
 	return hold, nil
 }
 
-// Readback works on another device/restart. It never trusts a client hold ID.
-func (c *Checker) MyLiveEventSeat(ctx context.Context, actor, eventID string) (*liveevents.SeatHold, error) {
-	if c == nil || c.db == nil || !academyMediaUUID(actor) || !academyMediaUUID(eventID) {
-		return nil, liveevents.ErrInvalid
-	}
-	var hold liveevents.SeatHold
-	err := c.db.QueryRowContext(ctx, `SELECT h.id::text,h.event_id::text,h.product_id::text,h.price_minor,h.currency,
+const liveSeatReadColumns = `h.id::text,h.event_id::text,h.product_id::text,h.price_minor,h.currency,
  CASE WHEN h.state='ACTIVE' AND h.expires_at<=clock_timestamp() THEN 'EXPIRED'
       WHEN h.state='ACTIVE' AND (e.state<>'PUBLISHED' OR NOT apgic_product_scope_active(h.product_id) OR p.status<>'PUBLISHED'
        OR apgic_account_restricted(h.buyer_identity_id)) THEN 'CANCELLED'
@@ -186,11 +180,20 @@ func (c *Checker) MyLiveEventSeat(ctx context.Context, actor, eventID string) (*
       WHEN pa.state='FAILED_TERMINAL' THEN 'FAILED' ELSE 'UNKNOWN' END,
  COALESCE((SELECT CASE WHEN r.state='SUCCEEDED' AND EXISTS(SELECT 1 FROM refund_effects f WHERE f.refund_request_id=r.id) THEN 'SUCCEEDED'
       WHEN r.state='SUCCEEDED' THEN 'UNKNOWN' ELSE r.state END
- FROM refund_requests r WHERE r.order_id=o.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'NONE')
- FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id JOIN products p ON p.id=h.product_id
+ FROM refund_requests r WHERE r.order_id=o.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'NONE')`
+
+const liveSeatReadJoins = ` FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id JOIN products p ON p.id=h.product_id
  LEFT JOIN orders o ON o.live_event_hold_id=h.id
  LEFT JOIN LATERAL(SELECT id,state FROM payment_attempts WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) pa ON true
- WHERE h.event_id=$1::uuid AND h.buyer_identity_id=$2::uuid ORDER BY h.created_at DESC,h.id DESC LIMIT 1`, eventID, actor).
+`
+
+// Readback works on another device/restart. It never trusts a client hold ID.
+func (c *Checker) MyLiveEventSeat(ctx context.Context, actor, eventID string) (*liveevents.SeatHold, error) {
+	if c == nil || c.db == nil || !academyMediaUUID(actor) || !academyMediaUUID(eventID) {
+		return nil, liveevents.ErrInvalid
+	}
+	var hold liveevents.SeatHold
+	err := c.db.QueryRowContext(ctx, `SELECT `+liveSeatReadColumns+liveSeatReadJoins+` WHERE h.event_id=$1::uuid AND h.buyer_identity_id=$2::uuid ORDER BY h.created_at DESC,h.id DESC LIMIT 1`, eventID, actor).
 		Scan(&hold.ID, &hold.EventID, &hold.ProductID, &hold.PriceMinor, &hold.Currency, &hold.State, &hold.ExpiresAt, &hold.PaymentStatus, &hold.RefundStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
