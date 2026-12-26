@@ -376,6 +376,40 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	if err = tx.QueryRowContext(ctx, "SELECT now()").Scan(&asOf); err != nil {
 		t.Fatal(err)
 	}
+	// The bounded admin projection must retain the canonical financial status,
+	// including a missing documentary closure. No contribution is inferred.
+	checkAdminContribution := func(wantStatus string, reviewed bool) {
+		t.Helper()
+		// Use the same interpreted transaction mode as PlatformAdminOperations
+		// for these two projections, then restore the admission test's setting.
+		var jit string
+		if err := tx.QueryRowContext(ctx, "SHOW jit").Scan(&jit); err != nil {
+			t.Fatal(err)
+		}
+		exec("SET LOCAL jit = off")
+		defer exec("SELECT set_config('jit',$1,true)", jit)
+		var actual, expected string
+		query := `SELECT to_jsonb(q)::text FROM (` + platformAdminContributionRowsSQL + `) q WHERE order_id=$1::uuid`
+		if err := tx.QueryRowContext(ctx, query, financeTestOrderID).Scan(&actual); err != nil {
+			t.Fatal(err)
+		}
+		const canonical = `SELECT to_jsonb(q)::text FROM (
+			SELECT order_id,currency,status,contribution_minor::text AS contribution_minor,
+			CASE WHEN platform_fee_minor>0 THEN round(100*contribution_minor/platform_fee_minor,2)::text END AS contribution_percent
+			FROM finance_attested_order_contribution ORDER BY created_at DESC,order_id LIMIT 100
+		) q WHERE order_id=$1::uuid`
+		if err := tx.QueryRowContext(ctx, canonical, financeTestOrderID).Scan(&expected); err != nil || actual != expected {
+			t.Fatalf("bounded contribution differs from canonical owner: got %s want %s err %v", actual, expected, err)
+		}
+		var row struct {
+			Status string  `json:"status"`
+			Minor  *string `json:"contribution_minor"`
+		}
+		if err := json.Unmarshal([]byte(actual), &row); err != nil || row.Status != wantStatus || (row.Minor != nil) != reviewed {
+			t.Fatalf("incorrect contribution evidence: %s %v", actual, err)
+		}
+	}
+	checkAdminContribution("DOCUMENT_REVIEW_REQUIRED", false)
 	// Independent documentary closures bind actual current source sets.
 	exec(`INSERT INTO audit_records(id,actor_id,action,scope,resource_ref,new_state,reason,policy_version)
 		VALUES('00000000-0000-0000-0000-00000000a981','00000000-0000-0000-0000-00000000a905','platform.admin.booking.coverage.review','apgic/platform-admin','booking-coverage/'||$1,jsonb_build_object('document_ref','ci://booking-review'),'CI independent source review','test-v1'),
@@ -386,6 +420,7 @@ func TestMarketCellPrimarySourcesPositiveAdmissionPostgres(t *testing.T) {
 	exec(`INSERT INTO finance_contribution_closures(id,order_id,source_set,document_ref,closed_at)
 		SELECT '00000000-0000-0000-0000-00000000a982',order_id,source_set,'ci://finance-review',now()
 		FROM finance_contribution_sources WHERE order_id=$1::uuid`, financeTestOrderID)
+	checkAdminContribution("DOCUMENT_REVIEWED", true)
 	thresholds, err := json.Marshal(marketcell.Thresholds{
 		EligibleVerifiedSupplyMin: 1, ActiveSpecialistsMin: 1, BookableSlotCoverageMinPercent: 100,
 		DutySupplyMin: 1, TimeToAvailableSlotMedianMaxMinutes: 1500, TimeToAvailableSlotP95MaxMinutes: 1500,

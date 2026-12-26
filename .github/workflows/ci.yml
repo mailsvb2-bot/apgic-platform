@@ -330,10 +330,16 @@ jobs:
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r2_r3_signed_payment_admission.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r3_consultation_outcome_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r9_live_events_invariants.sql
-          (cd backend && APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres)$' -count=1 -v)
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r4_store_lifecycle_invariants.sql
           (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestStoreSubscriptionOwnerLifecycleExpiryAndReplay|TestStoreSubscriptionConcurrentEventsAndRestart)$' -count=1 -v)
           (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/httpapi -run '^TestStoreSubscriptionHistorySignedPostgres$' -count=1 -v)
+          # Preserve the already-migrated canonical fixture snapshot, but keep
+          # synthetic package purchases/consumptions out of shared CI outboxes.
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_ai_package_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_ai_package_ci'" EXIT
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ai_package_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestAIPackageVerifiedPurchaseReservationAndConsumption|TestAIPackageExpiryBeforeProviderAcceptanceDoesNotConsume|TestAIPackageRevocationBeforeActivationAndFreePath)$' -count=1 -v)
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_ai_package_ci'
+          trap - EXIT
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r2_refund_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_journey.sql
@@ -375,6 +381,48 @@ jobs:
           done
           psql -h 127.0.0.1 -U apgic -d apgic_receipt_upgrade_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_gateway_receipt_upgrade_assert.sql
           psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_receipt_upgrade_ci'
+      - name: Prove paid live event reservation and signed capture or full late refund
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_live_commercial_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          # Durable synthetic paid registrations and refund evidence are not
+          # ordinary shared CI fixtures; never dispatch or count them elsewhere.
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_live_commercial_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_live_commercial_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_live_commercial_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres|TestVerifiedLiveEventCaptureAndLateRefundPostgres)$' -count=1 -v)
+      - name: Prove signed consultation purchase history and verified refund readback
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_consultation_purchase_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          # Never let synthetic cancellation/refund fixtures reach shared outbox.
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_consultation_purchase_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_consultation_purchase_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_consultation_purchase_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestLiveConsultationPurchaseRefund$' -count=1 -v)
+      - name: Prove nonbinding consultation package preparation and immutable terms
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_CONSULTATION_PACKAGE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_consultation_package_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_consultation_package_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_consultation_package_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_consultation_package_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestConsultationPackagePreparationSignedPostgres$' -count=1 -v)
       - name: Prove signed direct-course capture and concurrent entitlement recovery
         shell: bash
         env:
@@ -400,7 +448,7 @@ jobs:
           for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
             psql -h 127.0.0.1 -U apgic -d apgic_purchase_recovery_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
-          (cd backend && go test ./internal/httpapi -run '^TestAcademy(BankRecoveryAcrossDevicesAndRestartPostgres|ExplicitCommercialPublicationSignedPostgres)$' -count=1 -v)
+          (cd backend && go test ./internal/httpapi -run '^TestAcademy(BankRecoveryAcrossDevicesAndRestartPostgres|ExplicitCommercialPublicationSignedPostgres|SellerBankHistorySignedPostgres)$' -count=1 -v)
       - name: Prove R8 isolated paid course journey, refund revocation and author reports
         shell: bash
         env:

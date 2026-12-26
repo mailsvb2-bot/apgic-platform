@@ -95,3 +95,89 @@ func (c *Checker) PrepareLiveEventOrderSnapshot(ctx context.Context, buyer, hold
 	}
 	return orderID, nil
 }
+
+// PrepareLiveEventBankAttempt persists a CREATED canonical attempt against the
+// existing immutable event order and certified provider route. It is not
+// called by public HTTP and cannot issue Init (the common claim rejects event
+// orders). Intended for admission verification before enabling real checkout.
+func (c *Checker) PrepareLiveEventBankAttempt(ctx context.Context, buyer, orderID, configID, routingPolicy string) (AcademyBankAttempt, error) {
+	if !livePaidReservationsEnabled() || c == nil || c.db == nil || !academyMediaUUID(buyer) || !academyMediaUUID(orderID) || !academyMediaUUID(configID) || routingPolicy == "" {
+		return AcademyBankAttempt{}, academy.ErrUnavailable
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	defer tx.Rollback()
+	var event string
+	err = tx.QueryRowContext(ctx, `SELECT e.id::text FROM orders o JOIN live_event_seat_holds h ON h.id=o.live_event_hold_id JOIN live_events e ON e.id=h.event_id
+ WHERE o.id=$1::uuid AND o.direct_buyer_identity_id=$2::uuid FOR UPDATE OF e`, orderID, buyer).Scan(&event)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AcademyBankAttempt{}, academy.ErrDenied
+	}
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	var a AcademyBankAttempt
+	err = tx.QueryRowContext(ctx, `SELECT pa.id::text,pa.state,pa.provider_reference,o.product_id::text,o.amount_minor,o.currency,d.provider_config_id::text
+ FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id JOIN payment_routing_decisions d ON d.id=pa.routing_decision_id WHERE o.id=$1::uuid`, orderID).Scan(&a.AttemptID, &a.State, &a.ProviderReference, &a.ProductID, &a.AmountMinor, &a.Currency, &a.ProviderConfigID)
+	if err == nil {
+		if a.ProviderConfigID != configID {
+			return AcademyBankAttempt{}, academy.ErrConflict
+		}
+		a.OrderID = orderID
+		a.BuyerID = buyer
+		a.Replayed = true
+		return a, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return AcademyBankAttempt{}, err
+	}
+	var health string
+	err = tx.QueryRowContext(ctx, `SELECT p.id::text,o.amount_minor,o.currency,h.id::text
+ FROM orders o JOIN live_event_seat_holds seat ON seat.id=o.live_event_hold_id
+ JOIN live_events e ON e.id=seat.event_id JOIN products p ON p.id=o.product_id
+ JOIN commerce_bank_seller_bindings s ON s.product_owner_ref=o.product_owner_ref AND s.provider_config_id=$2::uuid AND s.revoked_at IS NULL
+ JOIN payment_provider_config_versions cfg ON cfg.id=s.provider_config_id AND cfg.credential_version_ref=s.credential_version_ref
+ JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
+ JOIN LATERAL(SELECT id,health,guardrail_action,observed_at FROM payment_provider_health_snapshots WHERE provider_config_id=cfg.id ORDER BY observed_at DESC,created_at DESC,id DESC LIMIT 1) h ON true
+ WHERE o.id=$1::uuid AND seat.state='ACTIVE' AND seat.expires_at>clock_timestamp() AND e.state='PUBLISHED' AND e.starts_at>clock_timestamp()
+ AND p.status='PUBLISHED' AND apgic_lock_product_scope(p.id) AND NOT apgic_account_restricted(seat.buyer_identity_id)
+ AND cfg.status='ACTIVE' AND cfg.effective_from<=now() AND ci.status='ACTIVE' AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
+ AND 'RU'=ANY(cfg.jurisdiction_codes) AND 'RUB'=ANY(cfg.currencies) AND 'BANK_CARD'=ANY(cfg.method_codes) AND 'APGIC_PAYMENT_PROVIDER'=ANY(cfg.rail_codes)
+ AND h.health='HEALTHY' AND h.guardrail_action='ALLOW_NEW_ATTEMPTS' AND h.observed_at BETWEEN now()-interval '10 minutes' AND now()
+ FOR UPDATE OF seat`, orderID, configID).Scan(&a.ProductID, &a.AmountMinor, &a.Currency, &health)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AcademyBankAttempt{}, academy.ErrDenied
+	}
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	route, err := academyID()
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	attempt, err := academyID()
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO payment_routing_decisions(id,order_id,policy_version,provider_config_id,jurisdiction_code,selected_method_code,selected_rail_code,candidate_evidence,health_snapshot,health_snapshot_id,decided_at)
+ SELECT $1::uuid,$2::uuid,$3,cfg.id,'RU','BANK_CARD','APGIC_PAYMENT_PROVIDER',
+ jsonb_build_array(jsonb_build_object('provider_config_id',cfg.id,'certification_evidence_refs',cfg.certification_evidence_refs,'eligible',true)),
+ jsonb_build_object('health',h.health,'guardrail_action',h.guardrail_action,'evidence_refs',h.evidence_refs,'observed_at',h.observed_at),h.id,now()
+ FROM payment_provider_config_versions cfg JOIN payment_provider_health_snapshots h ON h.id=$5::uuid AND h.provider_config_id=cfg.id WHERE cfg.id=$4::uuid`, route, orderID, routingPolicy, configID, health)
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO payment_attempts(id,order_id,routing_decision_id,idempotency_key,amount_minor,currency,state,created_at,updated_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,'RUB','CREATED',now(),now())`, attempt, orderID, route, "live-event-attempt-"+orderID, a.AmountMinor)
+	if err != nil {
+		return AcademyBankAttempt{}, err
+	}
+	a.AttemptID = attempt
+	a.OrderID = orderID
+	a.BuyerID = buyer
+	a.ProviderConfigID = configID
+	a.State = "CREATED"
+	return a, tx.Commit()
+}

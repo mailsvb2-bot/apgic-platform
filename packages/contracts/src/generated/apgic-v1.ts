@@ -2,7 +2,33 @@
 // DO NOT EDIT.
 export const apiContractVersion = "0.10.0-r0-remote-config" as const;
 
-export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelOrder" | "completeConsultation" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getBookingFulfillment" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientPersonal" | "getConsultationClientOutcome" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readFinanceDiscrepancy" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile";
+export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelClientConsultationPackagePreparation" | "cancelOrder" | "completeConsultation" | "configureConsultationPackageTerms" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getAcademySellerBankHistory" | "getBookingFulfillment" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientConsultationPackagePreparations" | "getClientPersonal" | "getConsultationClientOutcome" | "getConsultationPackageConfiguration" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMyAIPackages" | "listMyLiveEventPurchases" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "prepareClientConsultationPackage" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readFinanceCaptureAttempt" | "readFinanceDiscrepancy" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile";
+
+export interface AIPackageHistory {
+  checkout_state: "STORE_CHECKOUT_UNAVAILABLE";
+  identity_id: string;
+  items: Array<AIPackageItem>;
+  next_cursor?: string;
+  observed_at: string;
+  scope: "VERIFIED_AI_SESSION_PACKAGES";
+}
+
+export interface AIPackageItem {
+  amount_minor: number;
+  available_units: number;
+  captured_at: string;
+  consumed_units: number;
+  currency: string;
+  entitlement_id: string;
+  order_id: string;
+  product_id: string;
+  purchased_units: number;
+  reserved_units: number;
+  state: "ACTIVE" | "EXPIRED" | "REVOKED" | "RESTRICTED" | "UNVERIFIED";
+  store_method: "APPLE_IAP" | "GOOGLE_PLAY_BILLING";
+  valid_until: string;
+  verified_at: string;
+}
 
 export interface AcademyBankOrderHistory {
   identity_id: string;
@@ -17,6 +43,7 @@ export interface AcademyBankOrderStatus {
   currency: "RUB";
   entitlement_active: boolean;
   entitlement_id?: string;
+  fiscal_receipt_state: "NOT_VERIFIED";
   next_action: "OPEN_COURSE" | "REFUNDED" | "WAIT_REFUND" | "CONTINUE_CHECKOUT" | "WAIT_ACCESS" | "PAYMENT_FAILED" | "CHECK_STATUS" | "RECONCILE";
   order_id: string;
   ordered_at: string;
@@ -24,6 +51,7 @@ export interface AcademyBankOrderStatus {
   provider_reference_recorded: boolean;
   refund_id?: string;
   refund_state?: "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  refund_verified: boolean;
   requires_reconciliation: boolean;
 }
 
@@ -39,6 +67,34 @@ export interface AcademyCommercialPublication {
   seller_approved: boolean;
   version_id?: string;
   version_no?: number;
+}
+
+export interface AcademySellerBankHistory {
+  identity_id: string;
+  next_cursor?: string;
+  observed_at: string;
+  orders: Array<AcademySellerBankOrder>;
+  scope: "ACADEMY_DIRECT_BANK";
+}
+
+export interface AcademySellerBankOrder {
+  amount_minor: number;
+  captured_at?: string;
+  captured_minor?: number;
+  commission_policy_version: string;
+  course_id: string;
+  course_title: string;
+  currency: "RUB";
+  fiscal_receipt_state: "NOT_VERIFIED";
+  order_commission_minor: number;
+  order_id: string;
+  ordered_at: string;
+  payment_state: "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  payout_state: "NOT_VERIFIED";
+  refund_confirmed_at?: string;
+  refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  requires_reconciliation: boolean;
+  verified_refund_minor?: number;
 }
 
 export interface AccountDeletion {
@@ -214,6 +270,7 @@ export interface ClientInstallationList {
 export interface ClientPersonalBooking {
   booking_id: string;
   client_progress?: "IMPROVED" | "UNCHANGED" | "WORSE" | "UNSURE";
+  consultation_purchase?: ConsultationPurchase;
   consultation_state?: "SCHEDULED" | "READY" | "IN_PROGRESS" | "RECOVERING" | "TECHNICAL_FAILURE" | "COMPLETED";
   ends_at: string;
   match_satisfaction?: number;
@@ -318,6 +375,75 @@ export interface ConsultationJoinGrant {
   join_uri: string;
   provider_instance_id: string;
   reason_code: string;
+}
+
+export interface ConsultationPackageConfiguration {
+  checkout_state: "BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+  eligible_offers: Array<ConsultationPackageOffer>;
+  identity_id: string;
+  product_id: string;
+  terms?: ConsultationPackageTerms;
+}
+
+export interface ConsultationPackageOffer {
+  id: string;
+  service_name: string;
+  topic_id: string;
+}
+
+export interface ConsultationPackagePreparation {
+  checkout_state: "BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+  expires_at: string;
+  id: string;
+  identity_id: string;
+  order_created: false;
+  service_access: false;
+  state: "PREPARED" | "CANCELLED" | "EXPIRED" | "STALE_TERMS" | "BLOCKED";
+  terms: ConsultationPackageTerms;
+}
+
+export interface ConsultationPackageTerms {
+  amount_minor: number;
+  created_at: string;
+  currency: "RUB";
+  eligible: boolean;
+  id: string;
+  planned_unit_amounts_minor?: Array<number>;
+  product_id: string;
+  product_name: string;
+  revision: number;
+  service_name: string;
+  session_units: number;
+  specialist_offer_id: string;
+  validity_days: number;
+}
+
+export interface ConsultationPackageTermsInput {
+  amount_minor: number;
+  currency: "RUB";
+  expected_revision: number;
+  planned_unit_amounts_minor?: Array<number>;
+  session_units: number;
+  specialist_offer_id: string;
+  validity_days: number;
+}
+
+export interface ConsultationPackageView {
+  checkout_state: "BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+  identity_id: string;
+  offers: Array<ConsultationPackageTerms>;
+  preparations: Array<ConsultationPackagePreparation>;
+}
+
+export interface ConsultationPurchase {
+  amount_minor: number;
+  attempt_state: "NOT_STARTED" | "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  currency: string;
+  payment_verified: boolean;
+  refund_notification_state?: "INTENT_CREATED_TRANSPORT_BLOCKED" | "NOT_RECORDED";
+  refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  refund_verified_minor?: number;
+  requires_reconciliation: boolean;
 }
 
 export interface ConsultationReadySnapshot {
@@ -435,6 +561,22 @@ export interface FeedbackSubmission {
   state: "PENDING";
 }
 
+export interface FinanceCaptureReadback {
+  amount_minor: number;
+  attempt_id: string;
+  attempt_state: "CREATED" | "SENT" | "PENDING" | "AMBIGUOUS" | "SUCCEEDED" | "FAILED_TERMINAL";
+  bank_observed_confirmed_at?: string;
+  capture_proof: "SIGNED_CAPTURE_RECORDED" | "REVIEW_REQUIRED" | "SIGNED_RECOVERY_QUEUED" | "NOT_PROVEN";
+  captured_at?: string;
+  currency: "RUB";
+  observation_attempts: number;
+  observation_status: "BANK_CONFIRMED_AT_OBSERVATION" | "CHECKS_EXHAUSTED" | "CHECK_INTERRUPTED" | "NOT_CHECKED" | "CHECKING" | "BANK_CONFIGURATION_UNAVAILABLE" | "NO_CONFIRMED_READBACK";
+  observed_at: string;
+  order_id: string;
+  recovery_received_at?: string;
+  retry_after?: string;
+}
+
 export interface FinanceDiscrepancyReadback {
   discrepancy_id: string;
   state: "OPEN" | "RESOLVED";
@@ -545,6 +687,31 @@ export interface LegalAcceptanceStatus {
   accepted: boolean;
   document_id: string;
   document_version: string;
+}
+
+export interface LiveEventPurchaseHistory {
+  identity_id: string;
+  items: Array<LiveEventPurchaseItem>;
+  next_cursor?: string;
+  observed_at: string;
+}
+
+export interface LiveEventPurchaseItem {
+  currency: "RUB";
+  event_id: string;
+  event_state: "DRAFT" | "PUBLISHED" | "LIVE" | "COMPLETED" | "CANCELLED";
+  expires_at: string;
+  id: string;
+  payment_available: boolean;
+  payment_status: "NOT_STARTED" | "CAPTURED" | "AWAITING_CONFIRMATION" | "FAILED" | "UNKNOWN";
+  payment_verified: boolean;
+  price_minor: number;
+  product_id: string;
+  refund_status: "NONE" | "REQUESTED" | "SENT" | "PENDING" | "AMBIGUOUS" | "SUCCEEDED" | "FAILED_TERMINAL" | "UNKNOWN";
+  registration_state: "NONE" | "REGISTERED" | "CANCELLED";
+  starts_at: string;
+  state: "ACTIVE" | "CONSUMED" | "EXPIRED" | "CANCELLED";
+  title: string;
 }
 
 export interface MatchCard {

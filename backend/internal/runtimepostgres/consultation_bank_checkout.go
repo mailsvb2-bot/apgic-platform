@@ -347,18 +347,14 @@ func (c *Checker) ReadLiveOrder(ctx context.Context, id, buyer string, byBooking
 	var result demand.OrderStatus
 	err := c.db.QueryRowContext(ctx, `SELECT o.id::text,b.id::text,b.state,o.amount_minor,o.currency,
  ci.provider_kind,route.selected_method_code,
- CASE WHEN pa.state='SUCCEEDED' AND EXISTS(SELECT 1 FROM payment_effects e
- JOIN payment_webhook_receipts w ON w.id=e.receipt_id AND w.signature_verified
- JOIN ledger_entries l ON l.id=e.ledger_entry_id AND l.economic_event_ref=o.id::text
- AND l.amount_minor=o.amount_minor AND l.currency=o.currency
- WHERE e.attempt_id=pa.id AND e.effect_kind='CAPTURED') THEN 'CAPTURED' ELSE 'PENDING_PROVIDER' END,
- COALESCE((SELECT r.state FROM refund_requests r WHERE r.order_id=o.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'')
+ CASE WHEN `+liveConsultationCapturedSQL+` THEN 'CAPTURED' ELSE 'PENDING_PROVIDER' END,
+ COALESCE((SELECT CASE WHEN refund.state='SUCCEEDED' AND NOT COALESCE((`+liveConsultationRefundVerifiedSQL+`),false) THEN 'AMBIGUOUS' ELSE refund.state END FROM refund_requests refund WHERE refund.order_id=o.id ORDER BY refund.created_at DESC,refund.id DESC LIMIT 1),'')
  FROM orders o JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
  JOIN LATERAL (SELECT * FROM payment_attempts WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) pa ON true
  JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
  JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
- WHERE b.client_identity_id=$2::uuid AND s.tenant_scope='specialist/live'
+ WHERE b.client_identity_id=$2::uuid AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted(b.client_identity_id)
  AND ((NOT $3::boolean AND o.id=$1::uuid) OR ($3::boolean AND b.id=$1::uuid))`, id, buyer, byBooking).
 		Scan(&result.OrderID, &result.BookingID, &result.BookingState, &result.AmountMinor, &result.Currency,
 			&result.ProviderID, &result.PaymentMethod, &result.PaymentState, &result.RefundState)

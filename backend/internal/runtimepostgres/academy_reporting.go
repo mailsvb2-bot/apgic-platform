@@ -2,6 +2,8 @@ package runtimepostgres
 
 import (
 	"database/sql"
+	"errors"
+	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
@@ -134,4 +136,97 @@ func (c *Checker) AcademyAuthorReport(author string) (academy.AuthorReport, erro
 		return academy.AuthorReport{}, err
 	}
 	return report, nil
+}
+
+// Academy seller history requires both the original commercial ownership
+// snapshot and current owner authorization. An author role or buyer cookie
+// alone is not permission to read individual commercial orders.
+const academySellerDirectOrderFrom = ` FROM orders o
+ JOIN academy_courses course ON o.offer_ref='academy/course/'||course.id::text AND course.product_id=o.product_id
+ JOIN products p ON p.id=o.product_id`
+const academySellerDirectOrderWhere = ` WHERE course.author_id=$1::uuid AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL
+ AND o.product_owner_ref=lower(p.owner_type)||'/'||p.owner_id::text
+ AND o.commercial_owner_ref=o.product_owner_ref AND p.commercial_owner_ref=o.commercial_owner_ref
+ AND ((p.owner_type='IDENTITY' AND p.owner_id=$1::uuid) OR
+ (p.owner_type='ORGANIZATION' AND EXISTS(SELECT 1 FROM organization_ownerships owner
+ JOIN organizations org ON org.id=owner.organization_id AND org.status='ACTIVE'
+ JOIN organization_memberships member ON member.organization_id=org.id AND member.identity_id=owner.identity_id
+ WHERE owner.organization_id=p.owner_id AND owner.identity_id=$1::uuid
+ AND owner.status='ACTIVE' AND member.status='ACTIVE')))`
+
+// AcademySellerBankHistory is a bounded stable read-only page from the same
+// canonical direct-bank evidence used by buyer status. No payout calculation,
+// bank calls, fiscal receipt fabrication, or payment state writes occur.
+func (c *Checker) AcademySellerBankHistory(author, cursor string, limit int) (academy.SellerBankOrderHistory, error) {
+	var out academy.SellerBankOrderHistory
+	if !academyMediaUUID(author) || (cursor != "" && !academyMediaUUID(cursor)) || limit < 1 || limit > 50 {
+		return out, academy.ErrInvalid
+	}
+	if c == nil || c.db == nil {
+		return out, academy.ErrUnavailable
+	}
+	ctx, cancel := academyContext()
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, author).Scan(&allowed)
+	if err != nil {
+		return out, err
+	}
+	if !allowed {
+		return out, academy.ErrDenied
+	}
+	var before *time.Time
+	if cursor != "" {
+		var moment time.Time
+		err = tx.QueryRowContext(ctx, `SELECT o.captured_at`+academySellerDirectOrderFrom+academyDirectAttemptJoin+academySellerDirectOrderWhere+` AND o.id=$2::uuid`, author, cursor).Scan(&moment)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, academy.ErrNotFound
+		}
+		if err != nil {
+			return out, err
+		}
+		before = &moment
+	}
+	out = academy.SellerBankOrderHistory{IdentityID: author, Scope: academy.SellerDirectBankScope, Orders: []academy.SellerBankOrder{}}
+	if err = tx.QueryRowContext(ctx, `SELECT transaction_timestamp()`).Scan(&out.ObservedAt); err != nil {
+		return out, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.id::text,course.id::text,course.title,o.captured_at,o.currency,o.amount_minor,o.commission_minor,o.commission_policy_version,
+ pa.state,pa.provider_reference IS NOT NULL,capture.amount_minor,capture.occurred_at,coalesce(refund.state,'NOT_REQUESTED'),reversal.amount_minor,reversal.occurred_at`+
+		academySellerDirectOrderFrom+academyDirectAttemptJoin+academyDirectCaptureJoin+academyDirectRefundJoin+academySellerDirectOrderWhere+`
+ AND ($2::timestamptz IS NULL OR (o.captured_at,o.id)<($2::timestamptz,NULLIF($3,'')::uuid)) ORDER BY o.captured_at DESC,o.id DESC LIMIT $4`, author, before, cursor, limit+1)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row academy.SellerBankOrder
+		var providerRef bool
+		if err = rows.Scan(&row.OrderID, &row.CourseID, &row.CourseTitle, &row.OrderedAt, &row.Currency, &row.AmountMinor, &row.OrderCommissionMinor, &row.CommissionPolicyVersion,
+			&row.PaymentState, &providerRef, &row.CapturedMinor, &row.CapturedAt, &row.RefundState, &row.VerifiedRefundMinor, &row.RefundConfirmedAt); err != nil {
+			return out, err
+		}
+		row.RequiresReconciliation = (row.PaymentState == "SUCCEEDED" && row.CapturedMinor == nil) || (row.RefundState == "SUCCEEDED" && row.VerifiedRefundMinor == nil) || row.PaymentState == "AMBIGUOUS" || (row.PaymentState == "SENT" && !providerRef) || row.RefundState == "SENT" || row.RefundState == "PENDING" || row.RefundState == "AMBIGUOUS"
+		row.FiscalReceiptState = academy.FiscalReceiptNotVerified
+		row.PayoutState = academy.CoursePayoutNotVerified
+		out.Orders = append(out.Orders, row)
+	}
+	if err = rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	if len(out.Orders) > limit {
+		out.Orders = out.Orders[:limit]
+		out.NextCursor = out.Orders[limit-1].OrderID
+	}
+	if err = tx.Commit(); err != nil {
+		return out, err
+	}
+	return out, nil
 }

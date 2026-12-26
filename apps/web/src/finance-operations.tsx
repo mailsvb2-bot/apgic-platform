@@ -2,6 +2,7 @@
 
 import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
 
+import FinanceCaptureReadback from "./finance-capture-readback";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FinanceOpenDiscrepancy, FinanceOpenDiscrepancyList, FinanceDiscrepancyReadback } from "../../../packages/contracts/src/generated/apgic-v1";
 
@@ -261,6 +262,7 @@ export default function FinanceOperationsQueue() {
                 {mfaState === "VERIFIED" ? <p role="status">Код принят. Срок подтверждения будет повторно проверен сервером перед финансовым решением.</p> : null}
                 {mfaState === "ERROR" ? <p role="alert">MFA не подтверждён.</p> : null}
               </section>}
+      {state === "READY" && <FinanceCaptureReadback onStepUpRequired={()=>setMfaState("IDLE")}/>}
       {state === "READY" && <VariableCostAttribution onStepUpRequired={()=>setMfaState("IDLE")}/>}
       <p>Очередь показывает только расхождения, подтверждённые серверной сверкой с платёжным провайдером. APGIC не хранит и не переводит деньги.</p>
       <button type="button" onClick={() => void verifyQueue()} disabled={state === "LOADING" || checkingReadback || submitting}>

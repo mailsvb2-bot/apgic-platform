@@ -7,6 +7,43 @@ export type ClientPersonalPreferences = {
   time_zone: string;
   updated_at?: string;
 };
+const purchaseAttemptStates = ["NOT_STARTED","CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"] as const;
+const purchaseRefundStates = ["NOT_REQUESTED","REQUESTED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"] as const;
+export type ConsultationPurchase = {
+  amount_minor:number; currency:string;
+  attempt_state:typeof purchaseAttemptStates[number];
+  payment_verified:boolean;
+  refund_state:typeof purchaseRefundStates[number];
+  refund_verified_minor?:number;
+  refund_notification_state?:"INTENT_CREATED_TRANSPORT_BLOCKED"|"NOT_RECORDED";
+  requires_reconciliation:boolean;
+};
+function validPurchase(p: ConsultationPurchase): boolean {
+  return !!p && typeof p==="object" && Number.isSafeInteger(p.amount_minor)&&p.amount_minor>0&&
+    typeof p.currency==="string"&&/^[A-Z]{3}$/.test(p.currency)&&
+    purchaseAttemptStates.includes(p.attempt_state)&&purchaseRefundStates.includes(p.refund_state)&&
+    typeof p.payment_verified==="boolean"&&typeof p.requires_reconciliation==="boolean"&&
+    (!p.payment_verified||p.attempt_state==="SUCCEEDED")&&
+    (p.refund_verified_minor===undefined||(p.payment_verified&&p.refund_state==="SUCCEEDED"&&
+      Number.isSafeInteger(p.refund_verified_minor)&&p.refund_verified_minor>0&&p.refund_verified_minor<=p.amount_minor))&&
+    (p.refund_notification_state===undefined||(p.refund_verified_minor!==undefined&&["INTENT_CREATED_TRANSPORT_BLOCKED","NOT_RECORDED"].includes(p.refund_notification_state)))&&
+    (!((p.attempt_state==="SUCCEEDED"&&!p.payment_verified)||p.attempt_state==="AMBIGUOUS"||
+      p.refund_state==="AMBIGUOUS"||(p.refund_state==="SUCCEEDED"&&p.refund_verified_minor===undefined))||p.requires_reconciliation);
+}
+// Shared Web/native display. Financial state never grants consultation access.
+export function consultationPurchaseSummary(p:ConsultationPurchase):string[] {
+  const money=(minor:number)=>new Intl.NumberFormat("ru-RU",{style:"currency",currency:p.currency,minimumFractionDigits:2,maximumFractionDigits:2}).format(minor/100);
+  const payment=p.payment_verified?"Оплата подтверждена":p.attempt_state==="FAILED_TERMINAL"?"Оплата не прошла":
+    p.attempt_state==="NOT_STARTED"?"Оплата не начата":p.attempt_state==="CREATED"?"Платёж подготовлен":
+    p.requires_reconciliation?"Оплата требует сверки":"Ожидается подтверждение оплаты";
+  const refund=p.refund_verified_minor!==undefined?"Возврат подтверждён: "+money(p.refund_verified_minor):
+    p.refund_state==="NOT_REQUESTED"?"":p.refund_state==="FAILED_TERMINAL"?"Возврат не исполнен":
+    p.refund_state==="AMBIGUOUS"||p.refund_state==="SUCCEEDED"?"Возврат требует сверки":
+    "Возврат запрошен, исполнение не подтверждено";
+  return ["Стоимость заказа: "+money(p.amount_minor),payment,...(refund?[refund]:[]),
+    ...(p.refund_notification_state==="INTENT_CREATED_TRANSPORT_BLOCKED"?["Уведомление о возврате зарегистрировано, внешняя доставка не подключена."]:p.refund_notification_state==="NOT_RECORDED"?["Отдельное уведомление о возврате не зарегистрировано."]:[]),
+    ...(p.payment_verified?["Фискальный чек в APGIC не подтверждён."]:[])];
+}
 export type ClientPersonalBooking = {
   booking_id: string;
   state: "HELD" | "PENDING_PAYMENT" | "CONFIRMED" | "CANCELLED" | "EXPIRED" | "COMPLETED" | "NO_SHOW";
@@ -16,6 +53,7 @@ export type ClientPersonalBooking = {
   specialist_profession: string;
   consultation_state?: "SCHEDULED" | "READY" | "IN_PROGRESS" | "RECOVERING" | "TECHNICAL_FAILURE" | "COMPLETED";
   order_id?: string;
+  consultation_purchase?: ConsultationPurchase;
   client_progress?: "IMPROVED" | "UNCHANGED" | "WORSE" | "UNSURE";
   match_satisfaction?: number;
 };
@@ -52,6 +90,7 @@ function validBooking(value: unknown): value is ClientPersonalBooking {
     typeof b.ends_at === "string" && Number.isFinite(Date.parse(b.ends_at)) &&
     (b.consultation_state === undefined || consultStates.has(b.consultation_state)) &&
     (b.order_id === undefined || (typeof b.order_id === "string" && b.order_id.length === 36)) &&
+    (b.consultation_purchase === undefined || (b.order_id!==undefined && validPurchase(b.consultation_purchase))) &&
     (b.client_progress === undefined || progressStates.has(b.client_progress)) &&
     (b.match_satisfaction === undefined || (Number.isInteger(b.match_satisfaction) && b.match_satisfaction >= 1 && b.match_satisfaction <= 5));
 }

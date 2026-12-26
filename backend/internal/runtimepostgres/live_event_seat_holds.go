@@ -133,7 +133,7 @@ func (c *Checker) ReserveLiveEventSeat(ctx context.Context, actor, eventID, key 
 		return liveevents.SeatHold{}, e
 	}
 	var alreadyActive bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_event_seat_holds WHERE event_id=$1::uuid AND buyer_identity_id=$2::uuid AND state='ACTIVE' AND expires_at>clock_timestamp())`, eventID, actor).Scan(&alreadyActive); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_event_seat_holds WHERE event_id=$1::uuid AND buyer_identity_id=$2::uuid AND (state='CONSUMED' OR (state='ACTIVE' AND expires_at>clock_timestamp()))) OR EXISTS(SELECT 1 FROM live_event_registrations WHERE event_id=$1::uuid AND identity_id=$2::uuid) OR EXISTS(SELECT 1 FROM live_event_seat_holds h JOIN orders o ON o.live_event_hold_id=h.id JOIN payment_attempts pa ON pa.order_id=o.id WHERE h.event_id=$1::uuid AND h.buyer_identity_id=$2::uuid AND (pa.state IN ('SENT','PENDING','AMBIGUOUS') OR (pa.state='SUCCEEDED' AND NOT EXISTS(SELECT 1 FROM refund_requests r JOIN refund_effects re ON re.refund_request_id=r.id WHERE r.order_id=o.id AND r.state='SUCCEEDED'))))`, eventID, actor).Scan(&alreadyActive); err != nil {
 		return liveevents.SeatHold{}, err
 	}
 	if alreadyActive {
@@ -169,18 +169,32 @@ func (c *Checker) ReserveLiveEventSeat(ctx context.Context, actor, eventID, key 
 	return hold, nil
 }
 
+const liveSeatReadColumns = `h.id::text,h.event_id::text,h.product_id::text,h.price_minor,h.currency,
+ CASE WHEN h.state='ACTIVE' AND h.expires_at<=clock_timestamp() THEN 'EXPIRED'
+      WHEN h.state='ACTIVE' AND (e.state<>'PUBLISHED' OR NOT apgic_product_scope_active(h.product_id) OR p.status<>'PUBLISHED'
+       OR apgic_account_restricted(h.buyer_identity_id)) THEN 'CANCELLED'
+      ELSE h.state END,h.expires_at,
+ CASE WHEN o.id IS NULL OR pa.id IS NULL OR pa.state='CREATED' THEN 'NOT_STARTED'
+      WHEN apgic_live_event_capture_proven(o.id) THEN 'CAPTURED'
+      WHEN pa.state IN ('SENT','PENDING','AMBIGUOUS') THEN 'AWAITING_CONFIRMATION'
+      WHEN pa.state='FAILED_TERMINAL' THEN 'FAILED' ELSE 'UNKNOWN' END,
+ COALESCE((SELECT CASE WHEN r.state='SUCCEEDED' AND EXISTS(SELECT 1 FROM refund_effects f WHERE f.refund_request_id=r.id) THEN 'SUCCEEDED'
+      WHEN r.state='SUCCEEDED' THEN 'UNKNOWN' ELSE r.state END
+ FROM refund_requests r WHERE r.order_id=o.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'NONE')`
+
+const liveSeatReadJoins = ` FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id JOIN products p ON p.id=h.product_id
+ LEFT JOIN orders o ON o.live_event_hold_id=h.id
+ LEFT JOIN LATERAL(SELECT id,state FROM payment_attempts WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) pa ON true
+`
+
 // Readback works on another device/restart. It never trusts a client hold ID.
 func (c *Checker) MyLiveEventSeat(ctx context.Context, actor, eventID string) (*liveevents.SeatHold, error) {
 	if c == nil || c.db == nil || !academyMediaUUID(actor) || !academyMediaUUID(eventID) {
 		return nil, liveevents.ErrInvalid
 	}
-	hold, err := scanLiveSeat(c.db.QueryRowContext(ctx, `SELECT h.id::text,h.event_id::text,h.product_id::text,h.price_minor,h.currency,
- CASE WHEN h.state='ACTIVE' AND h.expires_at<=clock_timestamp() THEN 'EXPIRED'
-      WHEN h.state='ACTIVE' AND (e.state<>'PUBLISHED' OR NOT apgic_product_scope_active(h.product_id) OR p.status<>'PUBLISHED'
-       OR apgic_account_restricted(h.buyer_identity_id)) THEN 'CANCELLED'
-      ELSE h.state END,h.expires_at
- FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id JOIN products p ON p.id=h.product_id
- WHERE h.event_id=$1::uuid AND h.buyer_identity_id=$2::uuid ORDER BY h.created_at DESC,h.id DESC LIMIT 1`, eventID, actor))
+	var hold liveevents.SeatHold
+	err := c.db.QueryRowContext(ctx, `SELECT `+liveSeatReadColumns+liveSeatReadJoins+` WHERE h.event_id=$1::uuid AND h.buyer_identity_id=$2::uuid ORDER BY h.created_at DESC,h.id DESC LIMIT 1`, eventID, actor).
+		Scan(&hold.ID, &hold.EventID, &hold.ProductID, &hold.PriceMinor, &hold.Currency, &hold.State, &hold.ExpiresAt, &hold.PaymentStatus, &hold.RefundStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

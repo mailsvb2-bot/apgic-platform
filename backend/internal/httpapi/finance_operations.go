@@ -89,6 +89,7 @@ func authorizeFinanceOperator(
 	principal := authz.Principal{ID: identityID, TenantID: financeOpsTenant, SessionRef: sessionRef, Permissions: map[string]struct{}{}}
 	if granted {
 		principal.Permissions[financeOpsActionList] = struct{}{}
+		principal.Permissions[finance.CaptureReadbackAction] = struct{}{}
 		principal.Permissions[financeOpsActionResolve] = struct{}{}
 		if action == financeOpsActionCost {
 			if checker, supported := store.(interface {
@@ -107,7 +108,7 @@ func authorizeFinanceOperator(
 		}
 	}
 	if evidence := stepUp.evidenceFromRequest(r, identityID, sessionRef); evidence != nil {
-		acceptable := true
+		acceptable := action != finance.CaptureReadbackAction || evidence.Method == "TOTP"
 		if evidence.Method == "TOTP" {
 			// A revoked/reprovisioned factor must invalidate its old signed
 			// step-up cookie immediately, not merely after the ten-minute TTL.
@@ -163,6 +164,7 @@ func registerFinanceOperations(
 	sessionConfigErr error,
 	now func() time.Time,
 ) {
+	registerFinanceCaptureReadback(mux, store, sessions, stepUp, sessionConfigErr, now)
 	mux.HandleFunc("POST /v1/finance/operations/variable-costs/{ledgerID}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-APGIC-Finance") != "cost-v1" {

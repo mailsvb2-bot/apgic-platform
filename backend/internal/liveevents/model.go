@@ -72,11 +72,12 @@ type Event struct {
 	RecordingAvailable          bool      `json:"recording_available"`
 }
 type Registration struct {
-	ID           string    `json:"id"`
-	EventID      string    `json:"event_id"`
-	IdentityID   string    `json:"identity_id"`
-	State        string    `json:"state"`
-	RegisteredAt time.Time `json:"registered_at"`
+	ID              string    `json:"id"`
+	EventID         string    `json:"event_id"`
+	IdentityID      string    `json:"identity_id"`
+	State           string    `json:"state"`
+	RegisteredAt    time.Time `json:"registered_at"`
+	PaymentVerified bool      `json:"payment_verified"`
 }
 type Access struct {
 	Allowed       bool   `json:"allowed"`
@@ -164,6 +165,8 @@ type SeatHold struct {
 	State            string    `json:"state"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	PaymentAvailable bool      `json:"payment_available"`
+	PaymentStatus    string    `json:"payment_status,omitempty"`
+	RefundStatus     string    `json:"refund_status,omitempty"`
 }
 
 var seatReservationKey = regexp.MustCompile(`^[A-Za-z0-9._~-]{16,128}$`)

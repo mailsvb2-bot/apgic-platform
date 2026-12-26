@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persona"
 )
@@ -140,7 +141,7 @@ func (c *Checker) BeginAvatar(ctx context.Context, userID, providerID, idempoten
 		return persona.Session{}, persona.ErrIdempotency
 	}
 	if err != nil {
-		return persona.Session{}, err
+		return persona.Session{}, avatarPackageError(err)
 	}
 	if err := insertAvatarFact(ctx, tx, id, userID, "CREATED", "CLIENT_REQUEST", policyVersion); err != nil {
 		return persona.Session{}, err
@@ -151,6 +152,14 @@ func (c *Checker) BeginAvatar(ctx context.Context, userID, providerID, idempoten
 	// Read durable committed truth, including the actual creation timestamp.
 	return c.ReadAvatar(ctx, id, userID)
 }
+func avatarPackageError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "P1001" {
+		return persona.ErrPackageUnavailable
+	}
+	return err
+}
+
 func insertAvatarFact(ctx context.Context, tx *sql.Tx, id, actor, event, reason, policy string) error {
 	factID, err := persistentid.New()
 	if err != nil {
@@ -198,7 +207,7 @@ func (c *Checker) personaChange(ctx context.Context, id, owner, event, reason, r
 		return persona.ErrConflict
 	}
 	if err != nil {
-		return err
+		return avatarPackageError(err)
 	}
 	if err := insertAvatarFact(ctx, tx, id, owner, event, reason, policy); err != nil {
 		return err
@@ -232,11 +241,12 @@ func (c *Checker) ReadAvatar(ctx context.Context, id, owner string) (persona.Ses
 	var ref sql.NullString
 	err := c.db.QueryRowContext(ctx, `SELECT id::text,user_id::text,persona_id::text,provider_instance_id::text,
  provider_session_ref,session_purpose,privacy_mode,mode,style,language,voice_profile,visual_profile,state,safety_state,
- created_at,started_at,ended_at,handoff_requested_at,waitlist_requested_at,policy_version
+ created_at,started_at,ended_at,handoff_requested_at,waitlist_requested_at,policy_version,
+ EXISTS(SELECT 1 FROM noncash_ai_package_reservations r WHERE r.session_id=avatar_sessions.id)
  FROM avatar_sessions WHERE id=$1::uuid AND user_id=$2::uuid`, id, owner).
 		Scan(&s.ID, &s.UserID, &s.PersonaID, &s.ProviderInstanceID, &ref, &s.Purpose, &s.PrivacyMode,
 			&s.Mode, &s.Style, &s.Language, &s.VoiceProfile, &s.VisualProfile, &s.State, &s.SafetyState,
-			&s.CreatedAt, &started, &ended, &handoff, &waitlist, &s.PolicyVersion)
+			&s.CreatedAt, &started, &ended, &handoff, &waitlist, &s.PolicyVersion, &s.PackageBound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return persona.Session{}, persona.ErrNotFound
 	}
@@ -295,6 +305,7 @@ func (c *Checker) AuthorizeAvatarTurn(ctx context.Context, id, owner string) err
  WHERE s.id=$1::uuid AND s.user_id=$2::uuid AND s.state='ACTIVE'
  AND s.started_at > now()-interval '12 minutes'
  AND s.handoff_requested_at IS NULL AND s.safety_state='NORMAL'
+ AND apgic_avatar_package_access_allowed(s.id)
  AND NOT EXISTS (SELECT 1 FROM persona_model_disable_decisions d WHERE d.policy_version=s.policy_version)
  AND NOT EXISTS (SELECT 1 FROM persona_rights_revocations rev WHERE rev.persona_id=rr.persona_id)
  )`, id, owner).Scan(&permitted)

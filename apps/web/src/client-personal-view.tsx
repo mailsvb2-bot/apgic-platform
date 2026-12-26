@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -12,6 +12,9 @@ import ClientWaitlist from "./client-waitlist";
 import BookingReschedulePanel from "./booking-reschedule-panel";
 import {AcademyPurchaseHistory} from "./academy-purchases";
 import {StoreSubscriptionHistoryView} from "./store-subscription-history";
+import {ConsultationPackagePreparationView} from "./consultation-package-preparation";
+import {LiveEventPurchaseHistoryView} from "./live-event-purchase-history";
+import {AIPackageHistoryView} from "./ai-package-history";
 import type {RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
 function formatDate(iso:string,zone:string) {
@@ -73,6 +76,7 @@ function BookingList({items,zone,onSaved,onSessionLost,onRescheduled,onReschedul
         <span className="personal-state">{personalBookingLabel[item.state]}</span>
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
+      {item.consultation_purchase?<div aria-label="Оплата консультации">{consultationPurchaseSummary(item.consultation_purchase).map(line=><p key={line}>{line}</p>)}</div>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
       {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} labelContext={item.specialist_name} startsAt={item.starts_at} endsAt={item.ends_at} onChanged={onRescheduled} onSessionLost={onSessionLost} onUnavailable={onRescheduleUnavailable}/>:null}
       {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
@@ -100,7 +104,11 @@ export default function ClientPersonalView(){
       setError(e instanceof Error?e.message:"Личный кабинет временно недоступен.");
     }
   },[]);
-  useEffect(()=>{void reload();return ()=>{epoch.current++;};},[reload]);
+  useEffect(()=>{
+    const changed=()=>void reload();
+    void reload();window.addEventListener("apgic:client-session-established",changed);
+    return ()=>{epoch.current++;window.removeEventListener("apgic:client-session-established",changed);};
+  },[reload]);
   const revokeSession=useCallback(()=>{
     epoch.current++;
     setData(null);setDraft(null);setStatus("unauthorized");
@@ -207,6 +215,9 @@ export default function ClientPersonalView(){
       </div>
       <AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <LiveEventPurchaseHistoryView key={`live-event-purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
       <ClientWaitlist key={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>

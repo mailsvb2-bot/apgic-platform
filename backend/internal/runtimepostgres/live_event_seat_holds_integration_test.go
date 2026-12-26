@@ -181,7 +181,7 @@ func TestLiveEventSeatReservationAndCanonicalOrderPostgres(t *testing.T) {
 		t.Fatalf("canonical snapshot %v %d %d %v", bookingNull, amount, count, e)
 	}
 	if _, e = store.db.ExecContext(ctx, `INSERT INTO payment_attempts(id,order_id,routing_decision_id,idempotency_key,amount_minor,currency,state,created_at,updated_at)
- VALUES($1::uuid,$2::uuid,$3::uuid,'test-event-attempt',55000,'RUB','CREATED',now(),now())`, id(), order, id()); e == nil || !strings.Contains(e.Error(), "live event payment execution not yet configured") {
+ VALUES($1::uuid,$2::uuid,$3::uuid,'test-event-attempt',55000,'RUB','CREATED',now(),now())`, id(), order, id()); e == nil || !strings.Contains(e.Error(), "live event payment execution requires active canonical seat and provider route") {
 		t.Fatalf("payment guard %v", e)
 	}
 	restarted, e := Open(ctx, dsn)

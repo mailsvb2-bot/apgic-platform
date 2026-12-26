@@ -13,7 +13,7 @@ export type LiveEvent = {
  reservation_release_available?:boolean;
 };
 export type LiveRegistration = {
- id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;
+ id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;payment_verified?:boolean;
 };
 export type LiveAccessEligibility = {
  allowed:boolean;reason_code:string;provider_ready:boolean;

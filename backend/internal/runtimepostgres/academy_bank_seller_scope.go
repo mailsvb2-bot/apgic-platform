@@ -34,7 +34,7 @@ func (c *Checker) AcademyBankSellerTerminalAuthorized(
    AND seller.credential_version_ref=cfg.credential_version_ref
   WHERE o.id=$1::uuid AND pa.id=$2::uuid
    AND o.direct_buyer_identity_id=$3::uuid
-   AND o.booking_id IS NULL AND seller.terminal_key=$4
+   AND o.booking_id IS NULL AND o.live_event_hold_id IS NULL AND seller.terminal_key=$4
    AND seller.revoked_at IS NULL AND cfg.status='ACTIVE'
    AND ci.status='ACTIVE' AND ci.capability_class='PAYMENT_PROVIDER'
    AND ci.provider_kind='TBANK'

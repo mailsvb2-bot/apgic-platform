@@ -4,6 +4,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import AcademyAppealReview from "./academy-appeal-review";
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
+import {AcademySellerBankHistoryView} from "../../src/academy-seller-bank-history";
 import {AcademyPurchaseHistory,bankOrderLabel,readBankHistory,type BankStatus} from "../../src/academy-purchases";
 import {bankPaymentURL,bankUUID,requireBankStatus,type BankRedirect} from "../../../../packages/contracts/src/academy-bank-purchase.ts";
 import "./academy-workspace.css";
@@ -1314,6 +1315,7 @@ export default function AcademyPage(){
    </article>)}</div>
    <p>Валовая сумма подтверждённых списаний не является доходом автора. Возвраты, комиссии, доли правообладателей и выплаты рассчитывает только канонический финансовый контур. До его сверки чистый доход не показывается.</p>
   </section>}
+  {view==="reports"&&<AcademySellerBankHistoryView onSessionLost={invalidateIdentityViews}/>}
   {view==="reviews"&&<AcademyAppealReview key={appealReviewGeneration}/>}
   {view==="reviews"&&<section id="academy-reviews" className="how-section"><h2>Проверка заданий преподавателем</h2>
    {reviewError&&<p role="alert">Очередь проверки работ недоступна: {reviewError}. Проверка новых оценок заблокирована до подтверждения прав.</p>}

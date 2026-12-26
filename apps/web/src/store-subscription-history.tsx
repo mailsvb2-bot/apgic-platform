@@ -35,10 +35,11 @@ export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{e
  useEffect(()=>{
   opened.current=false;path.current=[""];clear();setError("");
   const revalidate=()=>{clear();if(opened.current&&document.visibilityState==="visible")void load();};
+  const changed=()=>{opened.current=false;path.current=[""];clear();setError("");};
   const refresh=()=>{if(opened.current&&document.visibilityState==="visible"&&!active.current)void load();};
-  document.addEventListener("visibilitychange",revalidate);window.addEventListener("focus",revalidate);
+  document.addEventListener("visibilitychange",revalidate);window.addEventListener("focus",revalidate);window.addEventListener("pagehide",changed);window.addEventListener("apgic:client-session-established",changed);
   const timer=setInterval(refresh,subscriptionHistoryRefreshMS);
-  return ()=>{document.removeEventListener("visibilitychange",revalidate);window.removeEventListener("focus",revalidate);clearInterval(timer);active.current?.abort();active.current=null;};
+  return ()=>{document.removeEventListener("visibilitychange",revalidate);window.removeEventListener("focus",revalidate);window.removeEventListener("pagehide",changed);window.removeEventListener("apgic:client-session-established",changed);clearInterval(timer);active.current?.abort();active.current=null;};
  },[clear,load]);
  return <section className="panel" aria-label="Подписки в магазинах приложений">
   <h2>Подписки в магазинах приложений</h2>

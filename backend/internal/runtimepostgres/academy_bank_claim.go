@@ -54,7 +54,7 @@ func (c *Checker) claimBankInit(buyer, orderID, attemptID, terminal string, cons
 		err = tx.QueryRowContext(ctx, `SELECT c.author_id::text,o.product_id::text
          FROM orders o JOIN academy_courses c ON c.product_id=o.product_id AND o.offer_ref='academy/course/'||c.id::text
          JOIN products p ON p.id=o.product_id AND p.status='PUBLISHED'
-         WHERE o.id=$1::uuid AND o.direct_buyer_identity_id=$2::uuid AND o.booking_id IS NULL`, orderID, buyer).Scan(&author, &productID)
+         WHERE o.id=$1::uuid AND o.direct_buyer_identity_id=$2::uuid AND o.booking_id IS NULL AND o.live_event_hold_id IS NULL`, orderID, buyer).Scan(&author, &productID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return academy.ErrDenied
 		}
