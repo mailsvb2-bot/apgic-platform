@@ -495,12 +495,22 @@ assert_compatibility_policy() {
   local supported_output="$EVIDENCE_DIR/ios-compatibility-supported.json"
   local update_output="$EVIDENCE_DIR/ios-compatibility-update-required.json"
   local supported_installation_id
-  supported_installation_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   local launch_attempt observation supported_verified=0 update_verified=0
 
-  # Do not reuse the preceding capability scenario's app container or AX tree.
-  # A fresh install and unique installation ID are mandatory on each attempt.
+  # AXBridge can become unhealthy during the preceding capability transitions.
+  # A real simulator reboot after a failed observation restores the daemon,
+  # and a fresh installation ID ensures a partially completed register/rotate/
+  # revoke lifecycle cannot poison the next attempt's initial registration.
+  # The same embedded app and mandatory AX/server assertions remain in force.
   for launch_attempt in 1 2 3; do
+    if [[ "$launch_attempt" -gt 1 ]]; then
+      xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+      xcrun simctl boot "$UDID" ||
+        fail "supported compatibility: simulator recovery boot failed"
+      xcrun simctl bootstatus "$UDID" -b ||
+        fail "supported compatibility: simulator recovery did not finish"
+    fi
+    supported_installation_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
     xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
     xcrun simctl uninstall "$UDID" com.apgic.ci >/dev/null 2>&1 || true
     xcrun simctl install "$UDID" "$APP" ||
@@ -531,6 +541,7 @@ assert_compatibility_policy() {
     done
     [[ "$supported_verified" -eq 1 ]] && break
     echo "iOS supported compatibility attempt $launch_attempt: state evidence incomplete" >&2
+    xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -F "com.apgic.ci" >&2 || true
     describe_compatibility_evidence "$supported_output"
     [[ -f "$supported_output" ]] && cat "$supported_output" >&2 || true
   done
