@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 
-import {bankOrderLabel,bankFiscalReceiptLabel,requireBankHistory,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankOrderLabel,bankFiscalReceiptLabel,academyBankNoticeLabels,academyBankNoticeDeliveryLabel,requireBankHistory,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 export {bankOrderLabel,type BankStatus} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 export async function readBankHistory(cursor="",signal?:AbortSignal):Promise<BankHistory>{
  const response=await fetch("/v1/academy/bank/orders"+(cursor?`?cursor=${encodeURIComponent(cursor)}`:""),{cache:"no-store",credentials:"same-origin",signal:signal??AbortSignal.timeout(10000)});
@@ -37,9 +37,10 @@ export function AcademyPurchaseHistory({expectedIdentity,onOrders,onSessionLost}
  useEffect(()=>{
   account.current=null;pages.current=1;void refresh(true);
   const onFocus=()=>{if(document.visibilityState==="visible")void refresh(true)};
-  window.addEventListener("focus",onFocus);document.addEventListener("visibilitychange",onFocus);
+  const onSession=()=>{epoch.current++;account.current=null;pages.current=1;setHistory(null);onOrders?.([]);void refresh(true)};
+  window.addEventListener("apgic:client-session-established",onSession);window.addEventListener("focus",onFocus);document.addEventListener("visibilitychange",onFocus);
   const timer=setInterval(()=>{if(document.visibilityState==="visible"&&!loadingMore.current)void refresh()},5000);
-  return ()=>{epoch.current++;clearInterval(timer);window.removeEventListener("focus",onFocus);document.removeEventListener("visibilitychange",onFocus);};
+  return ()=>{epoch.current++;clearInterval(timer);window.removeEventListener("apgic:client-session-established",onSession);window.removeEventListener("focus",onFocus);document.removeEventListener("visibilitychange",onFocus);};
  },[refresh]);
  const loadMore=async()=>{
   if(!history?.next_cursor||loadingMore.current)return;
@@ -55,6 +56,9 @@ export function AcademyPurchaseHistory({expectedIdentity,onOrders,onSessionLost}
    <strong>{row.course_title}</strong><p>{(row.amount_minor/100).toLocaleString("ru-RU")} ₽ · {bankOrderLabel(row)}</p>
    {row.next_action==="OPEN_COURSE"||row.next_action==="CONTINUE_CHECKOUT"?<a href={`/academy?tab=catalog#course-${row.course_id}`}>{row.next_action==="OPEN_COURSE"?"Перейти к курсу":"Продолжить оплату"}</a>:null}
    {bankFiscalReceiptLabel(row)?<p>{bankFiscalReceiptLabel(row)}</p>:null}
+   {row.notices&&<details><summary>Уведомления по покупке ({row.notices.length})</summary>
+     {row.notices.length===0?<p>Записей уведомлений нет.</p>:<ul>{row.notices.map(n=><li key={n.id}><strong>{academyBankNoticeLabels[n.purpose]}</strong><p>{new Date(n.created_at).toLocaleString("ru-RU")}</p><p>{academyBankNoticeDeliveryLabel}</p></li>)}</ul>}
+   </details>}
   </li>)}</ul>}
   {history?.next_cursor?<button type="button" disabled={more} onClick={()=>void loadMore()}>Предыдущие покупки</button>:null}
  </section>;

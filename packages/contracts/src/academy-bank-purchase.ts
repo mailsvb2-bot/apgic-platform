@@ -1,6 +1,9 @@
 // Canonical read-only interpretation of the existing Academy Commerce owner.
 // A redirect, browser return or local cache is never payment or access proof.
-export type BankStatus={order_id:string;course_id:string;course_title:string;ordered_at:string;amount_minor:number;currency:"RUB";payment_state:string;provider_reference_recorded:boolean;entitlement_active:boolean;entitlement_id?:string;refund_state?:string;refund_id?:string;refund_verified?:boolean;fiscal_receipt_state?:"NOT_VERIFIED";requires_reconciliation:boolean;next_action:string};
+export type AcademyBankNotice={id:string;purpose:"ACADEMY_ORDER_CREATED"|"ACADEMY_PAYMENT_CONFIRMED"|"ACADEMY_ACCESS_GRANTED"|"ACADEMY_REFUND_CONFIRMED";created_at:string;delivery_state:"TRANSPORT_NOT_CONFIGURED"};
+export const academyBankNoticeLabels:Record<AcademyBankNotice["purpose"],string>={ACADEMY_ORDER_CREATED:"Заказ создан",ACADEMY_PAYMENT_CONFIRMED:"Оплата подтверждена",ACADEMY_ACCESS_GRANTED:"Доступ к курсу предоставлен",ACADEMY_REFUND_CONFIRMED:"Возврат подтверждён"};
+export const academyBankNoticeDeliveryLabel="Запись в кабинете. Внешняя доставка не подключена.";
+export type BankStatus={order_id:string;course_id:string;course_title:string;ordered_at:string;amount_minor:number;currency:"RUB";payment_state:string;provider_reference_recorded:boolean;entitlement_active:boolean;entitlement_id?:string;refund_state?:string;refund_id?:string;refund_verified?:boolean;fiscal_receipt_state?:"NOT_VERIFIED";requires_reconciliation:boolean;next_action:string;notices?:AcademyBankNotice[]};
 export type BankHistory={identity_id:string;orders:BankStatus[];next_cursor?:string};
 export type BankRedirect={order_id:string;payment_url:string;state:string};
 export const bankUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,7 +37,18 @@ export function requireBankStatus(value:unknown,expectedCourse?:string,expectedO
  (row.refund_verified!==undefined&&typeof row.refund_verified!=="boolean")||(row.refund_verified===true&&row.refund_state!=="SUCCEEDED")||
  (row.fiscal_receipt_state!==undefined&&row.fiscal_receipt_state!=="NOT_VERIFIED")||
  row.next_action!==nextAction(row))throw new Error("Заказ не подтверждён сервером.");
- return {...row,refund_verified:row.refund_verified===true,fiscal_receipt_state:"NOT_VERIFIED"};
+ let notices:AcademyBankNotice[]|undefined;
+ if(row.notices!==undefined){
+  if(!Array.isArray(row.notices)||row.notices.length>4)throw new Error("История уведомлений не подтверждена.");
+  notices=row.notices.map(value=>{
+   if(!value||typeof value!=="object"||Object.keys(value).length!==4||typeof value.id!=="string"||!bankUUID.test(value.id)||
+    typeof value.purpose!=="string"||!Object.hasOwn(academyBankNoticeLabels,value.purpose)||
+    typeof value.created_at!=="string"||!Number.isFinite(Date.parse(value.created_at))||value.delivery_state!=="TRANSPORT_NOT_CONFIGURED")throw new Error("История уведомлений не подтверждена.");
+   return {id:value.id,purpose:value.purpose,created_at:value.created_at,delivery_state:value.delivery_state};
+  });
+  if(new Set(notices.map(n=>n.id)).size!==notices.length||new Set(notices.map(n=>n.purpose)).size!==notices.length)throw new Error("История уведомлений неоднозначна.");
+ }
+ return {...row,refund_verified:row.refund_verified===true,fiscal_receipt_state:"NOT_VERIFIED",...(notices?{notices}:{})};
 }
 export function requireBankHistory(value:unknown):BankHistory{
  const data=value as BankHistory;

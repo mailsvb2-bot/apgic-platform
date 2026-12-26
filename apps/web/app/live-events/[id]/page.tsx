@@ -1,6 +1,9 @@
 "use client";
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {LiveEventCalendarExportLink} from "../../../src/booking-calendar-export";
+import {liveCalendarAvailable} from "../../../../../packages/contracts/src/booking-calendar-export";
+import {openWebFreeLiveEvent} from "../../../src/free-live-entry";
 import {requireLiveEventNotices,liveEventNoticeLine} from "../../../../../packages/contracts/src/live-event-notices";
 import type {LiveEventNotice} from "../../../../../packages/contracts/src/generated/apgic-v1";
 import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLines,type LiveSeatHold} from "../../../../../packages/contracts/src/live-event-seat";
@@ -8,7 +11,6 @@ import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLin
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
 
 type Registration={id:string;event_id:string;identity_id:string;state:string;registered_at:string;payment_verified?:boolean;event_state?:string;notices?:LiveEventNotice[]};
-type MediaGrant={join_url:string;expires_at:string;role:string};
 function messageFromError(value:unknown){return value instanceof Error?value.message:"Не удалось выполнить операцию."}
 async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
  const r=await fetch(path,{method,credentials:"include",cache:"no-store",headers:method==="POST"?{"Content-Type":"application/json"}:{}});
@@ -24,28 +26,30 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
  const [seatKnown,setSeatKnown]=useState(false);
  const [registration,setRegistration]=useState<Registration|null>(null);
  const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
- const [grant,setGrant]=useState<MediaGrant|null>(null);
+ const entryEpoch=useRef(0),entryLock=useRef(false),readEpoch=useRef(0);
  const [busy,setBusy]=useState(false);
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
  const path=`/v1/live-events/${encodeURIComponent(id)}`;
  const reload=useCallback(async (expectedIdentity?:string)=>{
-  setRegistrationState("CHECKING");setRegistration(null);setGrant(null);
+  const epoch=++readEpoch.current,active=()=>epoch===readEpoch.current;
+  setRegistrationState("CHECKING");setRegistration(null);setSeat(null);setSeatIdentity("");setSeatKnown(false);
   try {
-   const e=await api<LiveEvent>(path);setEvent(e);
+   const e=await api<LiveEvent>(path);if(!active())return;setEvent(e);
    let actor=expectedIdentity;
    if(e.price_minor>0){
     setRegistration(null);setSeatKnown(false);
     const response=await fetch(path+"/seat-hold",{credentials:"include",cache:"no-store",headers:expectedIdentity?{"X-Live-Identity":expectedIdentity}:{}});
     if(!response.ok)throw new Error("Состояние резерва не подтверждено.");
-    const readback=requireLiveSeatReadback(await response.json(),id,expectedIdentity);
+    const readback=requireLiveSeatReadback(await response.json(),id,expectedIdentity);if(!active())return;
     setSeat(readback.hold);setSeatIdentity(readback.identity_id);actor=readback.identity_id;setSeatKnown(true);
    }
    const registrationResponse=await fetch(path+"/registration",{credentials:"include",cache:"no-store",headers:actor?{"X-Live-Identity":actor}:{}});
+   if(!active())return;
    if(registrationResponse.ok){
-    const current=await registrationResponse.json() as Registration;
-    if(!current||typeof current.state!=="string"||(actor&&current.identity_id!==actor))throw new Error("Статус регистрации не подтверждён сервером.");
+    const current=await registrationResponse.json() as Registration;if(!active())return;
+    if(!current||current.event_id!==id||typeof current.state!=="string"||(actor&&current.identity_id!==actor))throw new Error("Статус регистрации не подтверждён сервером.");
     current.notices=requireLiveEventNotices(current.notices);
     if(current.event_state==="CANCELLED"&&e.state!=="CANCELLED")setEvent({...e,state:"CANCELLED"});
     if(current.notices.some(n=>(n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(e.state==="CANCELLED"||current.event_state==="CANCELLED"||current.state!=="REGISTERED")))throw new Error("Статус уведомлений не подтверждён.");
@@ -61,11 +65,19 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
    setRegistrationState("KNOWN");
   }catch(error){
    // Unknown server state must never masquerade as an unregistered visitor.
-   setRegistrationState("UNAVAILABLE");
+   if(!active())return;setRegistrationState("UNAVAILABLE");
    throw error;
   }
  },[path,id]);
- useEffect(()=>{let active=true;reload().catch(e=>{if(active)setError(messageFromError(e))}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[reload]);
+ useEffect(()=>{
+  let active=true;
+  const reset=()=>{entryEpoch.current++;readEpoch.current++;if(entryLock.current)setBusy(false);entryLock.current=false;setRegistration(null);setRegistrationState("CHECKING");setSeat(null);setSeatIdentity("");setSeatKnown(false);setNotice("");};
+  const read=()=>{reset();reload().catch(e=>{if(active)setError(messageFromError(e))}).finally(()=>{if(active)setLoading(false)});};
+  const visibility=()=>{reset();if(document.visibilityState==="visible")read();};
+  read();
+  window.addEventListener("apgic:client-session-established",read);window.addEventListener("pagehide",reset);document.addEventListener("visibilitychange",visibility);
+  return()=>{active=false;entryEpoch.current++;readEpoch.current++;entryLock.current=false;window.removeEventListener("apgic:client-session-established",read);window.removeEventListener("pagehide",reset);document.removeEventListener("visibilitychange",visibility);};
+ },[reload]);
  useEffect(()=>{
   if(!seatKnown||!seatIdentity||busy||!(seat?.payment_status==="AWAITING_CONFIRMATION"||["REQUESTED","SENT","PENDING","AMBIGUOUS"].includes(seat?.refund_status??"")))return;
   const timer=setTimeout(()=>{if(document.visibilityState==="visible")void reload(seatIdentity).catch(e=>setError(messageFromError(e)));},5000);
@@ -76,7 +88,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   try{
    await api(path+"/"+operation,"POST");
    await reload();
-   setGrant(null);
+
    setNotice(operation==="registrations"?"Регистрация подтверждена.":"Регистрация отменена.");
   }catch(e){setError(messageFromError(e))}finally{setBusy(false)}
  }
@@ -92,14 +104,20 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   }catch(e){setError(messageFromError(e));await reload(expected).catch(()=>{})}finally{setBusy(false)}
  }
  async function requestMediaGrant(){
-  if(!event||event.price_minor>0||event.state==="CANCELLED"||registration?.state!=="REGISTERED")return;
-  setBusy(true);setError("");setGrant(null);
+  if(entryLock.current||document.visibilityState!=="visible"||!event||event.price_minor!==0||registrationState!=="KNOWN"||registration?.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registration.event_state??""))return;
+  entryLock.current=true;const epoch=++entryEpoch.current,current=()=>epoch===entryEpoch.current&&document.visibilityState==="visible";
+  setBusy(true);setError("");setNotice("");
   try{
-   const response=await api<MediaGrant>(path+"/join","POST");
-   if(!response.join_url||!response.expires_at)throw new Error("Медиапровайдер не выдал подтверждённый доступ.");
-   setGrant(response);
-  }catch(e){setError(messageFromError(e))}finally{setBusy(false)}
+   const opened=await openWebFreeLiveEvent({eventID:id,registrationID:registration.id,identity:registration.identity_id},current,uri=>{
+    // Do not store or expose a reusable provider URL in the DOM. Explicit
+    // click opens the fresh grant in this tab, without referring URL.
+    const link=document.createElement("a");link.href=uri;link.referrerPolicy="no-referrer";link.rel="noreferrer";document.body.appendChild(link);link.click();link.remove();
+   });
+   if(opened&&current())setNotice("Защищённый вход открыт. Факт участия подтверждает медиасервис.");
+  }catch{if(current()){setError("Не удалось подтвердить защищённый вход. Обновите регистрацию и повторите проверку.");setRegistrationState("UNAVAILABLE");setRegistration(null);}}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
+
  return <main className="site-shell">
   <header className="site-header"><Link className="brand" href="/"><span className="brand-mark">A</span> APGIC</Link><Link href="/live-events">Все мероприятия</Link></header>
   <article className="live-events-panel" aria-live="polite">
@@ -127,13 +145,11 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     {event.state!=="CANCELLED"&&registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
      <p role="status">{event.price_minor>0?(registration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."):"Вы зарегистрированы."}</p>
      <div className="live-action-row">
-      {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>:<p>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</p>}
+      {liveCalendarAvailable(registration.event_state??"",registration.state,event.price_minor===0||registration.payment_verified===true,event.ends_at)&&<LiveEventCalendarExportLink eventID={event.id}/>}
+      {event.price_minor===0&&["PUBLISHED","LIVE"].includes(registration.event_state??"")?<button type="button" disabled={busy} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>:event.price_minor>0?<p>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</p>:null}
       {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void act("unregister")}>Отменить регистрацию</button>:<p>Отмена платной регистрации требует подтверждённого возврата. Автоматическая отмена пока недоступна.</p>}
      </div>
-     {grant&&<p role="status">
-      UCR подтвердил доступ до {new Date(grant.expires_at).toLocaleTimeString("ru-RU")}.{" "}
-      <a href={grant.join_url} target="_blank" rel="noopener noreferrer">Войти в групповую медиасессию</a>.
-     </p>}
+
     </div>:event.price_minor===0&&registrationState==="KNOWN"&&(!registration||registration.state==="CANCELLED")?<button type="button" disabled={busy||event.state!=="PUBLISHED"||event.capacity<=event.registered||event.price_minor!==0} onClick={()=>void act("registrations")}>Зарегистрироваться бесплатно</button>:null}
    </>}
    {notice&&<p role="status">{notice}</p>}

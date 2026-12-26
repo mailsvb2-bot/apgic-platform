@@ -320,6 +320,43 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 		unpaidOrder.PaymentState != "PENDING_PROVIDER" || unpaidOrder.RefundState != "" {
 		t.Fatalf("unpaid CONFIRMED booking obscured missing external capture: %#v err=%v", unpaidOrder, err)
 	}
+	// A ledger-shaped row with the wrong routed account, amount, credit, or
+	// unrelated provider evidence must never authorize the conformance path.
+	// Each deliberate malformed row is confined to its own rolled-back
+	// transaction. Real capture above and the unpaid order remain independent.
+	var unpaidOrderID, providerKind, recipient, currency string
+	var amount int64
+	if err = store.db.QueryRowContext(ctx, `SELECT o.id::text,ci.provider_kind,o.payment_recipient_ref,o.amount_minor,o.currency
+	  FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
+	  JOIN payment_routing_decisions r ON r.id=pa.routing_decision_id JOIN payment_provider_config_versions cfg ON cfg.id=r.provider_config_id
+	  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id WHERE o.booking_id=$1`, unpaidHold.BookingID).Scan(&unpaidOrderID, &providerKind, &recipient, &amount, &currency); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, debit, credit, evidence string
+		amount                        int64
+	}{
+		{"prefix-spoof", "external-provider/attacker/settlement", recipient, providerKind + "/forged", amount},
+		{"wrong-amount", "external-provider/" + providerKind + "/settlement", recipient, providerKind + "/forged", amount + 1},
+		{"wrong-recipient", "external-provider/" + providerKind + "/settlement", "identity/foreign", providerKind + "/forged", amount},
+		{"wrong-evidence", "external-provider/" + providerKind + "/settlement", recipient, "foreign/forged", amount},
+		{"raw-uncommitted-capture", "external-provider/" + providerKind + "/settlement", recipient, providerKind + "/bare-ledger", amount},
+	} {
+		tx, e := store.db.BeginTx(ctx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO ledger_entries(id,debit_account_ref,credit_account_ref,amount_minor,currency,provider_evidence_ref,economic_event_ref,correlation_id) VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,'isolated-negative')`, tc.debit, tc.credit, tc.amount, currency, tc.evidence, unpaidOrderID)
+		if e != nil {
+			tx.Rollback()
+			t.Fatalf("%s fixture %v", tc.name, e)
+		}
+		e = requireCapturedConsultationEntitlement(ctx, tx, unpaidHold.BookingID)
+		tx.Rollback()
+		if !errors.Is(e, ErrConsultationProviderPayload) {
+			t.Fatalf("%s forged ledger admitted or unexpected error: %v", tc.name, e)
+		}
+	}
 	var forgedSessions int
 	if err := store.db.QueryRowContext(ctx,
 		"SELECT count(*) FROM consultation_sessions WHERE booking_id=$1::uuid",

@@ -2,7 +2,7 @@
 // DO NOT EDIT.
 export const apiContractVersion = "0.10.0-r0-remote-config" as const;
 
-export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyStoreSubscriptionProviderObservation" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelClientConsultationPackagePreparation" | "cancelMyLiveEventSeat" | "cancelOrder" | "completeConsultation" | "configureConsultationPackageTerms" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getAcademySellerBankHistory" | "getBookingFulfillment" | "getBookingNotices" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientConsultationPackagePreparations" | "getClientPersonal" | "getClientReservationWithdrawal" | "getConsultationClientOutcome" | "getConsultationPackageConfiguration" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listClientReservations" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMyAIPackages" | "listMyFreeLiveEventRegistrations" | "listMyLiveEventPurchases" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "prepareClientConsultationPackage" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readAdminConsultationCheckoutReadiness" | "readFinanceCaptureAttempt" | "readFinanceDiscrepancy" | "readMyConsultationCheckoutReadiness" | "readMyLiveEventSeat" | "readSpecialistFinanceReport" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "reserveMyLiveEventSeat" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile" | "withdrawClientReservation";
+export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyStoreSubscriptionProviderObservation" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelClientConsultationPackagePreparation" | "cancelMyLiveEventSeat" | "cancelOrder" | "completeConsultation" | "configureConsultationPackageTerms" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "exportLiveEventCalendar" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getAcademySellerBankHistory" | "getBookingFulfillment" | "getBookingNotices" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientConsultationPackagePreparations" | "getClientPersonal" | "getClientReservationWithdrawal" | "getClientWaitlist" | "getConsultationClientOutcome" | "getConsultationPackageConfiguration" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "getVerifiedSpecialistFeedback" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listClientReservations" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMyAIPackages" | "listMyFreeLiveEventRegistrations" | "listMyLiveEventPurchases" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "prepareClientConsultationPackage" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readAdminConsultationCheckoutReadiness" | "readFinanceCaptureAttempt" | "readFinanceDiscrepancy" | "readMyConsultationCheckoutReadiness" | "readMyLiveEventSeat" | "readSpecialistFinanceReport" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "reserveMyLiveEventSeat" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile" | "withdrawClientReservation";
 
 export interface AIPackageHistory {
   checkout_state: "STORE_CHECKOUT_UNAVAILABLE";
@@ -36,6 +36,13 @@ export interface AcademyBankOrderHistory {
   orders: Array<AcademyBankOrderStatus>;
 }
 
+export interface AcademyBankOrderNotice {
+  created_at: string;
+  delivery_state: "TRANSPORT_NOT_CONFIGURED";
+  id: string;
+  purpose: "ACADEMY_ORDER_CREATED" | "ACADEMY_PAYMENT_CONFIRMED" | "ACADEMY_ACCESS_GRANTED" | "ACADEMY_REFUND_CONFIRMED";
+}
+
 export interface AcademyBankOrderStatus {
   amount_minor: number;
   course_id: string;
@@ -45,6 +52,7 @@ export interface AcademyBankOrderStatus {
   entitlement_id?: string;
   fiscal_receipt_state: "NOT_VERIFIED";
   next_action: "OPEN_COURSE" | "REFUNDED" | "WAIT_REFUND" | "CONTINUE_CHECKOUT" | "WAIT_ACCESS" | "PAYMENT_FAILED" | "CHECK_STATUS" | "RECONCILE";
+  notices: Array<AcademyBankOrderNotice>;
   order_id: string;
   ordered_at: string;
   payment_state: "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
@@ -352,6 +360,38 @@ export interface ClientPersonalView {
 export interface ClientReservationList {
   identity_id: string;
   items: Array<ReservationWithdrawal>;
+}
+
+export interface ClientWaitlistCandidate {
+  currency: "RUB";
+  display_name: string;
+  price_minor: number;
+  slot: Slot;
+}
+
+export interface ClientWaitlistEntry {
+  candidates: Array<ClientWaitlistCandidate>;
+  hold?: SlotHold;
+  request: ClientWaitlistRequest;
+  specialist_name?: string;
+  status: "WAITING" | "AVAILABLE" | "UNAVAILABLE" | "EXPIRED" | "RESERVED" | "TRANSFERRED";
+}
+
+export interface ClientWaitlistRequest {
+  availability_notice?: WaitlistNoticeEvidence;
+  availability_notified_at?: string;
+  before: string;
+  booking_id?: string;
+  help_intent_id: string;
+  id: string;
+  mode: "SPECIFIC" | "EARLIER";
+  rescheduled?: boolean;
+  specialist_id?: string;
+}
+
+export interface ClientWaitlistView {
+  entries: Array<ClientWaitlistEntry>;
+  identity_id: string;
 }
 
 export interface CompleteConsultationRequest {
@@ -1311,7 +1351,27 @@ export interface StoreSubscriptionObservationEnvelope {
 
 export type Surface = "WEB" | "PWA" | "IOS" | "ANDROID";
 
+export interface VerifiedFeedbackReceipt {
+  id: string;
+  rating: number;
+  state: "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
+  submitted_at: string;
+}
+
 export interface VerifiedFeedbackRequest {
   booking_id: string;
   rating: number;
+}
+
+export interface VerifiedFeedbackView {
+  booking_id: string;
+  eligible: boolean;
+  feedback?: VerifiedFeedbackReceipt;
+  identity_id: string;
+}
+
+export interface WaitlistNoticeEvidence {
+  episode_at: string;
+  notice_id: string;
+  state: "REGISTERED" | "NO_VERIFIED_EMAIL" | "QUEUED" | "DISPATCH_UNCONFIRMED" | "SENT" | "DELIVERED" | "SUPPRESSED";
 }

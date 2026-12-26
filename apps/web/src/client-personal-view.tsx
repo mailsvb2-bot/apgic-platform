@@ -223,7 +223,7 @@ export default function ClientPersonalView(){
       <AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
       <ReservationWithdrawalPanel expectedIdentity={data.identity_id} key={data.identity_id+":reservations"} onChanged={r=>{if(r.booking_materialized)void reload()}}/>
-      <ClientWaitlist key={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
+      <ClientWaitlist key={data.identity_id} identity={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>
         <BookingList items={data.history} zone={data.preferences.time_zone} onSaved={()=>void reload()} onSessionLost={revokeSession}/>

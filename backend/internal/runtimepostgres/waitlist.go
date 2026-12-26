@@ -22,6 +22,7 @@ func (c *Checker) SaveWaitlist(ctx context.Context, owner string, r demand.WaitR
 	var valid bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM help_intents i WHERE i.id::text=$2 AND i.identity_id::text=$1 AND i.state='CONFIRMED')
  AND NOT apgic_account_restricted($1::uuid)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')
  AND ($3<>'SPECIFIC' OR EXISTS(SELECT 1 FROM specialist_profiles p WHERE p.id::text=$4 AND p.review_state='APPROVED' AND p.profile_complete))
  AND ($3<>'EARLIER' OR EXISTS(SELECT 1 FROM bookings b JOIN booking_holds h ON h.id=b.hold_id WHERE b.id::text=$5 AND b.client_identity_id::text=$1 AND b.state='CONFIRMED' AND h.help_intent_id::text=$2 AND b.starts_at=$6))
  AND $6>clock_timestamp()`, owner, r.IntentID, r.Mode, r.SpecialistID, r.BookingID, r.Before).Scan(&valid)
@@ -74,7 +75,39 @@ func (c *Checker) SaveWaitlist(ctx context.Context, owner string, r demand.WaitR
 func (c *Checker) ReadWaitlist(ctx context.Context, owner string) ([]demand.WaitRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, journeyWriteTimeout)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT id::text,intent_id::text,mode,COALESCE(specialist_id::text,''),COALESCE(booking_id::text,''),before_at,EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=client_waitlist.id),availability_notified_at FROM client_waitlist WHERE identity_id::text=$1 AND NOT apgic_account_restricted(identity_id) ORDER BY created_at,id`, owner)
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
+    AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, owner).Scan(&allowed); err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, demand.ErrWaitlistDenied
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT w.id::text,w.intent_id::text,w.mode,COALESCE(w.specialist_id::text,''),COALESCE(w.booking_id::text,''),w.before_at,
+    EXISTS(SELECT 1 FROM booking_reschedules r WHERE r.id=w.id),w.availability_notified_at,
+    n.id::text,n.waitlist_notice_at,
+    CASE WHEN n.id IS NULL THEN NULL
+      WHEN dispatch.delivery_id IS NOT NULL AND delivery.state='DELIVERED' THEN 'DELIVERED'
+      WHEN dispatch.delivery_id IS NOT NULL AND delivery.state='SENT' THEN 'SENT'
+      WHEN dispatch.delivery_id IS NOT NULL AND delivery.state='SUPPRESSED' THEN 'SUPPRESSED'
+      WHEN dispatch.delivery_id IS NOT NULL THEN 'DISPATCH_UNCONFIRMED'
+      WHEN NOT EXISTS(SELECT 1 FROM account_email_credentials a WHERE a.identity_id=w.identity_id) THEN 'NO_VERIFIED_EMAIL'
+      WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=n.id AND d.channel='EMAIL' AND d.state='PENDING') THEN 'QUEUED'
+      ELSE 'REGISTERED'
+    END
+    FROM client_waitlist w
+    LEFT JOIN notification_intents n ON n.waitlist_id=w.id AND n.recipient_identity_id=w.identity_id
+      AND n.purpose='WAITLIST_AVAILABLE' AND n.waitlist_notice_at=w.availability_notified_at
+      AND n.expires_at=w.before_at AND n.created_at=n.waitlist_notice_at
+      AND n.idempotency_key='waitlist:'||w.id::text||':'||extract(epoch from n.waitlist_notice_at)::text
+    LEFT JOIN notification_email_dispatches dispatch ON dispatch.intent_id=n.id
+    LEFT JOIN notification_deliveries delivery ON delivery.id=dispatch.delivery_id AND delivery.intent_id=n.id AND delivery.channel='EMAIL'
+    WHERE w.identity_id=$1::uuid ORDER BY w.created_at,w.id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -82,12 +115,27 @@ func (c *Checker) ReadWaitlist(ctx context.Context, owner string) ([]demand.Wait
 	result := make([]demand.WaitRequest, 0)
 	for rows.Next() {
 		var r demand.WaitRequest
-		if err = rows.Scan(&r.ID, &r.IntentID, &r.Mode, &r.SpecialistID, &r.BookingID, &r.Before, &r.Rescheduled, &r.AvailabilityNotifiedAt); err != nil {
+		var noticeID, noticeState sql.NullString
+		var episode sql.NullTime
+		if err = rows.Scan(&r.ID, &r.IntentID, &r.Mode, &r.SpecialistID, &r.BookingID, &r.Before, &r.Rescheduled, &r.AvailabilityNotifiedAt,
+			&noticeID, &episode, &noticeState); err != nil {
 			return nil, err
+		}
+		if noticeID.Valid && episode.Valid && noticeState.Valid {
+			r.AvailabilityNotice = &demand.WaitlistNoticeEvidence{IntentID: noticeID.String, EpisodeAt: episode.Time, State: noticeState.String}
 		}
 		result = append(result, r)
 	}
-	return result, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (c *Checker) DeleteWaitlist(ctx context.Context, owner, id string) error {

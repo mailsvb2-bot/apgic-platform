@@ -205,4 +205,11 @@ func TestVerifiedAcademyEntitlementRecovery(t *testing.T) {
 	if e != nil || replay.Active {
 		t.Fatalf("revoked replay was active: %+v %v", replay, e)
 	}
+	var noticeCount, deliveryCount int
+	if e = store.db.QueryRowContext(ctx, `SELECT
+	  count(*),
+	  (SELECT count(*) FROM notification_deliveries d JOIN notification_intents n ON n.id=d.intent_id WHERE n.academy_order_id=$1)
+	  FROM notification_intents WHERE academy_order_id=$1`, attempt.OrderID).Scan(&noticeCount, &deliveryCount); e != nil || noticeCount != 3 || deliveryCount != 0 {
+		t.Fatalf("entitlement recovery duplicated notices or forged delivery: %d/%d %v", noticeCount, deliveryCount, e)
+	}
 }
