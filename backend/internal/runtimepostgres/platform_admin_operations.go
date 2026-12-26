@@ -24,6 +24,17 @@ func (c *Checker) RecordWorkerObservation(parent context.Context, component, sta
 	return err
 }
 
+// Bound the canonical contribution projection before formatting it. The materialization
+// fence prevents PostgreSQL from expanding the evidence-heavy contribution_minor
+// expression a second time for the percentage; the latest 100, status and evidence
+// semantics stay owned by finance_attested_order_contribution.
+const platformAdminContributionRowsSQL = `WITH selected AS MATERIALIZED (
+	SELECT order_id,currency,status,contribution_minor,platform_fee_minor,created_at
+	FROM finance_attested_order_contribution ORDER BY created_at DESC,order_id LIMIT 100
+) SELECT order_id,currency,status,contribution_minor::text AS contribution_minor,
+	CASE WHEN platform_fee_minor>0 THEN round(100*contribution_minor/platform_fee_minor,2)::text END AS contribution_percent
+FROM selected ORDER BY created_at DESC,order_id`
+
 func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfter string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -33,6 +44,15 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 	}
 	defer tx.Rollback()
 	if err = authorizePlatformAdminRead(ctx, tx, actor, "operations"); err != nil {
+		return nil, err
+	}
+	// The dashboard executes many short aggregate subplans. On a freshly
+	// migrated database, the nested finance evidence views can have large
+	// estimated costs even with no matching rows. LLVM compilation may consume
+	// the entire interactive deadline before a single row is read. Use the
+	// interpreted executor for this transaction only, retaining the deadline,
+	// authorization lock, evidence predicates, and database-wide JIT policy.
+	if _, err = tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
 		return nil, err
 	}
 	var raw []byte
@@ -50,9 +70,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 		'accepted',coalesce(sum(accepted),0),'failed',coalesce(sum(failed),0))
 		FROM account_email_delivery_observations WHERE bucket_hour>=date_trunc('hour',now(),'UTC')-interval '23 hours'),
 		'finance_contributions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
-		SELECT order_id,currency,status,contribution_minor::text AS contribution_minor,
-		CASE WHEN platform_fee_minor>0 THEN round(100*contribution_minor/platform_fee_minor,2)::text END AS contribution_percent
-		FROM finance_attested_order_contribution ORDER BY created_at DESC,order_id LIMIT 100) q),
+		`+platformAdminContributionRowsSQL+`) q),
 		'finance_cost_permissions',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
 		SELECT provider_instance_id AS provider_id,settlement_instruction_id AS settlement_id,category,approved_at,revoked_at
 		FROM finance_provider_cost_permissions ORDER BY approved_at DESC,provider_instance_id,settlement_instruction_id,category LIMIT 100) q),

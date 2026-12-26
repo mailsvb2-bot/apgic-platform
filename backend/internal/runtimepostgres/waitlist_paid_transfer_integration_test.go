@@ -459,12 +459,26 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		if e != nil || !strings.Contains(string(raw), noticeID) || !strings.Contains(string(raw), "TRANSPORT_NOT_CONFIGURED") || !strings.Contains(string(raw), "refund:"+refund) {
 			t.Fatalf("admin notice read %s %v", raw, e)
 		}
+		// A cold interactive admin snapshot must not inherit the server's
+		// expensive JIT setup, nor modify the next operation's session policy.
+		// Constrain this isolated pool to one connection to prove restoration
+		// on the very connection that completed the authorized operation.
+		store.db.SetMaxOpenConns(1)
+		exec("SET jit = on")
+		var backendBefore, backendAfter int
+		if e = store.db.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&backendBefore); e != nil {
+			t.Fatal(e)
+		}
 		operations, e := store.PlatformAdminOperations(ctx, admin, "")
 		var stats struct {
 			Counts map[string]int `json:"counts"`
 		}
 		if e != nil || json.Unmarshal(operations, &stats) != nil || stats.Counts["refund_notices_transport_blocked"] != 1 {
 			t.Fatalf("admin refund notice count %s %v", operations, e)
+		}
+		var jitSetting string
+		if e = store.db.QueryRowContext(ctx, "SELECT pg_backend_pid(),current_setting('jit')").Scan(&backendAfter, &jitSetting); e != nil || backendAfter != backendBefore || jitSetting != "on" {
+			t.Fatalf("admin snapshot changed session JIT policy: before=%d after=%d jit=%s err=%v", backendBefore, backendAfter, jitSetting, e)
 		}
 		if e = store.SetPlatformAdminGrant(ctx, admin, "ci-operator", "synthetic-refund-notice-revoke", true); e != nil {
 			t.Fatal(e)
