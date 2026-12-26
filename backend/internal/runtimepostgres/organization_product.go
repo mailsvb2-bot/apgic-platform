@@ -247,21 +247,39 @@ func (c *Checker) PublishOrganizationProduct(
 		return commerce.ProductSnapshot{}, commerce.ErrProductDirectionInvalid
 	}
 
+	if err := publishProductStateTx(ctx, tx, identityID, organizationID, organizationID, productID, oldStatus, now); err != nil {
+		return commerce.ProductSnapshot{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return commerce.ProductSnapshot{}, fmt.Errorf("commit organization product publish: %w", err)
+	}
+	return c.OrganizationProduct(identityID, organizationID, productID)
+}
+
+// publishProductStateTx is the same Commerce status/audit append used by an
+// admitted organization product and an explicitly authorized Academy identity
+// product. Callers must lock the exact DRAFT product and establish owner scope.
+func publishProductStateTx(ctx context.Context, tx *sql.Tx, identityID, ownerID, scope, productID, oldStatus string, now time.Time) error {
 	publishedAt := now.UTC()
-	if _, err := tx.ExecContext(ctx,
+	result, err := tx.ExecContext(ctx,
 		`UPDATE products
 		    SET status = 'PUBLISHED',
 		        published_at = $3
 		  WHERE id = $1::uuid
-		    AND owner_id = $2::uuid`,
-		productID, organizationID, publishedAt,
-	); err != nil {
-		return commerce.ProductSnapshot{}, fmt.Errorf("publish organization product: %w", err)
+		    AND owner_id = $2::uuid AND status='DRAFT'`,
+		productID, ownerID, publishedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("publish canonical product: %w", err)
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return fmt.Errorf("canonical publication did not update exact draft: %v", e)
 	}
 
 	auditID, err := persistentid.New()
 	if err != nil {
-		return commerce.ProductSnapshot{}, err
+		return err
 	}
 	oldState, _ := json.Marshal(map[string]string{"status": oldStatus})
 	newState, _ := json.Marshal(map[string]string{"status": string(commerce.ProductPublished)})
@@ -269,7 +287,7 @@ func (c *Checker) PublishOrganizationProduct(
 		ID:            auditID,
 		ActorID:       identityID,
 		Action:        "product.published",
-		Scope:         organizationID,
+		Scope:         scope,
 		ResourceRef:   productID,
 		OldState:      oldState,
 		NewState:      newState,
@@ -278,7 +296,7 @@ func (c *Checker) PublishOrganizationProduct(
 		OccurredAt:    publishedAt,
 	})
 	if err != nil {
-		return commerce.ProductSnapshot{}, fmt.Errorf("validate product publication audit: %w", err)
+		return fmt.Errorf("validate product publication audit: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO audit_records (
@@ -289,11 +307,8 @@ func (c *Checker) PublishOrganizationProduct(
 		nullableJSON(record.OldState), nullableJSON(record.NewState), record.Reason,
 		record.PolicyVersion, record.OccurredAt,
 	); err != nil {
-		return commerce.ProductSnapshot{}, fmt.Errorf("append product publication audit: %w", err)
+		return fmt.Errorf("append product publication audit: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return commerce.ProductSnapshot{}, fmt.Errorf("commit organization product publish: %w", err)
-	}
-	return c.OrganizationProduct(identityID, organizationID, productID)
+	return nil
 }

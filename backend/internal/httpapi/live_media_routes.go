@@ -83,7 +83,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 			liveError(w, r, err)
 			return
 		}
-		if event.PriceMinor > 0 {
+		if event.PriceMinor > 0 && !event.PaidReservationsEnabled {
 			liveError(w, r, liveevents.ErrPaymentRequired)
 			return
 		}

@@ -24,7 +24,7 @@ BEGIN
     'RUB',
     'store-evidence/renewal-ci',
     '00000000-0000-0000-0000-00000000aa51',
-    now() + interval '20 minutes'
+    (SELECT occurred_at FROM store_subscription_lifecycle_events WHERE id='00000000-0000-0000-0000-00000000aa60')
   ) AS result;
 
   IF applied OR reason <> 'STORE_EVENT_DUPLICATE' THEN

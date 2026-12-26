@@ -13,6 +13,27 @@ import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentS
 type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
+type CommercialPublication={course_id:string;product_id:string;version_id?:string;version_no?:number;offer_revision:number;price_minor:number;currency:"RUB";product_state:"DRAFT"|"PUBLISHED";seller_approved:boolean;can_publish:boolean;blocking_reason?:string};
+function commercialPublicationLabel(value:CommercialPublication):string{
+ if(value.product_state==="PUBLISHED"&&!value.blocking_reason)return "Платное предложение опубликовано. Банк отдельно проверяется при оплате.";
+ if(value.product_state==="PUBLISHED"&&value.blocking_reason==="SELLER_NOT_APPROVED")return "Предложение опубликовано, но подтверждённое подключение продавца к банку недоступно.";
+ if(value.can_publish)return "Готово к отдельной коммерческой публикации. До неё платное предложение скрыто от покупателей.";
+ switch(value.blocking_reason){
+ case "CURRICULUM_NOT_READY":return "Сначала опубликуйте учебную программу с подтверждёнными авторскими правами.";
+ case "PAID_OFFER_REQUIRED":return "Сначала сохраните платную цену курса.";
+ case "DELIVERY_NOT_READY":return "Публикация продажи недоступна: доставка всех учебных материалов ещё не подтверждена.";
+ case "SELLER_NOT_APPROVED":return "Для коммерческой публикации нужно подтверждённое оператором подключение продавца к банку.";
+ case "PRODUCT_SCOPE_INACTIVE":return "Коммерческая деятельность этого товара недоступна.";
+ case "PRODUCT_OWNER_UNSUPPORTED":return "Публикацию товара выполняет его действующий владелец в существующем кабинете.";
+ default:return "Коммерческая публикация пока недоступна.";
+ }
+}
+function validCommercialPublication(value:CommercialPublication,course:{id:string;product_id:string}):boolean{
+ return Boolean(value&&value.course_id===course.id&&value.product_id===course.product_id&&["DRAFT","PUBLISHED"].includes(value.product_state)&&
+  typeof value.seller_approved==="boolean"&&typeof value.can_publish==="boolean"&&Number.isSafeInteger(value.offer_revision)&&value.offer_revision>=0&&Number.isSafeInteger(value.price_minor)&&value.price_minor>=0&&value.currency==="RUB"&&
+  (!value.version_id||bankUUID.test(value.version_id))&&(!value.can_publish||(value.product_state==="DRAFT"&&value.seller_approved&&value.version_id&&value.offer_revision>0&&value.price_minor>0&&!value.blocking_reason)));
+}
+
 type Module = {id:string;version_id:string;title:string;ordinal:number};
 type Lesson = {id:string;module_id:string;title:string;kind:"READING"|"VIDEO"|"ASSESSMENT";ordinal:number;body?:string;media_asset_ref?:string;completed?:boolean;passing_score?:number;available?:boolean};
 type AuthorOutline = {state:string;version_id:string;modules:Module[];lessons:Lesson[]};
@@ -129,6 +150,10 @@ export default function AcademyPage(){
  const [publishError,setPublishError]=useState("");
  const [rightsFeedback,setRightsFeedback]=useState("");
  const [offerFeedback,setOfferFeedback]=useState<{kind:"success"|"error";message:string}|null>(null);
+ const [commercialPublication,setCommercialPublication]=useState<CommercialPublication|null>(null);
+ const [commercialError,setCommercialError]=useState("");
+ const [commercialBusy,setCommercialBusy]=useState(false);
+ const commercialLock=useRef(false),commercialReadEpoch=useRef(0);
  const rightsInputRef=useRef<HTMLInputElement>(null);
  // The OAuth callback is consumed once per navigation; an unrelated refresh
  // must not reopen media and erase unsaved work in another editor step.
@@ -152,7 +177,7 @@ export default function AcademyPage(){
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;
-  setCourse(null);setActiveEnrollment(null);setModules([]);setLessons([]);
+  setCourse(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
@@ -327,6 +352,51 @@ export default function AcademyPage(){
   document.getElementById(hash.slice(1))?.scrollIntoView({block:"start"});
  },[view,catalog]);
 
+ const readCommercialPublication=useCallback(async(selected:Course)=>{
+  const epoch=++commercialReadEpoch.current,identity=identityEpoch.current;
+  setCommercialPublication(null);setCommercialError("");
+  try{
+   const value=await api<CommercialPublication>(`/v1/academy/courses/${selected.id}/commercial-publication`);
+   if(epoch!==commercialReadEpoch.current||identity!==identityEpoch.current||projection.current?.id!==selected.id)return;
+   if(!validCommercialPublication(value,selected))throw new Error("Коммерческое состояние не подтверждено сервером.");
+   setCommercialPublication(value);
+  }catch(error){if(epoch===commercialReadEpoch.current&&identity===identityEpoch.current&&projection.current?.id===selected.id){
+   if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+   setCommercialError(error instanceof Error?error.message:"Не удалось проверить коммерческую публикацию.");
+  }}
+ },[invalidateIdentityViews]);
+ useEffect(()=>{
+  if(view==="courses"&&course&&course.access_mode==="PAID")void readCommercialPublication(course);
+  else{commercialReadEpoch.current++;setCommercialPublication(null);setCommercialError("");}
+ },[view,course,readCommercialPublication]);
+ async function publishCommercialOffer(){
+  const selected=course,state=commercialPublication;
+  if(!selected||!state||!state.can_publish||!state.version_id||commercialLock.current||offerMode!=="PAID"||Number(offerPriceRub)*100!==state.price_minor||selected.price_minor!==state.price_minor)return;
+  const epoch=projectionEpoch.current,identity=identityEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&projection.current?.id===selected.id;
+  commercialLock.current=true;setCommercialBusy(true);setCommercialError("");
+  try{
+   const published=await api<CommercialPublication>(`/v1/academy/courses/${selected.id}/commercial-publication`,{
+    expected_version_id:state.version_id,expected_offer_revision:state.offer_revision,
+   });
+   if(!current())return;
+   if(!validCommercialPublication(published,selected)||published.product_state!=="PUBLISHED"||published.version_id!==state.version_id||published.offer_revision!==state.offer_revision||published.price_minor!==state.price_minor)throw new Error("Коммерческая публикация не подтверждена.");
+   const confirmed=await api<CommercialPublication>(`/v1/academy/courses/${selected.id}/commercial-publication`);
+   if(!current())return;
+   if(!validCommercialPublication(confirmed,selected)||confirmed.product_state!=="PUBLISHED"||confirmed.version_id!==state.version_id||confirmed.offer_revision!==state.offer_revision||confirmed.price_minor!==state.price_minor)throw new Error("Коммерческая публикация не подтверждена повторным чтением.");
+   setCommercialPublication(confirmed);
+   // Public catalog is never inferred from author-only write response.
+   const publicCatalog=await api<{courses:Course[]}>("/v1/academy/courses");
+   if(current())setCatalog(publicCatalog.courses);
+  }catch(error){if(current()){
+   if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+   // Unknown response can be a committed publication. Reconcile read-only;
+   // never automatically repeat the explicit mutation.
+   await readCommercialPublication(selected);
+   if(current())setCommercialError(error instanceof Error?error.message:"Не удалось подтвердить публикацию.");
+  }}finally{commercialLock.current=false;setCommercialBusy(false);}
+ }
+
  async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<unknown>|unknown){
   const navigation=navigationEpoch.current;
   setBusy(true);setNotice("");
@@ -368,7 +438,7 @@ export default function AcademyPage(){
  }
  const loadOutline=useCallback(async (selected:Course)=>{
   const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;
-  setPublishError("");setRightsFeedback("");setOfferFeedback(null);setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
+  setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
   setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);
@@ -1085,30 +1155,31 @@ export default function AcademyPage(){
      if(offerMode==="PAID"&&(!Number.isSafeInteger(rub)||rub<1||rub>100000000)){
       setOfferFeedback({kind:"error",message:"Укажите цену целым числом от 1 до 100 000 000 ₽."});return;
      }
+     const selected=course,epoch=projectionEpoch.current,identity=identityEpoch.current;
+     const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&projection.current?.id===selected.id;
      setOfferFeedback(null);setBusy(true);
      try{
-      const saved=await api<CourseOffer>(`/v1/academy/courses/${course.id}/offer`,{
+      const saved=await api<CourseOffer>(`/v1/academy/courses/${selected.id}/offer`,{
        access_mode:offerMode,price_minor:offerMode==="FREE"?0:rub*100
       });
+      if(!current())return;
       const readback=await api<{courses:Course[]}>("/v1/academy/my-courses");
-      const confirmed=readback.courses.find(item=>item.id===course.id);
+      if(!current())return;
+      const confirmed=readback.courses.find(item=>item.id===selected.id);
       if(!confirmed||confirmed.access_mode!==saved.access_mode||confirmed.price_minor!==saved.price_minor){
        throw new Error("Сохранение не подтверждено сервером. Перезагрузите список курсов.");
       }
-      setCourse(old=>old?{...old,access_mode:confirmed.access_mode,price_minor:confirmed.price_minor,currency:confirmed.currency}:old);
+      setCourse(old=>old?.id===selected.id?{...old,access_mode:confirmed.access_mode,price_minor:confirmed.price_minor,currency:confirmed.currency}:old);
       setMine(readback.courses);
-      // The author readback is the canonical saved state. Keep the catalog
-      // projection in sync immediately, including newly opened courses.
-      setCatalog(items=>{
-       const other=items.filter(item=>item.id!==confirmed.id);
-       return confirmed.state==="PUBLISHED"&&
-        (confirmed.access_mode==="FREE"||confirmed.access_mode==="PAID")?
-        [...other,confirmed]:other;
-      });
+      // Saving a price is not commercial publication. Only the public
+      // catalog owner can project the newly available course.
+      try{const publicCatalog=await api<{courses:Course[]}>("/v1/academy/courses");if(current()){setCatalog(publicCatalog.courses);setCatalogError("");}}
+      catch{if(current())setCatalogError("Не удалось подтвердить актуальный публичный каталог.");}
+      if(!current())return;
       setOfferFeedback({kind:"success",message:saved.access_mode==="FREE"?
-       (course.state==="PUBLISHED"?"Сохранено: курс доступен бесплатно.":"Сохранено: бесплатный доступ после публикации курса."):"Сохранено: "+(saved.price_minor/100).toLocaleString("ru-RU")+" ₽. Приём платежей пока не подключён."});
+       (course.state==="PUBLISHED"?"Сохранено: курс доступен бесплатно.":"Сохранено: бесплатный доступ после публикации курса."):"Сохранено: "+(saved.price_minor/100).toLocaleString("ru-RU")+" ₽. Для платного курса проверьте коммерческую публикацию."});
      }catch(error){
-      setOfferFeedback({kind:"error",message:error instanceof Error?error.message:"Не удалось сохранить условия доступа."});
+      if(current()){if(academyAuthorityRejected(error))invalidateIdentityViews();else setOfferFeedback({kind:"error",message:error instanceof Error?error.message:"Не удалось сохранить условия доступа."});}
      }finally{setBusy(false)}
     }}>
      <fieldset className="academy-offer-choice"><legend>Как открыть курс?</legend>
@@ -1124,9 +1195,21 @@ export default function AcademyPage(){
      <button type="submit" className="academy-blue-button" disabled={busy}>
       {busy?"Сохраняем…":"Сохранить"}
      </button>
-     {offerFeedback&&<p className={offerFeedback.kind==="success"?"academy-inline-result":"academy-inline-error"} role="status">{offerFeedback.message}</p>}
+     {offerFeedback&&<p className={offerFeedback.kind==="success"?"academy-inline-result":"academy-inline-error"} role="status" aria-label="Результат сохранения цены">{offerFeedback.message}</p>}
     </form>
-    {offerMode==="PAID"&&<p className="academy-offer-note">Оплата заработает после подключения Т-Банка. Деньги не проходят через APGIC.</p>}
+    {course.access_mode==="PAID"&&<section aria-label="Коммерческая публикация курса" className="academy-publication-status">
+     <h3>Коммерческая публикация</h3>
+     <p>Публикация программы и сохранение цены сами по себе не открывают платную продажу.</p>
+     {commercialPublication?<p role="status">{commercialPublicationLabel(commercialPublication)}</p>:<p role="status">Коммерческое состояние пока не подтверждено.</p>}
+     {commercialError&&<p role="alert">{commercialError}</p>}
+     <button type="button" disabled={busy||commercialBusy} onClick={()=>void readCommercialPublication(course)}>Проверить состояние продажи</button>
+     {commercialPublication?.can_publish&&<div>
+      <p>Подтверждённая цена продажи: {(commercialPublication.price_minor/100).toLocaleString("ru-RU")} ₽.</p>
+      {offerMode!=="PAID"||Number(offerPriceRub)*100!==commercialPublication.price_minor?<p>Сначала сохраните изменённые условия продажи.</p>:null}
+      <button type="button" className="academy-blue-button" disabled={busy||commercialBusy||offerMode!=="PAID"||Number(offerPriceRub)*100!==commercialPublication.price_minor||course.price_minor!==commercialPublication.price_minor} onClick={()=>void publishCommercialOffer()}>Опубликовать платное предложение</button>
+     </div>}
+    </section>}
+    {offerMode==="PAID"&&<p className="academy-offer-note">Оплату выполняет внешний банк. Подключение и состояние банка проверяются отдельно при оплате.</p>}
    </div>
   </section>}
   {view==="courses"&&course&&course.state==="PUBLISHED"&&<section className="how-section">

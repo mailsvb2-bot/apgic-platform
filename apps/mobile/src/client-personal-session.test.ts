@@ -67,3 +67,21 @@ test("scoped 404 revalidation distinguishes same owner, foreign session and unav
  const pending=readPersonalBookingScope(session,()=>current,async()=>new Promise<Response>(r=>release=r));
  current=false;release(reply(own));await assert.rejects(pending,/PERSONAL_SESSION_CHANGED/);
 });
+
+test("native subscription read is exact, signed, current-owner-bound and read-only",async()=>{
+ const {subscriptionHistoryPath,subscriptionHistoryPage}=await import("../../../packages/contracts/src/store-subscription-history.ts");
+ const owner="00000000-0000-4000-8000-000000000002",foreign="00000000-0000-4000-8000-000000000099";
+ const path=subscriptionHistoryPath();
+ const payload={identity_id:owner,scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:"2026-12-25T13:00:00Z",items:[]};
+ const send:typeof fetch=async(url,init)=>{assert.equal(url,session.baseURL+path);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);assert.equal(init?.cache,"no-store");return new Response(JSON.stringify(payload));};
+ const own=await readPersonalSessionJSON(session,path,{},()=>true,send);
+ assert.equal(subscriptionHistoryPage(own,owner).identity_id,owner);
+ assert.throws(()=>subscriptionHistoryPage(own,foreign),/SUBSCRIPTION_SESSION_CHANGED/);
+ const blocked:typeof fetch=async()=>{assert.fail("subscription request escaped the read-only owner path");};
+ for(const [target,init] of [[path,{method:"POST"}],[path,{body:"{}"}],["/v1/finance/orders?limit=20",{}],["/v1/finance/subscriptions/../orders?limit=20",{}]] as const)await assert.rejects(readPersonalSessionJSON(session,target,init,()=>true,blocked),/PERSONAL_REQUEST_INVALID/);
+ let release!:(response:Response)=>void,current=true;
+ const pending=readPersonalSessionJSON(session,path,{},()=>current,async()=>new Promise<Response>(resolve=>release=resolve));
+ current=false;release(new Response(JSON.stringify(payload)));await assert.rejects(pending,/PERSONAL_SESSION_CHANGED/);
+ for(const status of [401,403]){const revoked=await readPersonalSessionJSON(session,path,{},()=>true,async()=>new Response(null,{status}));assert.throws(()=>subscriptionHistoryPage(revoked,owner),/SUBSCRIPTION_SESSION_CHANGED/);}
+ const unavailable=await readPersonalSessionJSON(session,path,{},()=>true,async()=>new Response(null,{status:503}));assert.throws(()=>subscriptionHistoryPage(unavailable,owner),/SUBSCRIPTION_HISTORY_UNAVAILABLE/);
+});

@@ -7,9 +7,10 @@ export async function readPersonalSessionJSON(
   session:PersonalSession,path:string,init:RequestInit,current:()=>boolean,send:typeof fetch=fetch,
 ):Promise<PersonalSessionResponse>{
   if(!current())throw new Error("PERSONAL_SESSION_CHANGED");
-  if(!path.startsWith("/v1/client/")||path.startsWith("//"))throw new Error("PERSONAL_REQUEST_INVALID");
+  const subscriptionRead=path.startsWith("/v1/finance/subscriptions?")&&(!init.method||init.method==="GET")&&init.body==null;
+  if((!path.startsWith("/v1/client/")&&!subscriptionRead)||path.startsWith("//"))throw new Error("PERSONAL_REQUEST_INVALID");
   const url=new URL(path,session.baseURL);
-  if(url.origin!==new URL(session.baseURL).origin||!url.pathname.startsWith("/v1/client/"))
+  if(url.origin!==new URL(session.baseURL).origin||(!url.pathname.startsWith("/v1/client/")&&!(subscriptionRead&&url.pathname==="/v1/finance/subscriptions")))
     throw new Error("PERSONAL_REQUEST_INVALID");
   const headers=new Headers(init.headers);
   headers.set("Accept","application/json");

@@ -330,8 +330,10 @@ jobs:
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r2_r3_signed_payment_admission.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r3_consultation_outcome_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r9_live_events_invariants.sql
-          (cd backend && APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^TestLiveCommercialDraftProductIsolationPostgres$' -count=1 -v)
+          (cd backend && APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres)$' -count=1 -v)
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r4_store_lifecycle_invariants.sql
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/runtimepostgres -run '^(TestStoreSubscriptionOwnerLifecycleExpiryAndReplay|TestStoreSubscriptionConcurrentEventsAndRestart)$' -count=1 -v)
+          (cd backend && APGIC_FINANCE_TEST_DATABASE_URL='postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable' go test ./internal/httpapi -run '^TestStoreSubscriptionHistorySignedPostgres$' -count=1 -v)
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r2_refund_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_invariants.sql
           psql -h 127.0.0.1 -U apgic -d apgic_ci -v ON_ERROR_STOP=1 -f backend/migrations/ci_r6_instant_duty_journey.sql
@@ -386,7 +388,7 @@ jobs:
             psql -h 127.0.0.1 -U apgic -d apgic_entitlement_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           (cd backend && go test ./internal/runtimepostgres -run '^TestVerifiedAcademyEntitlementRecovery$' -count=1 -v)
-      - name: Prove signed Academy purchase recovery across devices and restart
+      - name: Prove signed Academy commercial publication and purchase recovery across devices and restart
         shell: bash
         env:
           PGPASSWORD: apgic
@@ -398,7 +400,7 @@ jobs:
           for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
             psql -h 127.0.0.1 -U apgic -d apgic_purchase_recovery_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
-          (cd backend && go test ./internal/httpapi -run '^TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres$' -count=1 -v)
+          (cd backend && go test ./internal/httpapi -run '^TestAcademy(BankRecoveryAcrossDevicesAndRestartPostgres|ExplicitCommercialPublicationSignedPostgres)$' -count=1 -v)
       - name: Prove R8 isolated paid course journey, refund revocation and author reports
         shell: bash
         env:

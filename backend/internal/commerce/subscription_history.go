@@ -1,0 +1,29 @@
+package commerce
+
+import (
+	"errors"
+	"time"
+)
+
+// StoreSubscriptionHistory is a current projection of verified store rights.
+// It does not expose an internal balance, initiate renewal, or cancel billing.
+type StoreSubscriptionHistory struct {
+	IdentityID string                  `json:"identity_id"`
+	Scope      string                  `json:"scope"`
+	ObservedAt time.Time               `json:"observed_at"`
+	Items      []StoreSubscriptionItem `json:"items"`
+	NextCursor string                  `json:"next_cursor,omitempty"`
+}
+type StoreSubscriptionItem struct {
+	EntitlementID      string                      `json:"entitlement_id"`
+	ProductRef         string                      `json:"product_ref"`
+	AccessState        string                      `json:"access_state"`
+	AccessAllowed      bool                        `json:"access_allowed"`
+	PurchaseRecordedAt time.Time                   `json:"purchase_recorded_at"`
+	ProviderObservedAt *time.Time                  `json:"provider_observed_at,omitempty"`
+	PeriodEndKnown     bool                        `json:"period_end_known"`
+	Management         SubscriptionExitInstruction `json:"management"`
+}
+
+var ErrSubscriptionHistoryInvalid = errors.New("invalid subscription history request")
+var ErrSubscriptionHistoryCursor = errors.New("subscription history cursor not owned")

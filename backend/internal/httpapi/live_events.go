@@ -76,6 +76,7 @@ func liveError(w http.ResponseWriter, r *http.Request, err error) {
 }
 func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector.WebhookPublicKeyResolver,
 	sessions *clientSessionManager, sessionConfigErr error, now func() time.Time, media liveevents.RealMediaProvider) {
+	registerLiveEventSeats(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/organizations/{organizationID}/live-events/{eventID}/attendance", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			liveError(w, r, liveevents.ErrUnavailable)
@@ -222,7 +223,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 				liveError(w, r, liveevents.ErrConflict)
 				return
 			}
-			if current.PriceMinor > 0 && transition.target != liveevents.Cancelled {
+			if current.PriceMinor > 0 && transition.target != liveevents.Cancelled && (transition.target != liveevents.Published || !current.PaidReservationsEnabled) {
 				liveError(w, r, liveevents.ErrPaymentRequired)
 				return
 			}

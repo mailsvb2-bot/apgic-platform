@@ -115,6 +115,15 @@ func ReconcileStoreLifecycle(
 		}, nil
 	}
 
+	// Match the canonical SQL owner: a non-financial observation cannot
+	// restore access following a hold or ended subscription.
+	if (event.Type == StoreEventGraceStarted &&
+		(current.State == SubscriptionHold || current.State == SubscriptionExpired || current.State == SubscriptionRevoked)) ||
+		(current.State == SubscriptionRevoked && (event.Type == StoreEventHoldStarted || event.Type == StoreEventExpired)) ||
+		(current.State == SubscriptionExpired && event.Type == StoreEventHoldStarted) {
+		return StoreLifecycleDecision{}, ErrInvalidStoreLifecycleEvent
+	}
+
 	effect, err := storeLifecycleEffect(event.Type)
 	if err != nil {
 		return StoreLifecycleDecision{}, err
