@@ -165,7 +165,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       </View>)}
       <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{setResumeHold(null);if(r.booking_materialized)void load()}} onResume={r=>setResumeHold({id:r.hold_id,booking_id:r.booking_id,booking_state:r.state,expires_at:r.expires_at})}/>
       {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
-      <ClientWaitlistPanel key={view.identity_id} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
+      <ClientWaitlistPanel key={`client-waitlist:${view.identity_id}`} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
@@ -196,7 +196,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeConsultationCheckoutReadinessPanel key={view.identity_id+":checkout-readiness"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       {(["subscriptions","ai-packages","live-event-purchases","free-live-event-registrations"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
-      <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
+      <ClientDeletionRequest key={`client-deletion:${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
         maxLength={80} value={editing?.display_name??""}
         onChangeText={value=>setEditing(p=>p?{...p,display_name:value}:p)}

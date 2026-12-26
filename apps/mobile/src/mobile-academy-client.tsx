@@ -349,9 +349,9 @@ export function AcademySurface(){
   accessibilityLabel="APGIC Academy">
   <Text style={{fontSize:22,fontWeight:"700"}}>Курсы и обучение</Text>
   <Text>Один учебный профиль на iOS, Android и Web. Сертификат не равен квалификации.</Text>
-  <NativeAcademyAppealReview key={appealReviewGeneration} request={appealReviewRequest}/>
+  <NativeAcademyAppealReview key={`appeal-review:${appealReviewGeneration}`} request={appealReviewRequest}/>
   <Text accessibilityRole="alert">{status}</Text>
-  <NativeAcademyLearningNotifications key={appealReviewGeneration} baseURL={canonicalAPGICOrigin}/>
+  <NativeAcademyLearningNotifications key={`learning-notices:${appealReviewGeneration}`} baseURL={canonicalAPGICOrigin}/>
 
   <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null}
    onPress={()=>void act(loadReviewQueue)}><Text>Проверка работ преподавателем</Text></Pressable>
