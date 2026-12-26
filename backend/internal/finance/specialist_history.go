@@ -8,6 +8,7 @@ import (
 // SpecialistHistory is a bounded consultation-order projection, not a balance
 // or a substitute for provider statements. It includes no buyer identity.
 type SpecialistHistory struct {
+	IdentityID string                  `json:"identity_id"`
 	Scope      string                  `json:"scope"`
 	ObservedAt time.Time               `json:"observed_at"`
 	Items      []SpecialistHistoryItem `json:"items"`
@@ -22,8 +23,12 @@ type SpecialistHistoryItem struct {
 	PaymentState          string       `json:"payment_state"`
 	PaymentCapturedAt     *time.Time   `json:"payment_captured_at,omitempty"`
 	RefundState           string       `json:"refund_state"`
+	SettlementConfirmedAt *time.Time   `json:"settlement_confirmed_at,omitempty"`
+	PayoutConfirmedAt     *time.Time   `json:"payout_confirmed_at,omitempty"`
 	ConfirmedRefundMinor  string       `json:"confirmed_refund_minor"`
 }
 
 var ErrHistoryInvalid = errors.New("invalid finance history page")
 var ErrHistoryCursorNotOwned = errors.New("finance history cursor not owned")
+
+var ErrHistoryDenied = errors.New("finance history account restricted")

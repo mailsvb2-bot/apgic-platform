@@ -2259,7 +2259,7 @@ paths:
     get:
       operationId: listSpecialistFinanceOrders
       summary: Read bounded consultation finance history of the booked specialist
-      description: Seller-only read. An owned consultation order ID is the pagination cursor. No client identity, payment instruction or custody is exposed.
+      description: Seller-only read. An owned consultation order ID is the pagination cursor. Response binds the signed specialist identity; no buyer identity, payment instruction or custody is exposed.
       security:
         - ClientSession: []
       parameters:
@@ -2288,6 +2288,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: The canonical account restriction prohibits history access
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '404':
           description: Cursor is not owned by the session specialist
           content:
@@ -2300,6 +2306,70 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/live-events/{eventID}/seat-hold:
+    parameters:
+      - name: eventID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: readMyLiveEventSeat
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Live-Identity
+          in: header
+          schema: { type: string, format: uuid }
+          description: Optional expected current signed identity, never an authorization credential.
+      responses:
+        '200':
+          description: Owner/event-bound no-store reservation and canonical payment/refund observations. No payment initiation or access grant.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveEventSeatReadback' }
+        '401': { description: Signed account required }
+        '403': { description: Account restricted or expected owner mismatched }
+        '503': { description: Reservation unavailable }
+    post:
+      operationId: reserveMyLiveEventSeat
+      security:
+        - ClientSession: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 128 }
+        - name: X-Live-Identity
+          in: header
+          schema: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Existing canonical time-limited reservation, never payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveEventSeatReservation' }
+        '401': { description: Signed account required }
+        '403': { description: Account or expected owner denied }
+        '409': { description: Capacity or active reservation conflict }
+        '503': { description: Reservation not configured }
+    delete:
+      operationId: cancelMyLiveEventSeat
+      description: Exact expected reservation prevents a stale request from cancelling a newer hold. Legacy clients may omit the fence.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Live-Identity
+          in: header
+          schema: { type: string, format: uuid }
+        - name: X-Live-Hold
+          in: header
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Canonical reservation cancellation, idempotent on the same hold }
+        '401': { description: Signed account required }
+        '403': { description: Expected owner denied }
+        '404': { description: Expected hold not owned by signed actor/event }
+        '503': { description: Reservation unavailable }
   /v1/live-events/me/purchases:
     get:
       operationId: listMyLiveEventPurchases
@@ -2323,6 +2393,24 @@ paths:
         '401': { description: Trusted client session is required }
         '404': { description: Cursor is not owned by the session identity }
         '503': { description: History unavailable }
+  /v1/store-subscription-provider-webhooks:
+    post:
+      operationId: applyStoreSubscriptionProviderObservation
+      description: Optional trusted normalized connector observation. Ed25519 signed, exact original store purchase and scope, ordered nonfinancial events only; no native store verification or payment execution.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StoreSubscriptionObservationEnvelope' }
+      responses:
+        '200':
+          description: Connector receipt and separately confirmed lifecycle application
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoreSubscriptionIngressResult' }
+        '401': { description: Provider signature unverified }
+        '409': { description: Invalid, stale or missing preceding evidence }
+        '503': { description: Connector disabled or unavailable }
   /v1/finance/subscriptions:
     get:
       operationId: listMyStoreSubscriptions
@@ -4178,8 +4266,9 @@ components:
     SpecialistFinanceHistory:
       type: object
       additionalProperties: false
-      required: [scope, observed_at, items]
+      required: [identity_id, scope, observed_at, items]
       properties:
+        identity_id: { type: string, format: uuid }
         scope: { type: string, enum: [SPECIALIST_CONSULTATIONS] }
         observed_at: { type: string, format: date-time }
         items:
@@ -4211,6 +4300,14 @@ components:
           type: string
           format: date-time
           description: First canonical CAPTURED effect time. Absence does not prove a bank-side failure.
+        settlement_confirmed_at:
+          type: string
+          format: date-time
+          description: Occurrence time of the current canonical verified settlement evidence; absent when not provider settled.
+        payout_confirmed_at:
+          type: string
+          format: date-time
+          description: Occurrence time of the current canonical verified final payout; absent unless current canonical payout is provider paid out, including conflict suppression.
         refund_state:
           type: string
           enum: [NOT_REQUESTED, REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS]
@@ -4319,6 +4416,45 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/LiveEventPurchaseItem' }
         next_cursor: { type: string, format: uuid }
+    LiveEventSeatReservation:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, product_id, price_minor, currency, state, expires_at, payment_available]
+      properties:
+        id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        price_minor: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        state: { type: string, enum: [ACTIVE, CONSUMED, EXPIRED, CANCELLED] }
+        expires_at: { type: string, format: date-time }
+        payment_available: { type: boolean, enum: [false] }
+    LiveEventSeatState:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, product_id, price_minor, currency, state, expires_at, payment_available, payment_status, refund_status]
+      properties:
+        id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        price_minor: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        state: { type: string, enum: [ACTIVE, CONSUMED, EXPIRED, CANCELLED] }
+        expires_at: { type: string, format: date-time }
+        payment_available: { type: boolean, enum: [false] }
+        payment_status: { type: string, enum: [NOT_STARTED, CAPTURED, AWAITING_CONFIRMATION, FAILED, UNKNOWN] }
+        refund_status: { type: string, enum: [NONE, REQUESTED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL, UNKNOWN] }
+    LiveEventSeatReadback:
+      type: object
+      additionalProperties: false
+      required: [identity_id, event_id, hold]
+      properties:
+        identity_id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        hold:
+          oneOf:
+            - $ref: '#/components/schemas/LiveEventSeatState'
+            - type: 'null'
     LiveEventPurchaseItem:
       type: object
       additionalProperties: false
@@ -4340,6 +4476,52 @@ components:
         payment_status: { type: string, enum: [NOT_STARTED, CAPTURED, AWAITING_CONFIRMATION, FAILED, UNKNOWN] }
         refund_status: { type: string, enum: [NONE, REQUESTED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL, UNKNOWN] }
         payment_verified: { type: boolean, description: Canonical registration proof; not a media token. }
+        notices:
+          type: array
+          maxItems: 12
+          items: { $ref: '#/components/schemas/LiveEventNotice' }
+    LiveEventNotice:
+      type: object
+      additionalProperties: false
+      required: [purpose, created_at, state]
+      properties:
+        purpose: { type: string, enum: [LIVE_EVENT_REGISTERED, LIVE_EVENT_REMINDER, LIVE_EVENT_CANCELLED, LIVE_EVENT_REFUND_REQUESTED, LIVE_EVENT_REFUND_CONFIRMED] }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+        reminder_code: { type: string, enum: [PT24H, PT2H, PT15M, AT_START] }
+    StoreSubscriptionObservationEnvelope:
+      type: object
+      additionalProperties: false
+      required: [connector_instance_id, external_event_id, stream_id, sequence, key_id, occurred_at, payload, signature]
+      properties:
+        connector_instance_id: { type: string, format: uuid }
+        external_event_id: { type: string, minLength: 1, maxLength: 512 }
+        stream_id: { type: string, description: "Must equal store-subscription/{entitlement_id}." }
+        sequence: { type: integer, minimum: 1 }
+        key_id: { type: string, minLength: 1 }
+        occurred_at: { type: string, format: date-time }
+        payload:
+          type: object
+          additionalProperties: false
+          required: [entitlement_id, original_transaction_id, external_transaction_id, subscription_ref, provider_sequence, event_type, provider_evidence_ref, occurred_at]
+          properties:
+            entitlement_id: { type: string, format: uuid }
+            original_transaction_id: { type: string, minLength: 1, maxLength: 512 }
+            external_transaction_id: { type: string, minLength: 1, maxLength: 512 }
+            subscription_ref: { type: string, minLength: 1, maxLength: 512 }
+            provider_sequence: { type: integer, minimum: 1 }
+            event_type: { type: string, enum: [GRACE_STARTED, HOLD_STARTED, EXPIRED] }
+            provider_evidence_ref: { type: string, minLength: 1, maxLength: 512 }
+            occurred_at: { type: string, format: date-time }
+        signature: { type: string, minLength: 1, description: Base64 Ed25519 connector signature. }
+    StoreSubscriptionIngressResult:
+      type: object
+      additionalProperties: false
+      required: [delivery_decision, lifecycle_applied, reason_code]
+      properties:
+        delivery_decision: { type: string, enum: [APPLY, DUPLICATE] }
+        lifecycle_applied: { type: boolean }
+        reason_code: { type: string, enum: [STORE_EVENT_APPLIED, STORE_EVENT_STALE, STORE_EVENT_DUPLICATE] }
     StoreSubscriptionHistory:
       type: object
       additionalProperties: false
@@ -4369,6 +4551,15 @@ components:
         period_end_known:
           type: boolean
           description: False until authoritative provider term end exists; no assumed expiration or next charge.
+        lifecycle_notice:
+          type: object
+          description: Internal notice for the current signed normalized lifecycle observation, not delivery proof.
+          additionalProperties: false
+          required: [purpose, created_at, state]
+          properties:
+            purpose: { type: string, enum: [STORE_SUBSCRIPTION_GRACE, STORE_SUBSCRIPTION_HOLD, STORE_SUBSCRIPTION_EXPIRED] }
+            created_at: { type: string, format: date-time }
+            state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
         management:
           type: object
           additionalProperties: false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -215,6 +216,13 @@ func TestAcademySellerBankHistorySignedPostgres(t *testing.T) {
 	refund := id()
 	exec(`INSERT INTO refund_requests(id,booking_id,order_id,original_payment_attempt_id,original_provider_config_id,amount_minor,currency,policy_version,policy_decision,reason_code,idempotency_key,execution_owner,state,created_at,updated_at)
  VALUES($1,NULL,$2,$3,$4,$5,'RUB','fixture-direct-refund-v1','ALLOW','FIXTURE_REFUND',$6,'EXTERNAL_PROVIDER','REQUESTED',now(),now())`, refund, attempt.OrderID, attempt.AttemptID, config, attempt.AmountMinor, "fixture-refund-"+refund)
+	t.Setenv("APGIC_TBANK_ACADEMY_REFUND_ENABLED", "false")
+	t.Setenv("APGIC_TBANK_CONSULTATION_REFUND_ENABLED", "false")
+	t.Setenv("APGIC_TBANK_LIVE_EVENT_REFUND_ENABLED", "true")
+	if err = store.AcademyExecuteApprovedBankRefund(ctx, refund); !errors.Is(err, academy.ErrConflict) {
+		t.Fatalf("event flag selected Academy refund %v", err)
+	}
+	t.Setenv("APGIC_TBANK_LIVE_EVENT_REFUND_ENABLED", "false")
 	exec(`UPDATE refund_requests SET state='SENT',provider_reference=(SELECT provider_reference FROM payment_attempts WHERE id=$2),updated_at=now() WHERE id=$1`, refund, attempt.AttemptID)
 	read(path+"?cursor="+other.OrderID, author, 200, &page)
 	if page.Orders[0].VerifiedRefundMinor != nil || page.Orders[0].RefundState != "SENT" || !page.Orders[0].RequiresReconciliation {

@@ -1,4 +1,5 @@
 import type {LiveEventPurchaseHistory,LiveEventPurchaseItem} from "./generated/apgic-v1";
+import {requireLiveEventNotices,liveEventNoticeLine} from "./live-event-notices.ts";
 import {formatFinanceMinor} from "./finance-money.ts";
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isID=(v:unknown):v is string=>typeof v==="string"&&uuid.test(v);
@@ -28,6 +29,11 @@ export function requireLiveEventPurchaseHistory(raw:unknown,expectedIdentity:str
     ||!["NONE","REGISTERED","CANCELLED"].includes(item.registration_state)||item.payment_available!==false
     ||typeof item.payment_verified!=="boolean"
     ||(item.payment_verified&&(item.registration_state!=="REGISTERED"||item.state!=="CONSUMED"||item.payment_status!=="CAPTURED"||!["NONE","FAILED_TERMINAL"].includes(item.refund_status))))throw invalid();
+  const notices=requireLiveEventNotices(item.notices);
+  if(notices.some(n=>((n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(item.event_state==="CANCELLED"||!item.payment_verified))
+    ||(n.purpose==="LIVE_EVENT_CANCELLED"&&item.event_state!=="CANCELLED")
+    ||(n.purpose==="LIVE_EVENT_REFUND_REQUESTED"&&!["REQUESTED","SENT","PENDING","AMBIGUOUS","FAILED_TERMINAL"].includes(item.refund_status))
+    ||(n.purpose==="LIVE_EVENT_REFUND_CONFIRMED"&&item.refund_status!=="SUCCEEDED")))throw invalid();
   ids.add(item.id);
  }
  if(page.next_cursor!==undefined&&(!isID(page.next_cursor)||page.items.length!==limit||page.next_cursor!==page.items.at(-1)?.id))throw invalid();
@@ -39,9 +45,9 @@ export function livePurchaseLines(item:LiveEventPurchaseItem):string[]{
  const event:Record<string,string>={DRAFT:"Черновик",PUBLISHED:"Опубликовано",LIVE:"Идёт",COMPLETED:"Завершено",CANCELLED:"Отменено"};
  const refund:Record<string,string>={REQUESTED:"Возврат запрошен",SENT:"Запрос направлен, исполнение не подтверждено",PENDING:"Возврат ожидает подтверждения банка",AMBIGUOUS:"Статус возврата уточняется",SUCCEEDED:"Возврат подтверждён банком",FAILED_TERMINAL:"Возврат не исполнен",UNKNOWN:"Возврат не подтверждён"};
  return [formatFinanceMinor(item.price_minor,item.currency)+" · исходная стоимость",hold[item.state]+". "+event[item.event_state]+". "+payment[item.payment_status]+".",
-  item.payment_verified?"Подтверждена оплата и регистрация. Возможность входа проверяется отдельно.":item.registration_state==="REGISTERED"?"Регистрация сохранена, право доступа не подтверждено.":"Подтверждённой регистрации нет.",
-  ...(item.refund_status==="NONE"?[]:[refund[item.refund_status]+"."])];
+  item.event_state==="CANCELLED"&&item.registration_state==="REGISTERED"?"Мероприятие отменено. Доступ закрыт. Регистрация ожидает подтверждённого возврата.":item.registration_state==="CANCELLED"&&item.refund_status==="SUCCEEDED"?"Регистрация отменена после подтверждённого возврата.":item.payment_verified?"Подтверждена оплата и регистрация. Возможность входа проверяется отдельно.":item.registration_state==="REGISTERED"?"Регистрация сохранена, право доступа не подтверждено.":"Подтверждённой регистрации нет.",
+  ...(item.refund_status==="NONE"?[]:[refund[item.refund_status]+"."]),...requireLiveEventNotices(item.notices).map(liveEventNoticeLine)];
 }
 export function livePurchaseDetailsPath(item:LiveEventPurchaseItem):string|undefined{
- return ["PUBLISHED","LIVE","COMPLETED"].includes(item.event_state)?"/live-events/"+encodeURIComponent(item.event_id):undefined;
+ return ["PUBLISHED","LIVE","COMPLETED","CANCELLED"].includes(item.event_state)?"/live-events/"+encodeURIComponent(item.event_id):undefined;
 }

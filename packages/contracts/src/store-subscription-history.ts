@@ -19,6 +19,11 @@ export function requireStoreSubscriptionHistory(raw:unknown,limit:number,expecte
     ||!timestamp(item.purchase_recorded_at)||(item.provider_observed_at!==undefined&&!timestamp(item.provider_observed_at))
     ||item.period_end_known!==false||!item.management||item.management.entitlement_id!==item.entitlement_id
     ||item.management.billing_cancelled_by_apgic!==false)throw invalid();
+  const notice=item.lifecycle_notice;
+  if(notice!==undefined){
+   const expected:Record<string,string>={GRACE:"STORE_SUBSCRIPTION_GRACE",HOLD:"STORE_SUBSCRIPTION_HOLD",EXPIRED:"STORE_SUBSCRIPTION_EXPIRED"};
+   if(!notice||notice.state!=="TRANSPORT_NOT_CONFIGURED"||notice.purpose!==expected[item.access_state]||!timestamp(notice.created_at)||!item.provider_observed_at)throw invalid();
+  }
   ids.add(item.entitlement_id);
   const management=item.management;
   if(management.action==="MANAGE_EXTERNALLY"){
@@ -50,5 +55,9 @@ export function subscriptionHistoryError(error:unknown):string{
  const code=error instanceof Error?error.message:"";
  return code==="SUBSCRIPTION_CURSOR_NOT_FOUND"?"Страница недоступна. Обновите список.":code==="SUBSCRIPTION_HISTORY_INVALID"?"Сервер вернул непроверенные сведения.":"Не удалось получить подтверждённые подписки.";
 }
-export const subscriptionStateLabels:Record<string,string>={INITIAL_PURCHASE:"Подтверждена первоначальная покупка",ACTIVE:"Действующая по последнему событию",GRACE:"Льготный период по последнему событию",HOLD:"Доступ приостановлен (удержание оплаты)",EXPIRED:"Подписка истекла",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется сверка",UNVERIFIED:"Право не подтверждено"};
+export const subscriptionStateLabels:Record<string,string>={INITIAL_PURCHASE:"Подтверждена первоначальная покупка",ACTIVE:"Действующая по последнему событию",GRACE:"Льготный период по последнему событию",HOLD:"Доступ приостановлен по событию магазина",EXPIRED:"Подписка истекла",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется сверка",UNVERIFIED:"Право не подтверждено"};
 export const subscriptionPurchaseLabel=(state:string)=>["UNVERIFIED","REVIEW_REQUIRED"].includes(state)?"Запись о покупке":"Покупка подтверждена";
+
+export function subscriptionNoticeLabel(item:StoreSubscriptionHistory["items"][number]):string|undefined{
+ return item.lifecycle_notice?"Изменение подписки зафиксировано в APGIC. Внешнее уведомление не отправлено: доставка ещё не настроена.":undefined;
+}

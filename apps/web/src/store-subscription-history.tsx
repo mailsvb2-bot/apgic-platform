@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {StoreSubscriptionHistory} from "../../../packages/contracts/src/generated/apgic-v1";
-import {subscriptionHistoryPath,subscriptionHistoryPage,subscriptionHistoryError,subscriptionHistoryRefreshMS,subscriptionStateLabels,subscriptionPurchaseLabel} from "../../../packages/contracts/src/store-subscription-history";
+import {subscriptionHistoryPath,subscriptionHistoryPage,subscriptionHistoryError,subscriptionHistoryRefreshMS,subscriptionStateLabels,subscriptionPurchaseLabel,subscriptionNoticeLabel} from "../../../packages/contracts/src/store-subscription-history";
 export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{expectedIdentity:string;onSessionLost:()=>void}){
  const [page,setPage]=useState<StoreSubscriptionHistory|null>(null);
  const [busy,setBusy]=useState(false);
@@ -53,6 +53,7 @@ export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{e
     <p>{subscriptionStateLabels[item.access_state]}. Право по подписке: {item.access_allowed?"действует":"не действует"}.</p>
     <p>{subscriptionPurchaseLabel(item.access_state)} {new Date(item.purchase_recorded_at).toLocaleString("ru-RU")}{item.provider_observed_at?"; последнее событие "+new Date(item.provider_observed_at).toLocaleString("ru-RU"):"; дальнейшее состояние магазина пока не подтверждено"}.</p>
     <p>Срок окончания: неизвестен.</p>
+    {subscriptionNoticeLabel(item)&&<p role="status">{subscriptionNoticeLabel(item)}</p>}
     {item.management.action==="MANAGE_EXTERNALLY"?<a href={item.management.management_target} target="_blank" rel="noopener noreferrer">Управлять подпиской в магазине</a>:<p>Путь управления не подтверждён. Обратитесь в поддержку.</p>}
    </li>)}</ul>}
    <nav aria-label="Страницы подписок">

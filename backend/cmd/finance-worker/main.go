@@ -65,7 +65,7 @@ func main() {
 		// by the signed webhook and independent provider readback.
 		refundCount, refundErr := storage.AcademyExecutePendingBankRefunds(ctx, cfg.batchSize)
 		academyRefunds, consultationRefunds := runtimepostgres.BankRefundExecutionPolicy()
-		recordObservation(ctx, storage, "finance-refunds", refundCount, refundErr, !academyRefunds && !consultationRefunds)
+		recordObservation(ctx, storage, "finance-refunds", refundCount, refundErr, !academyRefunds && !consultationRefunds && !runtimepostgres.LiveEventBankRefundExecutionEnabled())
 		if refundErr != nil && ctx.Err() == nil {
 			log.Printf("APGIC bank refund cycle incomplete: submitted=%d error=%v", refundCount, refundErr)
 		} else if refundCount > 0 {

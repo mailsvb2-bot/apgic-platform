@@ -36,7 +36,15 @@ func (c *Checker) ReadSpecialistFinanceHistory(ctx context.Context, identity, af
 }
 
 func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, after string, limit int) (finance.SpecialistHistory, error) {
-	out := finance.SpecialistHistory{Scope: "SPECIALIST_CONSULTATIONS", Items: []finance.SpecialistHistoryItem{}}
+	var allowed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
+	AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, identity).Scan(&allowed); err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	if !allowed {
+		return finance.SpecialistHistory{}, finance.ErrHistoryDenied
+	}
+	out := finance.SpecialistHistory{IdentityID: identity, Scope: "SPECIALIST_CONSULTATIONS", Items: []finance.SpecialistHistoryItem{}}
 	var before *time.Time
 	if after != "" {
 		var snapshot time.Time
@@ -106,6 +114,38 @@ func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, a
 		}
 		if status == nil {
 			return finance.SpecialistHistory{}, errors.New("inconsistent finance history owner")
+		}
+		// Only disclose dates for the same canonical verified state. An unresolved
+		// contradictory final bank observation must suppress even a prior date.
+		if status.SettlementStatus == "PROVIDER_SETTLED" || status.PayoutStatus == "PROVIDER_PAID_OUT" {
+			var instructionID string
+			if err := tx.QueryRowContext(ctx, `SELECT id::text FROM finance_settlement_instructions WHERE order_id=$1::uuid`, e.id).Scan(&instructionID); err != nil {
+				return finance.SpecialistHistory{}, err
+			}
+			for _, fact := range []struct {
+				active bool
+				kind   string
+				dest   **time.Time
+			}{
+				{status.SettlementStatus == "PROVIDER_SETTLED", "SETTLEMENT_EXECUTED", &e.item.SettlementConfirmedAt},
+				{status.PayoutStatus == "PROVIDER_PAID_OUT", "PAYOUT_EXECUTED", &e.item.PayoutConfirmedAt},
+			} {
+				if !fact.active {
+					continue
+				}
+				evidenceID, _, _, _, found, err := latestEvidenceTx(ctx, tx, instructionID, fact.kind)
+				if err != nil {
+					return finance.SpecialistHistory{}, err
+				}
+				if !found {
+					return finance.SpecialistHistory{}, errors.New("inconsistent verified finance history")
+				}
+				var occurred time.Time
+				if err := tx.QueryRowContext(ctx, `SELECT occurred_at FROM finance_provider_evidence WHERE id=$1::uuid`, evidenceID).Scan(&occurred); err != nil {
+					return finance.SpecialistHistory{}, err
+				}
+				*fact.dest = &occurred
+			}
 		}
 		e.item.Status = status
 		out.Items = append(out.Items, e.item)

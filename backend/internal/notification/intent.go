@@ -17,14 +17,15 @@ const (
 var ErrInvalidIntent = errors.New("invalid notification intent")
 
 type Intent struct {
-	ID             string
-	BookingID      string
-	WaitlistID     string
-	Purpose        string
-	IdempotencyKey string
-	Transactional  bool
-	DataClass      string
-	CreatedAt      time.Time
+	ID                    string
+	BookingID             string
+	WaitlistID            string
+	StoreLifecycleEventID string
+	Purpose               string
+	IdempotencyKey        string
+	Transactional         bool
+	DataClass             string
+	CreatedAt             time.Time
 }
 
 func NewTransactional(intent Intent) (Intent, error) {
@@ -56,6 +57,9 @@ func DeliveryIdempotencyKey(intent Intent, channel Channel, endpointRef string) 
 func (i Intent) validScope() bool {
 	booking := strings.TrimSpace(i.BookingID) != ""
 	waitlist := strings.TrimSpace(i.WaitlistID) != ""
-	return (booking && !waitlist && i.Purpose != "WAITLIST_AVAILABLE") ||
-		(!booking && waitlist && i.Purpose == "WAITLIST_AVAILABLE")
+	store := strings.TrimSpace(i.StoreLifecycleEventID) != ""
+	storePurpose := i.Purpose == "STORE_SUBSCRIPTION_GRACE" || i.Purpose == "STORE_SUBSCRIPTION_HOLD" || i.Purpose == "STORE_SUBSCRIPTION_EXPIRED"
+	return (booking && !waitlist && !store && i.Purpose != "WAITLIST_AVAILABLE" && !storePurpose) ||
+		(!booking && waitlist && !store && i.Purpose == "WAITLIST_AVAILABLE") ||
+		(!booking && !waitlist && store && storePurpose)
 }

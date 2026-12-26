@@ -23,7 +23,7 @@ func (s *testSpecialistFinanceHistory) ReadSpecialistFinanceHistory(_ context.Co
 	if after == "foreign" {
 		return finance.SpecialistHistory{}, finance.ErrHistoryCursorNotOwned
 	}
-	return finance.SpecialistHistory{Scope: "SPECIALIST_CONSULTATIONS", ObservedAt: time.Now(), Items: []finance.SpecialistHistoryItem{}}, nil
+	return finance.SpecialistHistory{IdentityID: id, Scope: "SPECIALIST_CONSULTATIONS", ObservedAt: time.Now(), Items: []finance.SpecialistHistoryItem{}}, nil
 }
 
 func TestSpecialistFinanceHistoryRequiresSignedSessionAndValidPage(t *testing.T) {

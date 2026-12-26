@@ -36,3 +36,18 @@ func TestDeliveryKeyKeepsOneBusinessIntentAcrossChannels(t *testing.T) {
 		t.Fatal("transport must not replace canonical notification intent")
 	}
 }
+
+func TestSubscriptionNoticeUsesLifecycleScopeNotBooking(t *testing.T) {
+	intent := Intent{ID: "intent", StoreLifecycleEventID: "effect", Purpose: "STORE_SUBSCRIPTION_EXPIRED", IdempotencyKey: "notice:effect", DataClass: "TRANSACTIONAL_SUBSCRIPTION", CreatedAt: time.Now()}
+	if _, err := NewTransactional(intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.BookingID = "unrelated-booking"
+	if _, err := NewTransactional(intent); err == nil {
+		t.Fatal("subscription notice borrowed a booking scope")
+	}
+	intent.StoreLifecycleEventID = ""
+	if _, err := NewTransactional(intent); err == nil {
+		t.Fatal("subscription notice lacked lifecycle scope")
+	}
+}

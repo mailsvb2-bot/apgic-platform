@@ -53,12 +53,14 @@ func readStoreSubscriptionHistoryTx(ctx context.Context, tx *sql.Tx, owner, afte
 		return out, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT e.id::text,e.product_ref,apgic_store_subscription_access_status(e.id),
- v.verified_at,r.selected_method_code,observed.updated_at
+ v.verified_at,r.selected_method_code,observed.updated_at,notice.purpose,notice.created_at
  FROM store_entitlements e JOIN store_transaction_verifications v ON v.id=e.verification_id
  AND v.identity_id=e.identity_id AND v.product_ref=e.product_ref AND v.entitlement_kind=e.kind
  JOIN payment_attempts pa ON pa.id=v.payment_attempt_id
  JOIN payment_routing_decisions r ON r.id=pa.routing_decision_id
  LEFT JOIN LATERAL(SELECT max(p.updated_at) AS updated_at FROM store_subscription_projections p WHERE p.entitlement_id=e.id) observed ON true
+ LEFT JOIN LATERAL(SELECT n.purpose,n.created_at FROM store_subscription_projections p JOIN notification_intents n ON n.store_lifecycle_event_id=p.last_event_id AND n.recipient_identity_id=e.identity_id
+ WHERE p.entitlement_id=e.id AND (SELECT count(*) FROM store_subscription_projections check_p WHERE check_p.entitlement_id=e.id)=1 AND n.channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb) notice ON true
  WHERE e.identity_id=$1::uuid AND e.kind='SUBSCRIPTION' AND (NULLIF($2,'') IS NULL OR e.id>NULLIF($2,'')::uuid)
  ORDER BY e.id LIMIT $3`, owner, after, limit+1)
 	if err != nil {
@@ -69,7 +71,9 @@ func readStoreSubscriptionHistoryTx(ctx context.Context, tx *sql.Tx, owner, afte
 		var item commerce.StoreSubscriptionItem
 		var method payments.MethodCode
 		var observed sql.NullTime
-		if err = rows.Scan(&item.EntitlementID, &item.ProductRef, &item.AccessState, &item.PurchaseRecordedAt, &method, &observed); err != nil {
+		var noticeAt sql.NullTime
+		var noticePurpose sql.NullString
+		if err = rows.Scan(&item.EntitlementID, &item.ProductRef, &item.AccessState, &item.PurchaseRecordedAt, &method, &observed, &noticePurpose, &noticeAt); err != nil {
 			return out, err
 		}
 		if item.AccessState == "UNVERIFIED" || item.AccessState == "REVIEW_REQUIRED" {
@@ -82,6 +86,9 @@ func readStoreSubscriptionHistoryTx(ctx context.Context, tx *sql.Tx, owner, afte
 			if observed.Valid {
 				item.ProviderObservedAt = &observed.Time
 			}
+		}
+		if noticePurpose.Valid && noticeAt.Valid && ((item.AccessState == "GRACE" && noticePurpose.String == "STORE_SUBSCRIPTION_GRACE") || (item.AccessState == "HOLD" && noticePurpose.String == "STORE_SUBSCRIPTION_HOLD") || (item.AccessState == "EXPIRED" && noticePurpose.String == "STORE_SUBSCRIPTION_EXPIRED")) {
+			item.LifecycleNotice = &commerce.StoreSubscriptionNotice{Purpose: noticePurpose.String, CreatedAt: noticeAt.Time, State: "TRANSPORT_NOT_CONFIGURED"}
 		}
 		item.AccessAllowed = item.AccessState == "INITIAL_PURCHASE" || item.AccessState == "ACTIVE" || item.AccessState == "GRACE"
 		// No authoritative expiry field exists in the current provider facts. Never

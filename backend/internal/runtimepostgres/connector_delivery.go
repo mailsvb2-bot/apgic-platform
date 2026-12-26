@@ -22,6 +22,18 @@ func (c *Checker) ProcessConnectorWebhook(
 	resolver connector.WebhookPublicKeyResolver,
 	apply ConnectorDomainEffect,
 ) (connector.DeliveryDecision, error) {
+	return c.processConnectorWebhook(ctx, envelope, resolver, apply, false)
+}
+
+// Strict streams require the provider to retry the missing sequence. A gap
+// never commits a deferred receipt without a domain-specific promoter.
+func (c *Checker) processConnectorWebhook(
+	ctx context.Context,
+	envelope connector.WebhookEnvelope,
+	resolver connector.WebhookPublicKeyResolver,
+	apply ConnectorDomainEffect,
+	strictSequence bool,
+) (connector.DeliveryDecision, error) {
 	if c == nil || c.db == nil {
 		return "", errors.New("postgres checker is not initialized")
 	}
@@ -60,6 +72,22 @@ func (c *Checker) ProcessConnectorWebhook(
 		return "", fmt.Errorf("register connector delivery: %w", err)
 	}
 
+	if strictSequence {
+		switch connector.DeliveryDecision(decision) {
+		case connector.DeliveryStale:
+			return "", connector.ErrWebhookSequenceStale
+		case connector.DeliveryDefer:
+			return "", connector.ErrWebhookSequenceGap
+		case connector.DeliveryDuplicate:
+			var state string
+			if err := tx.QueryRowContext(ctx, `SELECT state FROM connector_delivery_receipts WHERE connector_instance_id=$1::uuid AND external_event_id=$2`, envelope.ConnectorInstanceID, envelope.ExternalEventID).Scan(&state); err != nil {
+				return "", err
+			}
+			if state != "APPLIED" {
+				return "", connector.ErrWebhookSequenceGap
+			}
+		}
+	}
 	switch connector.DeliveryDecision(decision) {
 	case connector.DeliveryApply:
 		if err := apply(ctx, tx, append(json.RawMessage(nil), payload...)); err != nil {

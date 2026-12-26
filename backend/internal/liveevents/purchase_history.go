@@ -18,4 +18,5 @@ type PurchaseHistoryItem struct {
 	StartsAt          time.Time `json:"starts_at"`
 	RegistrationState string    `json:"registration_state"`
 	PaymentVerified   bool      `json:"payment_verified"`
+	Notices           []Notice  `json:"notices,omitempty"`
 }

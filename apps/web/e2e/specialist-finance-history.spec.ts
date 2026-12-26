@@ -11,6 +11,8 @@ test("specialist sees consultation finance facts, pages, and clears stale sessio
     payment_state:"SENT",refund_state:"NOT_REQUESTED",confirmed_refund_minor:"0"
   });
   let authorized=true;
+  const owner=id(999);
+  await page.route("**/v1/client/personal",route=>route.fulfill({status:authorized?200:401,contentType:"application/json",body:JSON.stringify({identity_id:owner,as_of:timestamp,preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]})}));
   const cursors:string[]=[];
   await page.route("**/v1/finance/specialist/orders?*",async route=>{
     const cursor=new URL(route.request().url()).searchParams.get("after")??"";
@@ -20,7 +22,7 @@ test("specialist sees consultation finance facts, pages, and clears stale sessio
     }
     const items=cursor?[item(21)]:Array.from({length:20},(_,i)=>item(i+1));
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({
-      scope:"SPECIALIST_CONSULTATIONS",observed_at:timestamp,items,...(cursor?{}:{next_cursor:id(20)})
+      identity_id:owner,scope:"SPECIALIST_CONSULTATIONS",observed_at:timestamp,items,...(cursor?{}:{next_cursor:id(20)})
     })});
   });
   await page.goto("/specialist");

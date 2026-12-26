@@ -1,13 +1,8 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import type {SpecialistFinanceHistory} from "../../../../packages/contracts/src/generated/apgic-v1";
-import {requireSpecialistFinanceHistory} from "../../../../packages/contracts/src/specialist-finance-history";
-import {beneficiaryAmountLabel,describePayout,describeSettlement,reconciliationLabels} from "../../../../packages/contracts/src/finance-order-status";
-import {formatFinanceMinor} from "../../../../packages/contracts/src/finance-money";
-
-const pageSize=20;
-const paymentLabels:Record<string,string>={NOT_STARTED:"Оплата не начата",CREATED:"Попытка создана",SENT:"Ожидает подтверждения",PENDING:"Ожидает подтверждения",AMBIGUOUS:"Требуется сверка",FAILED_TERMINAL:"Неуспешная попытка",SUCCEEDED:"Локальный статус успешный"};
-const refundLabels:Record<string,string>={NOT_REQUESTED:"Нет запроса",REQUESTED:"Запрошен",SENT:"Ожидает банка",PENDING:"Ожидает банка",AMBIGUOUS:"Требуется сверка",FAILED_TERMINAL:"Неуспешный возврат",SUCCEEDED:"Локальный статус успешный"};
+import {requireSpecialistFinanceHistory,specialistFinanceHistoryPath,specialistFinancePageSize,specialistFinanceHistoryLines} from "../../../../packages/contracts/src/specialist-finance-history";
+import {parseClientPersonalView} from "../../../../packages/contracts/src/client-personal";
 
 export function SpecialistFinanceHistoryView(){
   const [page,setPage]=useState<SpecialistFinanceHistory|null>(null);
@@ -27,16 +22,23 @@ export function SpecialistFinanceHistoryView(){
     const timeout=setTimeout(()=>controller.abort(),8000);
     try{
       const cursor=path.current.at(-1)??"";
-      const query=new URLSearchParams({limit:String(pageSize)});
-      if(cursor)query.set("after",cursor);
-      const response=await fetch("/v1/finance/specialist/orders?"+query,{credentials:"include",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
+      const request=(url:string)=>fetch(url,{credentials:"include",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
+      const owner=async()=>{
+        const scope=await request("/v1/client/personal");
+        if(scope.status===401||scope.status===403)throw new Error("Сессия не подтверждена. Войдите снова.");
+        if(!scope.ok)throw new Error("Не удалось подтвердить текущую учётную запись.");
+        return parseClientPersonalView(await scope.json()).identity_id;
+      };
+      const identity=await owner();
+      const response=await request(specialistFinanceHistoryPath(cursor));
       if(response.status===401||response.status===403)throw new Error("Сессия не подтверждена. Войдите снова.");
       if(response.status===404){path.current=[""];throw new Error("Страница больше недоступна. Обновите историю.");}
       if(!response.ok)throw new Error("Не удалось получить историю расчётов.");
-      const result=requireSpecialistFinanceHistory(await response.json(),pageSize);
+      const result=requireSpecialistFinanceHistory(await response.json(),specialistFinancePageSize,identity);
+      if(await owner()!==identity)throw new Error("Учётная запись изменилась. Обновите историю.");
       if(active.current!==controller||controller.signal.aborted)return;
       setPage(result);
-      expire.current=setTimeout(()=>{clear();setError("Сведения устарели. Обновите историю.");},60000);
+      expire.current=setTimeout(()=>{clear();if(document.visibilityState==="visible")void load();},5000);
     }catch(cause){
       if(active.current===controller)setError(controller.signal.aborted?"Сервер не ответил вовремя. Повторите проверку.":cause instanceof Error&&cause.message!=="FINANCE_HISTORY_INVALID"?cause.message:"Сервер вернул непроверенные сведения.");
     }finally{
@@ -59,7 +61,6 @@ export function SpecialistFinanceHistoryView(){
   // Each mount or visibility return obtains a new server read.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
-  const money=(raw:number|string,currency:string)=>formatFinanceMinor(raw,currency,"symbol");
   const time=(value:string)=>new Date(value).toLocaleString("ru-RU");
   return <section className="panel" aria-label="История расчётов по консультациям">
     <h3>История расчётов по консультациям</h3>
@@ -74,16 +75,7 @@ export function SpecialistFinanceHistoryView(){
           return <li key={s.order_id} className="journey-stage">
             <h4>Заказ {s.order_id}</h4>
             <dl>
-              <dt>Заказ зафиксирован</dt><dd>{time(item.order_snapshot_at)}</dd>
-              <dt>Стоимость</dt><dd>{money(s.total_amount_minor,s.currency)}</dd>
-              <dt>Оплата</dt><dd>{item.payment_captured_at?"Подтверждена: "+time(item.payment_captured_at):paymentLabels[item.payment_state]}</dd>
-              <dt>Комиссия по условиям заказа</dt><dd>{money(item.order_commission_minor,s.currency)} (не факт перечисления)</dd>
-              <dt>Комиссия в сформированном расчёте</dt><dd>{s.platform_fee_minor===undefined?"Расчёт ещё не подтверждён":money(s.platform_fee_minor,s.currency)}</dd>
-              <dt>{beneficiaryAmountLabel(s)}</dt><dd>{s.beneficiary_amount_minor===undefined?"Расчёт ещё не подтверждён":money(s.beneficiary_amount_minor,s.currency)}</dd>
-              <dt>Возврат</dt><dd>{refundLabels[item.refund_state]}; зафиксировано в APGIC {money(item.confirmed_refund_minor,s.currency)}</dd>
-              <dt>Расчёт</dt><dd>{describeSettlement(s)}</dd>
-              <dt>Выплата</dt><dd>{describePayout(s)}</dd>
-              <dt>Сверка</dt><dd>{reconciliationLabels[s.reconciliation_outcome]}</dd>
+              {specialistFinanceHistoryLines(item,time).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
             </dl>
           </li>;
         })}
