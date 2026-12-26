@@ -47,6 +47,10 @@ func (c *Checker) SubmitVerifiedFeedback(clientIdentityID, bookingID string, rat
 			AND offer.specialist_identity_id=slot.specialist_identity_id
 		WHERE booking.id=$3::uuid AND booking.client_identity_id=$4::uuid
 			AND booking.state='COMPLETED' AND slot.ends_at <= clock_timestamp()
+            AND NOT apgic_account_restricted($4::uuid)
+            AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$4::uuid AND state<>'REQUESTED')
+            AND EXISTS(SELECT 1 FROM consultation_sessions cs JOIN consultation_lifecycle_facts f ON f.session_id=cs.id
+              WHERE cs.booking_id=booking.id AND cs.state='COMPLETED' AND f.fact_type='ENDED' AND btrim(f.evidence_ref)<>'')
 		RETURNING id::text`, id, rating, bookingID, clientIdentityID).Scan(&savedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, specialist.ErrFeedbackNotEligible
@@ -122,4 +126,46 @@ func (c *Checker) ReviewVerifiedFeedback(feedbackID string, approved bool, revie
 		return fmt.Errorf("audit verified feedback moderation: %w", err)
 	}
 	return tx.Commit()
+}
+
+// ReadVerifiedFeedback uses exactly the same completed live booking and
+// reputation owner as submission. No provider, reviewer or private outcome
+// identifiers are exposed, and the query performs no mutation.
+func (c *Checker) ReadVerifiedFeedback(ctx context.Context, actor, bookingID string) (specialist.FeedbackView, error) {
+	out := specialist.FeedbackView{IdentityID: actor, BookingID: bookingID}
+	if c == nil || c.db == nil {
+		return out, errors.New("PostgreSQL unavailable")
+	}
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) {
+		return out, specialist.ErrFeedbackInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	var id, state sql.NullString
+	var rating sql.NullInt64
+	var submitted sql.NullTime
+	err := c.db.QueryRowContext(ctx, `
+ SELECT (b.state='COMPLETED' AND s.ends_at<=clock_timestamp()
+ AND EXISTS(SELECT 1 FROM consultation_sessions cs JOIN consultation_lifecycle_facts f ON f.session_id=cs.id
+ WHERE cs.booking_id=b.id AND cs.state='COMPLETED' AND f.fact_type='ENDED' AND btrim(f.evidence_ref)<>'')
+ AND feedback.id IS NULL),
+ feedback.id::text,feedback.rating,feedback.state,feedback.submitted_at
+ FROM bookings b JOIN booking_slots s ON s.id=b.slot_id AND s.tenant_scope='specialist/live'
+ JOIN specialist_bookable_offers offer ON offer.id=s.specialist_offer_id AND offer.specialist_identity_id=s.specialist_identity_id
+ LEFT JOIN specialist_verified_feedback feedback ON feedback.booking_id=b.id AND feedback.client_identity_id=b.client_identity_id AND feedback.specialist_id=offer.specialist_id
+ WHERE b.id=$1::uuid AND b.client_identity_id=$2::uuid AND NOT apgic_account_restricted($2::uuid)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$2::uuid AND state<>'REQUESTED')`, bookingID, actor).Scan(&out.Eligible, &id, &rating, &state, &submitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, specialist.ErrFeedbackNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	if id.Valid {
+		if !rating.Valid || !state.Valid || !submitted.Valid {
+			return out, errors.New("invalid persisted feedback")
+		}
+		out.Feedback = &specialist.FeedbackReceipt{ID: id.String, Rating: int(rating.Int64), State: state.String, SubmittedAt: submitted.Time.UTC()}
+	}
+	return out, nil
 }

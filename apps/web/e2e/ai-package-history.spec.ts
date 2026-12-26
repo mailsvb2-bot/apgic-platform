@@ -18,7 +18,7 @@ for(const scenario of ["401","403","foreign","before-owner-changed","after-owner
    if(changed&&scenario==="session-event")return route.fulfill({status:401,json:{}});
    return route.fulfill({json:personal});
   });
-  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{entries:[]}}));
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{identity_id:id,entries:[]}}));
   await page.route("**/v1/academy/bank/orders",route=>route.fulfill({json:{identity_id:id,orders:[]}}));
   await page.route("**/v1/finance/subscriptions?*",route=>route.fulfill(changed&&scenario==="subscription-revoked"?{status:401,json:{}}:{json:sub}));
   await page.route("**/v1/finance/ai-packages?*",async route=>{

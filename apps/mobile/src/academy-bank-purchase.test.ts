@@ -54,3 +54,12 @@ test("404 on a new course creates one exact checkout; invalidated view does not"
  const result=await nativeCoursePurchase(request,course,false,()=>active,buyer);
  assert.equal(result,null);assert.equal(writes,0);
 });
+
+test("commercial notices are exact immutable history and never an external delivery claim",()=>{
+ const notice={id:"00000000-0000-0000-0000-000000000005",purpose:"ACADEMY_ORDER_CREATED",created_at:sent.ordered_at,delivery_state:"TRANSPORT_NOT_CONFIGURED"};
+ assert.deepEqual(requireBankStatus({...sent,notices:[notice]}).notices,[notice]);
+ assert.deepEqual(requireBankStatus({...sent,notices:[]}).notices,[]);
+ for(const bad of [{...notice,delivery_state:"DELIVERED"},{...notice,provider_reference:"private"},{...notice,purpose:"OTHER"},{...notice,created_at:"invalid"}])assert.throws(()=>requireBankStatus({...sent,notices:[bad]}));
+ assert.throws(()=>requireBankStatus({...sent,notices:[notice,notice]}));
+ assert.equal(requireBankStatus({...sent,notices:[{...notice,purpose:"ACADEMY_ACCESS_GRANTED"}]}).entitlement_active,false);
+});

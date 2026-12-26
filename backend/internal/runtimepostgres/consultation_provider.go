@@ -175,24 +175,62 @@ func (c *Checker) ReadConsultationResult(ctx context.Context, bookingID, clientI
 func requireCapturedConsultationEntitlement(ctx context.Context, tx *sql.Tx, bookingID string) error {
 	var paid bool
 	err := tx.QueryRowContext(ctx, `SELECT
-        b.state = 'CONFIRMED'
-        AND EXISTS (
+        b.state = 'CONFIRMED' AND EXISTS (
           SELECT 1 FROM orders o
-          JOIN ledger_entries capture
-            ON capture.economic_event_ref = o.id::text
-          WHERE o.booking_id = b.id
-            AND capture.amount_minor = o.amount_minor
-            AND capture.currency = o.currency
-            AND capture.credit_account_ref = o.payment_recipient_ref
-            AND capture.debit_account_ref LIKE 'external-provider/%'
-            AND btrim(capture.provider_evidence_ref) <> ''
-            AND NOT EXISTS (
-              SELECT 1 FROM ledger_entries refund
-              WHERE refund.economic_event_ref = 'reversal:' || o.id::text
+          JOIN booking_slots slot ON slot.id=b.slot_id
+          JOIN ledger_entries capture ON capture.economic_event_ref=o.id::text
+          JOIN payment_attempts pa ON pa.order_id=o.id
+          JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
+          JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
+          JOIN connector_instances provider ON provider.id=cfg.provider_instance_id
+          WHERE o.booking_id=b.id
+            AND capture.amount_minor=o.amount_minor AND capture.currency=o.currency
+            AND capture.credit_account_ref=o.payment_recipient_ref
+            AND btrim(capture.provider_evidence_ref)<>''
+            AND (
+              -- The actual live checkout owner is the signed TBank capture.
+              -- Execute the same signed capture predicate as order readback,
+              -- with exact routed terminal/evidence and ledger correlation.
+              (slot.tenant_scope='specialist/live'
+               AND route.order_id=o.id AND provider.provider_kind='TBANK'
+               AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
+               AND pa.provider_reference ~ '^tbank/[^/]+/[^/]+$'
+               AND capture.debit_account_ref='external-psp/tbank/'||split_part(pa.provider_reference,'/',2)
+               AND capture.provider_evidence_ref='tbank/confirmed/'||split_part(pa.provider_reference,'/',2)||'/'||split_part(pa.provider_reference,'/',3)
+               AND capture.provider_evidence_ref=pa.provider_evidence_ref
+               AND capture.correlation_id='order/'||o.id::text
+               AND EXISTS(SELECT 1 FROM payment_effects pe
+                 JOIN payment_webhook_receipts w ON w.id=pe.receipt_id AND w.signature_verified
+                 WHERE pe.attempt_id=pa.id AND pe.effect_kind='CAPTURED' AND pe.ledger_entry_id=capture.id
+                   AND pe.provider_evidence_ref=capture.provider_evidence_ref AND w.provider_instance_id=provider.id
+                   AND w.provider_event_id='tbank/captured/'||split_part(pa.provider_reference,'/',2)||'/'||split_part(pa.provider_reference,'/',3))
+               AND (`+liveConsultationCapturedSQL+`)
+               AND (NOT EXISTS(SELECT 1 FROM instant_booking_links i WHERE i.booking_id=b.id) OR apgic_instant_booking_payment_verified(b.id)))
+              OR
+              -- Legacy signed conformance only; it is not a production
+              -- payment source. Match the actual routed provider exactly.
+              (slot.tenant_scope='catalog/conformance'
+               AND provider.config_ref='conformance:'||provider.provider_kind
+               AND capture.debit_account_ref='external-provider/'||provider.provider_kind||'/settlement'
+               AND left(capture.provider_evidence_ref,length(provider.provider_kind)+1)=provider.provider_kind||'/'
+               AND length(capture.provider_evidence_ref)>length(provider.provider_kind)+1
+               AND route.order_id=o.id AND route.selected_rail_code='BANK_TRANSFER_RAIL'
+               AND pa.amount_minor=o.amount_minor AND pa.currency=o.currency
+               AND EXISTS(SELECT 1 FROM outbox_events ev
+                 WHERE ev.event_type='booking.ledger_committed' AND ev.producer='booking-ledger'
+                   AND ev.aggregate_ref='booking/'||b.id::text
+                   AND ev.correlation_id=capture.correlation_id AND ev.causation_id=capture.provider_evidence_ref
+                   AND ev.idempotency_key='booking-ledger:'||o.id::text
+                   AND ev.payload->>'booking_id'=b.id::text AND ev.payload->>'booking_state'='CONFIRMED'
+                   AND ev.payload->>'ledger_entry_id'=capture.id::text AND ev.payload->>'economic_event_ref'=o.id::text))
             )
+            AND NOT EXISTS(SELECT 1 FROM ledger_entries refund WHERE refund.economic_event_ref='reversal:'||o.id::text)
+            AND NOT EXISTS(SELECT 1 FROM payment_attempts uncertain WHERE uncertain.order_id=o.id AND uncertain.state='AMBIGUOUS')
+            AND NOT EXISTS(SELECT 1 FROM payment_effects reversal JOIN payment_attempts rp ON rp.id=reversal.attempt_id WHERE rp.order_id=o.id AND reversal.effect_kind='REFUNDED')
+            AND NOT EXISTS(SELECT 1 FROM refund_requests r WHERE r.order_id=o.id AND r.state IN ('REQUESTED','SENT','PENDING','SUCCEEDED','AMBIGUOUS'))
         )
       FROM bookings b
-      WHERE b.id = $1::uuid
+      WHERE b.id=$1::uuid
       FOR UPDATE OF b`, bookingID).Scan(&paid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrConsultationProviderPayload

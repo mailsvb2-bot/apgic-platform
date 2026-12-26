@@ -8,7 +8,7 @@ for(const scenario of ["refund","401","foreign","503","malformed"] as const){
  test(`paid event recovery retains only verified same-owner history: ${scenario}`,async({page})=>{
   let changed=false,reads=0;
   await page.route("**/v1/client/personal",route=>route.fulfill({json:personal}));
-  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{entries:[]}}));
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{identity_id:owner,entries:[]}}));
   await page.route("**/v1/academy/bank/orders",route=>route.fulfill({json:{identity_id:owner,orders:[]}}));
   await page.route("**/v1/live-events/me/purchases?*",route=>{
    expect(route.request().method()).toBe("GET");reads++;

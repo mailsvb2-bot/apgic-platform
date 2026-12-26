@@ -15,7 +15,7 @@ import (
 // safety incident. Booking ownership is derived inside the transaction.
 func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, bookingID, kind string) (string, error) {
 	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) ||
-		(kind != "COMPLAINT" && kind != "SAFETY_REPORT") {
+		(kind != "COMPLAINT" && kind != "SAFETY_REPORT" && kind != "TECHNICAL_FAILURE") {
 		return "", specialist.ErrFeedbackInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
@@ -35,6 +35,26 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 	}
 	if !allowed {
 		return "", specialist.ErrFeedbackNotEligible
+	}
+	if kind == "TECHNICAL_FAILURE" {
+		if _, err = tx.ExecContext(ctx, `SELECT id FROM bookings WHERE id=$1::uuid FOR UPDATE`, bookingID); err != nil {
+			return "", err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT apgic_booking_technical_report_eligible($1::uuid) OR EXISTS(SELECT 1 FROM booking_service_reports WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE')`, bookingID).Scan(&allowed)
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "", specialist.ErrFeedbackNotEligible
+		}
+		var previous string
+		err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE'`, bookingID).Scan(&previous)
+		if err == nil {
+			return previous, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
 	}
 	id, err := persistentid.New()
 	if err != nil {
@@ -67,13 +87,13 @@ const bookingServiceReportScopeSQL = `SELECT b.id FROM bookings b
  WHERE identity_id=$2::uuid AND state<>'REQUESTED')`
 
 func (c *Checker) ReadBookingServiceReports(ctx context.Context, actor, bookingID string) (specialist.BookingServiceReportView, error) {
-	view := specialist.BookingServiceReportView{BookingID: bookingID, Reports: []specialist.BookingServiceReport{}}
+	view := specialist.BookingServiceReportView{IdentityID: actor, BookingID: bookingID, Reports: []specialist.BookingServiceReport{}}
 	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) {
 		return view, specialist.ErrFeedbackInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text,r.kind,COALESCE(d.outcome,'RECEIVED'),r.created_at,d.decided_at
+	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text,r.kind,COALESCE(d.outcome,'RECEIVED'),r.created_at,d.decided_at,apgic_booking_technical_report_eligible(owned.id)
  FROM (`+bookingServiceReportScopeSQL+`) owned
  LEFT JOIN booking_service_reports r ON r.booking_id=owned.id
  LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id
@@ -88,7 +108,7 @@ func (c *Checker) ReadBookingServiceReports(ctx context.Context, actor, bookingI
 		var id, kind sql.NullString
 		var state string
 		var created, decided sql.NullTime
-		if err = rows.Scan(&id, &kind, &state, &created, &decided); err != nil {
+		if err = rows.Scan(&id, &kind, &state, &created, &decided, &view.TechnicalFailureEligible); err != nil {
 			return view, err
 		}
 		if !id.Valid {

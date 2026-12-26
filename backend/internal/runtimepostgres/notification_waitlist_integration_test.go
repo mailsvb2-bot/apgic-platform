@@ -62,10 +62,10 @@ func proveWaitlistNotificationRevocation(t *testing.T, store *Checker) {
 		)
 		INSERT INTO notification_intents(id,waitlist_id,waitlist_notice_at,purpose,idempotency_key,transactional,data_class,
 		channel_policy_version,created_at,recipient_identity_id,template_version,channel_preferences,not_before,expires_at,consent_basis,sensitive_preview_policy)
-		SELECT $2::uuid,id,availability_notified_at,'WAITLIST_AVAILABLE',$3,true,'PERSONAL',
+		SELECT $2::uuid,id,availability_notified_at,'WAITLIST_AVAILABLE','waitlist:'||id::text||':'||extract(epoch from availability_notified_at)::text,true,'PERSONAL',
 		'waitlist-email-v1',availability_notified_at,identity_id,'waitlist-available-v1',
 		'{"PUSH":false,"EMAIL":true,"SMS":false}'::jsonb,availability_notified_at,before_at,'REQUESTED_WAITLIST','GENERIC_ONLY'
-		FROM marked RETURNING created_at`, request.ID, n.ID, n.IdempotencyKey).Scan(&n.CreatedAt)
+		FROM marked RETURNING created_at,idempotency_key`, request.ID, n.ID).Scan(&n.CreatedAt, &n.IdempotencyKey)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,6 +126,11 @@ func proveWaitlistNotificationRevocation(t *testing.T, store *Checker) {
 	if count, err := store.DeliverWaitlistEmail(ctx, provider, 10, mock); count != 0 || err == nil || calls != 1 {
 		t.Fatalf("new preference dispatch: count=%d calls=%d err=%v", count, calls, err)
 	}
+	requests, err := store.ReadWaitlist(ctx, owner)
+	if err != nil || len(requests) != 1 || requests[0].AvailabilityNotice == nil || requests[0].AvailabilityNotice.State != "DISPATCH_UNCONFIRMED" || requests[0].AvailabilityNotice.IntentID != replacement.ID {
+		t.Fatalf("uncertain episode projection %+v %v", requests, err)
+	}
+
 	if count, err := store.DeliverWaitlistEmail(ctx, provider, 10, mock); count != 0 || err != nil || calls != 1 {
 		t.Fatalf("uncertain dispatch was replayed: count=%d calls=%d err=%v", count, calls, err)
 	}

@@ -62,3 +62,28 @@ func TestBookingExportPrivateUTCAndStableRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveEventExportPrivateCanonicalSnapshot(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	id := "123e4567-e89b-42d3-a456-426614174001"
+	event := LiveEventExport{RegistrationID: id, EventState: "PUBLISHED", RegistrationState: "REGISTERED", Confirmed: true, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), UpdatedAt: now}
+	body, err := RenderLiveEventICS(event, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "PRODID:-//APGIC//Live Event Export//RU\r\n") || !strings.Contains(body, "SUMMARY:Встреча\r\nCLASS:PRIVATE\r\n") || strings.Contains(body, id) {
+		t.Fatalf("unexpected snapshot %q", body)
+	}
+	same, err := RenderLiveEventICS(event, now.Add(time.Minute))
+	if err != nil || same != body {
+		t.Fatal("snapshot not stable")
+	}
+	for _, bad := range []LiveEventExport{{RegistrationID: id, EventState: "CANCELLED", RegistrationState: "REGISTERED", Confirmed: true, StartsAt: event.StartsAt, EndsAt: event.EndsAt, UpdatedAt: now}, {RegistrationID: id, EventState: "PUBLISHED", RegistrationState: "CANCELLED", Confirmed: true, StartsAt: event.StartsAt, EndsAt: event.EndsAt, UpdatedAt: now}, {RegistrationID: id, EventState: "PUBLISHED", RegistrationState: "REGISTERED", Confirmed: false, StartsAt: event.StartsAt, EndsAt: event.EndsAt, UpdatedAt: now}} {
+		if _, err := RenderLiveEventICS(bad, now); err != ErrLiveEventNotExportable {
+			t.Fatalf("export unexpectedly allowed %+v", bad)
+		}
+	}
+	if _, err := RenderLiveEventICS(event, event.EndsAt); err != ErrLiveEventNotExportable {
+		t.Fatal("ended event exported")
+	}
+}

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	execCommand "os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -223,7 +225,7 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
 	}
 	clientCookie, specialistCookie := sign(clientIdentityID), sign(specialistIdentityID)
-	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientSessionKey: key})
+	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientPersonal: store, ClientSessionKey: key})
 	call := func(handler http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -417,6 +419,47 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 			}
 			return id
 		}
+		readEvidence := func(state string) *demand.WaitlistNoticeEvidence {
+			t.Helper()
+			resp := call(api, http.MethodGet, "/v1/client/waitlist", "", clientCookie)
+			var page struct {
+				IdentityID string            `json:"identity_id"`
+				Entries    []demand.WaitView `json:"entries"`
+			}
+			if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &page) != nil || page.IdentityID != clientIdentityID || len(page.Entries) != 1 || page.Entries[0].Request.ID != wait.ID {
+				t.Fatal(resp.Body.String())
+			}
+			if strings.Contains(resp.Body.String(), "@example.invalid") || strings.Contains(resp.Body.String(), "secret://ci/availability") || strings.Contains(resp.Body.String(), "verified-account/") {
+				t.Fatal("private transport endpoint leaked")
+			}
+			notice := page.Entries[0].Request.AvailabilityNotice
+			if state == "" {
+				if notice != nil {
+					t.Fatalf("obsolete episode leaked %+v", notice)
+				}
+				return nil
+			}
+			if notice == nil || notice.State != state || page.Entries[0].Request.AvailabilityNotifiedAt == nil || !notice.EpisodeAt.Equal(*page.Entries[0].Request.AvailabilityNotifiedAt) {
+				t.Fatalf("wanted %s, got %+v", state, notice)
+			}
+			return notice
+		}
+		noEmail := readEvidence("NO_VERIFIED_EMAIL")
+		foreign := call(api, http.MethodGet, "/v1/client/waitlist", "", specialistCookie)
+		if foreign.Code != 200 || strings.Contains(foreign.Body.String(), noEmail.IntentID) {
+			t.Fatal("foreign waitlist episode")
+		}
+		denied := httptest.NewRequest(http.MethodGet, "/v1/client/waitlist", nil)
+		denied.AddCookie(specialistCookie)
+		denied.Header.Set("X-Waitlist-Identity", clientIdentityID)
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, denied)
+		if rec.Code != 403 {
+			t.Fatalf("waitlist identity fence %d", rec.Code)
+		}
+		if got := call(api, http.MethodGet, "/v1/client/waitlist?identity_id="+clientIdentityID, "", specialistCookie); got.Code != 400 {
+			t.Fatalf("accepted query identity %d", got.Code)
+		}
 		provider := newID()
 		email := clientIdentityID + "@example.invalid"
 		if _, err := store.db.ExecContext(ctx, `INSERT INTO account_email_credentials(identity_id,email,password_hash,verified_at) VALUES ($1::uuid,$2,'test-only',now())`, clientIdentityID, email); err != nil {
@@ -425,6 +468,7 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		if _, err := store.db.ExecContext(ctx, `INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref) VALUES ($1::uuid,'NOTIFICATION_PROVIDER','SMTP','ACTIVE',$2)`, provider, "secret://ci/availability/"+provider); err != nil {
 			t.Fatal(err)
 		}
+		readEvidence("REGISTERED")
 		transport, err := notification.NewTransportService(store)
 		if err != nil {
 			t.Fatal(err)
@@ -446,6 +490,9 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 			return plan
 		}
 		old := claimCurrent()
+		if n := readEvidence("QUEUED"); n.IntentID != old.IntentID {
+			t.Fatal(n)
+		}
 		withdrawn := policy
 		withdrawn.BreakStart, withdrawn.BreakEnd = 600, 660
 		if err := store.SaveSchedulePolicy(ctx, specialistIdentityID, withdrawn); err != nil {
@@ -458,6 +505,7 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 		if err != nil || len(views) != 1 || views[0].Status != demand.WaitStatusWaiting || views[0].SpecialistName != created.DisplayName || len(views[0].Candidates) != 0 || views[0].Request.AvailabilityNotifiedAt != nil {
 			t.Fatalf("obsolete notice not cleared: %+v %v", views, err)
 		}
+		readEvidence("")
 		if recipient, err := store.reserveWaitlistEmail(ctx, old); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("obsolete availability reserved email: %v %v", recipient != "", err)
 		}
@@ -478,19 +526,59 @@ func TestLivePricedSpecialistToDurableHoldAfterRestart(t *testing.T) {
 			t.Fatalf("expected immutable two episodes without duplicate: %d %v", noticeCount, err)
 		}
 		fresh := claimCurrent()
+		if n := readEvidence("QUEUED"); n.IntentID != fresh.IntentID {
+			t.Fatal(n)
+		}
 		if old.IntentID == fresh.IntentID {
 			t.Fatal("new availability reused obsolete notification")
 		}
 		if recipient, err := store.reserveWaitlistEmail(ctx, old); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("old claim reactivated: %v %v", recipient != "", err)
 		}
-		if recipient, err := store.reserveWaitlistEmail(ctx, fresh); recipient != email || err != nil {
-			t.Fatalf("new episode not dispatchable: %v %v", recipient == email, err)
+		// Actual notification worker with an in-process transport spy only.
+		sends := 0
+		spy := func(_ context.Context, recipient string) error {
+			sends++
+			if recipient != email {
+				t.Fatal("foreign destination")
+			}
+			return nil
 		}
-		if recipient, err := store.reserveWaitlistEmail(ctx, fresh); recipient != "" || !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("new episode duplicated dispatch: %v %v", recipient != "", err)
+		if count, err := store.DeliverWaitlistEmail(ctx, provider, 10, spy); count != 1 || err != nil || sends != 1 {
+			t.Fatalf("synthetic SMTP accepted %d %v calls=%d", count, err, sends)
 		}
-		// No actual transport is invoked; the canonical dispatch claim is verified.
+		if n := readEvidence("SENT"); n.IntentID != fresh.IntentID {
+			t.Fatal(n)
+		}
+		if count, err := store.DeliverWaitlistEmail(ctx, provider, 10, spy); count != 0 || err != nil || sends != 1 {
+			t.Fatalf("replayed dispatch %d %v calls=%d", count, err, sends)
+		}
+		if os.Getenv("APGIC_RUN_WAITLIST_NOTICE_BROWSER") == "1" {
+			server := httptest.NewServer(api)
+			defer server.Close()
+			cookieText := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
+			payload, _ := json.Marshal(map[string]string{"owner": cookieText(clientCookie), "foreign": cookieText(specialistCookie), "ownerID": clientIdentityID, "foreignID": specialistIdentityID, "intent": fresh.IntentID})
+			harness, e := filepath.Abs("../../../apps/web/e2e/waitlist-notice-real.mjs")
+			if e != nil {
+				t.Fatal(e)
+			}
+			runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+			defer stop()
+			cmd := execCommand.CommandContext(runCtx, "node", harness)
+			cmd.Env = append(os.Environ(), "APGIC_WAITLIST_NOTICE_ORIGIN="+server.URL, "APGIC_WAITLIST_NOTICE_FIXTURE="+string(payload))
+			output, e := cmd.CombinedOutput()
+			if e != nil {
+				t.Fatalf("waitlist notice browser %v %s", e, output)
+			}
+			t.Logf("%s", output)
+		}
+		// A real delivery receipt is not available in this fixture; a synthetic
+		// canonical state transition proves the distinct readback only.
+		if _, err := store.db.ExecContext(ctx, "UPDATE notification_deliveries SET state='DELIVERED',updated_at=clock_timestamp() WHERE id=$1::uuid", fresh.DeliveryID); err != nil {
+			t.Fatal(err)
+		}
+		readEvidence("DELIVERED")
+
 	}) {
 		t.FailNow()
 	}

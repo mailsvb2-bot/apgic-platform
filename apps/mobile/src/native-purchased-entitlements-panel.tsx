@@ -3,7 +3,9 @@ import {AppState,Linking,Pressable,Text,View} from "react-native";
 import {subscriptionNoticeLabel} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {freeLiveRegistrationLines,freeLiveMayRequestEntry} from "../../../packages/contracts/src/free-live-registration-history.ts";
-import {readNativeFreeEventGrant} from "./native-live-registration-client.ts";
+import {openNativeLiveCalendar} from "./native-live-calendar.ts";
+import {liveCalendarAvailable} from "../../../packages/contracts/src/booking-calendar-export.ts";
+import {openNativeFreeEvent} from "./native-live-registration-client.ts";
 import {formatFinanceMinor} from "../../../packages/contracts/src/finance-money.ts";
 import {nativeEntitlementFreshMS,readNativeEntitlementHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
 const labels:Record<string,string>={INITIAL_PURCHASE:"Покупка подтверждена",ACTIVE:"Действует",GRACE:"Льготный период",HOLD:"Приостановлена",EXPIRED:"Срок истёк",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется проверка",RESTRICTED:"Действуют ограничения аккаунта",UNVERIFIED:"Не подтверждено"};
@@ -11,7 +13,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
  const [result,setResult]=useState<NativeEntitlementHistory|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const generation=useRef(0),expires=useRef<ReturnType<typeof setTimeout>|null>(null),path=useRef<string[]>([""]),opened=useRef(false),inFlight=useRef(false);
  const clear=useCallback(()=>{generation.current++;if(expires.current!==null){clearTimeout(expires.current);expires.current=null;}inFlight.current=false;setResult(null);setBusy(false);},[]);
- const load=useCallback(async(open?:{entitlement:string;target:string}|{eventID:string;registrationID:string}):Promise<void>=>{
+ const load=useCallback(async(open?:{entitlement:string;target:string}|{eventID:string;registrationID:string}|{calendarEventID:string;paid:boolean;registrationID?:string}):Promise<void>=>{
   if(AppState.currentState!=="active")return;
   clear();setError("");setBusy(true);inFlight.current=true;
   const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
@@ -19,10 +21,14 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
    const fresh=await readNativeEntitlementHistory({baseURL,sessionCookie},identity,kind,path.current.at(-1)??"",current);
    if(!current())return;
    if(open){
+    if("calendarEventID" in open){
+     const valid=fresh.kind==="free-live-event-registrations"&&!open.paid&&fresh.page.items.some(item=>item.event_id===open.calendarEventID&&item.id===open.registrationID&&liveCalendarAvailable(item.event_state,item.registration_state,true,item.ends_at))||fresh.kind==="live-event-purchases"&&open.paid&&fresh.page.items.some(item=>item.event_id===open.calendarEventID&&liveCalendarAvailable(item.event_state,item.registration_state,item.payment_verified));
+     if(!valid)throw new Error("LIVE_EVENT_CALENDAR_UNAVAILABLE");
+     await openNativeLiveCalendar({baseURL,sessionCookie},open.calendarEventID,identity,open.paid,open.registrationID,current,uri=>Linking.openURL(uri));return;
+    }
     if("eventID" in open){
      if(fresh.kind!=="free-live-event-registrations"||!fresh.page.items.some(item=>item.event_id===open.eventID&&item.id===open.registrationID&&freeLiveMayRequestEntry(item)))throw new Error("LIVE_FREE_ENTRY_UNAVAILABLE");
-     const grant=await readNativeFreeEventGrant({baseURL,sessionCookie},open.eventID,open.registrationID,identity,current);
-     if(!current())return;await Linking.openURL(grant.join_url);return;
+     await openNativeFreeEvent({baseURL,sessionCookie},open.eventID,open.registrationID,identity,current,uri=>Linking.openURL(uri));return;
     }
     if(fresh.kind!=="subscriptions"||!fresh.page.items.some(item=>item.entitlement_id===open.entitlement&&item.management.action==="MANAGE_EXTERNALLY"&&item.management.management_target===open.target))throw new Error("ENTITLEMENT_MANAGEMENT_CHANGED");
     await Linking.openURL(open.target);return;
@@ -54,7 +60,8 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
     <Text>{item.product_ref}: {labels[item.access_state]}. Право {item.access_allowed?"действует":"не действует"}. Срок окончания неизвестен.</Text>
     {subscriptionNoticeLabel(item)&&<Text accessibilityRole="summary">{subscriptionNoticeLabel(item)}</Text>}
     {item.management.action==="MANAGE_EXTERNALLY"?<Pressable accessibilityRole="link" disabled={busy} onPress={()=>void load({entitlement:item.entitlement_id,target:item.management.management_target})}><Text>Управлять в исходном магазине</Text></Pressable>:<Text>Путь управления не подтверждён.</Text>}
-   </View>):result.kind==="live-event-purchases"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{livePurchaseLines(item).map(line=><Text key={line}>{line}</Text>)}</View>):result.kind==="free-live-event-registrations"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{freeLiveRegistrationLines(item).map((line,i)=><Text key={line+i}>{line}</Text>)}
+   </View>):result.kind==="live-event-purchases"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{livePurchaseLines(item).map(line=><Text key={line}>{line}</Text>)}{liveCalendarAvailable(item.event_state,item.registration_state,item.payment_verified)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({calendarEventID:item.event_id,paid:true})}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}</View>):result.kind==="free-live-event-registrations"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{freeLiveRegistrationLines(item).map((line,i)=><Text key={line+i}>{line}</Text>)}
+    {liveCalendarAvailable(item.event_state,item.registration_state,true,item.ends_at)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({calendarEventID:item.event_id,paid:false,registrationID:item.id})}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
     {freeLiveMayRequestEntry(item)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({eventID:item.event_id,registrationID:item.id})}><Text>Получить защищённый вход в эфир</Text></Pressable>}
    </View>):result.page.items.map(item=><View key={item.entitlement_id} style={{gap:4}}>
     <Text>{labels[item.state]}. Действует до {new Date(item.valid_until).toLocaleString("ru-RU")}.</Text>

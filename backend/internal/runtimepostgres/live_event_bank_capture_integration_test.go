@@ -495,6 +495,39 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		}
 		return payload
 	}
+	calendarHTTP := func(actor, eventID, expected string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "https://localhost/v1/live-events/"+eventID+"/calendar.ics", nil)
+		if actor != "" {
+			r.AddCookie(cookie(actor))
+		}
+		if expected != "" {
+			r.Header.Set("X-Live-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("calendar %d want %d %s", w.Code, want, w.Body.String())
+		}
+		body := w.Body.String()
+		if want == 200 {
+			if w.Header().Get("Content-Type") != "text/calendar; charset=utf-8" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") || !strings.Contains(body, "SUMMARY:Встреча\r\nCLASS:PRIVATE\r\n") || strings.Contains(body, actor) || strings.Contains(body, eventID) || strings.Contains(body, "ucr_join") || strings.Contains(body, "ATTENDEE") || strings.Contains(body, "DESCRIPTION") {
+				t.Fatalf("calendar private snapshot %q", body)
+			}
+		} else if strings.Contains(body, "BEGIN:VCALENDAR") {
+			t.Fatal("unauthorized calendar leaked")
+		}
+		return body
+	}
+	paidCalendar := calendarHTTP(first, event.ID, first, 200)
+	if paidCalendar != calendarHTTP(first, event.ID, first, 200) {
+		t.Fatal("paid calendar is not a stable snapshot")
+	}
+	calendarHTTP("", event.ID, "", 401)
+	calendarHTTP(third, event.ID, third, 404)
+	calendarHTTP(first, event.ID, third, 403)
+	calendarHTTP(second, event.ID, second, 404)
+	calendarHTTP(owner, event.ID, owner, 404)
 	// The paid PUBLISHED join window used to leak service despite the paid
 	// LIVE gate. Neither provider host priming nor attendee grant may run.
 	for _, actor := range []string{first, owner} {
@@ -559,6 +592,7 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	// creating another order or deriving payment from present product price.
 	secondEvent := makeEvent(time.Now().UTC().Add(20 * time.Minute))
 	otherHold, e := store.ReserveLiveEventSeat(ctx, first, secondEvent.ID, id())
+	calendarHTTP(first, secondEvent.ID, first, 404)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -663,6 +697,7 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		if err := store.db.QueryRowContext(ctx, `SELECT amount_minor,original_payment_attempt_id::text,policy_version,reason_code FROM refund_requests WHERE order_id=$1::uuid`, cancelAttempts[i].OrderID).Scan(&amount, &attemptID, &policy, &reason); err != nil || amount != cancelAttempts[i].AmountMinor || attemptID != cancelAttempts[i].AttemptID || policy != "live-event-organizer-cancellation-v1" || reason != "ORGANIZER_CANCELLED_BEFORE_SERVICE" {
 			t.Fatalf("original refund basis %d %s %s %s %v", amount, attemptID, policy, reason, err)
 		}
+		calendarHTTP(buyer, cancelEvent.ID, buyer, 409)
 		access, err := store.LiveEventAccess(ctx, buyer, cancelEvent.ID, time.Now().UTC().Add(time.Hour))
 		if err == nil && access.Allowed {
 			t.Fatal("cancelled event access granted")
@@ -990,6 +1025,12 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		t.Fatalf("free cursor %+v", secondPage)
 	}
 	joinHTTP(first, active.ID, first, 403)
+	freeCalendar := calendarHTTP(freeBuyer, active.ID, freeBuyer, 200)
+	if freeCalendar == paidCalendar || freeCalendar != calendarHTTP(freeBuyer, active.ID, freeBuyer, 200) {
+		t.Fatal("free calendar identity/stability")
+	}
+	calendarHTTP(first, active.ID, first, 404)
+	calendarHTTP(freeBuyer, free.ID, freeBuyer, 409)
 	joinHTTP(freeBuyer, active.ID, first, 403)
 	joinHTTP(freeBuyer, free.ID, freeBuyer, 409)
 	if media.joins.Load() != 0 || media.enrolls.Load() != 0 {
@@ -1009,7 +1050,8 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		defer server.Close()
 		c := cookie(freeBuyer)
 		payload, _ := json.Marshal([]map[string]string{{"identity": freeBuyer, "cookie": c.Name + "=" + c.Value}})
-		config, _ := json.Marshal(map[string]string{"event": active.ID, "cancelled_event": free.ID, "registration": activeReg.ID, "mode": "free-history"})
+		foreign := cookie(first)
+		config, _ := json.Marshal(map[string]string{"event": active.ID, "cancelled_event": free.ID, "registration": activeReg.ID, "mode": "free-history", "foreign_cookie": foreign.Name + "=" + foreign.Value})
 		harness, err := filepath.Abs("../../../apps/web/e2e/live-event-purchase-real.mjs")
 		if err != nil {
 			t.Fatal(err)
@@ -1041,6 +1083,17 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	}
 	joinHTTP(raceBuyer, active.ID, raceBuyer, 403)
 	media.joinHook = nil
+	calendarHTTP(raceBuyer, active.ID, raceBuyer, 409)
+	banBuyer := id()
+	exec(`INSERT INTO identities(id) VALUES($1::uuid)`, banBuyer)
+	if _, err := store.RegisterLiveEvent(ctx, banBuyer, active.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	calendarHTTP(banBuyer, active.ID, banBuyer, 200)
+	if err := store.BanLiveParticipant(ctx, owner, active.ID, banBuyer, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	calendarHTTP(banBuyer, active.ID, banBuyer, 409)
 	// Actual wall-clock expiry also maps to refund, never a resurrected seat.
 	expiresEvent := makeEvent(time.Now().UTC().Add(3 * time.Second))
 	expHold, expired := makeAttempt(expiresEvent, third, 12003)
@@ -1052,6 +1105,7 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	}
 	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, freeBuyer, owner)
 	freeHistory(freeBuyer, freeHistoryPath, 403)
+	calendarHTTP(freeBuyer, active.ID, freeBuyer, 404)
 	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, first, owner)
 	request(first, historyPath, 403)
 }

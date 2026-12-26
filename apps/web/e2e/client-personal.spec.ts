@@ -3,7 +3,7 @@ import {expect,test} from "@playwright/test";
 // Personal snapshots and the automatically loaded waitlist share a signed session.
 test.beforeEach(async({page})=>{
   await page.route("**/v1/client/waitlist",route=>route.fulfill({
-    status:200,contentType:"application/json",body:JSON.stringify({entries:[]}),
+    status:200,contentType:"application/json",body:JSON.stringify({identity_id:identity,entries:[]}),
   }));
   // The added signed read-only purchase projection is scoped to the same
   // fixture owner. No unsigned fallback or cross-account success is allowed.
@@ -304,7 +304,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
         expect(route.request().postDataJSON()).toEqual({mode:"EARLIER",booking_id:booking});joined=true;
         return route.fulfill(json(entry.request,201));
       }
-      return route.fulfill(json({entries:joined?[entry]:[]}));
+      return route.fulfill(json({identity_id:identity,entries:joined?[entry]:[]}));
     });
     // This scenario owns a future appointment, so the participant snapshot
     // must use the same signed synthetic booking as the personal endpoint.
@@ -390,7 +390,7 @@ for(const outcome of ["confirmed","wrong-receipt","wrong-readback","lost-reply"]
   await page.route("**/v1/client/personal",route=>route.fulfill(json(makeView())));
   await page.route("**/v1/client/waitlist",route=>{
    reads++;
-   return route.fulfill(json({entries:stored?[{request,status:"RESERVED",specialist_name:candidate.specialist_name,candidates:[],hold:outcome==="wrong-readback"?{...held,id:"other-hold"}:held}]:[candidate]}));
+   return route.fulfill(json({identity_id:identity,entries:stored?[{request,status:"RESERVED",specialist_name:candidate.specialist_name,candidates:[],hold:outcome==="wrong-readback"?{...held,id:"other-hold"}:held}]:[candidate]}));
   });
   await page.route(`**/v1/client/waitlist/${wait}/accept`,route=>{
    posted++;
@@ -497,7 +497,7 @@ test("keyboard waitlist actions identify the exact request and preserve intentio
  ];
  let release:()=>void=()=>{},removed:string[]=[],received=0;
  await page.route("**/v1/client/personal",r=>r.fulfill({json:{...makeView(),upcoming:[]}}));
- await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:entries.filter(e=>!removed.includes(e.request.id))}}));
+ await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:identity,entries:entries.filter(e=>!removed.includes(e.request.id))}}));
  await page.route("**/v1/client/waitlist/*",async r=>{
   expect(r.request().method()).toBe("DELETE");
   const id=r.request().url().split("/").at(-1)!;

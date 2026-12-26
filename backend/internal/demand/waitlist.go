@@ -27,17 +27,26 @@ var (
 	ErrWaitlistInvalid     = errors.New("invalid waitlist request")
 	ErrWaitlistNotFound    = errors.New("waitlist request not found")
 	ErrWaitlistUnavailable = errors.New("durable waitlist unavailable")
+	ErrWaitlistDenied      = errors.New("waitlist identity denied")
 )
 
 type WaitRequest struct {
-	ID                     string     `json:"id"`
-	IntentID               string     `json:"help_intent_id"`
-	Mode                   string     `json:"mode"`
-	SpecialistID           string     `json:"specialist_id,omitempty"`
-	BookingID              string     `json:"booking_id,omitempty"`
-	Before                 time.Time  `json:"before"`
-	Rescheduled            bool       `json:"rescheduled,omitempty"`
-	AvailabilityNotifiedAt *time.Time `json:"availability_notified_at,omitempty"`
+	ID                     string                  `json:"id"`
+	IntentID               string                  `json:"help_intent_id"`
+	Mode                   string                  `json:"mode"`
+	SpecialistID           string                  `json:"specialist_id,omitempty"`
+	BookingID              string                  `json:"booking_id,omitempty"`
+	Before                 time.Time               `json:"before"`
+	Rescheduled            bool                    `json:"rescheduled,omitempty"`
+	AvailabilityNotifiedAt *time.Time              `json:"availability_notified_at,omitempty"`
+	AvailabilityNotice     *WaitlistNoticeEvidence `json:"availability_notice,omitempty"`
+}
+
+// AvailabilityNotifiedAt identifies a scheduling episode; never transport proof.
+type WaitlistNoticeEvidence struct {
+	IntentID  string    `json:"notice_id"`
+	EpisodeAt time.Time `json:"episode_at"`
+	State     string    `json:"state"`
 }
 
 type WaitCandidate struct {

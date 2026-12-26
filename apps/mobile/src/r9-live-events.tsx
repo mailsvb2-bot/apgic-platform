@@ -1,8 +1,10 @@
 import React, {useCallback, useEffect, useState, useRef} from "react";
-import {ActivityIndicator, Pressable, StyleSheet, Text, View} from "react-native";
-import type {LiveEvent,LiveRegistration,LiveAccessEligibility} from "../../../packages/contracts/src/r9-live-events.ts";
+import {ActivityIndicator, AppState, Linking, Pressable, StyleSheet, Text, View} from "react-native";
+import type {LiveEvent,LiveRegistration} from "../../../packages/contracts/src/r9-live-events.ts";
 
-import {readNativeLiveRegistration} from "./native-live-registration-client.ts";
+import {openNativeLiveCalendar} from "./native-live-calendar.ts";
+import {liveCalendarAvailable} from "../../../packages/contracts/src/booking-calendar-export.ts";
+import {openNativeFreeEvent,readNativeLiveRegistration} from "./native-live-registration-client.ts";
 import {liveEventNoticeLine} from "../../../packages/contracts/src/live-event-notices.ts";
 import NativeLiveSeatPanel from "./native-live-seat-panel.tsx";
 type Props={baseURL:string;sessionCookie?:string;enabled:boolean};
@@ -22,12 +24,11 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  const [registeredScope,setRegisteredScope]=useState("");
  const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
  const [readRevision,setReadRevision]=useState(0);
- const [access,setAccess]=useState<LiveAccessEligibility|null>(null);
  const [loading,setLoading]=useState(false);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const [message,setMessage]=useState("");
- const liveScope=useRef("");const requestScope=baseURL+"|"+(sessionCookie??"")+"|"+(selected??"")+"|"+String(enabled);liveScope.current=requestScope;
+ const liveScope=useRef("");const entryGeneration=useRef(0);const entryLock=useRef(false);const requestScope=baseURL+"|"+(sessionCookie??"")+"|"+(selected??"")+"|"+String(enabled);liveScope.current=requestScope;
  const refresh=useCallback(async()=>{
   if(!enabled)return;
   setLoading(true);setError("");
@@ -39,8 +40,14 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  },[baseURL,enabled]);
  useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
-  setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");setAccess(null);
-  if(!selected||!enabled)return;
+  const invalidate=()=>{entryGeneration.current++;entryLock.current=false;setBusy(false);};
+  invalidate();
+  const sub=AppState.addEventListener("change",()=>{invalidate();setReadRevision(n=>n+1);});
+  return()=>{entryGeneration.current++;entryLock.current=false;sub.remove();};
+ },[requestScope,readRevision]);
+ useEffect(()=>{
+  setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");
+  if(!selected||!enabled||AppState.currentState!=="active")return;
   let alive=true;
   const read=async()=>{
    try{
@@ -58,22 +65,33 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
   try{
    const record=await readNativeLiveRegistration({baseURL,sessionCookie},selected,()=>liveScope.current===requestScope,method);
    if(liveScope.current!==requestScope)return;
-   setRegistered(record);setRegisteredScope(requestScope);setAccess(null);
+   setRegistered(record);setRegisteredScope(requestScope);
    setMessage(method==="registrations"?"Регистрация подтверждена.":"Вы отменили регистрацию.");
    await refresh();
   }catch{setError("Действие недоступно. Проверьте запись и попробуйте ещё раз.")}
   finally{setBusy(false)}
  }
  async function verifyAccess(){
-  if(!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_state==="CANCELLED"||registered?.event_id!==selected||registered.state!=="REGISTERED"||events.find(event=>event.id===selected)?.price_minor!==0)return;
-  setBusy(true);setError("");
+  if(entryLock.current||AppState.currentState!=="active"||!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_id!==selected||registered.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registered.event_state??"")||events.find(event=>event.id===selected)?.price_minor!==0)return;
+  const epoch=++entryGeneration.current;entryLock.current=true;setBusy(true);setError("");setMessage("");
+  const current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
   try{
-   const reply=await fetch(r9URL(baseURL,`/v1/live-events/${encodeURIComponent(selected)}/access`),{credentials:"include",cache:"no-store",headers:sessionCookie?{Cookie:sessionCookie}:{}});
-   if(!reply.ok)throw new Error("LIVE_ACCESS_UNAVAILABLE");const response=await reply.json() as LiveAccessEligibility;
-   if(liveScope.current===requestScope)setAccess(response);
-  }catch{setError("Проверка подключения сейчас недоступна.")}
-  finally{setBusy(false)}
+   const opened=await openNativeFreeEvent({baseURL,sessionCookie},selected,registered.id,registered.identity_id,current,uri=>Linking.openURL(uri));
+   if(opened&&current())setMessage("Защищённый вход открыт. Факт участия подтверждает медиасервис.");
+  }catch{if(current()){setError("Не удалось подтвердить защищённый вход. Обновите регистрацию и повторите проверку.");setRegistered(null);setRegisteredScope("");setRegistrationState("UNAVAILABLE");}}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
+
+ async function exportCalendar(){
+  const event=events.find(value=>value.id===selected);
+  if(entryLock.current||AppState.currentState!=="active"||!event||!registered||registeredScope!==requestScope||registrationState!=="KNOWN"||!liveCalendarAvailable(registered.event_state??"",registered.state,event.price_minor===0||registered.payment_verified===true,event.ends_at))return;
+  const epoch=++entryGeneration.current;entryLock.current=true;setBusy(true);setError("");
+  const current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
+  try{await openNativeLiveCalendar({baseURL,sessionCookie},event.id,registered.identity_id,event.price_minor>0,registered.id,current,uri=>Linking.openURL(uri));}
+  catch{if(current())setError("Экспорт не подтверждён сервером. Обновите регистрацию.");}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
+ }
+
  if(!enabled)return null;
  const event=events.find(x=>x.id===selected);
  const visibleRegistration=registeredScope===requestScope?registered:null;const visibleState=registeredScope===requestScope?registrationState:registrationState==="UNAVAILABLE"?"UNAVAILABLE":"CHECKING";
@@ -84,7 +102,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
   {error!==""&&<Text accessibilityRole="alert">{error}</Text>}
   {!loading&&!error&&events.length===0&&<Text>Пока нет опубликованных мероприятий.</Text>}
   {events.map(item=><Pressable key={item.id} accessibilityRole="button" style={styles.action}
-   accessibilityLabel={`Выбрать мероприятие ${item.title}`} disabled={busy} onPress={()=>{setSelected(item.id);setMessage("");setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");setAccess(null);setReadRevision(n=>n+1)}}>
+   accessibilityLabel={`Выбрать мероприятие ${item.title}`} disabled={busy} onPress={()=>{setSelected(item.id);setMessage("");setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");setReadRevision(n=>n+1)}}>
    <Text style={styles.strong}>{item.title}</Text>
    <Text>{new Date(item.starts_at).toLocaleString("ru-RU")} · {item.registered}/{item.capacity}</Text>
   </Pressable>)}
@@ -95,9 +113,9 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
     <Text>Запись: {event.recording_available?"По согласованию":"не ведётся"}</Text>
     {visibleState==="CHECKING"?<ActivityIndicator accessibilityLabel="Проверяем регистрацию"/>:visibleState==="UNAVAILABLE"?<View><Text accessibilityRole="alert">Статус участия не подтверждён.</Text><Pressable accessibilityRole="button" onPress={()=>setReadRevision(n=>n+1)}><Text>Повторить проверку регистрации</Text></Pressable></View>:visibleRegistration?.event_state==="CANCELLED"?<Text accessibilityRole="summary">Мероприятие отменено. Доступ закрыт.</Text>:visibleRegistration?.state==="REGISTERED"?<>
      <Text accessibilityRole="summary">{event.price_minor===0?"Вы зарегистрированы.":visibleRegistration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."}</Text>
-     {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Проверить подключение</Text></Pressable>:<Text>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</Text>}
+     {liveCalendarAvailable(visibleRegistration.event_state??"",visibleRegistration.state,event.price_minor===0||visibleRegistration.payment_verified===true,event.ends_at)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void exportCalendar()}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
+     {event.price_minor===0&&["PUBLISHED","LIVE"].includes(visibleRegistration.event_state??"")?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Получить защищённый вход в эфир</Text></Pressable>:event.price_minor>0?<Text>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</Text>:null}
      {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
-     {access&&<Text accessibilityRole="summary">{access.reason_code==="LIVE_PROVIDER_TICKET_NOT_CONFIGURED"?"Сервис видеосвязи пока не выдал доступ.":access.reason_code}</Text>}
     </>:event.price_minor>0?<NativeLiveSeatPanel key={event.id} baseURL={baseURL} sessionCookie={sessionCookie} eventID={event.id} canReserve={event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"}/>:<Pressable accessibilityRole="button" disabled={busy||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
    {visibleState==="KNOWN"&&visibleRegistration?.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}
    {message!==""&&<Text accessibilityRole="summary">{message}</Text>}

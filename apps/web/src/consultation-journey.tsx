@@ -194,7 +194,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
             <p role="status">Ожидаем отметки готовности обеих сторон. Состояние обновляется автоматически.</p> : null}
           <p>Окно готовности: {new Date(ready.opens_at).toLocaleString("ru-RU")} – {new Date(ready.closes_at).toLocaleString("ru-RU")}.</p>
           {ready.consultation_state === "TECHNICAL_FAILURE" ?
-            <p role="alert">Медиасервис подтвердил технический сбой. Повторная выдача токена заблокирована. Возврат или перенос оформляется через владельца бронирования.</p> : null}
+            <p role="alert">Медиасервис подтвердил технический сбой. Повторная выдача токена заблокирована. Возврат или перенос оформляется через владельца бронирования. {ready.role==="CLIENT"?<a href="#booking-service-report">Запросить разбор технического сбоя</a>:null}</p> : null}
           {ready.consultation_state === "COMPLETED" ?
             <p role="status">Медиасервис подтвердил завершение консультации.</p> : null}
           {!reviewOnly && !providerTerminal && ready.booking_state === "CONFIRMED" &&

@@ -1,6 +1,9 @@
 package specialist
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var (
 	ErrFeedbackInvalid     = errors.New("verified specialist feedback rating or booking id invalid")
@@ -21,4 +24,21 @@ type FeedbackSubmission struct {
 type FeedbackStore interface {
 	SubmitVerifiedFeedback(clientIdentityID, bookingID string, rating int) (FeedbackSubmission, error)
 	ReviewVerifiedFeedback(feedbackID string, approved bool, reviewerRef string) error
+}
+
+// FeedbackReceipt is the client's own immutable public-rating submission.
+// Moderation state is read from the same existing reputation record, never
+// the private progress or match-satisfaction outcomes.
+type FeedbackReceipt struct {
+	ID          string    `json:"id"`
+	Rating      int       `json:"rating"`
+	State       string    `json:"state"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
+type FeedbackView struct {
+	IdentityID string           `json:"identity_id"`
+	BookingID  string           `json:"booking_id"`
+	Eligible   bool             `json:"eligible"`
+	Feedback   *FeedbackReceipt `json:"feedback,omitempty"`
 }

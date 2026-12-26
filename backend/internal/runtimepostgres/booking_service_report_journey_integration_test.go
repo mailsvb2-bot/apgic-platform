@@ -132,6 +132,7 @@ func TestBookingServiceReportSignedJourney(t *testing.T) {
 	}
 	path := "/v1/client/bookings/" + booking + "/service-reports"
 	request(client, "GET", path, "", 200)
+	request(client, "POST", "/v1/booking-service-reports", `{"booking_id":"`+booking+`","kind":"TECHNICAL_FAILURE"}`, 403)
 	body := `{"booking_id":"` + booking + `","kind":"COMPLAINT"}`
 	first := request(client, "POST", "/v1/booking-service-reports", body, 200)
 	var receipt struct {

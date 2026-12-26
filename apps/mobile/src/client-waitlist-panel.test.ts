@@ -7,7 +7,7 @@ test("waitlist contract refuses malformed candidate and unconfirmed hold",()=>{
   assert.equal(validHold({id:"h",booking_id:"b",booking_state:"FAILED",expires_at:"2030-01-01"}),false);
 });
 
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,specificWaitlistPreference,confirmedSpecificWaitlistPreference,waitlistStatus} from "../../../packages/contracts/src/client-waitlist.ts";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,specificWaitlistPreference,confirmedSpecificWaitlistPreference,waitlistStatus,waitlistNoticeText} from "../../../packages/contracts/src/client-waitlist.ts";
 const waitID="specific-wait";
 const slotID="selected-slot";
 const hold={id:"owned-hold",booking_id:"owned-booking",slot_id:slotID,booking_state:"HELD",expires_at:new Date(Date.now()+600000).toISOString()};
@@ -68,4 +68,17 @@ test("waitlist terminal/unavailable states do not present selectable offers",()=
  assert.equal(waitlistStatus({...entry,hold:undefined,status:"WAITING",request:{...request,before:"2000-01-01"}}),"EXPIRED");
  assert.equal(validEntries({entries:[{...entry,status:"AVAILABLE"}]}),false);
  assert.equal(validEntries({entries:[entry,entry]}),false);
+});
+
+test("owner and exact waitlist episode are verified, scheduling never asserts delivery",()=>{
+ const actor="123e4567-e89b-42d3-a456-426614174000",episode="2030-01-01T12:00:00Z";
+ const base={...entry,status:"WAITING" as const,hold:undefined,request:{...request,availability_notified_at:episode}};
+ assert.equal(validEntries({identity_id:actor,entries:[base]},actor),true);
+ assert.equal(waitlistNoticeText(base),null);
+ const sent={...base,request:{...base.request,availability_notice:{notice_id:"123e4567-e89b-42d3-a456-426614174010",episode_at:episode,state:"SENT" as const}}};
+ assert.equal(validEntries({identity_id:actor,entries:[sent]},actor),true);
+ assert.match(waitlistNoticeText(sent)??"",/доставка не подтверждена/);
+ assert.equal(validEntries({identity_id:"foreign",entries:[sent]},actor),false);
+ assert.equal(validEntries({identity_id:actor,entries:[{...sent,request:{...sent.request,availability_notified_at:"2030-01-01T13:00:00Z"}}]},actor),false);
+ assert.equal(validEntries({identity_id:actor,entries:[{...sent,request:{...sent.request,availability_notice:{...sent.request.availability_notice,endpoint_ref:"private"}}}]},actor),false);
 });

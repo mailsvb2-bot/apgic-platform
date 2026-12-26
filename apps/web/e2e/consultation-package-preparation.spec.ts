@@ -43,7 +43,7 @@ test("organization owner explicitly authors package price and recovers saved rev
 test("client prepares exact quote, recovers lost reply, cancels and never orders or gains service access",async({page})=>{
  let prepared=false,cancelled=false,posts=0,cancels=0;const payments:string[]=[];
  await page.route("**/v1/client/personal",r=>r.fulfill({json:personal}));
- await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:[]}}));
+ await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:actor,entries:[]}}));
  await page.route("**/v1/academy/bank/orders",r=>r.fulfill({json:{identity_id:actor,orders:[]}}));
  await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:actor,checkout_state:blocked,offers:[terms],preparations:prepared?[{...prep,state:cancelled?"CANCELLED":"PREPARED"}]:[]}}));
  await page.route(`**${path}/${product}/preparation`,r=>{
@@ -66,7 +66,7 @@ test("client prepares exact quote, recovers lost reply, cancels and never orders
 
 test("foreign package response revokes the cabinet instead of exposing prepared terms",async({page})=>{
  await page.route("**/v1/client/personal",r=>r.fulfill({json:personal}));
- await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:[]}}));
+ await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:actor,entries:[]}}));
  await page.route("**/v1/academy/bank/orders",r=>r.fulfill({json:{identity_id:actor,orders:[]}}));
  await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:org,checkout_state:blocked,offers:[terms],preparations:[]}}));
  await page.goto("/personal");const panel=page.getByRole("region",{name:"Пакеты консультаций",exact:true});

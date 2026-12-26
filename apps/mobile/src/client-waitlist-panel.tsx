@@ -1,22 +1,22 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,type Entry} from "../../../packages/contracts/src/client-waitlist.ts";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,type Entry} from "../../../packages/contracts/src/client-waitlist.ts";
 import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
 import {confirmWaitlistTransfer,readOwnedBookingStatus} from "./mobile-booking-client.ts";
 import {createConsultationViewAuthority,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal.ts";
 
-export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSessionLost,onChanged}:{baseURL:string;sessionCookie?:string;bookings:ClientPersonalBooking[];onSessionLost:()=>void;onChanged:(bookingID?:string)=>void}){
+export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSessionLost,onChanged,identity}:{baseURL:string;sessionCookie?:string;identity:string;bookings:ClientPersonalBooking[];onSessionLost:()=>void;onChanged:(bookingID?:string)=>void}){
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const authority=useRef(createConsultationViewAuthority()).current;
   const active=useRef(false);
   const locked=useRef(false);
-  useLayoutEffect(()=>{authority.invalidate();active.current=true;locked.current=false;setEntries(null);setBusy(false);return()=>{authority.invalidate();active.current=false;};},[authority,baseURL,sessionCookie]);
+  useLayoutEffect(()=>{authority.invalidate();active.current=true;locked.current=false;setEntries(null);setBusy(false);return()=>{authority.invalidate();active.current=false;};},[authority,baseURL,sessionCookie,identity]);
   async function request(path:string,method="GET",body?:unknown){
     const current=authority.capture();
-    const res=await fetch(new URL(path,baseURL).toString(),{method,credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json",...(sessionCookie?{Cookie:sessionCookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+    const res=await fetch(new URL(path,baseURL).toString(),{method,credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-Waitlist-Identity":identity,...(sessionCookie?{Cookie:sessionCookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
     if(!current())throw new Error("WAITLIST_CONTEXT_CHANGED");
     if(res.status===401||res.status===403){if(active.current){setEntries(null);onSessionLost();}throw new Error("Сессия недоступна.");}
     if(!res.ok)throw new Error("Лист ожидания недоступен.");
@@ -27,7 +27,7 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
   async function reload(){
     const current=authority.capture();
     const value=await request("/v1/client/waitlist");
-    if(!validEntries(value))throw new Error("Некорректный ответ листа ожидания.");
+    if(!validEntries(value,identity))throw new Error("Некорректный ответ листа ожидания.");
     if(active.current&&current())setEntries(value.entries);
   }
   async function run(action:()=>Promise<void>){
@@ -39,9 +39,9 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
   useEffect(()=>{
     void run(reload);
     const timer=setInterval(()=>{if(AppState.currentState==="active")void run(reload);},60000);
-    const subscription=AppState.addEventListener("change",state=>{if(state==="active")void run(reload);});
+    const subscription=AppState.addEventListener("change",state=>{authority.invalidate();locked.current=false;setEntries(null);setBusy(false);if(state==="active")void run(reload);});
     return ()=>{clearInterval(timer);subscription.remove();};
-  },[baseURL,sessionCookie]);
+  },[baseURL,sessionCookie,identity]);
   async function openBooking(bookingID:string){
     if(!validConsultationBookingID(bookingID))throw new Error("Некорректная запись.");
     const current=authority.capture();
@@ -60,8 +60,9 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
     {entries?.map(e=><View key={e.request.id} style={{gap:6}}>
       <Text>{e.request.mode==="EARLIER"?"Более ранняя консультация":e.specialist_name??"Выбранный специалист"}</Text>
       <Text>До {new Date(e.request.before).toLocaleString("ru-RU")}</Text>
-      {e.request.availability_notified_at&&e.candidates.length>0?<Text accessibilityRole="alert" accessibilityLiveRegion="assertive">Появилось подходящее время.</Text>:null}
-      {e.request.rescheduled?<View><Text>Перенос выполнен.</Text>{e.request.booking_id&&validConsultationBookingID(e.request.booking_id)?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть перенесённую запись",e)} disabled={busy} onPress={()=>void run(()=>openBooking(e.request.booking_id!))}><Text>Открыть перенесённую запись</Text></Pressable>:null}</View>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text>{e.hold.booking_state==="HELD"||e.hold.booking_state==="PENDING_PAYMENT"?<NativeConsultationCheckout key={e.hold.id} baseURL={baseURL} hold={e.hold} sessionCookie={sessionCookie} onSessionLost={onSessionLost} onConfirmed={()=>void run(()=>openBooking(e.hold!.booking_id))}/>:null}{e.hold.booking_state==="CONFIRMED"?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть запись",e)} disabled={busy} onPress={()=>void run(async()=>{const current=authority.capture();const fresh=await readSpecificWaitlistHold(request,e.request.id,e.hold!,current);if(active.current&&current()){setEntries(fresh.entries);await openBooking(fresh.hold.booking_id);}})}><Text>Открыть запись</Text></Pressable>:null}</View>:waitlistStatus(e)==="EXPIRED"?<Text>Срок ожидания истёк.</Text>:waitlistStatus(e)==="UNAVAILABLE"?<Text>Выбранная услуга сейчас недоступна. Можно прекратить ожидание.</Text>:waitlistStatus(e)!=="AVAILABLE"?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
+      {waitlistStatus(e)==="AVAILABLE"?<Text accessibilityLiveRegion="polite">Есть подходящее время.</Text>:null}
+      {waitlistNoticeText(e)?<Text>{waitlistNoticeText(e)}</Text>:null}
+      {e.request.rescheduled?<View><Text>Перенос выполнен.</Text>{e.request.booking_id&&validConsultationBookingID(e.request.booking_id)?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть перенесённую запись",e)} disabled={busy} onPress={()=>void run(()=>openBooking(e.request.booking_id!))}><Text>Открыть перенесённую запись</Text></Pressable>:null}</View>:e.hold?<View><Text>Резервирование: {e.hold.booking_state}</Text>{e.hold.booking_state==="HELD"||e.hold.booking_state==="PENDING_PAYMENT"?<NativeConsultationCheckout key={e.hold.id} baseURL={baseURL} hold={e.hold} sessionCookie={sessionCookie} onSessionLost={onSessionLost} onConfirmed={()=>void run(()=>openBooking(e.hold!.booking_id))}/>:null}{e.hold.booking_state==="CONFIRMED"?<Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Открыть запись",e)} disabled={busy} onPress={()=>void run(async()=>{const current=authority.capture();const fresh=await readSpecificWaitlistHold(request,e.request.id,e.hold!,current,identity);if(active.current&&current()){setEntries(fresh.entries);await openBooking(fresh.hold.booking_id);}})}><Text>Открыть запись</Text></Pressable>:null}</View>:waitlistStatus(e)==="EXPIRED"?<Text>Срок ожидания истёк.</Text>:waitlistStatus(e)==="UNAVAILABLE"?<Text>Выбранная услуга сейчас недоступна. Можно прекратить ожидание.</Text>:waitlistStatus(e)!=="AVAILABLE"?<Text>Подходящего времени пока нет.</Text>:e.candidates.map(c=><View key={c.slot.id}>
         <Text>{c.display_name} · {new Date(c.slot.starts_at).toLocaleString("ru-RU")}</Text>
         {e.request.mode==="EARLIER"?<Pressable accessibilityRole="button" accessibilityLabel={"Перенести запись без повторной оплаты: "+c.display_name+" · "+format(c.slot.starts_at)} accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(async()=>{
           if(!e.request.booking_id)throw new Error("Запись отсутствует.");
@@ -70,7 +71,7 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
           if(active.current&&current())onChanged(result.booking_id);
         })}><Text>Перенести запись без повторной оплаты</Text></Pressable>:<Pressable accessibilityRole="button" accessibilityLabel={"Принять время · "+(c.price_minor/100).toLocaleString("ru-RU")+" ₽: "+c.display_name+" · "+format(c.slot.starts_at)} accessibilityState={{busy,disabled:busy}} disabled={busy} onPress={()=>void run(async()=>{
           const current=authority.capture();
-          const verified=await confirmSpecificWaitlistHold(request,e.request.id,c.slot.id,current);
+          const verified=await confirmSpecificWaitlistHold(request,e.request.id,c.slot.id,current,identity);
           if(active.current&&current())setEntries(verified.entries);
         })}><Text>Принять время · {(c.price_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>}
       </View>)}
