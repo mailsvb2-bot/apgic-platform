@@ -4,6 +4,7 @@ const courseId="11111111-1111-4111-8111-111111111111";
 const versionId="22222222-2222-4222-8222-222222222222";
 const moduleId="33333333-3333-4333-8333-333333333333";
 const lessonId="44444444-4444-4444-8444-444444444444";
+const purchaseHistoryOwner="88888888-8888-4888-8888-888888888888";
 const course={id:courseId,version_id:versionId,version_no:1,product_id:courseId,
  title:"Курс по гипнозу",description:"Практика и теория",state:"DRAFT"};
 
@@ -24,6 +25,7 @@ test("author workspace routes every primary navigation and editor step to canoni
    else if(pathname==="/v1/academy/author/eligible-products")data={products:[]};
    else if(pathname==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(pathname==="/v1/academy/me/certificates")data={certificates:[]};
+   else if(pathname==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
    else if(pathname==="/v1/academy/courses/"+courseId+"/versions/"+versionId+"/outline")
     data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Введение"}],
      lessons:[{id:lessonId,module_id:moduleId,title:"Введение",kind:"VIDEO",ordinal:1}]};
@@ -88,6 +90,7 @@ test("create course button writes through the existing Academy drafts endpoint o
    else if(path==="/v1/academy/author/eligible-products")response={products:[]};
    else if(path==="/v1/academy/me/course-access")response={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")response={certificates:[]};
+   else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");response={identity_id:purchaseHistoryOwner,orders:[]};}
    else if(path==="/v1/academy/courses/"+courseId+"/versions/"+versionId+"/outline")response={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
    else{status=501;response={code:"UNMOCKED",path};}
   }else{status=501;response={code:"UNMOCKED_MUTATION",path};}
@@ -119,6 +122,7 @@ test("published-only author cannot open a nonexistent video editor",async({page}
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else {status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
  });
@@ -144,6 +148,7 @@ test("public catalog outage does not block author drafts or learner navigation",
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else {status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
@@ -154,6 +159,7 @@ test("public catalog outage does not block author drafts or learner navigation",
  await expect(page.getByRole("button",{name:"Открыть редактор"})).toBeVisible();
  await page.getByRole("button",{name:"Каталог",exact:true}).click();
  await expect(page.locator(".academy-main-section [role=\"alert\"]")).toContainText("Каталог временно недоступен");
+ await expect(page.getByText("Покупок курсов пока нет.")).toBeVisible();
  await expect(page.getByText("Опубликованных курсов пока нет.")).toHaveCount(0);
  await page.getByRole("button",{name:"Мои курсы",exact:true}).click();
  await page.getByRole("button",{name:"Открыть редактор"}).click();
@@ -176,6 +182,7 @@ test("learner can open lessons when attempt-history API is temporarily unavailab
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[courseId]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/learn"))data={lessons:[{id:lessonId,module_id:moduleId,title:"Теория",kind:"READING",body:"Содержание урока",ordinal:1,available:true,completed:false}]};
   else if(path.endsWith("/attempts")){status=503;data={code:"ATTEMPTS_UNAVAILABLE"};}
   else if(path.endsWith("/cohorts"))data={cohorts:[]};
@@ -204,6 +211,7 @@ test("specialist reports deep link opens the canonical Academy results panel",as
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else {status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
  });
@@ -224,6 +232,7 @@ test("published-only author starts a fresh draft instead of an immutable editor"
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else {status=501;data={code:"UNMOCKED",path};}
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
  });
@@ -245,7 +254,7 @@ test("R8 revoked author and learner readbacks do not retain private report or en
   if(revoked&&["/v1/academy/my-courses","/v1/academy/my-enrollments",
     "/v1/academy/review/attempts","/v1/academy/author/report",
     "/v1/academy/author/cohorts","/v1/academy/me/course-access",
-    "/v1/academy/me/certificates"].includes(path)){
+    "/v1/academy/me/certificates","/v1/academy/bank/orders"].includes(path)){
    return route.fulfill({status:401,json:{code:"CLIENT_SESSION_INVALID",message_safe:"Требуется повторный вход."}});
   }
   let data:unknown={};
@@ -260,6 +269,7 @@ test("R8 revoked author and learner readbacks do not retain private report or en
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[courseId]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/learn"))data={lessons:[{id:lessonId,module_id:moduleId,title:"Закрытый учебный материал",kind:"READING",body:"Личные учебные заметки",ordinal:1,available:true,completed:false}]};
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/cohorts"))data={cohorts:[]};
@@ -314,6 +324,7 @@ test("R8 editor cannot remain open after canonical author ownership readback fai
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else return route.fulfill({status:501,json:{code:"UNMOCKED",path}});
   return route.fulfill({status:200,json:data});
@@ -351,6 +362,7 @@ test("R8 Continue makes one authorized lesson read and clears private lessons on
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[courseId]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/cohorts"))data={cohorts:[]};
   else if(path==="/v1/academy/me/appeals")data={appeals:[]};
@@ -389,6 +401,7 @@ test("missing author session offers explicit onboarding before creating exactly 
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else if(path.endsWith("/rights/original"))data={confirmed:false,provenance_ref:""};
   else{status=501;data={code:"UNMOCKED",path};}
@@ -427,6 +440,7 @@ test("owner previews a published course through read-only outline and protected 
   else if(path==="/v1/academy/author/eligible-products")data={products:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/outline`)data={state:"PUBLISHED",version_id:versionId,modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Основы"}],lessons:[{id:readingId,module_id:moduleId,title:"Теория",kind:"READING",ordinal:1,body:"Авторский материал"},{id:lessonId,module_id:moduleId,title:"Практика",kind:"VIDEO",ordinal:2}]};
   else if(path===`/v1/academy/author/versions/${versionId}/lessons/${lessonId}/videos`)data={videos:[{id:mediaId,title:"Видео автора",ordinal:1}]};
   else {status=501;data={code:"UNMOCKED",path};}
