@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/clientpersonal"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
@@ -237,6 +238,68 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM notification_intents WHERE booking_id=$1 AND purpose IN ('BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST')", booking2).Scan(&count); e != nil || count != 2 {
 		t.Fatalf("notifications %d %v", count, e)
 	}
+	var notices clientpersonal.BookingNoticePage
+	for _, pair := range []struct{ actor, purpose, role string }{{client, "BOOKING_CANCELLED", "CLIENT"}, {seller, "BOOKING_CANCELLED_SPECIALIST", "SPECIALIST"}} {
+		raw := request(pair.actor, "GET", "/v1/client/booking-notices", "", 200)
+		if json.Unmarshal([]byte(raw), &notices) != nil || notices.IdentityID != pair.actor || len(notices.Items) != 1 || notices.Items[0].BookingID != booking2 || notices.Items[0].Purpose != pair.purpose || notices.Items[0].RecipientRole != pair.role {
+			t.Fatal(raw)
+		}
+	}
+	// Synthetic, persisted transport states; no network provider is invoked.
+	provider := id()
+	exec("INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref) VALUES($1,'NOTIFICATION_PROVIDER','CI','ACTIVE','synthetic-notice')", provider)
+	var clientNotice string
+	if e = store.db.QueryRowContext(ctx, "SELECT id::text FROM notification_intents WHERE booking_id=$1 AND purpose='BOOKING_CANCELLED'", booking2).Scan(&clientNotice); e != nil {
+		t.Fatal(e)
+	}
+	for _, spec := range []struct{ channel, state string }{{"PUSH", "PENDING"}, {"EMAIL", "SENT"}, {"EMAIL", "DELIVERED"}, {"SMS", "FAILED_RETRYABLE"}, {"PUSH", "SUPPRESSED"}} {
+		delivery := id()
+		exec(`INSERT INTO notification_deliveries(id,intent_id,channel,endpoint_ref,provider_instance_id,delivery_idempotency_key,state,created_at,updated_at)
+ VALUES($1,$2,$3,'private-endpoint-ci',$4,$5,'PENDING',$6,$6)`, delivery, clientNotice, spec.channel, provider, "ci:"+delivery, now)
+		if spec.state == "DELIVERED" {
+			exec("UPDATE notification_deliveries SET state='SENT',provider_reference='private-provider-ci',updated_at=now() WHERE id=$1", delivery)
+		}
+		if spec.state != "PENDING" {
+			exec("UPDATE notification_deliveries SET state=$2,updated_at=now() WHERE id=$1", delivery, spec.state)
+		}
+	}
+	stateRaw := request(client, "GET", "/v1/client/booking-notices", "", 200)
+	if strings.Contains(stateRaw, "private-endpoint-ci") || strings.Contains(stateRaw, "private-provider-ci") || json.Unmarshal([]byte(stateRaw), &notices) != nil || len(notices.Items) != 1 || len(notices.Items[0].Deliveries) != 5 {
+		t.Fatal(stateRaw)
+	}
+	seenStates := map[string]bool{}
+	for _, delivery := range notices.Items[0].Deliveries {
+		seenStates[delivery.State] = delivery.Count == 1
+	}
+	for _, state := range []string{"PENDING", "SENT", "DELIVERED", "FAILED_RETRYABLE", "SUPPRESSED"} {
+		if !seenStates[state] {
+			t.Fatal(stateRaw)
+		}
+	}
+	raw := request(foreign, "GET", "/v1/client/booking-notices", "", 200)
+	if json.Unmarshal([]byte(raw), &notices) != nil || len(notices.Items) != 0 {
+		t.Fatal(raw)
+	}
+	if os.Getenv("APGIC_RUN_BOOKING_NOTICE_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
+		payload, _ := json.Marshal(map[string]string{"owner": signed(client), "seller": signed(seller), "foreign": signed(foreign), "ownerID": client, "sellerID": seller, "foreignID": foreign})
+		harness, e := filepath.Abs("../../../apps/web/e2e/booking-notices-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		defer stop()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_NOTICE_TEST_ORIGIN="+server.URL, "APGIC_NOTICE_TEST_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("booking notice browser %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	request(client, "GET", "/v1/client/booking-notices?identity_id="+seller, "", 400)
 	if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM orders WHERE booking_id=$1", booking2).Scan(&count); e != nil || count != 0 {
 		t.Fatalf("financial mutation %d %v", count, e)
 	}
@@ -269,4 +332,7 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	if state := parse(request(client, "GET", "/v1/client/reservations/"+hold3+"/withdrawal", "", 200)); state.State != "CANCELLED" || state.CanWithdraw {
 		t.Fatal(state)
 	}
+	exec("INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", seller, admin)
+	request(seller, "GET", "/v1/client/booking-notices", "", 403)
+
 }

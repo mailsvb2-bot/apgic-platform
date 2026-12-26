@@ -13,6 +13,7 @@ import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
 import NativeConsultationCheckoutReadinessPanel from "./native-consultation-checkout-readiness-panel.tsx";
 import NativeSpecialistFinanceHistoryPanel from "./native-specialist-finance-history-panel.tsx";
+import NativeBookingNotices from "./native-booking-notices.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 import {
@@ -191,6 +192,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
       <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
+      <NativeBookingNotices key={view.identity_id+":booking-notices"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeConsultationCheckoutReadinessPanel key={view.identity_id+":checkout-readiness"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       {(["subscriptions","ai-packages","live-event-purchases","free-live-event-registrations"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}

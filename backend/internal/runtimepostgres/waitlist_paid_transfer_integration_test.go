@@ -497,6 +497,43 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	if forbidden := call("GET", "/v1/bookings/"+booked.ID+"/fulfillment", "", foreignCookie); forbidden.Code != 404 {
 		t.Fatalf("foreign fulfillment notice exposed: %d", forbidden.Code)
 	}
+	readNotices := func(handler http.Handler, actorCookie *http.Cookie, purpose string, want int) clientpersonal.BookingNotice {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/v1/client/booking-notices", nil)
+		if actorCookie != nil {
+			req.AddCookie(actorCookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want || rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("booking notices %d want %d %s", rec.Code, want, rec.Body.String())
+		}
+		if want != 200 {
+			return clientpersonal.BookingNotice{}
+		}
+		var page clientpersonal.BookingNoticePage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			if item.BookingID == booked.ID && item.Purpose == purpose {
+				return item
+			}
+		}
+		if purpose != "" {
+			t.Fatalf("notice %s unavailable: %+v", purpose, page)
+		}
+		if len(page.Items) != 0 {
+			t.Fatal("foreign notices leaked")
+		}
+		return clientpersonal.BookingNotice{}
+	}
+	confirmedNotice := readNotices(api, cookie, "BOOKING_CONFIRMED", 200)
+	if confirmedNotice.ID != fulfillment.Notice.ID || confirmedNotice.RecipientRole != "CLIENT" || len(confirmedNotice.Deliveries) != 0 {
+		t.Fatalf("incorrect canonical confirmation: %+v", confirmedNotice)
+	}
+	readNotices(api, foreignCookie, "", 200)
+	readNotices(api, nil, "", 401)
 	restarted, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -608,6 +645,10 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		if e = store.db.QueryRowContext(ctx, `SELECT count(*),min(i.id::text),(SELECT count(*) FROM notification_deliveries d JOIN notification_intents n ON n.id=d.intent_id WHERE n.refund_request_id=$1::uuid)
 		 FROM notification_intents i WHERE i.refund_request_id=$1::uuid AND i.booking_id=$2::uuid AND i.purpose='BOOKING_REFUND_CONFIRMED'`, refund, booked.ID).Scan(&intents, &noticeID, &deliveries); e != nil || intents != 1 || deliveries != 0 {
 			t.Fatalf("refund notice intents=%d deliveries=%d %v", intents, deliveries, e)
+		}
+		refundNotice := readNotices(restartAPI, cookie, "BOOKING_REFUND_CONFIRMED", 200)
+		if refundNotice.ID != noticeID || refundNotice.RecipientRole != "CLIENT" || len(refundNotice.Deliveries) != 0 {
+			t.Fatalf("refund notice incorrect %+v", refundNotice)
 		}
 		if _, e = store.db.ExecContext(ctx, "INSERT INTO notification_deliveries(intent_id) VALUES($1::uuid)", noticeID); e == nil || !strings.Contains(e.Error(), "refund notification transport is not configured") {
 			t.Fatalf("uncertified refund delivery admitted %v", e)
@@ -752,6 +793,12 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
 	}
 	specialistCookie := sign(specialistIdentityID)
+	if got := readNotices(api, cookie, "BOOKING_RESCHEDULED", 200); got.RecipientRole != "CLIENT" {
+		t.Fatal(got)
+	}
+	if got := readNotices(api, specialistCookie, "BOOKING_RESCHEDULED_SPECIALIST", 200); got.RecipientRole != "SPECIALIST" {
+		t.Fatal(got)
+	}
 	proposalPath := "/v1/bookings/" + booked.ID + "/reschedule-requests"
 	propose := func(owner *http.Cookie, op string, at time.Time) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", proposalPath, strings.NewReader(fmt.Sprintf(`{"proposed_start":%q}`, at.Format(time.RFC3339))))

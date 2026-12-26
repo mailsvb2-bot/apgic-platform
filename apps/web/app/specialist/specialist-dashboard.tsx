@@ -5,6 +5,7 @@ import {SpecialistWorkspaceCalendar} from "./workspace-calendar";
 import {SpecialistAcademyWorkspace} from "./academy-workspace";
 import {ConsultationCheckoutReadinessView} from "../../src/consultation-checkout-readiness";
 import {SpecialistFinanceHistoryView} from "./finance-history";
+import {BookingNoticesView} from "../../src/booking-notices";
 import {SpecialistConsultationAccess} from "./consultation-access";
 import {GrowthWorkspace} from "./growth/workspace";
 import {DutyConsole} from "./now/duty-console";
@@ -74,7 +75,7 @@ export function SpecialistDashboard(){
      </div>
      {section==="overview"&&<SpecialistWorkspaceCalendar overview onOpenCalendar={()=>navigate("calendar")} onOpenGrowth={()=>navigate("growth")}/>}
      {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
-     {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/></section>}
+     {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/><BookingNoticesView role="SPECIALIST"/></section>}
      {section==="offers"&&<ConsultationCheckoutReadinessView/>}
      {section==="finance"&&<><ConsultationCheckoutReadinessView/><SpecialistFinanceHistoryView/></>}
      {section==="academy"&&<SpecialistAcademyWorkspace/>}
