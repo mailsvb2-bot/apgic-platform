@@ -83,7 +83,8 @@ try {
      await panel.getByText(mode==="cancel"?"Мероприятие отменено. Доступ закрыт. Регистрация ожидает подтверждённого возврата.":"Регистрация отменена после подтверждённого возврата.").waitFor();
      await panel.getByText("Уведомление об отмене мероприятия создано. Внешняя доставка не настроена.",{exact:true}).waitFor();
      await panel.getByText(mode==="cancel"?"Уведомление о запросе возврата создано. Внешняя доставка не настроена.":"Уведомление о подтверждённом возврате создано. Внешняя доставка не настроена.",{exact:true}).waitFor();
-     await panel.getByRole("link",{name:"Открыть мероприятие"}).click();
+     assert.equal(await panel.getByRole("link",{name:"Открыть мероприятие"}).count(),0);
+     await panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"}).click();
      await page.getByText("Мероприятие отменено. Доступ к эфиру закрыт.",{exact:true}).waitFor();
      await page.getByText(mode==="cancel"?"Полный возврат запрошен; банковское исполнение не подтверждено.":"Возврат подтверждён банком.",{exact:true}).waitFor();
      assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
@@ -122,7 +123,8 @@ try {
        }
        if(index===1){
         await panel.getByText("Возврат подтверждён банком.").waitFor();
-        await panel.getByRole("link",{name:"Открыть мероприятие"}).click();
+        assert.equal(await panel.getByRole("link",{name:"Открыть мероприятие"}).count(),0);
+        await panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"}).click();
         await page.getByText("Возврат подтверждён банком.",{exact:true}).waitFor();
         assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
        }

@@ -51,3 +51,10 @@ export function livePurchaseLines(item:LiveEventPurchaseItem):string[]{
 export function livePurchaseDetailsPath(item:LiveEventPurchaseItem):string|undefined{
  return ["PUBLISHED","LIVE","COMPLETED","CANCELLED"].includes(item.event_state)?"/live-events/"+encodeURIComponent(item.event_id):undefined;
 }
+// A retained purchase receipt can navigate to the public event's current
+// status, but never advertise cancelled/refunded admission as an active event.
+export function livePurchaseDetailsLabel(item:LiveEventPurchaseItem):string{
+ const historical=item.event_state==="CANCELLED"||item.registration_state==="CANCELLED"
+   ||item.refund_status==="SUCCEEDED"||(!item.payment_verified&&item.refund_status!=="NONE");
+ return historical?"Проверить статус мероприятия и возврата":"Открыть мероприятие";
+}
