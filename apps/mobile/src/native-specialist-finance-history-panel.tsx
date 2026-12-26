@@ -2,6 +2,7 @@ import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
 import {specialistFinanceHistoryLines} from "../../../packages/contracts/src/specialist-finance-history.ts";
 import type {SpecialistFinanceHistory} from "../../../packages/contracts/src/generated/apgic-v1.ts";
+import NativeSpecialistFinanceReport from "./native-specialist-finance-report.tsx";
 import {readNativeSpecialistFinanceHistory} from "./native-specialist-finance-history.ts";
 
 export default function NativeSpecialistFinanceHistoryPanel({baseURL,sessionCookie,identity,onSessionLost}:{baseURL:string;sessionCookie?:string;identity:string;onSessionLost:()=>void}){
@@ -33,6 +34,7 @@ export default function NativeSpecialistFinanceHistoryPanel({baseURL,sessionCook
  return <View style={{gap:8}} accessibilityLabel="История расчётов специалиста">
   <Text accessibilityRole="header">История расчётов специалиста</Text>
   <Text>Только ваши консультационные заказы. Деньги проводит платёжный провайдер; это не кошелёк APGIC.</Text>
+  <NativeSpecialistFinanceReport baseURL={baseURL} sessionCookie={sessionCookie} identity={identity} onSessionLost={onSessionLost}/>
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{opened.current=true;path.current=[""];void load();}}><Text>{busy?"Проверяем…":"Проверить расчёты и выплаты"}</Text></Pressable>
   {error?<Text accessibilityRole="alert">{error}</Text>:null}
   {page&&<View style={{gap:8}}>

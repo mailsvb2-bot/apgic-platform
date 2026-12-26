@@ -2352,6 +2352,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/specialist/report:
+    get:
+      operationId: readSpecialistFinanceReport
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Finance-Identity
+          in: header
+          schema: { type: string, format: uuid }
+          description: Optional expected signed identity, never an authorization credential.
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: Inclusive UTC date of immutable order snapshot.
+        - name: until
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: Exclusive UTC date, at most 366 days after from.
+      responses:
+        '200':
+          description: Complete, owner-only consultation report from one snapshot; not a balance or fiscal receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistFinanceReport' }
+        '400': { description: Invalid period }
+        '401': { description: Signed account required }
+        '403': { description: Account restricted }
+        '409': { description: More than 100 orders; report is not truncated }
+        '503': { description: Canonical finance history unavailable }
   /v1/finance/specialist/orders:
     get:
       operationId: listSpecialistFinanceOrders
@@ -4465,6 +4496,21 @@ components:
           items:
             $ref: '#/components/schemas/SpecialistFinanceHistoryItem'
         next_cursor: { type: string, format: uuid }
+    SpecialistFinanceReport:
+      type: object
+      additionalProperties: false
+      required: [identity_id, scope, observed_at, from_date, until_date, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        scope: { type: string, enum: [SPECIALIST_CONSULTATIONS] }
+        observed_at: { type: string, format: date-time }
+        from_date: { type: string, format: date }
+        until_date: { type: string, format: date }
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/SpecialistFinanceHistoryItem'
     SpecialistFinanceHistoryItem:
       type: object
       additionalProperties: false

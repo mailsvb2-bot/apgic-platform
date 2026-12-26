@@ -32,3 +32,37 @@ var ErrHistoryInvalid = errors.New("invalid finance history page")
 var ErrHistoryCursorNotOwned = errors.New("finance history cursor not owned")
 
 var ErrHistoryDenied = errors.New("finance history account restricted")
+
+// SpecialistReport is an all-or-nothing UTC order-snapshot date-window export.
+// It contains the same canonical rows as SpecialistHistory and no buyer PII.
+type SpecialistReport struct {
+	IdentityID string                  `json:"identity_id"`
+	Scope      string                  `json:"scope"`
+	ObservedAt time.Time               `json:"observed_at"`
+	FromDate   string                  `json:"from_date"`
+	UntilDate  string                  `json:"until_date"`
+	Items      []SpecialistHistoryItem `json:"items"`
+}
+
+const SpecialistReportMaxRows = 100
+const SpecialistReportMaxDays = 366
+
+var ErrReportInvalid = errors.New("invalid finance report date range")
+var ErrReportTooLarge = errors.New("finance report exceeds row limit")
+
+// ParseSpecialistReportPeriod validates UTC calendar days, inclusive from and
+// exclusive until. Explicit bounded dates avoid client-timezone ambiguity.
+func ParseSpecialistReportPeriod(from, until string) (time.Time, time.Time, error) {
+	if len(from) != 10 || len(until) != 10 {
+		return time.Time{}, time.Time{}, ErrReportInvalid
+	}
+	start, err := time.Parse(time.DateOnly, from)
+	if err != nil || start.Format(time.DateOnly) != from || start.Year() < 1900 || start.Year() > 2199 {
+		return time.Time{}, time.Time{}, ErrReportInvalid
+	}
+	end, err := time.Parse(time.DateOnly, until)
+	if err != nil || end.Format(time.DateOnly) != until || end.Year() < 1900 || end.Year() > 2200 || !end.After(start) || end.Sub(start) > SpecialistReportMaxDays*24*time.Hour {
+		return time.Time{}, time.Time{}, ErrReportInvalid
+	}
+	return start, end, nil
+}

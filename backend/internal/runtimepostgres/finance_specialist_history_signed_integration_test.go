@@ -101,6 +101,47 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 		}
 		return page
 	}
+	reportFrom := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	reportUntil := time.Now().UTC().AddDate(0, 0, 2).Format(time.DateOnly)
+	report := func(actor, expected, from, until string, want int) finance.SpecialistReport {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "https://localhost/v1/finance/specialist/report?from="+from+"&until="+until, nil)
+		if actor != "" {
+			req.AddCookie(cookie(actor))
+		}
+		if expected != "" {
+			req.Header.Set("X-Finance-Identity", expected)
+		}
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		if rec.Code != want || rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("report status %d want %d %s", rec.Code, want, rec.Body.String())
+		}
+		var page finance.SpecialistReport
+		if want == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || page.IdentityID != actor || page.FromDate != from || page.UntilDate != until || page.Scope != "SPECIALIST_CONSULTATIONS" || page.ObservedAt.IsZero() {
+				t.Fatalf("report scope %v %s", err, rec.Body.String())
+			}
+			for _, forbidden := range []string{"CI-terminal", "bank/settled", "identity/specialist-r4", financeTestClientID} {
+				if actor != financeTestClientID && strings.Contains(rec.Body.String(), forbidden) {
+					t.Fatal("report leaked provider or buyer private evidence")
+				}
+			}
+		}
+		return page
+	}
+	report("", "", reportFrom, reportUntil, 401)
+	report(financeTestSpecialistID, financeTestClientID, reportFrom, reportUntil, 403)
+	report(financeTestSpecialistID, financeTestSpecialistID, reportUntil, reportFrom, 400)
+	for _, item := range report(financeTestClientID, financeTestClientID, reportFrom, reportUntil, 200).Items {
+		if item.Status.OrderID == financeTestOrderID {
+			t.Fatal("foreign report disclosed seller order")
+		}
+	}
+	outside := report(financeTestSpecialistID, financeTestSpecialistID, time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly), time.Now().UTC().AddDate(0, 0, 4).Format(time.DateOnly), 200)
+	if len(outside.Items) != 0 {
+		t.Fatal("report ignored immutable order date bound")
+	}
 	state := func(settlement, payout string, paidAt *time.Time) finance.SpecialistHistoryItem {
 		t.Helper()
 		page := read(financeTestSpecialistID, "", 200)
@@ -111,6 +152,21 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 				}
 				if paidAt != nil && !item.PayoutConfirmedAt.Equal(*paidAt) {
 					t.Fatalf("wrong payout time %v wanted %v", item.PayoutConfirmedAt, paidAt)
+				}
+				reportPage := report(financeTestSpecialistID, financeTestSpecialistID, reportFrom, reportUntil, 200)
+				found := false
+				for _, row := range reportPage.Items {
+					if row.Status.OrderID == item.Status.OrderID {
+						a, _ := json.Marshal(row)
+						b, _ := json.Marshal(item)
+						if string(a) != string(b) {
+							t.Fatalf("canonical report diverged from history %s %s", a, b)
+						}
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("report omitted known immutable order")
 				}
 				return item
 			}
@@ -216,7 +272,7 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		cmd := execCommand.CommandContext(runCtx, "node", harness)
-		cmd.Env = append(os.Environ(), "APGIC_SPECIALIST_HISTORY_TEST_ORIGIN="+server.URL, "APGIC_SPECIALIST_HISTORY_TEST_PEOPLE="+string(raw), "APGIC_SPECIALIST_HISTORY_EXPECTED="+want)
+		cmd.Env = append(os.Environ(), "APGIC_SPECIALIST_HISTORY_TEST_ORIGIN="+server.URL, "APGIC_SPECIALIST_HISTORY_TEST_PEOPLE="+string(raw), "APGIC_SPECIALIST_HISTORY_EXPECTED="+want, "APGIC_SPECIALIST_REPORT_FROM="+reportFrom, "APGIC_SPECIALIST_REPORT_UNTIL="+reportUntil)
 		output, e := cmd.CombinedOutput()
 		if e != nil {
 			t.Fatalf("real specialist history %v %s", e, output)
@@ -240,6 +296,7 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 	// independently refuses the read even when invoked by another trusted caller.
 	read(financeTestSpecialistID, "", 401)
 	read(financeTestSpecialistID, "?after="+financeTestOrderID, 401)
+	report(financeTestSpecialistID, financeTestSpecialistID, reportFrom, reportUntil, 401)
 	if _, err := store.ReadSpecialistFinanceHistory(ctx, financeTestSpecialistID, "", 20); !errors.Is(err, finance.ErrHistoryDenied) {
 		t.Fatalf("restricted repository read %v", err)
 	}

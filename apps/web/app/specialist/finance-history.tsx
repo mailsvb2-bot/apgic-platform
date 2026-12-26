@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import type {SpecialistFinanceHistory} from "../../../../packages/contracts/src/generated/apgic-v1";
 import {requireSpecialistFinanceHistory,specialistFinanceHistoryPath,specialistFinancePageSize,specialistFinanceHistoryLines} from "../../../../packages/contracts/src/specialist-finance-history";
+import {SpecialistFinanceReportView} from "./finance-report";
 import {parseClientPersonalView} from "../../../../packages/contracts/src/client-personal";
 
 export function SpecialistFinanceHistoryView(){
@@ -65,6 +66,7 @@ export function SpecialistFinanceHistoryView(){
   return <section className="panel" aria-label="История расчётов по консультациям">
     <h3>История расчётов по консультациям</h3>
     <p>Платёжный провайдер принимает и распределяет деньги. Здесь отражены ваши консультационные заказы, а не внутренний кошелёк. Курсы и другие услуги в этот раздел пока не входят.</p>
+    <SpecialistFinanceReportView/>
     <button type="button" disabled={busy} onClick={()=>{path.current=[""];void load();}}>{busy?"Проверяем…":"Обновить историю"}</button>
     {error&&<p role="alert">{error}</p>}
     {page&&<>
