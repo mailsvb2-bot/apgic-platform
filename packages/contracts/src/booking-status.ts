@@ -25,6 +25,7 @@ export function requireOwnedBookingStatus(payload: unknown, bookingID: string): 
 }
 
 const knownOrderPayments = new Set<OrderStatus["payment_state"]>(["PENDING_PROVIDER", "CAPTURED"]);
+const knownAttempts = new Set(["CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"]);
 const knownRefunds = new Set<NonNullable<OrderStatus["refund_state"]>>([
   "REQUESTED", "SENT", "PENDING", "SUCCEEDED", "FAILED_TERMINAL", "AMBIGUOUS",
 ]);
@@ -43,6 +44,7 @@ export function requireOwnedOrderStatus(payload: unknown, orderID: string): Orde
       typeof value.currency !== "string" || !/^[A-Z]{3}$/.test(value.currency) ||
       typeof value.provider_id !== "string" || !value.provider_id.trim() ||
       typeof value.payment_method !== "string" || !value.payment_method.trim() ||
+      (value.payment_attempt_state !== undefined && !knownAttempts.has(value.payment_attempt_state)) ||
       (value.refund_state !== undefined && !knownRefunds.has(value.refund_state)) ||
       (value.refund_state !== undefined && value.payment_state !== "CAPTURED") ||
       (value.payment_state === "CAPTURED" &&

@@ -3983,6 +3983,8 @@ components:
         payment_recipient_id: { type: string }
         platform_role: { type: string }
         apgic_accepts_funds: { type: boolean }
+        resume_created: { type: boolean }
+        resume_order_id: { type: string, format: uuid }
     CheckoutOptionList:
       type: object
       additionalProperties: false
@@ -4005,6 +4007,9 @@ components:
           deprecated: true
           description: Compatibility assertion only; trusted identity is resolved from ClientSession.
         method_code: { type: string }
+        amount_minor: { type: integer, minimum: 1 }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        expected_order_id: { type: string, format: uuid }
     CheckoutInstruction:
       type: object
       additionalProperties: false
@@ -4026,6 +4031,7 @@ components:
         apgic_accepts_funds: { type: boolean }
         notice: { type: string }
         reason_code: { type: string }
+        payment_url: { type: string }
     ProviderWebhookEnvelope:
       type: object
       additionalProperties: false
@@ -4071,6 +4077,9 @@ components:
         payment_state:
           type: string
           enum: [PENDING_PROVIDER, CAPTURED]
+        payment_attempt_state:
+          type: string
+          enum: [CREATED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS]
         refund_state:
           type: string
           enum: [REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS]

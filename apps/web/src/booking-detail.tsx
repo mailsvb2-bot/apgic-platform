@@ -6,6 +6,7 @@ import ConsultationJourney from "./consultation-journey";
 import ConsultationHistory from "./consultation-history";
 import BookingServiceReport from "./booking-service-report";
 import ReservationWithdrawalPanel from "./reservation-withdrawal";
+import {isResumableConsultationOrder} from "../../../packages/contracts/src/consultation-checkout-resume";
 import {BookingCalendarExportLink} from "./booking-calendar-export";
 
 import type { BookingStatus, OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
@@ -134,6 +135,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           {booking.ends_at ? <p>Окончание: {new Date(booking.ends_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.state==="CONFIRMED"&&booking.ends_at&&Date.parse(booking.ends_at)>Date.now()?<p><BookingCalendarExportLink bookingID={bookingID}/></p>:null}
           {["HELD","PENDING_PAYMENT","CONFIRMED"].includes(booking.state)&&<ReservationWithdrawalPanel holdID={booking.hold_id} onChanged={()=>setRetry(v=>v+1)}/>}
+          {orderStatus==="VERIFIED"&&isResumableConsultationOrder({id:booking.hold_id,booking_id:booking.booking_id,booking_state:booking.state,expires_at:booking.hold_expires_at},order)?<p><a href={"/?resume_hold="+encodeURIComponent(booking.hold_id)}>Проверить и продолжить ранее начатую оплату</a></p>:null}
           {booking.state === "HELD" || booking.state === "PENDING_PAYMENT" ?
             <p>Это ещё не подтверждённая консультация. Не совершайте повторную оплату без проверки заказа.</p> : null}
           {(booking.state === "CONFIRMED" || booking.state === "COMPLETED") ? (

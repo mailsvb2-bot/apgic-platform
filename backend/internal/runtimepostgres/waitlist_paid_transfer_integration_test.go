@@ -6,13 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	execCommand "os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +31,18 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
+
+type resumeCheckoutTestStore struct {
+	*Checker
+	deps consultationCheckoutDeps
+}
+
+func (s *resumeCheckoutTestStore) LiveCheckoutOptions(ctx context.Context, h, b string) ([]demand.CheckoutOption, error) {
+	return s.liveCheckoutOptionsWithDeps(ctx, h, b, s.deps)
+}
+func (s *resumeCheckoutTestStore) StartLiveCheckout(ctx context.Context, h, b, m string, a int64, c string, expected ...string) (*demand.CheckoutInstruction, error) {
+	return s.startLiveCheckoutWithDeps(ctx, h, b, m, a, c, s.deps, expected...)
+}
 
 type waitlistBankTransport func(*http.Request) (*http.Response, error)
 
@@ -311,8 +327,128 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.claimBankInit(intent.ClientIdentityID, orderID, attempt, terminal, true); err != nil {
-		t.Fatal(err)
+	{
+		// A second signed session reopens this exact original CREATED attempt.
+		// Exercise the real owning route with a sealed synthetic transport; no bank call.
+		cert := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected TLS network request") }))
+		defer cert.Close()
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw})
+		material := academyBankSellerSecret{TerminalKey: terminal, Password: "synthetic-private-password", SellerRef: beneficiary, CommercialOwnerRef: org, PaymentRecipientRef: beneficiary, PlatformRole: "MARKETPLACE_INTERMEDIARY", FiscalResponsibilityRef: beneficiary, RefundResponsibilityRef: beneficiary, PayoutBeneficiaryRef: beneficiary, LegalPolicyVersion: "ci-legal-v1", PricingPolicyVersion: "ci-price-v1", CommissionPolicyVersion: "ci-commission-v1", RoutingPolicyVersion: "ci-route-v1", FiscalTaxation: "osn", ReceiptTax: "none", ReceiptPaymentObject: "service", ReceiptEmail: "synthetic@example.invalid", Description: "Synthetic consultation checkout"}
+		var initialCalls atomic.Int32
+		wrapper := &resumeCheckoutTestStore{Checker: store, deps: consultationCheckoutDeps{checkoutEnabled: true, webhookEnabled: true, loadSeller: func(c, k, d string) (academyBankSellerSecret, error) {
+			if c != config || k != terminal || d != strings.Repeat("a", 64) {
+				return academyBankSellerSecret{}, errors.New("binding mismatch")
+			}
+			return material, nil
+		}, loadCA: func() ([]byte, error) { return ca, nil }, verifiedBankTransport: func(s academyBankSellerSecret, k string) (*payments.TBankAcquiring, error) {
+			return payments.NewTBankAcquiring(k, s.Password, &http.Client{Transport: waitlistBankTransport(func(r *http.Request) (*http.Response, error) {
+				initialCalls.Add(1)
+				var body map[string]any
+				if r.URL.String() != "https://securepay.tinkoff.ru/v2/Init" || json.NewDecoder(r.Body).Decode(&body) != nil || body["OrderId"] != orderID || body["Amount"] != float64(offer.PriceMinor) || payments.VerifyTBankNotificationToken(body, s.Password) != nil {
+					t.Errorf("wrong immutable checkout snapshot")
+				}
+				return nil, errors.New("synthetic transport uncertainty after SENT")
+			})})
+		}}}
+		resumeService, e := demand.NewLiveServiceWithStoresAndSpecialists(nil, store, wrapper, store)
+		if e != nil {
+			t.Fatal(e)
+		}
+		resumeAPI := httpapi.New(httpapi.Options{Demand: resumeService, Specialists: store, ClientPersonal: store, ClientSessionKey: key})
+		resumeCall := func(method, path, body string, owner *http.Cookie) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			if owner != nil {
+				r.AddCookie(owner)
+			}
+			w := httptest.NewRecorder()
+			resumeAPI.ServeHTTP(w, r)
+			return w
+		}
+		secondPayload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", intent.ClientIdentityID, id(), time.Now().Add(time.Hour).Unix())))
+		secondMAC := hmac.New(sha256.New, key)
+		_, _ = secondMAC.Write([]byte(secondPayload))
+		secondDevice := &http.Cookie{Name: "__Host-apgic_session", Value: secondPayload + "." + base64.RawURLEncoding.EncodeToString(secondMAC.Sum(nil))}
+		orderPath := "/v1/bookings/" + booked.ID + "/order"
+		read := resumeCall("GET", orderPath, "", secondDevice)
+		var initial demand.OrderStatus
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &initial) != nil || initial.OrderID != orderID || initial.AmountMinor != offer.PriceMinor || initial.PaymentAttemptState != "CREATED" {
+			t.Fatalf("cross-device immutable order projection %d %s", read.Code, read.Body.String())
+		}
+		if read := resumeCall("GET", orderPath, "", foreignCookie); read.Code != 404 {
+			t.Fatalf("foreign order exposed %d", read.Code)
+		}
+		optionsPath := "/v1/slot-holds/" + hold.ID + "/checkout-options"
+		read = resumeCall("GET", optionsPath, "", secondDevice)
+		var listed struct {
+			Options []demand.CheckoutOption `json:"options"`
+		}
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &listed) != nil || len(listed.Options) != 1 || !listed.Options[0].ResumeCreated || listed.Options[0].ResumeOrderID != orderID || listed.Options[0].AmountMinor != offer.PriceMinor {
+			t.Fatalf("resume options %d %s", read.Code, read.Body.String())
+		}
+		if os.Getenv("APGIC_RUN_CONSULTATION_RESUME_BROWSER") == "1" {
+			server := httptest.NewServer(resumeAPI)
+			defer server.Close()
+			signed := func(cookie *http.Cookie) string { return cookie.Name + "=" + cookie.Value }
+			fixture, _ := json.Marshal(map[string]string{"owner": signed(secondDevice), "foreign": signed(foreignCookie), "booking": booked.ID, "order": orderID, "hold": hold.ID, "expires": hold.ExpiresAt.Format(time.RFC3339)})
+			harness, e := filepath.Abs("../../../apps/web/e2e/consultation-checkout-resume-real.mjs")
+			if e != nil {
+				t.Fatal(e)
+			}
+			runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+			defer stop()
+			cmd := execCommand.CommandContext(runCtx, "node", harness)
+			cmd.Env = append(os.Environ(), "APGIC_CHECKOUT_RESUME_ORIGIN="+server.URL, "APGIC_CHECKOUT_RESUME_FIXTURE="+string(fixture))
+			output, e := cmd.CombinedOutput()
+			if e != nil {
+				t.Fatalf("real signed resume browser %v %s", e, output)
+			}
+			t.Logf("%s", output)
+		}
+		resumeBody := func(orderID string, amount int64) string {
+			return fmt.Sprintf(`{"hold_id":"%s","method_code":"BANK_CARD","amount_minor":%d,"currency":"RUB","expected_order_id":"%s"}`, hold.ID, amount, orderID)
+		}
+		for _, bad := range []struct {
+			cookie *http.Cookie
+			order  string
+			amount int64
+		}{{foreignCookie, orderID, offer.PriceMinor}, {cookie, id(), offer.PriceMinor}, {cookie, orderID, offer.PriceMinor + 1}} {
+			if r := resumeCall("POST", "/v1/checkout-instructions", resumeBody(bad.order, bad.amount), bad.cookie); r.Code < 400 {
+				t.Fatalf("invalid resume accepted %d", r.Code)
+			}
+		}
+		if initialCalls.Load() != 0 {
+			t.Fatal("invalid resume reached PSP")
+		}
+		results := make(chan int, 2)
+		for _, device := range []*http.Cookie{cookie, secondDevice} {
+			go func(device *http.Cookie) {
+				results <- resumeCall("POST", "/v1/checkout-instructions", resumeBody(orderID, offer.PriceMinor), device).Code
+			}(device)
+		}
+		for i := 0; i < 2; i++ {
+			if status := <-results; status < 400 {
+				t.Fatalf("uncertain transport reported success %d", status)
+			}
+		}
+		if initialCalls.Load() != 1 {
+			t.Fatalf("one-shot durable Init count=%d", initialCalls.Load())
+		}
+		read = resumeCall("GET", orderPath, "", cookie)
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &initial) != nil || initial.PaymentAttemptState != "SENT" || initial.OrderID != orderID {
+			t.Fatalf("SENT readback %d %s", read.Code, read.Body.String())
+		}
+		read = resumeCall("GET", optionsPath, "", cookie)
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &listed) != nil || len(listed.Options) != 0 {
+			t.Fatalf("repeat option exposed %d %s", read.Code, read.Body.String())
+		}
+		if r := resumeCall("POST", "/v1/checkout-instructions", resumeBody(orderID, offer.PriceMinor), cookie); r.Code < 400 || initialCalls.Load() != 1 {
+			t.Fatal("second Init after SENT")
+		}
+		var countOrders, countAttempts int
+		if err := store.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM orders WHERE booking_id=$1::uuid),(SELECT count(*) FROM payment_attempts WHERE order_id=$2::uuid)`, booked.ID, orderID).Scan(&countOrders, &countAttempts); err != nil || countOrders != 1 || countAttempts != 1 {
+			t.Fatalf("immutable checkout count %d/%d %v", countOrders, countAttempts, err)
+		}
+
 	}
 	if err = store.bindBankInit(intent.ClientIdentityID, orderID, attempt, terminal, "123456", true); err != nil {
 		t.Fatal(err)

@@ -220,6 +220,7 @@ export interface CheckoutInstruction {
   notice: string;
   order_id: string;
   payment_recipient_id: string;
+  payment_url?: string;
   platform_role: string;
   provider_id: string;
   rail_code: string;
@@ -236,6 +237,8 @@ export interface CheckoutOption {
   platform_role: string;
   provider_id: string;
   rail_code: string;
+  resume_created?: boolean;
+  resume_order_id?: string;
 }
 
 export interface CheckoutOptionList {
@@ -537,7 +540,10 @@ export interface ConsultationView {
 }
 
 export interface CreateCheckoutInstructionRequest {
+  amount_minor?: number;
   client_identity_id?: string;
+  currency?: string;
+  expected_order_id?: string;
   hold_id: string;
   method_code: string;
 }
@@ -878,6 +884,7 @@ export interface OrderStatus {
   booking_state: "HELD" | "PENDING_PAYMENT" | "CONFIRMED" | "CANCELLED" | "EXPIRED" | "COMPLETED" | "NO_SHOW";
   currency: string;
   order_id: string;
+  payment_attempt_state?: "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
   payment_method: string;
   payment_state: "PENDING_PROVIDER" | "CAPTURED";
   provider_id: string;

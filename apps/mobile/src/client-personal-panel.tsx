@@ -1,5 +1,7 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {Platform,Pressable,Text,TextInput,View} from "react-native";
+import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
+import type {Hold} from "../../../packages/contracts/src/client-waitlist.ts";
 import NativeReservationWithdrawal from "./native-reservation-withdrawal.tsx";
 import NativeBookingServiceReport from "./native-booking-service-report.tsx";
 import {bookingReportEligible} from "../../../packages/contracts/src/booking-service-report.ts";
@@ -21,6 +23,7 @@ import {
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
 export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
+  const [resumeHold,setResumeHold]=useState<Hold|null>(null);
   const [selectedBooking,setSelectedBooking]=useState<string|null>(null);
   const [view,setView]=useState<ClientPersonalView|null>(null);
   const [status,setStatus]=useState<"loading"|"ready"|"auth"|"error">("loading");
@@ -37,7 +40,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     pagingInFlight.current=false;
     mutationInFlight.current=false;
     setPaging(false);setBusy(false);
-    setStatus("loading");setSelectedBooking(null);setView(null);setEditing(null);setMessage("");
+    setStatus("loading");setResumeHold(null);setSelectedBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal",{},()=>generation===epoch.current);
       if(generation!==epoch.current)return;
@@ -56,7 +59,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }
   },[baseURL,sessionCookie]);
   useLayoutEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
-  const revokeSession=useCallback(()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
+  const revokeSession=useCallback(()=>{epoch.current++;setResumeHold(null);setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
   const revalidateBookingScope=async(bookingID:string)=>{
     const generation=epoch.current,identity=view?.identity_id;
     if(!identity)return;
@@ -159,7 +162,8 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,false)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
         {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} labelContext={x.specialist_name} startsAt={x.starts_at} endsAt={x.ends_at} onChanged={appointment=>{if(appointment.state==="CONFIRMED")setView(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void load();}} onUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
-      <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{if(r.booking_materialized)void load()}}/>
+      <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{setResumeHold(null);if(r.booking_materialized)void load()}} onResume={r=>setResumeHold({id:r.hold_id,booking_id:r.booking_id,booking_state:r.state,expires_at:r.expires_at})}/>
+      {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
       <ClientWaitlistPanel key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
