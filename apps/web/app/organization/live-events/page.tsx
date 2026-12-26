@@ -6,6 +6,7 @@ import type {LiveAttendanceSummary} from "../../../../../packages/contracts/src/
 
 type MediaGrant={join_url:string;expires_at:string;role:string};
 type Organization = { id: string; name: string };
+type Product = { id: string; name: string; status: string };
 type EventState = "DRAFT" | "PUBLISHED" | "LIVE" | "COMPLETED" | "CANCELLED";
 type LiveEvent = {
   id: string;
@@ -17,6 +18,9 @@ type LiveEvent = {
   capacity: number;
   registered: number;
   recording_available: boolean;
+  price_minor: number;
+  product_id?: string;
+  commercial_status?: "PAYMENT_NOT_CONFIGURED"|"FREE_REGISTRATION";
 };
 const transitions: Partial<Record<EventState, { action: string; label: string }>> = {
   DRAFT: { action: "publish", label: "Опубликовать" },
@@ -43,6 +47,11 @@ export default function ManageLiveEvents() {
   const [start, setStart] = useState("");
   const [duration, setDuration] = useState(60);
   const [capacity, setCapacity] = useState(25);
+  const [paid, setPaid] = useState(false);
+  const [product, setProduct] = useState("");
+  const [price, setPrice] = useState("");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productOrg, setProductOrg] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -58,6 +67,16 @@ export default function ManageLiveEvents() {
     setItems(data.events || []);
   }, [org]);
   useEffect(() => { void refresh().catch(() => setError("Список мероприятий сейчас недоступен.")); }, [refresh]);
+  useEffect(() => {
+    let current = true;
+    setProducts([]); setProduct(""); setProductOrg("");
+    if (org && paid) {
+      request<{products: Product[]}>(`/v1/organizations/${encodeURIComponent(org)}/products`)
+        .then(r => { if (current) { setProducts((r.products || []).filter(p => p.status === "PUBLISHED")); setProductOrg(org); } })
+        .catch(() => { if (current) setError("Опубликованные продукты организации сейчас недоступны."); });
+    }
+    return () => { current = false; };
+  }, [org, paid]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -68,18 +87,27 @@ export default function ManageLiveEvents() {
       const startDate = new Date(start);
       if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(duration) || duration < 15 || duration > 480)
         throw new Error("Проверьте дату и продолжительность.");
+      let priceMinor = 0;
+      if (paid) {
+        const match = /^(\d{1,9})(?:[.,](\d{1,2}))?$/.exec(price.trim());
+        if (!match || productOrg !== org || !products.some(p => p.id === product))
+          throw new Error("Выберите опубликованный продукт этой организации и укажите стоимость.");
+        priceMinor = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2,"0"));
+        if (!Number.isSafeInteger(priceMinor) || priceMinor <= 0 || priceMinor > 10000000000)
+          throw new Error("Стоимость участия должна быть больше нуля и не более 100 000 000 ₽.");
+      }
       const data = {
         title, description, format,
         starts_at: startDate.toISOString(),
         ends_at: new Date(startDate.getTime() + duration * 60000).toISOString(),
-        capacity, price_minor: 0, currency: "RUB",
+        capacity, price_minor: priceMinor, currency: "RUB", ...(paid ? {product_id: product} : {}),
       };
       const result = await request<LiveEvent>(`/v1/organizations/${encodeURIComponent(org)}/live-events`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() + crypto.randomUUID() },
         body: JSON.stringify(data),
       });
-      setNotice(`Черновик «${result.title}» создан и сохранён.`);
+      setNotice(result.price_minor>0 ? `Платный черновик «${result.title}» сохранён. Публикация, бронирование места и оплата заблокированы до подключения коммерческого контура.` : `Черновик «${result.title}» создан и сохранён.`);
       await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать мероприятие."); }
     finally { setBusy(false); }
@@ -170,7 +198,7 @@ export default function ManageLiveEvents() {
       <p className="section-kicker">Организатору</p>
       <h1>Групповые мероприятия</h1>
       <p>Встречи принадлежат организации. Публикация требует подтверждённого SFU-провайдера;
-        платные мероприятия пока недоступны, чтобы не создавать фиктивные платежи.</p>
+        платные предложения можно сохранять в закрытых черновиках. Продажа и бронирование мест пока недоступны.</p>
       {organizations.length > 0 && <label className="live-org-selector">Организация
         <select value={org} onChange={e => setOrg(e.target.value)}>
           {organizations.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
@@ -179,14 +207,16 @@ export default function ManageLiveEvents() {
       <h2>Ваши мероприятия</h2>
       {items.length === 0 && <p>Пока нет сохранённых мероприятий.</p>}
       <ul className="live-events-grid">{items.map(item => {
-        const next = transitions[item.state];
+        const blocked = item.price_minor > 0;
+        const next = blocked ? undefined : transitions[item.state];
         return <li key={item.id} className="live-event-card">
           <h3><Link href={`/live-events/${encodeURIComponent(item.id)}`}>{item.title}</Link></h3>
           <p>Состояние: <strong>{item.state}</strong></p>
           <p>Начало: {new Date(item.starts_at).toLocaleString("ru-RU")}</p>
           <p>Зарегистрировано: {item.registered} из {item.capacity}</p>
+          {blocked && <p role="status">Стоимость: {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(item.price_minor/100)}. Оплата и резервирование мест ещё не подключены. Черновик виден только владельцу организации.</p>}
           <div className="live-action-row">
-            {(item.state==="DRAFT"||item.state==="PUBLISHED"||item.state==="LIVE") &&
+            {!blocked && (item.state==="DRAFT"||item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void prepareMedia(item)}>Проверить и привязать UCR-комнату</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void hostJoin(item)}>Войти ведущим</button>}
@@ -231,7 +261,14 @@ export default function ManageLiveEvents() {
         <label>Начало<input required type="datetime-local" value={start} onChange={e => setStart(e.target.value)} /></label>
         <label>Продолжительность, минут<input type="number" min={15} max={480} required value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
         <label>Мест<input type="number" min={2} max={1000} required value={capacity} onChange={e => setCapacity(Number(e.target.value))} /></label>
-        <button disabled={busy || !org} type="submit">Создать черновик</button>
+        <label>Участие<select value={paid ? "PAID" : "FREE"} onChange={e => setPaid(e.target.value === "PAID")}><option value="FREE">Бесплатно</option><option value="PAID">Платный черновик (без продаж)</option></select></label>
+        {paid && <>
+          <label>Опубликованный продукт<select required value={product} onChange={e => setProduct(e.target.value)}><option value="">Выберите продукт</option>{products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          {productOrg === org && products.length===0 && <p>Сначала создайте и опубликуйте отдельный продукт в <Link href="/organization">кабинете организации</Link>.</p>}
+          <label>Стоимость участия, ₽<input required inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
+          <p>Используйте отдельный продукт, не связанный с курсом, консультацией или другим активным мероприятием. Цена закрепляется за этим черновиком. Деньги не списываются, место не резервируется, публикация недоступна.</p>
+        </>}
+        <button disabled={busy || !org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
       </form>
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}

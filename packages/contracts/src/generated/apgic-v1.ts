@@ -2,7 +2,30 @@
 // DO NOT EDIT.
 export const apiContractVersion = "0.10.0-r0-remote-config" as const;
 
-export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelOrder" | "completeConsultation" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "getBookingFulfillment" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientPersonal" | "getConsultationClientOutcome" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMySpecialistBookableOffers" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "proposeBookingReschedule" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readFinanceDiscrepancy" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile";
+export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelOrder" | "completeConsultation" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createHelpIntent" | "createMobileCheckoutInstruction" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "exportBookingCalendar" | "exportConsultationToGrowth" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCourseCheckoutStatus" | "getBookingFulfillment" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientPersonal" | "getConsultationClientOutcome" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMySpecialistBookableOffers" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistSlots" | "markSearchProjectionStale" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "proposeBookingReschedule" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "readFinanceDiscrepancy" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerMobileInstallation" | "reportConsultationFailure" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "searchProjection" | "submitConsultationClientOutcome" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile";
+
+export interface AcademyBankOrderHistory {
+  identity_id: string;
+  next_cursor?: string;
+  orders: Array<AcademyBankOrderStatus>;
+}
+
+export interface AcademyBankOrderStatus {
+  amount_minor: number;
+  course_id: string;
+  course_title: string;
+  currency: "RUB";
+  entitlement_active: boolean;
+  entitlement_id?: string;
+  next_action: "OPEN_COURSE" | "REFUNDED" | "WAIT_REFUND" | "CONTINUE_CHECKOUT" | "WAIT_ACCESS" | "PAYMENT_FAILED" | "CHECK_STATUS" | "RECONCILE";
+  order_id: string;
+  ordered_at: string;
+  payment_state: "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  provider_reference_recorded: boolean;
+  refund_id?: string;
+  refund_state?: "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  requires_reconciliation: boolean;
+}
 
 export interface AccountDeletion {
   apgic_deletes_ledger: boolean;
@@ -864,6 +887,24 @@ export interface SpecialistEvidenceRequest {
   kind: string;
   reference: string;
   topic_id: string;
+}
+
+export interface SpecialistFinanceHistory {
+  items: Array<SpecialistFinanceHistoryItem>;
+  next_cursor?: string;
+  observed_at: string;
+  scope: "SPECIALIST_CONSULTATIONS";
+}
+
+export interface SpecialistFinanceHistoryItem {
+  confirmed_refund_minor: string;
+  order_commission_minor: string;
+  order_commission_policy: string;
+  order_snapshot_at: string;
+  payment_captured_at?: string;
+  payment_state: "NOT_STARTED" | "CREATED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
+  status: FinanceOrderStatus;
 }
 
 export interface SpecialistProfile {

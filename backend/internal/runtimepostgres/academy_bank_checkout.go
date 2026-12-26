@@ -74,13 +74,15 @@ func (c *Checker) executePreparedBankInit(ctx context.Context, buyer string, pre
 	if err := ctx.Err(); err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
+	request := payments.TBankInitRequest{OrderID: prepared.OrderID, AmountMinor: prepared.AmountMinor,
+		Description: description, Receipt: receipt, NotificationURL: notificationURL}
+	if err := payments.ValidateTBankInitRequest(request); err != nil {
+		return AcademyBankCheckoutResult{}, errors.Join(academy.ErrConflict, err)
+	}
 	if err := c.claimBankInit(buyer, prepared.OrderID, prepared.AttemptID, bank.TerminalKey(), consultation); err != nil {
 		return AcademyBankCheckoutResult{}, err
 	}
-	result, err := bank.Init(ctx, payments.TBankInitRequest{
-		OrderID: prepared.OrderID, AmountMinor: prepared.AmountMinor,
-		Description: description, Receipt: receipt, NotificationURL: notificationURL,
-	})
+	result, err := bank.Init(ctx, request)
 	if err != nil {
 		// Don't reset SENT to CREATED: bank may already have accepted Init.
 		return AcademyBankCheckoutResult{}, errors.Join(academy.ErrUnavailable, err)

@@ -29,6 +29,9 @@ func TestDraftValidationAndNoShadowCheckout(t *testing.T) {
 		{"zero seats", func(x *DraftInput) { x.Capacity = 0 }, ErrInvalid},
 		{"above cap", func(x *DraftInput) { x.Capacity = 1001 }, ErrInvalid},
 		{"fake paid", func(x *DraftInput) { x.PriceMinor = 100 }, ErrPaymentRequired},
+		{"negative quote", func(x *DraftInput) { x.PriceMinor = -1 }, ErrInvalid},
+		{"overflow quote", func(x *DraftInput) { x.PriceMinor = 10000000001 }, ErrInvalid},
+		{"free linked product", func(x *DraftInput) { x.ProductID = "00000000-0000-0000-0000-000000000001" }, ErrInvalid},
 		{"unknown currency", func(x *DraftInput) { x.Currency = "USD" }, ErrInvalid},
 	}
 	for _, tt := range cases {
@@ -40,6 +43,20 @@ func TestDraftValidationAndNoShadowCheckout(t *testing.T) {
 				t.Fatalf("got %v want %v", err, tt.want)
 			}
 		})
+	}
+}
+func TestPaidDraftRequiresImmutableProductQuote(t *testing.T) {
+	now := time.Now().UTC()
+	in := valid(now)
+	in.PriceMinor = 12345
+	in.ProductID = "00000000-0000-0000-0000-000000000001"
+	got, err := NormalizeDraft(in, now)
+	if err != nil || got.ProductID != in.ProductID || got.PriceMinor != in.PriceMinor || got.Currency != "RUB" {
+		t.Fatalf("paid quote normalization %+v %v", got, err)
+	}
+	// The draft can be described but is not a registration or payment fact.
+	if CanRegister(Draft, now, got.StartsAt) {
+		t.Fatal("paid private draft may not register")
 	}
 }
 func TestLifecycleNoTerminalResurrection(t *testing.T) {

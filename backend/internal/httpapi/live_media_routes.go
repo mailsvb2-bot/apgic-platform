@@ -83,6 +83,10 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 			liveError(w, r, err)
 			return
 		}
+		if event.PriceMinor > 0 {
+			liveError(w, r, liveevents.ErrPaymentRequired)
+			return
+		}
 		if event.State != liveevents.Draft && event.State != liveevents.Published && event.State != liveevents.Live {
 			liveError(w, r, liveevents.ErrConflict)
 			return

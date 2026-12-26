@@ -4,6 +4,8 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import AcademyAppealReview from "./academy-appeal-review";
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
+import {AcademyPurchaseHistory,bankOrderLabel,readBankHistory,type BankStatus} from "../../src/academy-purchases";
+import {bankPaymentURL,bankUUID,requireBankStatus,type BankRedirect} from "../../../../packages/contracts/src/academy-bank-purchase.ts";
 import "./academy-workspace.css";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
@@ -22,14 +24,6 @@ type LearnerAttempt = {id:string;lesson_id:string;attempt_no:number;result:"PEND
 type ReviewAttempt=AcademyReviewAttempt;
 type AuthorReport = {courses:{course_id:string;title:string;enrollments:number;completed:number;active_access:number;pending_assessments:number;passed_assessments:number}[];gross_captures:{course_id:string;currency:string;captured_count:number;captured_gross_minor:number}[];revenue_state:string};
 
-type BankRedirect = {order_id:string;payment_url:string;state:string};
-type BankStatus = {order_id:string;course_id:string;payment_state:string;entitlement_active:boolean;refund_state?:string;requires_reconciliation:boolean};
-const bankUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function bankPaymentURL(raw:string):string{
- const url=new URL(raw);
- if(url.protocol!=="https:"||url.username||url.password||url.port||url.hash||!/(^|\.)(tbank|tinkoff)\.ru$/i.test(url.hostname))throw new Error("Некорректная банковская ссылка.");
- return url.href;
-}
 async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,string>,readSignal?:AbortSignal):Promise<T>{
  const response=await fetch(path,{method:body===undefined?"GET":"POST",
   headers:{"Content-Type":"application/json",...extraHeaders},
@@ -145,6 +139,8 @@ export default function AcademyPage(){
 
  const checkoutLock=useRef(new Set<string>());
  const [checkoutBusy,setCheckoutBusy]=useState<Record<string,boolean>>({});
+ const [purchaseStatuses,setPurchaseStatuses]=useState<Readonly<Record<string,BankStatus>>>({});
+ const purchaseStatusRef=useRef<Readonly<Record<string,BankStatus>>>({});
  // One generation owns the currently visible protected course projection.
  // A newer selection or a canonical ownership revocation invalidates any
  // outstanding outline, lesson or rights read from the previous selection.
@@ -164,7 +160,7 @@ export default function AcademyPage(){
   identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
   setMine([]);setEnrollments([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);setCertificates([]);setCertificatesUnavailable(true);setNotifications(null);
-  setCheckoutProblem({});setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
+  setCheckoutProblem({});setCheckoutBusy({});setPurchaseStatuses({});purchaseStatusRef.current={};setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
   setView(current=>current==="home"?"catalog":current);
  },[invalidateProjection]);
@@ -270,42 +266,50 @@ export default function AcademyPage(){
  },[course,editorStep,view,invalidateIdentityViews,invalidateProjection,refresh]);
  async function buyCourse(c:Course,readOnly=false){
   if(checkoutLock.current.has(c.id))return;
+  const identity=identityEpoch.current;
   checkoutLock.current.add(c.id);setCheckoutBusy(prev=>({...prev,[c.id]:true}));
   setCheckoutProblem(prev=>({...prev,[c.id]:""}));
+  const show=async(status:BankStatus)=>{
+   requireBankStatus(status,c.id);
+   if(identity!==identityEpoch.current)return;
+   await refresh();
+   if(identity===identityEpoch.current)setCheckoutProblem(prev=>({...prev,[c.id]:bankOrderLabel(status)}));
+  };
   try{
-   const keyName="apgic:academy:checkout:"+c.id;
-   const orderName=keyName+":order";
-   const knownOrder=sessionStorage.getItem(orderName);
-   let key=sessionStorage.getItem(keyName);
-   const showStatus=async(status:BankStatus)=>{
-    if(!bankUUID.test(status.order_id)||status.course_id!==c.id||(knownOrder&&status.order_id!==knownOrder))throw new Error("Заказ не подтверждён.");
-    sessionStorage.setItem(orderName,status.order_id);
-    await refresh();
-    setCheckoutProblem(prev=>({...prev,[c.id]:status.entitlement_active?"Покупка подтверждена сервером. Откройте обучение.":status.refund_state?"Возврат: "+status.refund_state:status.requires_reconciliation?"Банк проверяет операцию. Не оформляйте повторную покупку.":"Оплата не подтверждена. Статус: "+status.payment_state}));
-   };
-   if(knownOrder){
-    if(!bankUUID.test(knownOrder))throw new Error("Номер заказа недействителен.");
-    await showStatus(await api<BankStatus>(`/v1/academy/bank/orders/${knownOrder}`));
-    return;
-   }
-   if(key){
-    try{
-     await showStatus(await api<BankStatus>(`/v1/academy/courses/${c.id}/checkout/status`,undefined,{"Idempotency-Key":key}));
-     return;
-    }catch(error){
-     if((error as {status?:number})?.status!==404)throw error;
-    }
-   }
-   if(readOnly){setCheckoutProblem(prev=>({...prev,[c.id]:"Сохранённый заказ пока не найден. Повторный запрос использует исходный ключ покупки."}));return;}
-   if(!key){key=crypto.randomUUID();sessionStorage.setItem(keyName,key);}
-   const result=await api<BankRedirect>(`/v1/academy/courses/${c.id}/checkout`,{},{"Idempotency-Key":key});
-   if(!bankUUID.test(result.order_id)||result.state!=="SENT")throw new Error("Банк не подтвердил создание платёжной формы.");
+   // Resolve the current signed account and durable order, not sessionStorage.
+   const owner=await readBankHistory();
+   let existing:BankStatus|null=null;
+   try{existing=requireBankStatus(await api<unknown>(`/v1/academy/courses/${c.id}/checkout/status`),c.id);}
+   catch(error){if((error as {status?:number})?.status!==404)throw error;}
+   if(identity!==identityEpoch.current)return;
+   if(existing&&(readOnly||existing.next_action!=="CONTINUE_CHECKOUT")){await show(existing);return;}
+   if(readOnly){setCheckoutProblem(prev=>({...prev,[c.id]:"Заказ пока не найден на сервере."}));return;}
+   // A new device key still resolves the same one-time order under DB lock;
+   // only unclaimed CREATED may proceed. SENT is never resubmitted.
+   const headers={"Idempotency-Key":crypto.randomUUID(),"X-Checkout-Identity":owner.identity_id};
+   const result=await api<BankRedirect>(`/v1/academy/courses/${c.id}/checkout`,{},headers);
+   if(!bankUUID.test(result.order_id)||result.state!=="SENT"||(existing&&existing.order_id!==result.order_id))throw new Error("Банк не подтвердил создание платёжной формы.");
    const target=bankPaymentURL(result.payment_url);
-   sessionStorage.setItem(orderName,result.order_id);
+   const confirmed=requireBankStatus(await api<unknown>(`/v1/academy/bank/orders/${result.order_id}`),c.id,result.order_id);
+   const current=await readBankHistory();
+   if(identity!==identityEpoch.current||owner.identity_id!==current.identity_id||confirmed.order_id!==result.order_id||confirmed.course_id!==c.id||confirmed.payment_state!=="SENT")return;
    window.location.assign(target);
-  }catch(error){setCheckoutProblem(prev=>({...prev,[c.id]:error instanceof Error?error.message:"Оплата пока недоступна."}));}
-  finally{checkoutLock.current.delete(c.id);setCheckoutBusy(prev=>({...prev,[c.id]:false}));}
+  }catch(error){
+   if(identity!==identityEpoch.current)return;
+   if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+   // A transport failure may have happened after commit. Read only, never
+   // automatically repeat the operation with a fresh key.
+   try{await show(await api<BankStatus>(`/v1/academy/courses/${c.id}/checkout/status`));}
+   catch{if(identity===identityEpoch.current)setCheckoutProblem(prev=>({...prev,[c.id]:error instanceof Error?error.message:"Оплата пока недоступна."}));}
+  }finally{checkoutLock.current.delete(c.id);if(identity===identityEpoch.current)setCheckoutBusy(prev=>({...prev,[c.id]:false}));}
  }
+
+ const onPurchaseHistory=useCallback((orders:readonly BankStatus[])=>{
+  const next=Object.fromEntries(orders.map(order=>[order.course_id,order]));
+  if(orders.some(order=>order.next_action==="OPEN_COURSE"&&purchaseStatusRef.current[order.course_id]?.next_action!=="OPEN_COURSE")||
+  Object.values(purchaseStatusRef.current).some(order=>order.next_action==="OPEN_COURSE"&&next[order.course_id]?.next_action!=="OPEN_COURSE"))void refresh();
+  purchaseStatusRef.current=next;setPurchaseStatuses(next);
+ },[refresh]);
 
  // Links from the specialist workspace select a real Academy section.
  // OAuth course/version return parameters remain owned by the existing effect.
@@ -315,6 +319,13 @@ export default function AcademyPage(){
   if(tab==="reviews"||tab==="reports"||tab==="learning"||tab==="catalog")setView(tab);
   if(tab==="courses"){setView("courses");if(params.get("create")==="1")setShowCreate(true);}
  },[]);
+
+ useEffect(()=>{
+  if(view!=="catalog"||catalog.length===0)return;
+  const hash=window.location.hash;
+  if(!hash.startsWith("#course-")||!bankUUID.test(hash.slice(8)))return;
+  document.getElementById(hash.slice(1))?.scrollIntoView({block:"start"});
+ },[view,catalog]);
 
  async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<unknown>|unknown){
   const navigation=navigationEpoch.current;
@@ -707,7 +718,7 @@ export default function AcademyPage(){
     {view==="catalog"&&<section className="panel"><h2>Доступные курсы</h2>
      {catalogError?<p role="alert">Каталог временно недоступен: {catalogError}. Ваши курсы и обучения можно открыть отдельно.</p>:null}
      {!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
-      <article key={c.id}><h3>{c.title}</h3><p>{c.description}</p>
+      <article key={c.id} id={`course-${c.id}`}><h3>{c.title}</h3><p>{c.description}</p>
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
        {c.access_mode==="PAID"&&<p><strong>{((c.price_minor||0)/100).toLocaleString("ru-RU")} ₽</strong> — платный курс специалиста.</p>}
@@ -730,13 +741,15 @@ export default function AcademyPage(){
         </button>:
         c.access_mode==="PAID"?
          <div>
-          <button type="button" disabled={busy||checkoutBusy[c.id]} onClick={()=>void buyCourse(c)}>Купить курс</button>
+          {(!purchaseStatuses[c.id]||purchaseStatuses[c.id].next_action==="CONTINUE_CHECKOUT")&&<button type="button" disabled={busy||checkoutBusy[c.id]} onClick={()=>void buyCourse(c)}>{purchaseStatuses[c.id]?"Продолжить оплату":"Купить курс"}</button>}
           <button type="button" disabled={busy||checkoutBusy[c.id]} onClick={()=>void buyCourse(c,true)}>Проверить статус покупки</button>
+          {purchaseStatuses[c.id]&&<p>{bankOrderLabel(purchaseStatuses[c.id])}</p>}
           {checkoutProblem[c.id]&&<p role="alert">{checkoutProblem[c.id]}</p>}
           <p>Оплату выполняет внешний банк. APGIC не получает деньги. Доступ открывается только после подтверждения оплаты сервером.</p>
          </div>:
          <p>Автор ещё не открыл запись на этот курс.</p>}
       </article>)}
+     <AcademyPurchaseHistory onOrders={onPurchaseHistory} onSessionLost={invalidateIdentityViews}/>
      <p>Доступ предоставляется только по подтверждённому entitlement. Если покупки нет, платформа не создаёт фиктивную оплату.</p>
     </section>}
     {view==="learning"&&<section className="panel"><h2>Мои обучения</h2>

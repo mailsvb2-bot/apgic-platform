@@ -17,8 +17,9 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 			return
 		}
 		courseID := r.PathValue("courseID")
-		key, valid := academyBuyerCheckoutKey(r.Header)
-		if !valid || !academyUUID(courseID) {
+		key := r.Header.Get("Idempotency-Key")
+		_, valid := academyBuyerCheckoutKey(r.Header)
+		if (key != "" && !valid) || !academyUUID(courseID) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
@@ -35,6 +36,31 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 			return
 		}
 		writeJSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("GET /v1/academy/bank/orders", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		buyer, ok := academyIdentity(w, r, sessions, sessionErr)
+		if !ok {
+			return
+		}
+		cursor := r.URL.Query().Get("cursor")
+		if cursor != "" && !academyUUID(cursor) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		reader, ok := store.(interface {
+			AcademyBankOrderHistory(string, string) (academy.BankOrderHistory, error)
+		})
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		result, err := reader.AcademyBankOrderHistory(buyer, cursor)
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("GET /v1/academy/bank/orders/{orderID}", func(w http.ResponseWriter, r *http.Request) {
 		buyer, ok := academyIdentity(w, r, sessions, sessionErr)

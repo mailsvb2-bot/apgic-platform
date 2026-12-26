@@ -72,8 +72,9 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
    {event&&<><p className="section-kicker">{event.format}</p><h1>{event.title}</h1><p>{event.description}</p>
     <p><strong>Начало:</strong> {new Date(event.starts_at).toLocaleString("ru-RU")}</p>
     <p><strong>Завершение:</strong> {new Date(event.ends_at).toLocaleString("ru-RU")}</p>
-    <p><strong>Свободно:</strong> {Math.max(0,event.capacity-event.registered)} из {event.capacity}</p>
-    <p><strong>Стоимость:</strong> {event.price_minor===0?"Бесплатно":"Проверка оплаты требуется"}</p>
+    <p><strong>{event.price_minor>0?"Лимит мест (бронирование недоступно):":"Свободно:"}</strong> {event.price_minor>0?event.capacity:`${Math.max(0,event.capacity-event.registered)} из ${event.capacity}`}</p>
+    <p><strong>Стоимость:</strong> {event.price_minor===0?"Бесплатно":new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(event.price_minor/100)}</p>
+    {event.price_minor>0 && <p role="status">Закрытый платный черновик. Оплата, продажа и бронирование места недоступны.</p>}
     <p>Запись трансляции: {event.recording_available?"Предусмотрена с отдельным согласием":"не ведётся"}</p>
     {registrationState==="UNAVAILABLE"&&<div role="alert"><p>Статус участия не подтверждён. Повторная регистрация и вход в эфир заблокированы до проверки.</p><button type="button" disabled={busy} onClick={()=>{setError("");void reload().catch(e=>setError(messageFromError(e)))}}>Повторить проверку регистрации</button></div>}
     {registrationState==="CHECKING"&&<p role="status">Проверяем вашу регистрацию…</p>}
@@ -87,7 +88,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
       UCR подтвердил доступ до {new Date(grant.expires_at).toLocaleTimeString("ru-RU")}.{" "}
       <a href={grant.join_url} target="_blank" rel="noopener noreferrer">Войти в групповую медиасессию</a>.
      </p>}
-    </div>:registrationState==="KNOWN"&&(!registration||registration.state==="CANCELLED")?<button type="button" disabled={busy||event.state!=="PUBLISHED"||event.capacity<=event.registered||event.price_minor!==0} onClick={()=>void act("registrations")}>Зарегистрироваться бесплатно</button>:null}
+    </div>:event.price_minor===0&&registrationState==="KNOWN"&&(!registration||registration.state==="CANCELLED")?<button type="button" disabled={busy||event.state!=="PUBLISHED"||event.capacity<=event.registered||event.price_minor!==0} onClick={()=>void act("registrations")}>Зарегистрироваться бесплатно</button>:null}
    </>}
    {notice&&<p role="status">{notice}</p>}
    {error&&<p role="alert">{error}</p>}

@@ -83,6 +83,18 @@ func (s *Service) Fulfillment(bookingID, identityID string) (*BookingNotice, *Jo
 	// provider identity on the real supply path. Signed provider lifecycle
 	// events and actual access credentials are owned by R3 integrations.
 	if s.liveSupplyMode {
+		// In the production journey only a persisted NotificationIntent is
+		// admissible. A browser event or ephemeral cache is never evidence.
+		noticeCopy = nil
+		if reader, ok := s.journeyStore.(interface {
+			LiveBookingNotice(string, string) (*BookingNotice, error)
+		}); ok {
+			var err error
+			noticeCopy, err = reader.LiveBookingNotice(bookingID, identityID)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		return noticeCopy, &JoinResult{
 			Decision: "DENY", ReasonCode: communication.ReasonProviderUnavailable,
 			OpensAt:  booked.StartsAt.Add(-joinLead),

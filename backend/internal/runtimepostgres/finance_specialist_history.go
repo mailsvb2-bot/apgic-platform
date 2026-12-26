@@ -1,0 +1,114 @@
+package runtimepostgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
+)
+
+// ReadSpecialistFinanceHistory returns exact booking-owner observations only.
+// Buyer access to an individual order never conveys seller history rights.
+func (c *Checker) ReadSpecialistFinanceHistory(ctx context.Context, identity, after string, limit int) (finance.SpecialistHistory, error) {
+	if ctx == nil || !financeUUIDPattern.MatchString(identity) || limit < 1 || limit > 50 || (after != "" && !financeUUIDPattern.MatchString(after)) {
+		return finance.SpecialistHistory{}, finance.ErrHistoryInvalid
+	}
+	if c == nil || c.db == nil {
+		return finance.SpecialistHistory{}, errors.New("postgres checker unavailable")
+	}
+	txCtx, cancel := context.WithTimeout(ctx, financeTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	defer tx.Rollback()
+	out, err := readSpecialistFinanceHistoryTx(txCtx, tx, identity, after, limit)
+	if err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	return out, nil
+}
+
+func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, after string, limit int) (finance.SpecialistHistory, error) {
+	out := finance.SpecialistHistory{Scope: "SPECIALIST_CONSULTATIONS", Items: []finance.SpecialistHistoryItem{}}
+	var before *time.Time
+	if after != "" {
+		var snapshot time.Time
+		err := tx.QueryRowContext(ctx, `SELECT o.captured_at FROM orders o
+    JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+    WHERE o.id=$1::uuid AND s.specialist_identity_id=$2::uuid`, after, identity).Scan(&snapshot)
+		if errors.Is(err, sql.ErrNoRows) {
+			return finance.SpecialistHistory{}, finance.ErrHistoryCursorNotOwned
+		}
+		if err != nil {
+			return finance.SpecialistHistory{}, err
+		}
+		before = &snapshot
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT transaction_timestamp()").Scan(&out.ObservedAt); err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.id::text,o.captured_at,o.commission_minor::text,o.commission_policy_version,coalesce(p.state,'NOT_STARTED'),
+        capture.paid_at,coalesce(refund.state,'NOT_REQUESTED'),coalesce(reversal.refunded,0)::text
+ FROM orders o JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
+ LEFT JOIN LATERAL(SELECT a.state FROM payment_attempts a WHERE a.order_id=o.id
+ ORDER BY a.created_at DESC,a.id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL(SELECT min(e.occurred_at) AS paid_at FROM payment_attempts a
+ JOIN payment_effects e ON e.attempt_id=a.id AND e.effect_kind='CAPTURED' WHERE a.order_id=o.id) capture ON true
+ LEFT JOIN LATERAL(SELECT r.state FROM refund_requests r WHERE r.order_id=o.id
+ ORDER BY r.created_at DESC,r.id DESC LIMIT 1) refund ON true
+ LEFT JOIN LATERAL(SELECT sum(r.amount_minor) AS refunded FROM refund_requests r
+ JOIN refund_effects e ON e.refund_request_id=r.id WHERE r.order_id=o.id AND r.currency=o.currency) reversal ON true
+ WHERE s.specialist_identity_id=$1::uuid AND
+ ($2::timestamptz IS NULL OR (o.captured_at,o.id)<($2::timestamptz,NULLIF($3,'')::uuid))
+ ORDER BY o.captured_at DESC,o.id DESC LIMIT $4`, identity, before, after, limit+1)
+	if err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	defer rows.Close()
+	type entry struct {
+		id   string
+		item finance.SpecialistHistoryItem
+	}
+	items := make([]entry, 0, limit+1)
+	for rows.Next() {
+		var e entry
+		var captured sql.NullTime
+		if err = rows.Scan(&e.id, &e.item.OrderSnapshotAt, &e.item.OrderCommissionMinor, &e.item.OrderCommissionPolicy, &e.item.PaymentState, &captured, &e.item.RefundState, &e.item.ConfirmedRefundMinor); err != nil {
+			return finance.SpecialistHistory{}, err
+		}
+		if captured.Valid {
+			e.item.PaymentCapturedAt = &captured.Time
+		}
+		items = append(items, e)
+	}
+	if err = rows.Err(); err != nil {
+		return finance.SpecialistHistory{}, err
+	}
+	rows.Close()
+	if len(items) > limit {
+		out.NextCursor = items[limit-1].id
+		items = items[:limit]
+	}
+	for _, e := range items {
+		// Shared Finance projection reads commission/payout/reconciliation from a
+		// consistent snapshot. Selection above is seller-only; this existing
+		// per-order owner reader is reused rather than replacing that authority.
+		status, err := readFinanceOrderStatusTx(ctx, tx, e.id, identity)
+		if err != nil {
+			return finance.SpecialistHistory{}, err
+		}
+		if status == nil {
+			return finance.SpecialistHistory{}, errors.New("inconsistent finance history owner")
+		}
+		e.item.Status = status
+		out.Items = append(out.Items, e.item)
+	}
+	return out, nil
+}

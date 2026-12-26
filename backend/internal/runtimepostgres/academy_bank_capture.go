@@ -167,17 +167,25 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 			}
 			return outcome, tx.Commit()
 		}
-		var state string
-		err = tx.QueryRowContext(dbctx, `SELECT t.id::text,t.state
+		var active bool
+		err = tx.QueryRowContext(dbctx, `SELECT t.id::text,academy_entitlement_is_active(t.id)
  FROM store_entitlements t JOIN store_transaction_verifications v ON v.id=t.verification_id
  WHERE v.payment_attempt_id=$1::uuid AND v.order_id=$2::uuid
  AND v.identity_id=$3::uuid AND v.product_ref=$4`,
 			current.AttemptID, orderID, current.BuyerID, current.ProductID).
-			Scan(&outcome.EntitlementID, &state)
+			Scan(&outcome.EntitlementID, &active)
+		if errors.Is(err, sql.ErrNoRows) {
+			var restored bool
+			outcome.EntitlementID, restored, err = restoreVerifiedAcademyEntitlementTx(dbctx, tx, current.AttemptID)
+			if err == nil && !restored {
+				err = academy.ErrConflict
+			}
+			active = restored
+		}
 		if err != nil {
 			return AcademyBankCaptureResult{}, err
 		}
-		outcome.Active = state == "ACTIVE"
+		outcome.Active = active
 		if err = tx.Commit(); err != nil {
 			return AcademyBankCaptureResult{}, err
 		}
@@ -291,7 +299,7 @@ func (c *Checker) AcademyCommitBankCapture(ctx context.Context, orderID string,
 	_, err = tx.ExecContext(dbctx, `INSERT INTO audit_records(
  id,actor_id,action,scope,resource_ref,new_state,reason,policy_version,correlation_id)
  VALUES($1::uuid,'provider/tbank','payment.capture_committed',$2,$3,
- jsonb_build_object('order_id',$4,'attempt_id',$5,'entitlement_id',$6),
+ jsonb_build_object('order_id',$4::text,'attempt_id',$5::text,'entitlement_id',$6::text),
  'signed_webhook_and_bank_getstate_confirmed','academy-tbank-capture-v1',$7)`,
 		auditID, "order/"+orderID, "payment/"+current.AttemptID, orderID,
 		current.AttemptID, entitlementID, "order/"+orderID)
@@ -325,7 +333,10 @@ func (c *Checker) fulfillCapturedConsultationTx(ctx context.Context, tx *sql.Tx,
 	if booked.State == booking.StatePendingPayment && now.Before(booked.HoldExpiresAt) && !restricted {
 		booked.State = booking.StateConfirmed
 		booked.UpdatedAt = now
-		return c.finalizeBookingLedgerTx(ctx, tx, &booked, entry)
+		if err = c.finalizeBookingLedgerTx(ctx, tx, &booked, entry); err != nil {
+			return err
+		}
+		return persistBookingConfirmationNoticeTx(ctx, tx, booked.ID)
 	}
 	if booked.State == booking.StatePendingPayment && !now.Before(booked.HoldExpiresAt) {
 		if _, err = tx.ExecContext(ctx, `UPDATE bookings SET state='EXPIRED',updated_at=GREATEST(now(),hold_expires_at,updated_at)

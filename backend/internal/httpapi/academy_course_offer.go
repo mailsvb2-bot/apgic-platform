@@ -91,6 +91,10 @@ func registerAcademyCourseOffers(mux *http.ServeMux, store academyStore, session
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Checkout-Identity"); expected != "" && expected != buyer {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		if !academyUUID(r.PathValue("courseID")) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return

@@ -4,6 +4,71 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/bank/orders:
+    get:
+      operationId: getAcademyBankOrderHistory
+      description: Signed buyer-only course order and payment history. Read-only canonical PostgreSQL projection, no provider calls, payment redirects, or receipt secrets.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Private no-store history page, including terminal orders.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyBankOrderHistory' }
+        '400': { description: Invalid cursor }
+        '401': { description: Signed buyer required }
+        '503': { description: Canonical storage unavailable }
+  /v1/academy/bank/orders/{orderID}:
+    get:
+      operationId: getAcademyBankOrderStatus
+      security:
+        - ClientSession: []
+      parameters:
+        - name: orderID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact signed buyer order state; no mutations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyBankOrderStatus' }
+        '400': { description: Invalid order ID }
+        '401': { description: Signed buyer required }
+        '404': { description: Order not found or belongs to another identity }
+        '503': { description: Canonical storage unavailable }
+  /v1/academy/courses/{courseID}/checkout/status:
+    get:
+      operationId: getAcademyCourseCheckoutStatus
+      description: Recover the one-time course order by signed buyer and course without a device-local key. An optionally supplied legacy key narrows the lookup.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: courseID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '200':
+          description: Exact buyer course order, including terminal state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyBankOrderStatus' }
+        '400': { description: Invalid course or supplied key }
+        '401': { description: Signed buyer required }
+        '404': { description: Buyer has no such order }
+        '503': { description: Canonical storage unavailable }
   /v1/client/personal:
     get:
       operationId: getClientPersonal
@@ -2033,6 +2098,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/specialist/orders:
+    get:
+      operationId: listSpecialistFinanceOrders
+      summary: Read bounded consultation finance history of the booked specialist
+      description: Seller-only read. An owned consultation order ID is the pagination cursor. No client identity, payment instruction or custody is exposed.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store snapshot of exact seller-owned consultation orders and provider evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpecialistFinanceHistory'
+        '400':
+          description: Invalid page bounds or cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted client session is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Cursor is not owned by the session specialist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Canonical finance storage or session validation is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/finance/operations/discrepancies:
     get:
       operationId: listOpenFinanceDiscrepancies
@@ -2357,6 +2467,34 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    AcademyBankOrderStatus:
+      type: object
+      required: [order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, next_action]
+      properties:
+        order_id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        course_title: { type: string }
+        ordered_at: { type: string, format: date-time }
+        amount_minor: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        payment_state: { type: string, enum: [CREATED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        provider_reference_recorded: { type: boolean }
+        entitlement_active: { type: boolean }
+        entitlement_id: { type: string, format: uuid }
+        refund_id: { type: string, format: uuid }
+        refund_state: { type: string, enum: [REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        requires_reconciliation: { type: boolean }
+        next_action: { type: string, enum: [OPEN_COURSE, REFUNDED, WAIT_REFUND, CONTINUE_CHECKOUT, WAIT_ACCESS, PAYMENT_FAILED, CHECK_STATUS, RECONCILE] }
+    AcademyBankOrderHistory:
+      type: object
+      required: [identity_id, orders]
+      properties:
+        identity_id: { type: string, format: uuid }
+        orders:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AcademyBankOrderStatus' }
+        next_cursor: { type: string, format: uuid }
     ClientPersonalCheckIn:
       type: object
       additionalProperties: false
@@ -3649,6 +3787,49 @@ components:
         execution_owner:
           type: string
           enum: [EXTERNAL_PROVIDER]
+    SpecialistFinanceHistory:
+      type: object
+      additionalProperties: false
+      required: [scope, observed_at, items]
+      properties:
+        scope: { type: string, enum: [SPECIALIST_CONSULTATIONS] }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpecialistFinanceHistoryItem'
+        next_cursor: { type: string, format: uuid }
+    SpecialistFinanceHistoryItem:
+      type: object
+      additionalProperties: false
+      required: [status, order_snapshot_at, order_commission_minor, order_commission_policy, payment_state, refund_state, confirmed_refund_minor]
+      properties:
+        status:
+          $ref: '#/components/schemas/FinanceOrderStatus'
+        order_snapshot_at:
+          type: string
+          format: date-time
+          description: Time the order economics were captured as an immutable snapshot, not payment time.
+        order_commission_minor:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Immutable contractual commission in the order snapshot; not a provider-confirmed fee.
+        order_commission_policy:
+          type: string
+        payment_state:
+          type: string
+          enum: [NOT_STARTED, CREATED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS]
+        payment_captured_at:
+          type: string
+          format: date-time
+          description: First canonical CAPTURED effect time. Absence does not prove a bank-side failure.
+        refund_state:
+          type: string
+          enum: [NOT_REQUESTED, REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS]
+        confirmed_refund_minor:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Confirmed refund effect sum in the order currency, not an available balance.
     FinanceDiscrepancyResolutionRequest:
       type: object
       additionalProperties: false

@@ -75,14 +75,20 @@ func (c *Checker) AcademyPrepareBankAttempt(buyer, courseID, idempotency string,
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,887012))`, buyer+"/"+idempotency); err != nil {
 		return AcademyBankAttempt{}, err
 	}
+	// A second browser/device has a different request key. Serialize the
+	// same buyer/course before reading or creating the one-time order.
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,887013))`, buyer+"/"+courseID); err != nil {
+		return AcademyBankAttempt{}, err
+	}
 	var existing AcademyBankAttempt
 	err = tx.QueryRowContext(ctx, `SELECT o.id::text,pa.id::text,route.provider_config_id::text,
  o.product_id::text,substring(o.offer_ref from 16),o.direct_buyer_identity_id::text,
  o.amount_minor,o.currency,pa.state,pa.provider_reference
  FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id
  JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
- WHERE o.direct_buyer_identity_id=$1::uuid AND o.direct_checkout_idempotency_key=$2
- ORDER BY pa.created_at LIMIT 1`, buyer, idempotency).Scan(
+ WHERE o.direct_buyer_identity_id=$1::uuid AND o.booking_id IS NULL
+ AND (o.direct_checkout_idempotency_key=$2 OR o.offer_ref='academy/course/'||$3)
+ ORDER BY (o.direct_checkout_idempotency_key=$2) DESC,pa.created_at DESC,pa.id DESC LIMIT 1`, buyer, idempotency, courseID).Scan(
 		&existing.OrderID, &existing.AttemptID, &existing.ProviderConfigID,
 		&existing.ProductID, &existing.CourseID, &existing.BuyerID,
 		&existing.AmountMinor, &existing.Currency, &existing.State, &existing.ProviderReference)
@@ -202,7 +208,7 @@ func (c *Checker) AcademyPrepareBankAttempt(buyer, courseID, idempotency string,
  fiscal_responsibility_ref,refund_responsibility_ref,payout_beneficiary_ref,
  captured_at)
  SELECT $1::uuid,NULL,$2::uuid,$3,
- 'academy/course/'||$4::text,'academy/offer/revision/'||$5::text,
+ 'academy/course/'||$4::text,'academy/offer/revision/'||$5::bigint::text,
  $6,'RUB',$7,$8,$9,$10::uuid,p.id,p.organization_direction_id,
  lower(p.owner_type)||'/'||p.owner_id::text,p.author_refs,
  $11,$12,$13,$14,$15,$16,$17,now()

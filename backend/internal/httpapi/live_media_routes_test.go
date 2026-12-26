@@ -235,3 +235,23 @@ func TestR9JoinGrantNeverReturnedAfterConcurrentRevocation(t *testing.T) {
 			rec.Code, provider.joins, rec.Body.String())
 	}
 }
+
+func TestPaidLiveDraftDoesNotInvokeRemoteMedia(t *testing.T) {
+	actor := "11111111-1111-4111-8111-111111111111"
+	now := time.Now().UTC()
+	stub := &r9MediaDBStub{actor: actor, event: liveevents.Event{ID: "paid", State: liveevents.Draft, PriceMinor: 100, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour)}}
+	media := &r9MediaProviderStub{}
+	handler := New(Options{LiveEventsEnabled: true, LiveEvents: stub, LiveMedia: media, ClientSessionKey: []byte(strings.Repeat("s", 40))})
+	for _, path := range []string{"/v1/live-events/paid/prepare-media", "/v1/live-events/paid/publish"} {
+		req := httptest.NewRequest("POST", path, nil)
+		req.AddCookie(issueLiveCookie(t, actor))
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != 503 || !strings.Contains(resp.Body.String(), "LIVE_PAYMENT_NOT_CONFIGURED") {
+			t.Fatalf("paid remote boundary %s %d %s", path, resp.Code, resp.Body.String())
+		}
+	}
+	if media.prepared != 0 || media.transitions != 0 || stub.bound || stub.event.State != liveevents.Draft {
+		t.Fatal("blocked paid draft triggered remote media or changed state")
+	}
+}

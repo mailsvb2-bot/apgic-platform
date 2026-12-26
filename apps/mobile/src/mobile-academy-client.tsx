@@ -5,11 +5,13 @@ import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWit
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../packages/contracts/src/academy-completion.ts";
+import {bankOrderLabel,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {nativeCoursePurchase,readNativeCoursePurchases} from "./mobile-academy-purchase.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 export type NativeAcademyCourse={
- id:string;title:string;description:string;version_no:number;version_id:string;access_mode?:"FREE"|"PAID"|"UNLISTED";
+ id:string;title:string;description:string;version_no:number;version_id:string;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string;
 };
 export type NativeAcademyEnrollment={
  id:string;version_id:string;course_id?:string;course_title?:string;version_no?:number;state:"ACTIVE"|"COMPLETED"|"REVOKED";access_state?:"ACTIVE"|"REVOKED";
@@ -27,10 +29,10 @@ type NativeAuthorOutline={state:string;version_id:string;modules:{id:string;titl
 type AcademyFetch=(url:string,init?:RequestInit)=>Promise<Response>;
 
 export async function academyRequest<T>(
- path:string,method:"GET"|"POST"="GET",fetchImpl:AcademyFetch=fetch,origin=canonicalAPGICOrigin,body?:unknown,signal?:AbortSignal,
+ path:string,method:"GET"|"POST"="GET",fetchImpl:AcademyFetch=fetch,origin=canonicalAPGICOrigin,body?:unknown,signal?:AbortSignal,extraHeaders?:Record<string,string>,
 ):Promise<T>{
  const response=await fetchImpl(new URL(path,origin).toString(),{
-  method,credentials:"include",signal,headers:{"Accept":"application/json","Content-Type":"application/json"},
+  method,credentials:"include",cache:"no-store",signal,headers:{"Accept":"application/json","Content-Type":"application/json",...extraHeaders},
   body:body===undefined?undefined:JSON.stringify(body),
  });
  // Even a malformed 401 response must revoke the local view of identity data.
@@ -48,9 +50,13 @@ export async function academyRequest<T>(
 }
 
 const appealReviewRequest=<T,>(path:string,method:"GET"|"POST",body:unknown,signal:AbortSignal)=>academyRequest<T>(path,method,fetch,canonicalAPGICOrigin,body,signal);
+const purchaseRequest=(path:string,method:"GET"|"POST",body?:unknown,headers?:Record<string,string>,signal?:AbortSignal)=>academyRequest<unknown>(path,method,fetch,canonicalAPGICOrigin,body,signal,headers);
 const nativeVideoManifest:FetchManifest=(path,signal)=>academyRequest(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal);
 
 export function AcademySurface(){
+ const [purchases,setPurchases]=useState<BankHistory|null>(null);
+ const purchasesIdentity=useRef<string|null>(null);
+ const watchedPurchases=useRef(false);
  const [courses,setCourses]=useState<NativeAcademyCourse[]>([]);
  const [ownedCourses,setOwnedCourses]=useState<NativeAuthorCourse[]>([]);
  const [preview,setPreview]=useState<{course:NativeAuthorCourse;outline:NativeAuthorOutline}|null>(null);
@@ -94,14 +100,14 @@ export function AcademySurface(){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
     projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);setEnrollments([]);
-    setVerifiedCourseIDs([]);setCertificates([]);setNotifications(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
+    setVerifiedCourseIDs([]);setCertificates([]);setPurchases(null);setNotifications(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
   return ()=>subscription.remove();
  },[clearLearning,clearReview]);
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
-  setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);
+  setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
   clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);setCertificates([]);setNotifications(null);
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview]);
@@ -154,6 +160,39 @@ export function AcademySurface(){
    }
   }finally{if(current()){actionRunning.current=false;setBusy(false)}}
  },[invalidateIdentity]);
+ const applyPurchases=useCallback((history:BankHistory)=>{
+  if(purchasesIdentity.current&&purchasesIdentity.current!==history.identity_id){invalidateIdentity();return false;}
+  purchasesIdentity.current=history.identity_id;setPurchases(history);return true;
+ },[invalidateIdentity]);
+ const refreshPurchases=useCallback(async(current:()=>boolean,cursor="")=>{
+  watchedPurchases.current=true;
+  let history:BankHistory;
+  try{history=await academyReadWithDeadline(signal=>readNativeCoursePurchases(purchaseRequest,cursor,signal),10000);}
+  catch(error){if(current())setPurchases(null);throw error;}
+  if(!current())return;
+  if(cursor){
+   if(purchasesIdentity.current!==history.identity_id){invalidateIdentity();return;}
+   setPurchases(previous=>previous?.identity_id===history.identity_id?{...history,orders:[...previous.orders,...history.orders.filter(row=>!previous.orders.some(old=>old.order_id===row.order_id))]}:history);
+  }else if(applyPurchases(history)){
+   const access=await academyRequest<{course_ids:string[]}>("/v1/academy/me/course-access");
+   if(current()&&Array.isArray(access.course_ids))setVerifiedCourseIDs(access.course_ids);
+  }
+ },[applyPurchases,invalidateIdentity]);
+ useEffect(()=>{
+  const session=AppState.addEventListener("change",state=>{
+   if(state==="active"&&watchedPurchases.current)void act(current=>refreshPurchases(current));
+  });
+  return()=>session.remove();
+ },[act,refreshPurchases]);
+ const purchase=async(course:string,readOnly:boolean,current:()=>boolean)=>{
+  watchedPurchases.current=true;
+  const outcome=await nativeCoursePurchase(purchaseRequest,course,readOnly,current,purchasesIdentity.current);
+  if(!outcome||!current()||!applyPurchases(outcome.history))return;
+  setStatus(outcome.status?bankOrderLabel(outcome.status):"Заказ на сервере пока не найден.");
+  if(outcome.redirect){await Linking.openURL(outcome.redirect);return;}
+  const access=await academyReadWithDeadline(signal=>academyRequest<{course_ids:string[]}>("/v1/academy/me/course-access","GET",fetch,canonicalAPGICOrigin,undefined,signal),10000);
+  if(current()&&Array.isArray(access.course_ids))setVerifiedCourseIDs(access.course_ids);
+ };
  const readLearning=useCallback(async(e:NativeAcademyEnrollment)=>{
   const read=<T,>(path:string,essential:boolean)=>academyReadWithDeadline(
    signal=>academyRequest<T>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),essential?15000:5000);
@@ -447,6 +486,16 @@ export function AcademySurface(){
     await Linking.openURL(new URL(path,canonicalAPGICOrigin).toString());
    })}><Text>Проверить сертификат</Text></Pressable>
   </View>)}
+  <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>refreshPurchases(current))}><Text>Мои покупки курсов · обновить</Text></Pressable>
+  {purchases&&<View accessibilityLabel="Мои покупки курсов" style={{gap:8}}>
+   {purchases.orders.length===0?<Text>Покупок пока нет.</Text>:purchases.orders.map(row=><View key={row.order_id} style={{gap:6}}>
+    <Text>{row.course_title} · {(row.amount_minor/100).toLocaleString("ru-RU")} ₽</Text>
+    <Text>{bankOrderLabel(row)}</Text>
+    {row.next_action==="CONTINUE_CHECKOUT"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,false,current))}><Text>Продолжить оплату</Text></Pressable>:null}
+    <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,true,current))}><Text>Проверить состояние покупки</Text></Pressable>
+   </View>)}
+   {purchases.next_cursor?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>refreshPurchases(current,purchases.next_cursor))}><Text>Предыдущие покупки</Text></Pressable>:null}
+  </View>}
   {courses.map(course=><View key={course.id} style={{gap:6,padding:8}}>
    <Text style={{fontWeight:"700"}}>{course.title}</Text>
    <Text>{course.description}</Text>
@@ -458,7 +507,11 @@ export function AcademySurface(){
       `/v1/academy/courses/${encodeURIComponent(course.id)}/enroll`,"POST");
      if(epoch===projectionEpoch.current&&AppState.currentState==="active")await loadLearning(e);
     })}><Text>{course.access_mode==="FREE"?"Начать бесплатно":"Открыть по подтверждённому праву"}</Text></Pressable>:
-    <Text>Для записи нужна подтверждённая покупка через Commerce. Мобильный кабинет не создаёт оплату или доступ самостоятельно.</Text>}
+    course.access_mode==="PAID"&&course.currency==="RUB"&&Number.isSafeInteger(course.price_minor)&&course.price_minor! > 0?<View style={{gap:8}}>
+      <Text>{(course.price_minor!/100).toLocaleString("ru-RU")} ₽</Text>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(course.id,false,current))}><Text>Оплатить или восстановить заказ</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(course.id,true,current))}><Text>Проверить оплату</Text></Pressable>
+    </View>:<Text>Для записи нужна подтверждённая покупка через Commerce. Доступ пока не подтверждён.</Text>}
   </View>)}
   {enrollments.map(item=><Pressable key={item.id} accessibilityRole="button" disabled={busy||!academyEnrollmentIsActive(item)}
    style={{minHeight:48,justifyContent:"center"}}
