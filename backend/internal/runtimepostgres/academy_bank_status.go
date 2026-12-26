@@ -2,6 +2,7 @@ package runtimepostgres
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
@@ -65,7 +66,16 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 	rows, err := c.db.QueryContext(ctx, `SELECT o.id::text,course.id::text,course.title,o.amount_minor,o.currency,o.captured_at,
  pa.state,pa.provider_reference,t.id::text,
  coalesce(pa.state='SUCCEEDED' AND t.state='ACTIVE' AND academy_entitlement_is_active(t.id) AND refund.state IS DISTINCT FROM 'SUCCEEDED',false),
- refund.id::text,refund.state,capture.verification_id IS NOT NULL,reversal.amount_minor IS NOT NULL
+ refund.id::text,refund.state,capture.verification_id IS NOT NULL,reversal.amount_minor IS NOT NULL,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('id',n.id::text,'purpose',n.purpose,'created_at',n.created_at,'delivery_state','TRANSPORT_NOT_CONFIGURED') ORDER BY n.created_at,n.id)
+ FROM notification_intents n
+ WHERE n.academy_order_id=o.id AND n.recipient_identity_id=o.direct_buyer_identity_id
+   AND n.purpose IN ('ACADEMY_ORDER_CREATED','ACADEMY_PAYMENT_CONFIRMED','ACADEMY_ACCESS_GRANTED','ACADEMY_REFUND_CONFIRMED')
+   AND n.channel_policy_version='academy-order-transport-blocked-v1'
+   AND n.channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb
+   AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=n.id)
+   AND NOT apgic_account_restricted(o.direct_buyer_identity_id)
+   AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=o.direct_buyer_identity_id AND d.state<>'REQUESTED')),'[]'::jsonb)::text
  FROM orders o
  JOIN academy_courses course ON o.offer_ref='academy/course/'||course.id::text AND course.product_id=o.product_id
  `+academyDirectAttemptJoin+academyDirectCaptureJoin+`
@@ -87,9 +97,16 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 		var row AcademyBankOrderStatus
 		var ref, entitlement, refundID, refundState sql.NullString
 		var captureVerified bool
+		var notices string
 		if err = rows.Scan(&row.OrderID, &row.CourseID, &row.CourseTitle, &row.AmountMinor, &row.Currency, &row.OrderedAt,
-			&row.PaymentState, &ref, &entitlement, &row.EntitlementActive, &refundID, &refundState, &captureVerified, &row.RefundVerified); err != nil {
+			&row.PaymentState, &ref, &entitlement, &row.EntitlementActive, &refundID, &refundState, &captureVerified, &row.RefundVerified, &notices); err != nil {
 			return nil, err
+		}
+		if err = json.Unmarshal([]byte(notices), &row.Notices); err != nil {
+			return nil, err
+		}
+		if row.Notices == nil {
+			row.Notices = []academy.BankOrderNotice{}
 		}
 		row.HasProviderReference = ref.Valid
 		if entitlement.Valid {

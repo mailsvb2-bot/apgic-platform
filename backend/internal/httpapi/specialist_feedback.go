@@ -16,10 +16,46 @@ func registerSpecialistFeedback(mux *http.ServeMux, store specialist.Store,
 	sessions *clientSessionManager, sessionConfigErr error) {
 	registerBookingServiceReports(mux, store, sessions, sessionConfigErr)
 	feedback, _ := store.(specialist.FeedbackStore)
+	reader, _ := store.(interface {
+		ReadVerifiedFeedback(context.Context, string, string) (specialist.FeedbackView, error)
+	})
+	identityFence := func(w http.ResponseWriter, r *http.Request, identity string) bool {
+		if expected := r.Header.Get("X-Feedback-Identity"); expected != "" && expected != identity {
+			writeSpecialistError(w, r, 403, "SPECIALIST_FEEDBACK_DENIED", "Учётная запись изменилась.")
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/client/bookings/{id}/specialist-feedback", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok || !identityFence(w, r, actor) {
+			return
+		}
+		if r.URL.RawQuery != "" {
+			writeSpecialistError(w, r, 400, "SPECIALIST_FEEDBACK_INVALID", "Запись определяется сессией и адресом.")
+			return
+		}
+		if reader == nil {
+			writeSpecialistError(w, r, 503, "SPECIALIST_FEEDBACK_UNAVAILABLE", "История оценки недоступна.")
+			return
+		}
+		view, err := reader.ReadVerifiedFeedback(r.Context(), actor, r.PathValue("id"))
+		switch {
+		case errors.Is(err, specialist.ErrFeedbackInvalid):
+			writeSpecialistError(w, r, 400, "SPECIALIST_FEEDBACK_INVALID", "Проверьте запись.")
+		case errors.Is(err, specialist.ErrFeedbackNotFound):
+			writeSpecialistError(w, r, 404, "SPECIALIST_FEEDBACK_NOT_FOUND", "Запись недоступна.")
+		case err != nil:
+			writeSpecialistError(w, r, 503, "SPECIALIST_FEEDBACK_UNAVAILABLE", "История оценки недоступна.")
+		default:
+			writeJSON(w, 200, view)
+		}
+	})
 	mux.HandleFunc("POST /v1/specialist-feedback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		clientID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
-		if !ok {
+		if !ok || !identityFence(w, r, clientID) {
 			return
 		}
 		if feedback == nil {
@@ -63,9 +99,13 @@ func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, s
 		ReadBookingServiceReports(context.Context, string, string) (specialist.BookingServiceReportView, error)
 	})
 	mux.HandleFunc("GET /v1/client/bookings/{id}/service-reports", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "private, no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
+			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
 			return
 		}
 		if reports == nil {
@@ -79,9 +119,13 @@ func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, s
 		writeJSON(w, http.StatusOK, view)
 	})
 	mux.HandleFunc("POST /v1/booking-service-reports", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "private, no-store")
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
+			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
 			return
 		}
 		if reports == nil {

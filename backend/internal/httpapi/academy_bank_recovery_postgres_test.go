@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	execCommand "os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
@@ -159,7 +162,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	var status academy.BankOrderStatus
 	var orders academy.BankOrderHistory
 	read(current, ownerCookie, 200, &status)
-	if status.OrderID != order || status.NextAction != "CONTINUE_CHECKOUT" || status.EntitlementActive {
+	if status.OrderID != order || status.NextAction != "CONTINUE_CHECKOUT" || status.EntitlementActive || len(status.Notices) != 1 || status.Notices[0].Purpose != "ACADEMY_ORDER_CREATED" {
 		t.Fatalf("unclaimed recovery %+v", status)
 	}
 	read(history, ownerCookie, 200, &orders)
@@ -222,4 +225,151 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if _, err = store.AcademyEnroll(buyer, course.ID); !errors.Is(err, academy.ErrEntitlement) {
 		t.Fatalf("redirect manufactured enrollment %v", err)
 	}
+	// Local synthetic bank transport. No external API or payment/refund call.
+	signedState := func(state string) []byte {
+		fields := map[string]any{"TerminalKey": terminal, "OrderId": order, "PaymentId": 765432111, "Amount": 259900, "Status": state, "Success": true, "ErrorCode": "0"}
+		token, e := payments.TBankToken(fields, secret)
+		if e != nil {
+			t.Fatal(e)
+		}
+		fields["Token"] = token
+		raw, e := json.Marshal(fields)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return raw
+	}
+	syntheticBank := func(raw []byte) *payments.TBankAcquiring {
+		b, e := payments.NewTBankAcquiring(terminal, secret, &http.Client{Transport: academyRecoveryTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != "POST" || r.URL.Path != "/v2/GetState" {
+				t.Fatalf("unexpected external action %s", r.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+		})})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	assertNotices := func(expected ...string) {
+		t.Helper()
+		read(history+"/"+order, newCookie, 200, &status)
+		if len(status.Notices) != len(expected) {
+			t.Fatalf("notice count %+v want %v", status.Notices, expected)
+		}
+		keys := map[string]bool{}
+		for _, n := range status.Notices {
+			if n.ID == "" || n.DeliveryState != "TRANSPORT_NOT_CONFIGURED" || n.CreatedAt.IsZero() || keys[n.Purpose] {
+				t.Fatalf("invalid notice %+v", n)
+			}
+			keys[n.Purpose] = true
+		}
+		for _, purpose := range expected {
+			if !keys[purpose] {
+				t.Fatalf("missing notice %s %+v", purpose, status.Notices)
+			}
+		}
+	}
+	assertNotices("ACADEMY_ORDER_CREATED")
+	exec("SELECT apgic_record_academy_order_notice($1::uuid,NULL,'ACADEMY_PAYMENT_CONFIRMED')", order)
+	assertNotices("ACADEMY_ORDER_CREATED")
+	forgeNotice := func(actor, purpose string) {
+		t.Helper()
+		_, e := db.Exec(`INSERT INTO notification_intents(id,recipient_identity_id,academy_order_id,purpose,idempotency_key,transactional,data_class,channel_policy_version,template_version,channel_preferences,not_before,consent_basis,sensitive_preview_policy,created_at)
+	  VALUES(gen_random_uuid(),$1::uuid,$2::uuid,$3::text,'academy-order-notice:'||$2::uuid::text||':'||$3::text,true,'TRANSACTIONAL_ACADEMY','academy-order-transport-blocked-v1','academy-order-notice-v1','{"PUSH":false,"EMAIL":false,"SMS":false}',now(),'TRANSACTIONAL_NECESSITY','GENERIC_ONLY',now())`, actor, order, purpose)
+		if e == nil || !strings.Contains(e.Error(), "academy notice requires exact commercial evidence and blocked transport") {
+			t.Fatalf("forged notice not rejected by canonical guard: %v", e)
+		}
+	}
+	forgeNotice(buyer, "ACADEMY_PAYMENT_CONFIRMED")
+	forgeNotice(foreign, "ACADEMY_ORDER_CREATED")
+	raw := signedState("CONFIRMED")
+	capture, e := store.AcademyCommitBankCapture(ctx, order, raw, syntheticBank(raw))
+	if e != nil || !capture.Applied || !capture.Active {
+		t.Fatalf("signed academy capture %+v %v", capture, e)
+	}
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED")
+	paidNotices := append([]academy.BankOrderNotice(nil), status.Notices...)
+	if _, e = store.AcademyCommitBankCapture(ctx, order, raw, syntheticBank(raw)); e != nil {
+		t.Fatal(e)
+	}
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED")
+	for i, n := range status.Notices {
+		if n.ID != paidNotices[i].ID {
+			t.Fatal("capture replay rewrote notice")
+		}
+	}
+	read(history+"/"+order, foreignCookie, 404, nil)
+	read(history, foreignCookie, 200, &orders)
+	if len(orders.Orders) != 0 {
+		t.Fatal("foreign paid notice leaked")
+	}
+	if _, e = db.Exec("INSERT INTO notification_deliveries(intent_id) VALUES($1::uuid)", paidNotices[0].ID); e == nil || !strings.Contains(e.Error(), "academy commercial notification transport is not configured") {
+		t.Fatalf("uncertified delivery not denied: %v", e)
+	}
+	// Synthetic approved request; the actual existing canonical refund owner
+	// processes signed refund evidence, never calls Cancel in this fixture.
+	refund := id()
+	exec(`INSERT INTO refund_requests(id,booking_id,order_id,original_payment_attempt_id,original_provider_config_id,amount_minor,currency,policy_version,policy_decision,reason_code,idempotency_key,execution_owner,state,created_at,updated_at)
+	SELECT $1,NULL,o.id,pa.id,$2,o.amount_minor,o.currency,'ci-academy-approved-v1','ALLOW','CI_SYNTHETIC_APPROVAL',$3,'EXTERNAL_PROVIDER','REQUESTED',now(),now() FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id WHERE o.id=$4`, refund, config, "ci-refund:"+refund, order)
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED")
+	exec("UPDATE refund_requests SET state='SENT',provider_reference=$2,updated_at=now() WHERE id=$1", refund, "tbank/"+terminal+"/765432111")
+	raw = signedState("REFUNDED")
+	if e = store.AcademyCommitBankRefund(ctx, order, raw, syntheticBank(raw)); e != nil {
+		t.Fatalf("signed refund %v", e)
+	}
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED", "ACADEMY_REFUND_CONFIRMED")
+	if !status.RefundVerified || status.EntitlementActive || status.NextAction != "REFUNDED" {
+		t.Fatalf("refund/access projection %+v", status)
+	}
+	final := append([]academy.BankOrderNotice(nil), status.Notices...)
+	if e = store.AcademyCommitBankRefund(ctx, order, raw, syntheticBank(raw)); e != nil {
+		t.Fatal(e)
+	}
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED", "ACADEMY_REFUND_CONFIRMED")
+	for i, n := range status.Notices {
+		if n.ID != final[i].ID {
+			t.Fatal("refund replay rewrote notice")
+		}
+	}
+	if os.Getenv("APGIC_RUN_ACADEMY_ORDER_NOTICE_BROWSER") == "1" {
+		browserAPI := httptest.NewServer(New(Options{Academy: store, ClientPersonal: store, ClientSessionKey: key}))
+		defer browserAPI.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "order": order, "courseTitle": course.Title})
+		harness, e := filepath.Abs("../../../apps/web/e2e/academy-order-notice-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		defer stop()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_ACADEMY_NOTICE_ORIGIN="+browserAPI.URL, "APGIC_ACADEMY_NOTICE_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real academy notice browser %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	if e = store.SetPlatformAdminGrant(ctx, author, "ci-operator", "synthetic academy notice observability", false); e != nil {
+		t.Fatal(e)
+	}
+	snapshot, e := store.PlatformAdminOperations(ctx, author, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var ops struct {
+		Counts map[string]int `json:"counts"`
+	}
+	if json.Unmarshal(snapshot, &ops) != nil || ops.Counts["academy_order_notices_transport_blocked"] < 4 {
+		t.Fatalf("admin academy notice count missing %v", ops.Counts)
+	}
+	if e = db.QueryRow("SELECT count(*) FROM notification_intents WHERE academy_order_id=$1", order).Scan(&count); e != nil || count != 4 {
+		t.Fatalf("academy order notice count %d %v", count, e)
+	}
+	exec("INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1,$2)", buyer, author)
+	read(history+"/"+order, newCookie, 200, &status)
+	if len(status.Notices) != 0 {
+		t.Fatal("restricted history exposed notice")
+	}
+	t.Log("ACADEMY_ORDER_NOTICE_SIGNED_CANONICAL_LIFECYCLE_OK")
 }

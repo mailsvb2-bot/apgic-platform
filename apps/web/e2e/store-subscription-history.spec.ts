@@ -10,7 +10,7 @@ for(const scenario of ["401","403","foreign","503","malformed","forged-delivery"
   let changed=false,reads=0,release!:()=>void,started!:()=>void;
   const gate=new Promise<void>(resolve=>release=resolve),inFlight=new Promise<void>(resolve=>started=resolve);
   await page.route("**/v1/client/personal",route=>route.fulfill({json:personal}));
-  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{entries:[]}}));
+  await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{identity_id:owner,entries:[]}}));
   await page.route("**/v1/academy/bank/orders",route=>route.fulfill({json:{identity_id:owner,orders:[]}}));
   await page.route("**/v1/finance/subscriptions?*",async route=>{
    expect(route.request().method()).toBe("GET");reads++;

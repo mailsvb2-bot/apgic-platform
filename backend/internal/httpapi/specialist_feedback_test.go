@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,11 @@ func (s *verifiedFeedbackSpy) SubmitVerifiedFeedback(clientID, bookingID string,
 	return specialist.FeedbackSubmission{ID: "00000000-0000-0000-0000-000000000001", State: "PENDING"}, nil
 }
 func (s *verifiedFeedbackSpy) ReviewVerifiedFeedback(string, bool, string) error { return nil }
+
+func (s *verifiedFeedbackSpy) ReadVerifiedFeedback(_ context.Context, clientID, bookingID string) (specialist.FeedbackView, error) {
+	s.seenClient, s.seenBooking = clientID, bookingID
+	return specialist.FeedbackView{IdentityID: clientID, BookingID: bookingID, Eligible: true}, nil
+}
 
 func TestVerifiedFeedbackSubmissionRequiresSignedClientAndCannotClaimReview(t *testing.T) {
 	const client = "11111111-1111-4111-8111-111111111111"
@@ -66,4 +72,27 @@ func TestVerifiedFeedbackSubmissionRequiresSignedClientAndCannotClaimReview(t *t
 	if strings.Contains(response.Body.String(), "client_identity_id") || strings.Contains(response.Body.String(), "booking_id") {
 		t.Fatalf("feedback response leaked owner: %s", response.Body.String())
 	}
+	path = "/v1/client/bookings/" + booking + "/specialist-feedback"
+	read := func(signed bool, expected string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if signed {
+			req.AddCookie(cookie)
+		}
+		if expected != "" {
+			req.Header.Set("X-Feedback-Identity", expected)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := read(false, ""); rec.Code != 401 {
+		t.Fatal(rec.Code)
+	}
+	if rec := read(true, booking); rec.Code != 403 {
+		t.Fatal(rec.Code)
+	}
+	if rec := read(true, client); rec.Code != 200 || rec.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(rec.Body.String(), client) || !strings.Contains(rec.Body.String(), booking) {
+		t.Fatal(rec.Body.String())
+	}
+
 }

@@ -1,7 +1,9 @@
+import NativeBookingServiceReport from "./native-booking-service-report.tsx";
 import React, {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {AppState, Linking, Pressable, Text, TextInput, View} from "react-native";
 
 import type {MediaObservation} from "./diagnostics-center.ts";
+import NativeVerifiedSpecialistFeedback from "./native-verified-specialist-feedback.tsx";
 import type {BookingClientConfig} from "./mobile-booking-client.ts";
 import {
   confirmConsultationReadiness,
@@ -31,6 +33,7 @@ type Props = {
   onMediaObservation?: (value: MediaObservation | null) => void;
   ownedBookingID?: string;
   reviewOnly?: boolean;
+  parentReportAvailable?: boolean;
   onClose?: () => void;
 };
 
@@ -40,7 +43,7 @@ type Props = {
  * LiveKit, SFU/TURN, reconnection and track events are owned by the provider
  * browser session and its signed webhook, not the React Native component.
  */
-export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, reviewOnly=false, onClose}: Props) {
+export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, reviewOnly=false, parentReportAvailable=false, onClose}: Props) {
   const [inputID, setInputID] = useState("");
   const [manualBookingID, setBookingID] = useState("");
   const bookingID=ownedBookingID??manualBookingID;
@@ -229,8 +232,8 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       <Text>Клиент: {readiness.client_ready_at ? "готов" : "ожидается"}; специалист: {readiness.specialist_ready_at ? "готов" : "ожидается"}.</Text>
       {verified ? <Text accessibilityLabel="native-consultation-provider-state">Медиасеанс: {verified.state}</Text> : null}
       {ended ? <Text accessibilityLabel="native-consultation-provider-completed">Медиапровайдер подтвердил завершение. Результат сохранён в APGIC.</Text> : null}
-      {verified?.state === "TECHNICAL_FAILURE" ?
-        <Text accessibilityRole="alert">Технический сбой подтверждён. Для переноса или возврата используйте владельца записи; повторная оплата автоматически не требуется.</Text> : null}
+      {(verified?.state === "TECHNICAL_FAILURE"||readiness.consultation_state==="TECHNICAL_FAILURE") ?
+        <><Text accessibilityRole="alert">Технический сбой подтверждён. Для переноса или возврата используйте владельца записи; повторная оплата автоматически не требуется. {parentReportAvailable&&readiness.role==="CLIENT"?"Запросите разбор в разделе «Обращение по записи».":""}</Text>{readiness.role==="CLIENT"&&!parentReportAvailable?<NativeBookingServiceReport baseURL={baseURL} sessionCookie={sessionCookie} bookingID={bookingID}/>:null}</> : null}
       {!reviewOnly && !terminal && readiness.booking_state === "CONFIRMED" ? <>
         <Pressable accessibilityRole="button" accessibilityLabel="Я готов к консультации"
           disabled={busy} onPress={() => void becomeReady()}
@@ -245,6 +248,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         {!bothReady ? <Text>Система ожидает готовность обеих сторон. Данные обновляются автоматически.</Text> : null}
       </> : null}
     </View> : null}
+    {canReport?<NativeVerifiedSpecialistFeedback key={bookingID} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={bookingID}/>:null}
     {canReport?<View style={{gap:8}} accessibilityLabel="native-consultation-feedback">
       <Text style={{fontWeight:"700"}}>Мой отклик после консультации</Text>
       <Text>Это ваша субъективная оценка, не медицинское подтверждение результата. Аудио и текст беседы не собираются.</Text>

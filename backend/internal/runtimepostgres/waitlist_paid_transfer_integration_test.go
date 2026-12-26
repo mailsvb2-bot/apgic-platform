@@ -52,14 +52,26 @@ func (f waitlistBankTransport) RoundTrip(r *http.Request) (*http.Response, error
 // request occurs. The live marketplace, checkout, capture, entitlement,
 // booking transfer, notification and signed HTTP owners are real PostgreSQL.
 func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
-	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL"), false)
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL"), false, false)
 }
 
 func TestLiveConsultationPurchaseRefund(t *testing.T) {
-	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL"), true)
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL"), true, false)
 }
 
-func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool) {
+func TestLivePaidConsultationProviderAdmission(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_DIRECT_CAPTURE_MEDIA_TEST_DATABASE_URL"), false, false, true)
+}
+
+// This optional isolated test waits for the real live slot end. No test clock,
+// historical-row injection, trigger bypass or commercial production policy is altered.
+func TestVerifiedFeedbackAfterLiveSlot(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_VERIFIED_FEEDBACK_LIVE_TEST_DATABASE_URL"), false, true)
+}
+func TestTechnicalFailureReportSignedJourney(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_TECHNICAL_REPORT_TEST_DATABASE_URL"), false, false, false, true)
+}
+func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feedbackProof bool, providerProof ...bool) {
 	if dsn == "" {
 		t.Skip("isolated specialist PostgreSQL integration URL is not configured")
 	}
@@ -149,11 +161,27 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	// Anchor to a whole UTC workday; a relative wall clock could place the
 	// unrelated later 50-minute hold across midnight under a one-day policy.
 	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 6).Add(12 * time.Hour)
-	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(50*time.Minute))
+	mediaProof := len(providerProof) > 0 && providerProof[0]
+	technicalProof := len(providerProof) > 1 && providerProof[1]
+	duration := 50 * time.Minute
+	if feedbackProof || mediaProof || technicalProof {
+		start = time.Now().UTC().Truncate(time.Microsecond).Add(16 * time.Minute)
+	}
+	if feedbackProof {
+		duration = 20 * time.Second
+	}
+	if technicalProof {
+		duration = 30 * time.Minute
+	}
+	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, start.Add(duration))
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start.Add(-2*time.Hour), start.Add(-70*time.Minute))
+	targetStart := start.Add(-2 * time.Hour)
+	if mediaProof || feedbackProof || technicalProof {
+		targetStart = start.Add(2 * time.Hour)
+	}
+	target, err := store.AddBookableSlot(specialistIdentityID, offer.ID, targetStart, targetStart.Add(50*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,6 +321,17 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	readPersonalPurchase(nil, api, false, "")
 	readPersonalPurchase(foreignCookie, api, false, "")
 	readPersonalPurchase(cookie, api, false, "CREATED")
+	if mediaProof {
+		tx, e := store.db.BeginTx(ctx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		e = requireCapturedConsultationEntitlement(ctx, tx, booked.ID)
+		tx.Rollback()
+		if e == nil {
+			t.Fatal("unpaid booking admitted")
+		}
+	}
 	denyClientWithdrawal := func(expected string) {
 		t.Helper()
 		path := "/v1/client/reservations/" + hold.ID + "/withdrawal"
@@ -548,6 +587,21 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 	if err != nil || storedNotice == nil || storedNotice.ID != fulfillment.Notice.ID {
 		t.Fatalf("restart notice differs %+v %v", storedNotice, err)
 	}
+	if mediaProof {
+		if delay := time.Until(source.StartsAt.Add(-14 * time.Minute)); delay > 0 {
+			time.Sleep(delay)
+		}
+		proveDirectCaptureMedia(t, store, booked.ID, intent.ClientIdentityID)
+		return
+	}
+	if technicalProof {
+		proveTechnicalFailureReport(t, store, service, booked.ID, intent.ClientIdentityID, specialistIdentityID, foreignIntent.ClientIdentityID, cookie, foreignCookie, key, source.StartsAt)
+		return
+	}
+	if feedbackProof {
+		proveLiveFeedbackAfterSlot(t, store, service, booked.ID, intent.ClientIdentityID, specialistIdentityID, foreignIntent.ClientIdentityID, cookie, foreignCookie, key, source.StartsAt, source.EndsAt)
+		return
+	}
 	if refundProof {
 		// Exercise the existing undelivered-booking refund owner in an isolated
 		// database. No outgoing Cancel call: the SENT state is a synthetic fixture.
@@ -561,6 +615,15 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		}
 		if e = tx.Commit(); e != nil {
 			t.Fatal(e)
+		}
+		denyTx, err := store.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = requireCapturedConsultationEntitlement(ctx, denyTx, booked.ID)
+		denyTx.Rollback()
+		if !errors.Is(err, ErrConsultationProviderPayload) {
+			t.Fatalf("refunding booking media admitted: %v", err)
 		}
 		readRefund := func(handler http.Handler, expected string, verified bool) {
 			t.Helper()

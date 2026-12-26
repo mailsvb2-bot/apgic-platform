@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/calendar"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
 )
@@ -370,6 +371,45 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, result)
+	})
+	mux.HandleFunc("GET /v1/live-events/{eventID}/calendar.ics", func(w http.ResponseWriter, r *http.Request) {
+		if sessions == nil || sessionConfigErr != nil {
+			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Не настроены защищённые сессии.", false, nil)
+			return
+		}
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
+			return
+		}
+		exporter, ok := store.(interface {
+			ReadLiveEventCalendarExport(context.Context, string, string) (calendar.LiveEventExport, error)
+		})
+		if !ok {
+			liveError(w, r, liveevents.ErrUnavailable)
+			return
+		}
+		snapshot, err := exporter.ReadLiveEventCalendarExport(r.Context(), actor, r.PathValue("eventID"))
+		if err != nil {
+			liveError(w, r, err)
+			return
+		}
+		payload, err := calendar.RenderLiveEventICS(snapshot, now().UTC())
+		if err != nil {
+			liveError(w, r, liveevents.ErrConflict)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=apgic-event.ics")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, payload)
 	})
 	mux.HandleFunc("GET /v1/live-events/{eventID}/access", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {

@@ -7,7 +7,7 @@ test("client and specialist agree on exact minute without changing order or comm
  const history:Array<{id:string;booking_id:string;original_start:string;original_end:string;proposed_start:string;created_at:string;mine:boolean;state:string}>=[];
  const ends=(s:string)=>new Date(Date.parse(s)+50*60000).toISOString();
  async function wire(p:Page,role:string){
-  await p.route("**/v1/client/waitlist",r=>r.fulfill({json:{entries:[]}}));
+  await p.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:identity,entries:[]}}));
   await p.route("**/v1/academy/bank/orders",r=>{
    expect(r.request().method()).toBe("GET");
    return r.fulfill({json:{identity_id:identity,orders:[]}});
