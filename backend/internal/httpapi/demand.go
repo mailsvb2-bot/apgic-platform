@@ -43,6 +43,7 @@ type checkoutRequest struct {
 	MethodCode       string `json:"method_code"`
 	AmountMinor      int64  `json:"amount_minor"`
 	Currency         string `json:"currency"`
+	ExpectedOrderID  string `json:"expected_order_id"`
 }
 
 type providerEventRequest struct {
@@ -339,7 +340,7 @@ func registerDemand(
 			return
 		}
 		if service.CatalogMode() == demand.CatalogModeLive {
-			instruction, err := service.StartLiveCheckout(r.Context(), body.HoldID, clientIdentityID, body.MethodCode, body.AmountMinor, body.Currency)
+			instruction, err := service.StartLiveCheckout(r.Context(), body.HoldID, clientIdentityID, body.MethodCode, body.AmountMinor, body.Currency, body.ExpectedOrderID)
 			if err != nil {
 				writeDemandFailure(w, r, err)
 				return
@@ -350,6 +351,10 @@ func registerDemand(
 		}
 		if !allowConformanceProviderEvents {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "PAYMENT_PROVIDER_UNAVAILABLE", "Внешний исполнитель оплаты пока не подключён.", false, nil)
+			return
+		}
+		if body.ExpectedOrderID != "" {
+			writeDemandFailure(w, r, demand.ErrEvidenceMismatch)
 			return
 		}
 		instruction, err := service.CreateCheckout(body.HoldID, clientIdentityID, body.MethodCode)

@@ -7,6 +7,8 @@ import ResumeBooking from "../src/resume-booking";
 import { JoinSpecificWaitlist } from "../src/client-waitlist";
 import ConsultationResultView from "../src/consultation-result";
 import {growthTopics} from "../src/growth-client";
+import {requireOwnedOrderForBooking} from "../../../packages/contracts/src/booking-status";
+import {isResumableConsultationOrder,matchesConsultationResumeOption,matchesConsultationCheckoutResult} from "../../../packages/contracts/src/consultation-checkout-resume";
 import type { OrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 type Intent = {
@@ -50,6 +52,7 @@ type Hold = {
 
 type CheckoutOption = {
   resume_created?: boolean;
+  resume_order_id?: string;
   method_code: string;
   amount_minor: number;
   currency: string;
@@ -60,6 +63,8 @@ type CheckoutOption = {
 
 type CheckoutInstruction = {
   payment_url?: string;
+  hold_id: string;
+  booking_id: string;
   order_id: string;
   booking_state: string;
   provider_id: string;
@@ -296,6 +301,23 @@ export function Journey() {
   }
   const [checkingActiveHold, setCheckingActiveHold] = useState(false);
   const [activeHoldUnverified, setActiveHoldUnverified] = useState(false);
+  async function readCheckoutChoices(fresh:Hold,version:number){
+    setOptions([]);
+    let verified:OrderStatus|null=null;
+    if(fresh.booking_state==="PENDING_PAYMENT"){
+      const existing=await fetch(`/v1/bookings/${encodeURIComponent(fresh.booking_id)}/order`,{cache:"no-store",credentials:"include"});
+      if(!existing.ok)throw new Error("Не удалось проверить ранее созданный заказ.");
+      verified=requireOwnedOrderForBooking(await existing.json(),fresh.booking_id);
+      if(version!==selectedAvailabilityRequest.current)return;
+      setOrderStatus(verified);
+      if(!isResumableConsultationOrder(fresh,verified))return;
+    }else if(fresh.booking_state!=="HELD")return;
+    const listed=await fetch(`/v1/slot-holds/${encodeURIComponent(fresh.id)}/checkout-options`,{cache:"no-store",credentials:"include"});
+    const payload=await listed.json();
+    if(version!==selectedAvailabilityRequest.current)return;
+    if(!listed.ok||payload.hold_id!==fresh.id||!Array.isArray(payload.options))throw new Error("Способы оплаты недоступны.");
+    setOptions(fresh.booking_state==="PENDING_PAYMENT"?payload.options.filter((option:CheckoutOption)=>matchesConsultationResumeOption(fresh,verified,option)):payload.options.filter((option:CheckoutOption)=>option.resume_created!==true));
+  }
   async function refreshActiveHold() {
     if (!hold || checkingActiveHold) return;
     const requestVersion = selectedAvailabilityRequest.current;
@@ -313,13 +335,8 @@ export function Journey() {
           !fresh.booking_state || !fresh.expires_at) throw new Error("Сервер вернул несогласованное состояние брони.");
       setHold(fresh);
       setActiveHoldUnverified(false);
-      if (fresh.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents) {
-        setOptions([]);
-        const listed = await fetch(`/v1/slot-holds/${encodeURIComponent(fresh.id)}/checkout-options`, {cache:"no-store", credentials:"include"});
-        if (listed.ok) {
-          const payload = await listed.json();
-          if (requestVersion === selectedAvailabilityRequest.current && payload.hold_id === fresh.id && Array.isArray(payload.options)) setOptions(payload.options.filter((option: CheckoutOption) => option.resume_created === true));
-        }
+      if (!conformanceProviderEvents && ["HELD","PENDING_PAYMENT"].includes(fresh.booking_state)) {
+        await readCheckoutChoices(fresh,requestVersion);
       }
       if (fresh.booking_state !== "HELD" && fresh.booking_state !== "PENDING_PAYMENT") {
         setInstruction(null);
@@ -378,6 +395,13 @@ export function Journey() {
   const [providerEventID] = useState(() => clientUUID());
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  useEffect(()=>{
+    const revoke=()=>{++selectedAvailabilityRequest.current;setOptions([]);setInstruction(null);setOrderStatus(null);setHold(null);setRestoredHold(null);setActiveHoldUnverified(true);setCheckingActiveHold(false);setCheckingOrderStatus(false);setPending(false);};
+    window.addEventListener("apgic:client-session-established",revoke);
+    window.addEventListener("pagehide",revoke);
+    return ()=>{++selectedAvailabilityRequest.current;window.removeEventListener("apgic:client-session-established",revoke);window.removeEventListener("pagehide",revoke);};
+  },[]);
+
   async function interpret(event: FormEvent) {
     event.preventDefault();
     // Starting a different journey invalidates even an in-flight availability
@@ -630,11 +654,14 @@ export function Journey() {
       setActiveHoldUnverified(false);
       setInstruction(null);
       setOrderStatus(null);
-      const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`, {cache: "no-store", credentials: "include"});
-      const payload = await listed.json();
-      if (requestVersion !== selectedAvailabilityRequest.current) return;
-      if (!listed.ok) throw new Error(payload.message_safe || "Способы оплаты недоступны.");
-      setOptions(payload.options);
+      if(!conformanceProviderEvents)await readCheckoutChoices(created,requestVersion);
+      else {
+        const listed = await fetch(`/v1/slot-holds/${created.id}/checkout-options`, {cache: "no-store", credentials: "include"});
+        const payload = await listed.json();
+        if (requestVersion !== selectedAvailabilityRequest.current) return;
+        if (!listed.ok) throw new Error(payload.message_safe || "Способы оплаты недоступны.");
+        setOptions(payload.options);
+      }
     } catch (cause) {
       if (requestVersion === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Слот не удержан.");
     } finally {
@@ -678,16 +705,21 @@ export function Journey() {
   async function chooseMethod(methodCode: string) {
     const chosen = options.find(option => option.method_code === methodCode);
     if (!hold || !chosen || activeHoldUnverified || checkingActiveHold || holdTimeExpired ||
-        !(hold.booking_state === "HELD" || (hold.booking_state === "PENDING_PAYMENT" && chosen.resume_created === true && !conformanceProviderEvents))) return;
+        !(hold.booking_state === "HELD" || (hold.booking_state === "PENDING_PAYMENT" && matchesConsultationResumeOption(hold,orderStatus,chosen) && !conformanceProviderEvents))) return;
+    const version=selectedAvailabilityRequest.current;
     setError("");
     setPending(true);
+    if (!conformanceProviderEvents) setOptions([]);
     try {
       const created = await postJSON<CheckoutInstruction>("/v1/checkout-instructions", {
         hold_id: hold.id,
         method_code: methodCode,
         amount_minor: chosen.amount_minor,
         currency: chosen.currency,
+        ...(chosen.resume_order_id?{expected_order_id:chosen.resume_order_id}:{}),
       });
+      if(version!==selectedAvailabilityRequest.current)return;
+      if(!conformanceProviderEvents&&!matchesConsultationCheckoutResult(hold,chosen,created))throw new Error("Банковская форма не соответствует ранее проверенному заказу.");
       if (created.apgic_accepts_funds || created.execution_owner !== "EXTERNAL_PROVIDER") {
         throw new Error("APGIC не принимает деньги.");
       }
@@ -705,9 +737,9 @@ export function Journey() {
       await refreshOrderStatus(created);
       setEvidence(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Поручение не создано.");
+      if(version===selectedAvailabilityRequest.current){setError(cause instanceof Error ? cause.message : "Поручение не создано.");if(!conformanceProviderEvents)setActiveHoldUnverified(true);}
     } finally {
-      setPending(false);
+      if(version===selectedAvailabilityRequest.current)setPending(false);
     }
   }
 
@@ -1156,11 +1188,16 @@ export function Journey() {
               const version = ++selectedAvailabilityRequest.current;
               setPending(true); setError(""); setOptions([]);
               try {
-                const response = await fetch(`/v1/slot-holds/${encodeURIComponent(previous.id)}/checkout-options`, {cache:"no-store", credentials:"include"});
-                const payload = await response.json();
-                if (version !== selectedAvailabilityRequest.current) return;
-                if (!response.ok || payload.hold_id !== previous.id || !Array.isArray(payload.options)) throw new Error("Способы оплаты недоступны.");
-                setHold(previous); setOptions(previous.booking_state === "PENDING_PAYMENT" ? payload.options.filter((option: CheckoutOption) => option.resume_created === true) : payload.options); setActiveHoldUnverified(false);
+                setHold(previous);setActiveHoldUnverified(false);
+                if(!conformanceProviderEvents)await readCheckoutChoices(previous,version);
+                else{
+                  const response=await fetch(`/v1/slot-holds/${encodeURIComponent(previous.id)}/checkout-options`,{cache:"no-store",credentials:"include"});
+                  const payload=await response.json();
+                  if(version!==selectedAvailabilityRequest.current)return;
+                  if(!response.ok||payload.hold_id!==previous.id||!Array.isArray(payload.options))throw new Error("Способы оплаты недоступны.");
+                  setOptions(payload.options);
+                }
+
               } catch (cause) {
                 if (version === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Оплата недоступна.");
               } finally {
@@ -1219,6 +1256,7 @@ export function Journey() {
             <ConsultationResultView key={hold.booking_id} bookingID={hold.booking_id} />
           ) : null}
 
+          {hold.booking_state==="PENDING_PAYMENT"&&orderStatus?.booking_id===hold.booking_id?<p role="status">Заказ {orderStatus.order_id}. {orderStatus.payment_attempt_state==="CREATED"?"Банковская форма ещё не запрошена.":"Оплата ранее начата либо требует проверки. Не повторяйте её."}</p>:null}
           <div className="payment-boundary">
             <span aria-hidden="true">↗</span>
             <div>
@@ -1231,7 +1269,7 @@ export function Journey() {
             <p role="status">Статус записи не подтверждён. Новые способы оплаты недоступны до повторной проверки.</p>
           ) : hold.booking_state === "CONFIRMED" ? (
             <p role="status">Запись подтверждена. Повторное оформление оплаты для неё недоступно.</p>
-          ) : (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && options.some(option => option.resume_created === true))) || holdTimeExpired ? (
+          ) : (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && options.some(option => matchesConsultationResumeOption(hold,orderStatus,option)))) || holdTimeExpired ? (
             <p role="status">Срок удержания истёк или состояние записи изменилось. Повторное оформление оплаты недоступно.</p>
           ) : options.length > 0 ? (
           <div className="payment-options" aria-label={conformanceProviderEvents ? "Тестовые способы оплаты" : "Способы оплаты"}>
@@ -1243,7 +1281,7 @@ export function Journey() {
                 </div>
                 <button
                   type="button"
-                  disabled={pending || activeHoldUnverified || checkingActiveHold || holdTimeExpired || (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && option.resume_created === true)) || option.apgic_accepts_funds || option.execution_owner !== "EXTERNAL_PROVIDER"}
+                  disabled={pending || activeHoldUnverified || checkingActiveHold || holdTimeExpired || (hold.booking_state !== "HELD" && !(hold.booking_state === "PENDING_PAYMENT" && !conformanceProviderEvents && matchesConsultationResumeOption(hold,orderStatus,option))) || option.apgic_accepts_funds || option.execution_owner !== "EXTERNAL_PROVIDER"}
                   onClick={() => chooseMethod(option.method_code)}
                 >
                   {option.resume_created ? "Продолжить ранее начатую оплату" : `Выбрать ${METHOD_LABELS[option.method_code] ?? option.method_code}`}

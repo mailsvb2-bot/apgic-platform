@@ -25,7 +25,7 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
   {rows?.length===0&&<p>Нет доступных резервов.</p>}
   {rows?.map(r=><div key={r.hold_id}><p>{new Date(r.starts_at).toLocaleString("ru-RU")}</p><p role="status">{reservationLine(r)}</p>
    {r.can_withdraw&&<button type="button" disabled={disabled||busy} onClick={()=>void run(r)}>Снять неоплаченный резерв</button>}
-   {r.can_withdraw&&!holdID&&<p><a href={"/?resume_hold="+encodeURIComponent(r.hold_id)}>Продолжить оформление</a></p>}
+   {!holdID&&(r.can_withdraw||r.state==="PENDING_PAYMENT"&&Date.parse(r.expires_at)>Date.now())&&<p><a href={"/?resume_hold="+encodeURIComponent(r.hold_id)}>Проверить и продолжить оформление</a></p>}
   </div>)}
   {error&&<p role="alert">{error}</p>}
  </section>

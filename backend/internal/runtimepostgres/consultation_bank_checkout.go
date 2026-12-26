@@ -87,7 +87,7 @@ func (c *Checker) liveCheckoutSourceWithDeps(ctx context.Context, hold, buyer st
 		return b, seller, demand.ErrLivePaymentUnavailable
 	}
 	var state string
-	b.bank, b.receipt, state = consultationLocalBankPreflight(seller, b.terminal, b.price, deps.loadCA)
+	b.bank, b.receipt, state = deps.bankPreflight(seller, b.terminal, b.price)
 	if state != "VERIFIED_LOCAL" {
 		return b, seller, demand.ErrLivePaymentUnavailable
 	}
@@ -95,8 +95,12 @@ func (c *Checker) liveCheckoutSourceWithDeps(ctx context.Context, hold, buyer st
 }
 
 func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) ([]demand.CheckoutOption, error) {
+	return c.liveCheckoutOptionsWithDeps(ctx, hold, buyer, defaultConsultationCheckoutDeps())
+}
+
+func (c *Checker) liveCheckoutOptionsWithDeps(ctx context.Context, hold, buyer string, deps consultationCheckoutDeps) ([]demand.CheckoutOption, error) {
 	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
-		!consultationCheckoutReleaseEnabled() {
+		!deps.checkoutEnabled || !deps.webhookEnabled {
 		return nil, demand.ErrLivePaymentUnavailable
 	}
 	attempt, instruction, terminal, digest, found, err := c.readExistingConsultationCheckout(ctx, hold, buyer)
@@ -107,7 +111,6 @@ func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) (
 		if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
 			return []demand.CheckoutOption{}, nil
 		}
-		deps := defaultConsultationCheckoutDeps()
 		seller, err := deps.loadSeller(attempt.ProviderConfigID, terminal, digest)
 		if err != nil {
 			return nil, demand.ErrLivePaymentUnavailable
@@ -118,9 +121,9 @@ func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) (
 		return []demand.CheckoutOption{{MethodCode: "BANK_CARD", RailCode: "APGIC_PAYMENT_PROVIDER",
 			ProviderID: "TBANK", ExecutionOwner: payments.ExternalExecutionOwner, AmountMinor: attempt.AmountMinor,
 			Currency: attempt.Currency, PaymentRecipientID: instruction.PaymentRecipientID, PlatformRole: instruction.PlatformRole,
-			ResumeCreated: true}}, nil
+			ResumeCreated: true, ResumeOrderID: attempt.OrderID}}, nil
 	}
-	b, seller, err := c.liveCheckoutSource(ctx, hold, buyer)
+	b, seller, err := c.liveCheckoutSourceWithDeps(ctx, hold, buyer, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -129,21 +132,38 @@ func (c *Checker) LiveCheckoutOptions(ctx context.Context, hold, buyer string) (
 		Currency: b.currency, PaymentRecipientID: seller.PaymentRecipientRef, PlatformRole: seller.PlatformRole}}, nil
 }
 
-func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method string, amount int64, currency string) (*demand.CheckoutInstruction, error) {
+func (c *Checker) StartLiveCheckout(ctx context.Context, hold, buyer, method string, amount int64, currency string, expected ...string) (*demand.CheckoutInstruction, error) {
+	return c.startLiveCheckoutWithDeps(ctx, hold, buyer, method, amount, currency, defaultConsultationCheckoutDeps(), expected...)
+}
+
+func (c *Checker) startLiveCheckoutWithDeps(ctx context.Context, hold, buyer, method string, amount int64, currency string, deps consultationCheckoutDeps, expected ...string) (*demand.CheckoutInstruction, error) {
+	if len(expected) > 1 {
+		return nil, demand.ErrEvidenceMismatch
+	}
+	expectedOrderID := ""
+	if len(expected) == 1 {
+		expectedOrderID = expected[0]
+	}
+	if expectedOrderID != "" && !academyMediaUUID(expectedOrderID) {
+		return nil, demand.ErrEvidenceMismatch
+	}
 	if method != "BANK_CARD" {
 		return nil, demand.ErrMethodNotEligible
 	}
 	if c == nil || c.db == nil || ctx == nil || !academyMediaUUID(hold) || !academyMediaUUID(buyer) ||
-		!consultationCheckoutReleaseEnabled() {
+		!deps.checkoutEnabled || !deps.webhookEnabled {
 		return nil, demand.ErrLivePaymentUnavailable
 	}
 	if amount <= 0 || currency != "RUB" {
 		return nil, demand.ErrEvidenceMismatch
 	}
-	if resumed, found, err := c.resumeCreatedConsultationCheckout(ctx, hold, buyer, amount, currency); found || err != nil {
+	if resumed, found, err := c.resumeCreatedConsultationCheckout(ctx, hold, buyer, amount, currency, expectedOrderID, deps); found || err != nil {
 		return resumed, err
 	}
-	b, seller, err := c.liveCheckoutSource(ctx, hold, buyer)
+	if expectedOrderID != "" {
+		return nil, demand.ErrCheckoutLocked
+	}
+	b, seller, err := c.liveCheckoutSourceWithDeps(ctx, hold, buyer, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +278,7 @@ func (c *Checker) readExistingConsultationCheckout(ctx context.Context, hold, bu
 	return attempt, instruction, terminal, digest, true, nil
 }
 
-func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, buyer string, amount int64, currency string) (*demand.CheckoutInstruction, bool, error) {
+func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, buyer string, amount int64, currency, expectedOrderID string, deps consultationCheckoutDeps) (*demand.CheckoutInstruction, bool, error) {
 	attempt, instruction, terminal, digest, found, err := c.readExistingConsultationCheckout(ctx, hold, buyer)
 	if err != nil || !found {
 		return nil, found, err
@@ -266,16 +286,15 @@ func (c *Checker) resumeCreatedConsultationCheckout(ctx context.Context, hold, b
 	if attempt.State != "CREATED" || attempt.ProviderReference.Valid {
 		return nil, true, demand.ErrCheckoutLocked
 	}
-	if attempt.AmountMinor != amount || attempt.Currency != currency {
+	if (expectedOrderID != "" && attempt.OrderID != expectedOrderID) || attempt.AmountMinor != amount || attempt.Currency != currency {
 		return nil, true, demand.ErrEvidenceMismatch
 	}
 	attempt.BuyerID = buyer
-	deps := defaultConsultationCheckoutDeps()
 	seller, err := deps.loadSeller(attempt.ProviderConfigID, terminal, digest)
 	if err != nil {
 		return nil, true, demand.ErrLivePaymentUnavailable
 	}
-	bank, receipt, state := consultationLocalBankPreflight(seller, terminal, amount, deps.loadCA)
+	bank, receipt, state := deps.bankPreflight(seller, terminal, amount)
 	if state != "VERIFIED_LOCAL" {
 		return nil, true, demand.ErrLivePaymentUnavailable
 	}
@@ -329,7 +348,7 @@ func (c *Checker) ReadLiveOrder(ctx context.Context, id, buyer string, byBooking
 	defer cancel()
 	var result demand.OrderStatus
 	err := c.db.QueryRowContext(ctx, `SELECT o.id::text,b.id::text,b.state,o.amount_minor,o.currency,
- ci.provider_kind,route.selected_method_code,
+ ci.provider_kind,route.selected_method_code,pa.state,
  CASE WHEN `+liveConsultationCapturedSQL+` THEN 'CAPTURED' ELSE 'PENDING_PROVIDER' END,
  COALESCE((SELECT CASE WHEN refund.state='SUCCEEDED' AND NOT COALESCE((`+liveConsultationRefundVerifiedSQL+`),false) THEN 'AMBIGUOUS' ELSE refund.state END FROM refund_requests refund WHERE refund.order_id=o.id ORDER BY refund.created_at DESC,refund.id DESC LIMIT 1),'')
  FROM orders o JOIN bookings b ON b.id=o.booking_id JOIN booking_slots s ON s.id=b.slot_id
@@ -340,7 +359,7 @@ func (c *Checker) ReadLiveOrder(ctx context.Context, id, buyer string, byBooking
  WHERE b.client_identity_id=$2::uuid AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted(b.client_identity_id)
  AND ((NOT $3::boolean AND o.id=$1::uuid) OR ($3::boolean AND b.id=$1::uuid))`, id, buyer, byBooking).
 		Scan(&result.OrderID, &result.BookingID, &result.BookingState, &result.AmountMinor, &result.Currency,
-			&result.ProviderID, &result.PaymentMethod, &result.PaymentState, &result.RefundState)
+			&result.ProviderID, &result.PaymentMethod, &result.PaymentAttemptState, &result.PaymentState, &result.RefundState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, demand.ErrOrderNotFound
 	}

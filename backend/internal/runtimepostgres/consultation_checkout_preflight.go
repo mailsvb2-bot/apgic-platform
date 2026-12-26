@@ -27,6 +27,8 @@ type consultationCheckoutDeps struct {
 	checkoutEnabled, webhookEnabled bool
 	loadSeller                      func(string, string, string) (academyBankSellerSecret, error)
 	loadCA                          func() ([]byte, error)
+	// Private integration-test transport only; production dependencies never set it.
+	verifiedBankTransport func(academyBankSellerSecret, string) (*payments.TBankAcquiring, error)
 }
 
 func consultationCheckoutRelease() (bool, bool) {
@@ -76,4 +78,18 @@ func consultationLocalBankPreflight(s academyBankSellerSecret, terminal string, 
 		return nil, nil, "LOCAL_TRUST_UNAVAILABLE"
 	}
 	return bank, receipt, "VERIFIED_LOCAL"
+}
+
+// The transport is selected only after the canonical local CA and receipt
+// checks pass. Default production dependencies have no override.
+func (d consultationCheckoutDeps) bankPreflight(s academyBankSellerSecret, terminal string, amount int64) (*payments.TBankAcquiring, json.RawMessage, string) {
+	bank, receipt, state := consultationLocalBankPreflight(s, terminal, amount, d.loadCA)
+	if state == "VERIFIED_LOCAL" && d.verifiedBankTransport != nil {
+		var err error
+		bank, err = d.verifiedBankTransport(s, terminal)
+		if err != nil || bank == nil || bank.TerminalKey() != terminal {
+			return nil, nil, "LOCAL_TRUST_UNAVAILABLE"
+		}
+	}
+	return bank, receipt, state
 }

@@ -11,15 +11,16 @@ import (
 // OrderStatus is an owner-scoped snapshot of three *independent* business
 // truths. A confirmed booking is not a substitute for captured payment.
 type OrderStatus struct {
-	OrderID       string        `json:"order_id"`
-	BookingID     string        `json:"booking_id"`
-	BookingState  booking.State `json:"booking_state"`
-	PaymentState  string        `json:"payment_state"`
-	RefundState   refunds.State `json:"refund_state,omitempty"`
-	AmountMinor   int64         `json:"amount_minor"`
-	Currency      string        `json:"currency"`
-	ProviderID    string        `json:"provider_id"`
-	PaymentMethod string        `json:"payment_method"`
+	OrderID             string        `json:"order_id"`
+	BookingID           string        `json:"booking_id"`
+	BookingState        booking.State `json:"booking_state"`
+	PaymentState        string        `json:"payment_state"`
+	PaymentAttemptState string        `json:"payment_attempt_state,omitempty"`
+	RefundState         refunds.State `json:"refund_state,omitempty"`
+	AmountMinor         int64         `json:"amount_minor"`
+	Currency            string        `json:"currency"`
+	ProviderID          string        `json:"provider_id"`
+	PaymentMethod       string        `json:"payment_method"`
 }
 
 // ReadOrderStatus reads authoritative durable journey state (when configured)
