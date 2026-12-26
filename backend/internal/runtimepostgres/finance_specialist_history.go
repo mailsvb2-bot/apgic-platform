@@ -36,6 +36,45 @@ func (c *Checker) ReadSpecialistFinanceHistory(ctx context.Context, identity, af
 }
 
 func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, after string, limit int) (finance.SpecialistHistory, error) {
+	return readSpecialistFinanceRowsTx(ctx, tx, identity, after, limit, nil, nil)
+}
+
+// ReadSpecialistFinanceReport binds the entire report to one read-only
+// repeatable-read snapshot and the same canonical per-order Finance owner.
+// The report never silently truncates or claims a balance.
+func (c *Checker) ReadSpecialistFinanceReport(ctx context.Context, identity, from, until string) (finance.SpecialistReport, error) {
+	if ctx == nil || !financeUUIDPattern.MatchString(identity) {
+		return finance.SpecialistReport{}, finance.ErrReportInvalid
+	}
+	start, end, err := finance.ParseSpecialistReportPeriod(from, until)
+	if err != nil {
+		return finance.SpecialistReport{}, err
+	}
+	if c == nil || c.db == nil {
+		return finance.SpecialistReport{}, errors.New("postgres checker unavailable")
+	}
+	txCtx, cancel := context.WithTimeout(ctx, 2*financeTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return finance.SpecialistReport{}, err
+	}
+	defer tx.Rollback()
+	page, err := readSpecialistFinanceRowsTx(txCtx, tx, identity, "", finance.SpecialistReportMaxRows, &start, &end)
+	if err != nil {
+		return finance.SpecialistReport{}, err
+	}
+	if page.NextCursor != "" {
+		return finance.SpecialistReport{}, finance.ErrReportTooLarge
+	}
+	if err = tx.Commit(); err != nil {
+		return finance.SpecialistReport{}, err
+	}
+	return finance.SpecialistReport{IdentityID: page.IdentityID, Scope: page.Scope, ObservedAt: page.ObservedAt, FromDate: from, UntilDate: until, Items: page.Items}, nil
+}
+
+func readSpecialistFinanceRowsTx(ctx context.Context, tx *sql.Tx, identity, after string, limit int, from, until *time.Time) (finance.SpecialistHistory, error) {
+
 	var allowed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
 	AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, identity).Scan(&allowed); err != nil {
@@ -75,7 +114,8 @@ func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, a
  JOIN refund_effects e ON e.refund_request_id=r.id WHERE r.order_id=o.id AND r.currency=o.currency) reversal ON true
  WHERE s.specialist_identity_id=$1::uuid AND
  ($2::timestamptz IS NULL OR (o.captured_at,o.id)<($2::timestamptz,NULLIF($3,'')::uuid))
- ORDER BY o.captured_at DESC,o.id DESC LIMIT $4`, identity, before, after, limit+1)
+ AND ($5::timestamptz IS NULL OR o.captured_at>=$5) AND ($6::timestamptz IS NULL OR o.captured_at<$6)
+ ORDER BY o.captured_at DESC,o.id DESC LIMIT $4`, identity, before, after, limit+1, from, until)
 	if err != nil {
 		return finance.SpecialistHistory{}, err
 	}
@@ -101,6 +141,9 @@ func readSpecialistFinanceHistoryTx(ctx context.Context, tx *sql.Tx, identity, a
 	}
 	rows.Close()
 	if len(items) > limit {
+		if from != nil {
+			return finance.SpecialistHistory{}, finance.ErrReportTooLarge
+		}
 		out.NextCursor = items[limit-1].id
 		items = items[:limit]
 	}

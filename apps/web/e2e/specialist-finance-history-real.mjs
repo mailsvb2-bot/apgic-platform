@@ -10,7 +10,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
-import {readNativeSpecialistFinanceHistory} from "../../mobile/src/native-specialist-finance-history.ts";
+import {specialistFinanceReportCSV} from "../../../packages/contracts/src/specialist-finance-report.ts";
+import {readNativeSpecialistFinanceReport,readNativeSpecialistFinanceHistory} from "../../mobile/src/native-specialist-finance-history.ts";
 const api=process.env.APGIC_SPECIALIST_HISTORY_TEST_ORIGIN;
 const buyers=JSON.parse(process.env.APGIC_SPECIALIST_HISTORY_TEST_PEOPLE||"[]");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -31,7 +32,8 @@ try {
  assert.ok(ready,"Next production application did not start");
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
- const order="00000000-0000-0000-0000-0000000f4450",expected=process.env.APGIC_SPECIALIST_HISTORY_EXPECTED;
+ const order="00000000-0000-0000-0000-0000000f4450",expected=process.env.APGIC_SPECIALIST_HISTORY_EXPECTED,from=process.env.APGIC_SPECIALIST_REPORT_FROM,until=process.env.APGIC_SPECIALIST_REPORT_UNTIL;
+ assert.match(from??"",/^\d{4}-\d{2}-\d{2}$/);assert.match(until??"",/^\d{4}-\d{2}-\d{2}$/);
  for(const [index,buyer] of buyers.entries()){
    const native=await readNativeSpecialistFinanceHistory({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"",()=>true);
    assert.equal(native.identity_id,buyer.identity);
@@ -40,6 +42,12 @@ try {
     assert.ok(item);assert.equal(item.status.payout_status,expected);
     assert.ok(item.settlement_confirmed_at);assert.equal(Boolean(item.payout_confirmed_at),expected==="PROVIDER_PAID_OUT");
    }else assert.equal(item,undefined);
+   const report=await readNativeSpecialistFinanceReport({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,from,until,()=>true);
+   assert.equal(report.identity_id,buyer.identity);
+   const csv=specialistFinanceReportCSV(report);
+   if(index===0){assert.ok(csv.includes(order));assert.ok(csv.includes('"'+expected+'"'));if(expected==="PROVIDER_PAID_OUT")assert.ok(csv.includes('"PROVIDER_PAID_OUT","18000"'));else assert.ok(csv.includes('"BLOCKED","","","PAYOUT_BANK_FINAL_STATUS_CONFLICT"'));}
+   else assert.ok(!csv.includes(order));
+   console.log("REAL_NATIVE_SPECIALIST_REPORT_OK",expected,index);
    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
      const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
      try{
@@ -60,6 +68,17 @@ try {
          assert.equal(await row.getByText("Провайдер подтвердил выплату",{exact:false}).count(),0);
         }
        }else assert.equal(await panel.getByRole("heading",{name:"Заказ "+order}).count(),0);
+       const exportPanel=panel.getByRole("region",{name:"Выгрузка отчёта по консультациям"});
+       await exportPanel.getByLabel("С даты UTC",{exact:true}).fill(from);
+       await exportPanel.getByLabel("До даты UTC (не включая)",{exact:true}).fill(until);
+       const downloadEvent=page.waitForEvent("download");
+       await exportPanel.getByRole("button",{name:"Скачать CSV"}).click();
+       const download=await downloadEvent;assert.equal(download.suggestedFilename(),"apgic-consultations-"+from+"-"+until+".csv");
+       const text=readFileSync(await download.path(),"utf8");
+       if(index===0){assert.ok(text.includes(order));assert.ok(text.includes('"'+expected+'"'));if(expected==="PROVIDER_PAID_OUT")assert.ok(text.includes('"PROVIDER_PAID_OUT","18000"'));else assert.ok(text.includes('"BLOCKED","","","PAYOUT_BANK_FINAL_STATUS_CONFLICT"'));}
+       else assert.ok(!text.includes(order));
+       assert.ok(!text.includes("CI-terminal")&&!text.includes("bank/settled"));
+       console.log("REAL_WEB_SPECIALIST_REPORT_OK",expected,index,viewport.width);
        console.log("REAL_WEB_SPECIALIST_HISTORY_OK",expected,index,viewport.width);
      }finally{await context.close()}
    }

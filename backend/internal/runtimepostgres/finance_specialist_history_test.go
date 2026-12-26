@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 )
@@ -64,6 +65,11 @@ func TestSpecialistFinanceHistoryIsSellerScopedAndUsesCanonicalEvidence(t *testi
 	}
 	if _, err := readSpecialistFinanceHistoryTx(ctx, tx, financeTestClientID, page.NextCursor, 1); !errors.Is(err, finance.ErrHistoryCursorNotOwned) {
 		t.Fatalf("foreign cursor error %v", err)
+	}
+	from := time.Now().UTC().AddDate(0, 0, -2)
+	until := time.Now().UTC().AddDate(0, 0, 2)
+	if _, err := readSpecialistFinanceRowsTx(ctx, tx, financeTestSpecialistID, "", 1, &from, &until); !errors.Is(err, finance.ErrReportTooLarge) {
+		t.Fatalf("report silently truncated or leaked partial data: %v", err)
 	}
 	// Individual order status still permits the booked client, but not seller history.
 	status, err := readFinanceOrderStatusTx(ctx, tx, financeTestOrderID, financeTestClientID)
