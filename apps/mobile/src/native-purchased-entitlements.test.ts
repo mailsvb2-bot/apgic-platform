@@ -74,7 +74,35 @@ test("native paid live event history preserves canonical owner, payment and refu
  const acceptedResponse=async(page:unknown)=>readNativeEntitlementHistory(session,identity,"live-event-purchases","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():page));
  await assert.rejects(acceptedResponse({...accepted,identity_id:other}),/SESSION_CHANGED/);
  await assert.rejects(acceptedResponse({...accepted,items:[{...accepted.items[0],refund_status:"REQUESTED"}]}),/LIVE_PURCHASE_INVALID/);
+ const notice={purpose:"LIVE_EVENT_REGISTERED",created_at:timestamp,state:"TRANSPORT_NOT_CONFIGURED"};
+ await acceptedResponse({...accepted,items:[{...accepted.items[0],notices:[notice]}]});
+ await assert.rejects(acceptedResponse({...accepted,items:[{...accepted.items[0],notices:[{...notice,state:"DELIVERED"}]}]}),/LIVE_EVENT_NOTICE_INVALID/);
+ await assert.rejects(acceptedResponse({...accepted,items:[{...accepted.items[0],payment_verified:false,event_state:"CANCELLED",notices:[notice]}]}),/LIVE_PURCHASE_INVALID/);
  let scopeReads=0;
  await assert.rejects(readNativeEntitlementHistory(session,identity,"live-event-purchases","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++scopeReads===1?identity:other):accepted)),/SESSION_CHANGED/);
  assert.equal(scopeReads,2);
+});
+
+test("native signed subscription notice is current and cannot assert external delivery",async()=>{
+ const valid={...sub,items:[{...sub.items[0],provider_observed_at:timestamp,lifecycle_notice:{purpose:"STORE_SUBSCRIPTION_HOLD",created_at:timestamp,state:"TRANSPORT_NOT_CONFIGURED"}}]};
+ const read=async(value:unknown)=>readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():value));
+ const result=await read(valid);assert.equal(result.kind,"subscriptions");
+ if(result.kind==="subscriptions")assert.equal(result.page.items[0].lifecycle_notice?.state,"TRANSPORT_NOT_CONFIGURED");
+ await assert.rejects(read({...valid,items:[{...valid.items[0],lifecycle_notice:{...valid.items[0].lifecycle_notice,state:"DELIVERED"}}]}),/SUBSCRIPTION_HISTORY_INVALID/);
+});
+
+ test("native signed live registration binds current owner and rejects stale delivery",async()=>{
+ const {readNativeLiveRegistration}=await import("./native-live-registration-client.ts");
+ const notice={purpose:"LIVE_EVENT_REMINDER",created_at:timestamp,state:"TRANSPORT_NOT_CONFIGURED",reminder_code:"PT15M"};
+ const reg={id:identity,event_id:other,identity_id:identity,state:"REGISTERED",registered_at:timestamp,event_state:"PUBLISHED",notices:[notice]};
+ const read=async(raw:unknown)=>readNativeLiveRegistration(session,other,()=>true,undefined,async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   if(path==="/v1/client/personal")return reply(personal());
+   assert.equal(path,"/v1/live-events/"+other+"/registration");assert.equal(new Headers(init?.headers).get("X-Live-Identity"),identity);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+   return reply(raw);
+ });
+ const value=await read(reg);assert.deepEqual(value?.notices,[notice]);
+ await assert.rejects(read({...reg,event_state:"CANCELLED"}),/LIVE_REGISTRATION_INVALID/);
+ await assert.rejects(read({...reg,identity_id:other}),/LIVE_REGISTRATION_INVALID/);
+ await assert.rejects(read({...reg,notices:[{...notice,state:"DELIVERED"}]}),/LIVE_EVENT_NOTICE_INVALID/);
 });

@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import {liveEventProxyOrigin} from "../../../src/live-event-proxy-origin";
 
 const origin = process.env.APGIC_API_ORIGIN ?? "http://127.0.0.1:43111";
 
@@ -12,6 +13,14 @@ async function proxy(
   const headers = new Headers(request.headers);
   headers.delete("host");
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  if(hasBody&&path[0]==="live-events"){
+    try{
+      const normalized=liveEventProxyOrigin(headers.get("origin"),request.headers.get("host"),target);
+      if(normalized!==null)headers.set("Origin",normalized);
+    }catch{
+      return Response.json({code:"LIVE_EVENT_FORBIDDEN",message_safe:"Недостаточно прав."},{status:403,headers:{"Cache-Control":"no-store"}});
+    }
+  }
   const response = await fetch(target, {
     method: request.method,
     headers,

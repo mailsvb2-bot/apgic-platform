@@ -23,6 +23,14 @@ type StoreSubscriptionItem struct {
 	ProviderObservedAt *time.Time                  `json:"provider_observed_at,omitempty"`
 	PeriodEndKnown     bool                        `json:"period_end_known"`
 	Management         SubscriptionExitInstruction `json:"management"`
+	LifecycleNotice    *StoreSubscriptionNotice    `json:"lifecycle_notice,omitempty"`
+}
+
+// Only internal intent creation is reported; no external send/read claim.
+type StoreSubscriptionNotice struct {
+	Purpose   string    `json:"purpose"`
+	CreatedAt time.Time `json:"created_at"`
+	State     string    `json:"state"`
 }
 
 var ErrSubscriptionHistoryInvalid = errors.New("invalid subscription history request")

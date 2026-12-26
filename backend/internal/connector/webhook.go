@@ -15,6 +15,8 @@ var (
 	ErrInvalidWebhook          = errors.New("invalid connector webhook envelope")
 	ErrWebhookKeyUnavailable   = errors.New("connector webhook public key is unavailable")
 	ErrWebhookSignatureInvalid = errors.New("connector webhook signature is invalid")
+	ErrWebhookSequenceGap      = errors.New("connector webhook sequence gap")
+	ErrWebhookSequenceStale    = errors.New("connector webhook sequence stale")
 )
 
 type WebhookEnvelope struct {

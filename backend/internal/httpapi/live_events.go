@@ -214,6 +214,20 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 				liveError(w, r, err)
 				return
 			}
+			// Paid cancellation is a local authoritative event/Commerce transaction.
+			// Do not mutate a remote room before proving undelivered registrations
+			// and committing exactly one refund request per original order. Signed
+			// access is revoked by event state; provider closure is not claimed.
+			if current.PriceMinor > 0 && transition.target == liveevents.Cancelled {
+				event, err := store.ChangeLiveEvent(r.Context(), actor, id, transition.target, instant)
+				if err != nil {
+					liveError(w, r, err)
+					return
+				}
+				w.Header().Set("Cache-Control", "private, no-store")
+				writeJSON(w, 200, event)
+				return
+			}
 			if !liveevents.CanTransition(current.State, transition.target) {
 				liveError(w, r, liveevents.ErrConflict)
 				return
@@ -281,6 +295,10 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			writeDemandError(w, r, 401, "CLIENT_SESSION_INVALID", "Недействительная сессия.", false, nil)
 			return
 		}
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
+			return
+		}
 		registered, err := store.RegisterLiveEvent(r.Context(), actor, r.PathValue("eventID"), now().UTC())
 		if err != nil {
 			liveError(w, r, err)
@@ -303,6 +321,10 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
 		registered, err := store.MyLiveRegistration(r.Context(), actor, r.PathValue("eventID"))
@@ -332,6 +354,10 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
 		result, err := store.CancelLiveRegistration(r.Context(), actor, r.PathValue("eventID"), now().UTC())

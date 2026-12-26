@@ -23,6 +23,10 @@ type LiveEvent = {
   commercial_status?: "PAYMENT_NOT_CONFIGURED"|"FREE_REGISTRATION"|"RESERVATION_ONLY";
   paid_reservations_enabled?: boolean;
   reservation_release_available?: boolean;
+  paid_cancel_available?:boolean;
+  organizer_refund_requested?:number;
+  organizer_refund_unconfirmed?:number;
+  organizer_refund_confirmed?:number;
   reserved?: number;
 };
 const transitions: Partial<Record<EventState, { action: string; label: string }>> = {
@@ -232,8 +236,11 @@ export default function ManageLiveEvents() {
             {next && <button type="button" disabled={busy} onClick={() => void change(item, next.action)}>{next.label}</button>}
             <button type="button" disabled={busy} onClick={() => void inspectAttendance(item)}>Посещаемость</button>
             {(item.state === "DRAFT" || item.state === "PUBLISHED" || item.state === "LIVE") &&
-              <button type="button" disabled={busy} onClick={() => void change(item, "cancel")}>Отменить мероприятие</button>}
+              <button type="button" disabled={busy||(paidEvent&&item.registered>0&&!item.paid_cancel_available)} onClick={() => void change(item, "cancel")}>Отменить мероприятие</button>}
           </div>
+          {paidEvent&&item.registered>0&&item.state==="PUBLISHED"&&<p>Отмена оплаченного мероприятия возможна только до окна подключения (за 15 минут до начала) при отсутствии подтверждённого участия. {item.paid_cancel_available?"При отмене будут запрошены полные возвраты по исходным платежам.":"Автоматическая отмена пока недоступна."}</p>}
+          {paidEvent&&item.state==="CANCELLED"&&<div role="status"><p>Мероприятие отменено в APGIC. Закрытие внешней медиакомнаты отдельно не подтверждено.</p>
+            <p>Возвраты: запрошено {item.organizer_refund_requested||0}; требуют банковского подтверждения {item.organizer_refund_unconfirmed||0}; подтверждено {item.organizer_refund_confirmed||0}.</p></div>}
           {participants[item.id]&&<div aria-label="Модерация участников">
             <p>Регистраций в списке: {participants[item.id].length}</p>
             {participants[item.id].map(identity=><div key={identity} className="live-action-row">

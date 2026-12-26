@@ -48,6 +48,13 @@ const (
 
 var ErrInvalidStoreLifecycleEvent = errors.New("invalid store lifecycle event")
 
+// Signed connector receipt admission and lifecycle application are distinct.
+type StoreSubscriptionIngressResult struct {
+	DeliveryDecision string `json:"delivery_decision"`
+	LifecycleApplied bool   `json:"lifecycle_applied"`
+	ReasonCode       string `json:"reason_code"`
+}
+
 type StoreLifecycleEvent struct {
 	EventID               string
 	ProviderEventID       string

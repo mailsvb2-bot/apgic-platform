@@ -3,6 +3,7 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
 )
@@ -42,7 +43,7 @@ func (c *Checker) ReadLiveEventPurchaseHistory(ctx context.Context, actor, after
 		return out, err
 	}
 	rows, err := tx.QueryContext(request, `SELECT `+liveSeatReadColumns+`, e.title,e.state,e.starts_at,
- COALESCE(reg.state,'NONE'), COALESCE(apgic_live_registration_has_access(reg.id),false)`+liveSeatReadJoins+`
+ COALESCE(reg.state,'NONE'), COALESCE(apgic_live_registration_has_access(reg.id),false),apgic_live_event_notices(e.id,h.buyer_identity_id,h.id)`+liveSeatReadJoins+`
  LEFT JOIN live_event_registrations reg ON reg.payment_order_id=o.id AND reg.event_id=h.event_id AND reg.identity_id=h.buyer_identity_id
  WHERE h.buyer_identity_id=$1::uuid AND (NULLIF($2,'') IS NULL OR h.id>NULLIF($2,'')::uuid)
  ORDER BY h.id LIMIT $3`, actor, after, limit+1)
@@ -52,7 +53,11 @@ func (c *Checker) ReadLiveEventPurchaseHistory(ctx context.Context, actor, after
 	defer rows.Close()
 	for rows.Next() {
 		var item liveevents.PurchaseHistoryItem
-		if err = rows.Scan(&item.ID, &item.EventID, &item.ProductID, &item.PriceMinor, &item.Currency, &item.State, &item.ExpiresAt, &item.PaymentStatus, &item.RefundStatus, &item.Title, &item.EventState, &item.StartsAt, &item.RegistrationState, &item.PaymentVerified); err != nil {
+		var notices []byte
+		if err = rows.Scan(&item.ID, &item.EventID, &item.ProductID, &item.PriceMinor, &item.Currency, &item.State, &item.ExpiresAt, &item.PaymentStatus, &item.RefundStatus, &item.Title, &item.EventState, &item.StartsAt, &item.RegistrationState, &item.PaymentVerified, &notices); err != nil {
+			return out, err
+		}
+		if err = json.Unmarshal(notices, &item.Notices); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, item)

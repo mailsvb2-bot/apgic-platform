@@ -10,11 +10,15 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {readNativeLiveRegistration} from "../../mobile/src/native-live-registration-client.ts";
+import {readNativeLiveSeat,nativeLiveSeatKey} from "../../mobile/src/native-live-seat-client.ts";
+import {livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {readNativeEntitlementHistory} from "../../mobile/src/native-purchased-entitlements.ts";
 const api=process.env.APGIC_LIVE_HISTORY_TEST_ORIGIN;
 const buyers=JSON.parse(process.env.APGIC_LIVE_HISTORY_TEST_BUYERS||"[]");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
-assert.equal(buyers.length,3);
+const organizer=JSON.parse(process.env.APGIC_LIVE_ORGANIZER_CANCEL_TEST||"null");
+if(!organizer)assert.equal(buyers.length,3);
 const port=43365,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43366";
 const temp=mkdtempSync(join(tmpdir(),"apg-live-history-tls-"));
 const cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
@@ -31,13 +35,72 @@ try {
  assert.ok(ready,"Next production application did not start");
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
+ if(organizer){
+  const {event,owner,mode}=organizer;
+  const open=async(cookie,viewport)=>{const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});const split=cookie.indexOf("=");await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);return context};
+  if(mode==="free-cancelled"){
+   const buyer=buyers[0],native=await readNativeLiveRegistration({baseURL:api,sessionCookie:buyer.cookie},event,()=>true);
+   assert.equal(native.event_state,"CANCELLED");assert.deepEqual(native.notices.map(n=>n.purpose),["LIVE_EVENT_CANCELLED"]);assert.equal(native.notices[0].state,"TRANSPORT_NOT_CONFIGURED");
+   console.log("REAL_NATIVE_FREE_EVENT_CANCEL_NOTICE_OK");
+   for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+    const context=await open(buyer.cookie,viewport);try{
+     const page=await context.newPage();await page.goto(tlsBase+"/live-events/"+event);
+     await page.getByText("Мероприятие отменено. Доступ к эфиру закрыт.",{exact:true}).waitFor();
+     await page.getByRole("region",{name:"Уведомления о мероприятии"}).getByText("Уведомление об отмене мероприятия создано. Внешняя доставка не настроена.").waitFor();
+     assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
+     console.log("REAL_WEB_FREE_EVENT_CANCEL_NOTICE_OK",viewport.width);
+    }finally{await context.close()}
+   }
+  }else{
+  if(mode==="cancel"){
+   const context=await open(owner.cookie,{width:1440,height:900});
+   try{
+    const page=await context.newPage();await page.goto(tlsBase+"/organization/live-events");
+    const card=page.locator("li.live-event-card").filter({has:page.locator('a[href="/live-events/'+event+'"]')});
+    await card.getByText("При отмене будут запрошены полные возвраты по исходным платежам.",{exact:false}).waitFor();
+    await card.getByRole("button",{name:"Отменить мероприятие"}).click();
+    await card.getByText("Возвраты: запрошено 2; требуют банковского подтверждения 0; подтверждено 0.").waitFor();
+    await page.reload();await card.getByText("Возвраты: запрошено 2; требуют банковского подтверждения 0; подтверждено 0.").waitFor();
+    console.log("REAL_WEB_ORGANIZER_CANCEL_OK");
+   }finally{await context.close()}
+  }
+  for(const buyer of buyers){
+   const native=await readNativeEntitlementHistory({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"live-event-purchases","",()=>true);
+   const item=native.page.items.find(x=>x.event_id===event);assert.ok(item);
+   assert.equal(item.event_state,"CANCELLED");assert.equal(item.payment_verified,false);
+   assert.equal(item.refund_status,mode==="cancel"?"REQUESTED":"SUCCEEDED");
+   assert.equal(item.registration_state,mode==="cancel"?"REGISTERED":"CANCELLED");
+   assert.ok(livePurchaseLines(item).join(" ").includes(mode==="cancel"?"Доступ закрыт":"подтверждённого возврата"));
+   assert.deepEqual(item.notices.map(n=>n.purpose).sort(),["LIVE_EVENT_CANCELLED",mode==="cancel"?"LIVE_EVENT_REFUND_REQUESTED":"LIVE_EVENT_REFUND_CONFIRMED"].sort());
+   assert.ok(item.notices.every(n=>n.state==="TRANSPORT_NOT_CONFIGURED"));
+   console.log("REAL_NATIVE_ORGANIZER_REFUND_OK",mode);
+   for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+    const context=await open(buyer.cookie,viewport);
+    try{
+     const page=await context.newPage();await page.goto(tlsBase+"/personal");
+     const panel=page.getByRole("region",{name:"Мои платные мероприятия"});
+     await panel.getByRole("button",{name:"Проверить мероприятия"}).click();
+     await panel.getByText(mode==="cancel"?"Мероприятие отменено. Доступ закрыт. Регистрация ожидает подтверждённого возврата.":"Регистрация отменена после подтверждённого возврата.").waitFor();
+     await panel.getByText("Уведомление об отмене мероприятия создано. Внешняя доставка не настроена.",{exact:true}).waitFor();
+     await panel.getByText(mode==="cancel"?"Уведомление о запросе возврата создано. Внешняя доставка не настроена.":"Уведомление о подтверждённом возврате создано. Внешняя доставка не настроена.",{exact:true}).waitFor();
+     assert.equal(await panel.getByRole("link",{name:"Открыть мероприятие"}).count(),0);
+     await panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"}).click();
+     await page.getByText("Мероприятие отменено. Доступ к эфиру закрыт.",{exact:true}).waitFor();
+     await page.getByText(mode==="cancel"?"Полный возврат запрошен; банковское исполнение не подтверждено.":"Возврат подтверждён банком.",{exact:true}).waitFor();
+     assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
+     console.log("REAL_WEB_ORGANIZER_REFUND_OK",mode,viewport.width);
+    }finally{await context.close()}
+   }
+  }
+  }
+ }else{
  for(const [index,buyer] of buyers.entries()){
    const native=await readNativeEntitlementHistory({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"live-event-purchases","",()=>true);
    assert.equal(native.kind,"live-event-purchases");
    assert.equal(native.page.identity_id,buyer.identity);
    const item=native.page.items.find(x=>x.id===buyer.hold);
-   if(index===0){assert.equal(item?.payment_verified,true);assert.equal(item?.registration_state,"REGISTERED");assert.equal(item?.price_minor,52000)}
-   if(index===1){assert.equal(item?.refund_status,"SUCCEEDED");assert.equal(item?.payment_verified,false)}
+   if(index===0){assert.equal(item?.payment_verified,true);assert.equal(item?.registration_state,"REGISTERED");assert.equal(item?.price_minor,52000);assert.equal(item.notices[0].purpose,"LIVE_EVENT_REGISTERED");assert.equal(item.notices[0].state,"TRANSPORT_NOT_CONFIGURED")}
+   if(index===1){assert.equal(item?.refund_status,"SUCCEEDED");assert.equal(item?.payment_verified,false);assert.equal(item.notices[0].purpose,"LIVE_EVENT_REFUND_CONFIRMED");assert.equal(item.notices[0].state,"TRANSPORT_NOT_CONFIGURED")}
    if(index===2)assert.equal(native.page.items.length,0);
    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
      const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
@@ -50,6 +113,7 @@ try {
        await panel.getByRole("button",{name:"Проверить мероприятия"}).click();
        if(index===0){
         await panel.getByText("Подтверждена оплата и регистрация. Возможность входа проверяется отдельно.").waitFor();
+        await panel.getByText("Уведомление о регистрации создано. Внешняя доставка не настроена.").waitFor();
         const link=panel.getByRole("link",{name:"Открыть мероприятие"}).first();
         assert.equal(await link.getAttribute("href"),"/live-events/"+buyer.event);
         await link.click();
@@ -59,8 +123,9 @@ try {
        }
        if(index===1){
         await panel.getByText("Возврат подтверждён банком.").waitFor();
-        await panel.getByRole("link",{name:"Открыть мероприятие"}).click();
-        await page.getByText("Возврат по этому резерву подтверждён банком.").waitFor();
+        assert.equal(await panel.getByRole("link",{name:"Открыть мероприятие"}).count(),0);
+        await panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"}).click();
+        await page.getByText("Возврат подтверждён банком.",{exact:true}).waitFor();
         assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
        }
        if(index===2)await panel.getByText("Нет платных резервов на этой странице.").waitFor();
@@ -68,6 +133,31 @@ try {
      }finally{await context.close()}
    }
    console.log("REAL_NATIVE_HISTORY_OK",index);
+ }
+ const buyer=buyers[2],event=buyers[0].event,session={baseURL:api,sessionCookie:buyer.cookie};
+ const empty=await readNativeLiveSeat(session,event,()=>true);assert.equal(empty.hold,null);
+ const reserved=await readNativeLiveSeat(session,event,()=>true,{kind:"RESERVE",basis:empty,key:nativeLiveSeatKey(event)});
+ assert.equal(reserved.hold.state,"ACTIVE");assert.equal(reserved.hold.payment_available,false);
+ const cancelled=await readNativeLiveSeat(session,event,()=>true,{kind:"CANCEL",basis:reserved});
+ assert.equal(cancelled.hold.state,"CANCELLED");assert.equal(cancelled.hold.id,reserved.hold.id);
+ console.log("REAL_NATIVE_SEAT_RESERVE_CANCEL_OK");
+ for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+  const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
+  try{
+   const split=buyer.cookie.indexOf("=");
+   await context.addCookies([{name:buyer.cookie.slice(0,split),value:buyer.cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);
+   const page=await context.newPage();await page.goto(tlsBase+"/live-events/"+event);
+   const cross=await context.request.post(tlsBase+"/v1/live-events/"+event+"/seat-hold",{headers:{Origin:"https://foreign.example","Idempotency-Key":"foreign-origin-test-1234"}});
+   assert.equal(cross.status(),403);
+   await page.getByRole("button",{name:"Временно зарезервировать место (до 10 минут, без оплаты)"}).click();
+   await page.getByRole("button",{name:"Снять резерв"}).waitFor();
+   await page.getByText("Новая оплата недоступна.",{exact:true}).waitFor();
+   await page.getByRole("button",{name:"Снять резерв"}).click();
+   await page.getByText("Резерв снят. Оплата не начата.",{exact:true}).waitFor();
+   assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
+   console.log("REAL_WEB_SEAT_RESERVE_CANCEL_OK",viewport.width);
+  }finally{await context.close()}
+ }
  }
  }finally{await browser.close()}
 }finally {web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}

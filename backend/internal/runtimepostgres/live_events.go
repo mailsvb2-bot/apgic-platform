@@ -37,7 +37,11 @@ func liveEventByID(ctx context.Context, query interface {
  JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
  JOIN organizations g ON g.id=o.organization_id AND g.status='ACTIVE'
  WHERE o.organization_id=e.organization_id AND o.identity_id=NULLIF($2,'')::uuid AND o.status='ACTIVE'
- AND NOT apgic_account_restricted(o.identity_id)))`, id, actor).Scan(
+ AND NOT apgic_account_restricted(o.identity_id)) OR
+ (e.state='CANCELLED' AND (EXISTS(SELECT 1 FROM live_event_seat_holds h WHERE h.event_id=e.id AND h.buyer_identity_id=NULLIF($2,'')::uuid)
+  OR EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=NULLIF($2,'')::uuid))
+  AND NOT apgic_account_restricted(NULLIF($2,'')::uuid)
+  AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=NULLIF($2,'')::uuid AND d.state<>'REQUESTED')))`, id, actor).Scan(
 		&event.ID, &event.OrganizationID, &event.OrganizerIdentityID, &event.Title, &event.Description,
 		&event.Format, &event.StartsAt, &event.EndsAt, &event.Capacity, &event.State,
 		&event.PriceMinor, &event.Currency, &event.RecordingAvailable, &event.ProductID, &event.CommercialStatus, &event.PaidReservationsEnabled, &event.Reserved, &event.Registered)
@@ -55,6 +59,34 @@ func liveEventByID(ctx context.Context, query interface {
 	if event.PriceMinor > 0 && !livePaidReservationsEnabled() {
 		event.CommercialStatus = "PAYMENT_NOT_CONFIGURED"
 		event.PaidReservationsEnabled = false
+	}
+	// Only the active organization owner sees financial refund counters and
+	// current cancellation availability. Public event/cancelled buyer reads
+	// never acquire sales/refund aggregate access.
+	if actor != "" && event.PriceMinor > 0 {
+		var owns bool
+		err = query.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_ownerships o
+		 JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
+		 JOIN organizations org ON org.id=o.organization_id AND org.status='ACTIVE'
+		 WHERE o.organization_id=$1::uuid AND o.identity_id=$2::uuid AND o.status='ACTIVE'
+		 AND NOT apgic_account_restricted(o.identity_id)
+		 AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=o.identity_id AND d.state<>'REQUESTED'))`, event.OrganizationID, actor).Scan(&owns)
+		if err != nil {
+			return liveevents.Event{}, err
+		}
+		if owns {
+			err = query.QueryRowContext(ctx, `SELECT CASE WHEN $2='PUBLISHED' AND $3>0 THEN apgic_live_event_paid_cancel_eligible($1::uuid) ELSE false END,
+			 count(*) FILTER(WHERE r.state='REQUESTED'),
+			 count(*) FILTER(WHERE r.state IN ('SENT','PENDING','AMBIGUOUS','FAILED_TERMINAL')),
+			 count(*) FILTER(WHERE r.state='SUCCEEDED' AND EXISTS(SELECT 1 FROM refund_effects f WHERE f.refund_request_id=r.id))
+			 FROM refund_requests r JOIN orders o ON o.id=r.order_id
+			 JOIN live_event_seat_holds h ON h.id=o.live_event_hold_id
+			 WHERE h.event_id=$1::uuid AND r.policy_version='live-event-organizer-cancellation-v1' AND r.reason_code='ORGANIZER_CANCELLED_BEFORE_SERVICE'`, id, event.State, event.Registered).Scan(
+				&event.PaidCancelAvailable, &event.OrganizerRefundRequested, &event.OrganizerRefundUnconfirmed, &event.OrganizerRefundConfirmed)
+			if err != nil {
+				return liveevents.Event{}, err
+			}
+		}
 	}
 	return event, nil
 }
@@ -239,12 +271,44 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 		return liveevents.Event{}, liveevents.ErrForbidden
 	}
 	if price > 0 && target == liveevents.Cancelled {
+		allowed, e := activeOrganizationOwner(ctx, tx, actor, org)
+		if e != nil {
+			return liveevents.Event{}, e
+		}
+		if !allowed {
+			return liveevents.Event{}, liveevents.ErrForbidden
+		}
+		var member bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_memberships WHERE organization_id=$1::uuid AND identity_id=$2::uuid AND status='ACTIVE' FOR SHARE)`, org, actor).Scan(&member); e != nil {
+			return liveevents.Event{}, e
+		}
+		if !member {
+			return liveevents.Event{}, liveevents.ErrForbidden
+		}
+		if old == liveevents.Cancelled {
+			if e = tx.Commit(); e != nil {
+				return liveevents.Event{}, e
+			}
+			return c.LiveEvent(ctx, eventID, actor)
+		}
 		var captured bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=$1::uuid AND r.state='REGISTERED')`, eventID).Scan(&captured); err != nil {
 			return liveevents.Event{}, err
 		}
 		if captured {
-			return liveevents.Event{}, liveevents.ErrPaymentRequired
+			var preAdmission bool
+			if err = tx.QueryRowContext(ctx, `SELECT apgic_live_event_paid_cancel_eligible($1::uuid),clock_timestamp()`, eventID).Scan(&preAdmission, &now); err != nil {
+				return liveevents.Event{}, err
+			}
+			if !preAdmission || !now.Before(start.Add(-15*time.Minute)) {
+				return liveevents.Event{}, liveevents.ErrPaymentRequired
+			}
+			key := "paid-pre-admission-cancel:" + eventID
+			sum := sha256.Sum256([]byte(key + ":" + actor))
+			if _, err = tx.ExecContext(ctx, `INSERT INTO live_event_mutations(actor_id,idempotency_key,action,event_id,fingerprint,created_at)
+			 VALUES($1::uuid,$2,'CANCEL',$3::uuid,$4,$5)`, actor, key, eventID, hex.EncodeToString(sum[:]), now); err != nil {
+				return liveevents.Event{}, err
+			}
 		}
 	}
 	if price > 0 && target != liveevents.Cancelled && (target != liveevents.Published || !paidEnabled || !livePaidReservationsEnabled()) {
@@ -402,16 +466,21 @@ func (c *Checker) MyLiveRegistration(ctx context.Context, actor, eventID string)
 		return nil, liveevents.ErrUnavailable
 	}
 	var out liveevents.Registration
-	err := c.db.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,
- (e.price_minor>0 AND apgic_live_registration_has_access(r.id))
- FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id
+	var notices []byte
+	err := c.db.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,e.state,
+ (e.price_minor>0 AND apgic_live_registration_has_access(r.id)),apgic_live_event_notices(e.id,r.identity_id,o.live_event_hold_id)
+ FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id LEFT JOIN orders o ON o.id=r.payment_order_id
  WHERE r.event_id=$1::uuid AND r.identity_id=$2::uuid
- AND (e.state IN ('PUBLISHED','LIVE','COMPLETED') OR e.organizer_identity_id=$2::uuid)`, eventID, actor).
-		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &out.PaymentVerified)
+ AND (e.state IN ('PUBLISHED','LIVE','COMPLETED','CANCELLED') OR e.organizer_identity_id=$2::uuid)
+ AND NOT apgic_account_restricted(r.identity_id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=r.identity_id AND d.state<>'REQUESTED')`, eventID, actor).
+		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &out.EventState, &out.PaymentVerified, &notices)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(notices, &out.Notices); err != nil {
 		return nil, err
 	}
 	return &out, nil

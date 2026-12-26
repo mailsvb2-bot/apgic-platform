@@ -31,9 +31,11 @@ for(const scenario of ["refund","401","foreign","503","malformed"] as const){
   await expect(panel.getByText("Подтверждена оплата и регистрация.",{exact:false})).toHaveCount(0);
   await expect(panel.getByRole("link",{name:"Открыть мероприятие"})).toHaveCount(0);
   if(scenario==="refund"){
+    await expect(panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"})).toHaveAttribute("href","/live-events/"+event);
     await expect(panel.getByText("Возврат подтверждён банком.")).toBeVisible();
     await expect(panel.getByText("Подтверждённой регистрации нет.")).toBeVisible();
   }else if(scenario==="503"||scenario==="malformed"){
+    await expect(panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"})).toHaveCount(0);
     await expect(panel.getByRole("alert")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
   }else{

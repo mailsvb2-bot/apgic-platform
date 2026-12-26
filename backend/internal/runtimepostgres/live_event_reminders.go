@@ -11,9 +11,9 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
 
-// QueueDueLiveReminders emits transactional NotificationProvider intents into
-// the canonical outbox. QUEUED does not imply an external push/email was sent;
-// provider acknowledgement and preferences remain the notification runtime's.
+// QueueDueLiveReminders atomically marks due registration reminders, emits
+// the existing outbox fact and creates a canonical NotificationIntent via the
+// database owner. The unconfigured event transport remains explicitly closed.
 func (c *Checker) QueueDueLiveReminders(ctx context.Context, at time.Time, limit int) (int, error) {
 	if c == nil || c.db == nil {
 		return 0, liveevents.ErrUnavailable
@@ -26,15 +26,22 @@ func (c *Checker) QueueDueLiveReminders(ctx context.Context, at time.Time, limit
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, "SELECT LEAST($1::timestamptz,clock_timestamp())", at).Scan(&at); err != nil {
+		return 0, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT i.id::text,i.event_id::text,e.organization_id::text,
  r.identity_id::text,i.code,e.starts_at
  FROM live_event_reminder_intents i
  JOIN live_event_registrations r ON r.id=i.registration_id AND r.state='REGISTERED'
  AND r.registered_at=i.registration_at
  JOIN live_events e ON e.id=i.event_id AND e.state IN ('PUBLISHED','LIVE')
- WHERE i.state='PENDING' AND i.due_at<=$1 AND e.ends_at>$1
+ WHERE i.state='PENDING' AND i.due_at<=LEAST($1,clock_timestamp()) AND e.ends_at>clock_timestamp()
+ AND clock_timestamp()<CASE i.code WHEN 'AT_START' THEN e.ends_at ELSE e.starts_at END
+ AND apgic_live_registration_has_access(r.id)
+ AND NOT EXISTS(SELECT 1 FROM live_event_bans b WHERE b.event_id=e.id AND b.identity_id=r.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=r.identity_id AND d.state<>'REQUESTED')
  ORDER BY i.due_at,i.id
- LIMIT $2 FOR UPDATE OF i SKIP LOCKED`, at, limit)
+ LIMIT $2 FOR UPDATE OF i SKIP LOCKED FOR SHARE OF e,r SKIP LOCKED`, at, limit)
 	if err != nil {
 		return 0, err
 	}

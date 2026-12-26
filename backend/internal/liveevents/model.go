@@ -68,8 +68,18 @@ type Event struct {
 	Reserved                    int       `json:"reserved"`
 	PaidReservationsEnabled     bool      `json:"paid_reservations_enabled"`
 	ReservationReleaseAvailable bool      `json:"reservation_release_available"`
+	PaidCancelAvailable         bool      `json:"paid_cancel_available,omitempty"`
+	OrganizerRefundRequested    int       `json:"organizer_refund_requested,omitempty"`
+	OrganizerRefundUnconfirmed  int       `json:"organizer_refund_unconfirmed,omitempty"`
+	OrganizerRefundConfirmed    int       `json:"organizer_refund_confirmed,omitempty"`
 	Currency                    string    `json:"currency"`
 	RecordingAvailable          bool      `json:"recording_available"`
+}
+type Notice struct {
+	Purpose      string    `json:"purpose"`
+	CreatedAt    time.Time `json:"created_at"`
+	State        string    `json:"state"`
+	ReminderCode string    `json:"reminder_code,omitempty"`
 }
 type Registration struct {
 	ID              string    `json:"id"`
@@ -78,6 +88,8 @@ type Registration struct {
 	State           string    `json:"state"`
 	RegisteredAt    time.Time `json:"registered_at"`
 	PaymentVerified bool      `json:"payment_verified"`
+	Notices         []Notice  `json:"notices,omitempty"`
+	EventState      State     `json:"event_state,omitempty"`
 }
 type Access struct {
 	Allowed       bool   `json:"allowed"`

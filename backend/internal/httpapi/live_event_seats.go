@@ -7,6 +7,10 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
 )
 
+type exactLiveSeatCanceller interface {
+	CancelLiveEventSeatExpected(context.Context, string, string, string) error
+}
+
 type liveSeatStore interface {
 	ActivateLivePaidReservations(context.Context, string, string) (liveevents.Event, error)
 	ReserveLiveEventSeat(context.Context, string, string, string) (liveevents.SeatHold, error)
@@ -26,6 +30,12 @@ func registerLiveEventSeats(mux *http.ServeMux, store LiveEventStore, sessions *
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
 		if !ok {
+			return nil, "", false
+		}
+		// Native/Web owner fencing must match the signed server identity;
+		// the header cannot grant access or choose a different account.
+		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
+			liveError(w, r, liveevents.ErrForbidden)
 			return nil, "", false
 		}
 		seats, ok := store.(liveSeatStore)
@@ -70,14 +80,25 @@ func registerLiveEventSeats(mux *http.ServeMux, store LiveEventStore, sessions *
 			liveError(w, r, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"hold": result})
+		writeJSON(w, 200, map[string]any{"identity_id": actor, "event_id": r.PathValue("eventID"), "hold": result})
 	})
 	mux.HandleFunc("DELETE /v1/live-events/{eventID}/seat-hold", func(w http.ResponseWriter, r *http.Request) {
 		seats, actor, ok := auth(w, r)
 		if !ok {
 			return
 		}
-		if err := seats.CancelLiveEventSeat(r.Context(), actor, r.PathValue("eventID")); err != nil {
+		var err error
+		if expected := r.Header.Get("X-Live-Hold"); expected != "" {
+			exact, ok := seats.(exactLiveSeatCanceller)
+			if !ok {
+				liveError(w, r, liveevents.ErrUnavailable)
+				return
+			}
+			err = exact.CancelLiveEventSeatExpected(r.Context(), actor, r.PathValue("eventID"), expected)
+		} else {
+			err = seats.CancelLiveEventSeat(r.Context(), actor, r.PathValue("eventID"))
+		}
+		if err != nil {
 			liveError(w, r, err)
 			return
 		}

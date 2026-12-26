@@ -200,8 +200,30 @@ func TestLiveEventSeatReservationAndCanonicalOrderPostgres(t *testing.T) {
 	if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &replay) != nil || replay.ID != hold.ID || replay.State != "CANCELLED" {
 		t.Fatalf("cancelled key replay resurrected %d %s", r.Code, r.Body.String())
 	}
-	if next, e := store.ReserveLiveEventSeat(ctx, first, event.ID, id()); e != nil || next.ID == hold.ID {
+	next, e := store.ReserveLiveEventSeat(ctx, first, event.ID, id())
+	if e != nil || next.ID == hold.ID {
 		t.Fatalf("new reservation %+v %v", next, e)
+	}
+	fenced := func(actor, expectedActor, expectedHold string) int {
+		r := httptest.NewRequest(http.MethodDelete, path+"/seat-hold", nil)
+		r.AddCookie(sign(actor))
+		r.Header.Set("X-Live-Identity", expectedActor)
+		r.Header.Set("X-Live-Hold", expectedHold)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w.Code
+	}
+	if status := fenced(first, third, next.ID); status != 403 {
+		t.Fatalf("mismatched signed actor %d", status)
+	}
+	if status := fenced(third, third, next.ID); status != 404 {
+		t.Fatalf("foreign hold %d", status)
+	}
+	if status := fenced(first, first, hold.ID); status != 204 {
+		t.Fatalf("same cancelled hold replay %d", status)
+	}
+	if current, e := store.MyLiveEventSeat(ctx, first, event.ID); e != nil || current == nil || current.ID != next.ID || current.State != "ACTIVE" {
+		t.Fatalf("stale cancel removed new hold %+v %v", current, e)
 	}
 	if _, e = store.ChangeLiveEvent(ctx, owner, event.ID, liveevents.Cancelled, now); e != nil {
 		t.Fatal(e)

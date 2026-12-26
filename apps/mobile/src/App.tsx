@@ -1124,7 +1124,7 @@ function AppRuntime({
         <Text style={styles.title}>APGIC</Text>
         {showCompatibilityNotice ? <CompatibilityNotice compatibility={compatibility} /> : null}
 
-        <LiveEventsPanel baseURL={demandAPIBaseURL} enabled={liveEventsEnabled} />
+        <LiveEventsPanel baseURL={demandAPIBaseURL} sessionCookie={demandE2ESessionCookie} enabled={liveEventsEnabled} />
         <Text style={styles.body}>
           Одна Identity и одна server truth для iOS, Android, Web и PWA.
         </Text>

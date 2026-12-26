@@ -23,3 +23,10 @@ test("owner is required and session mismatch is distinct from local provider rea
  assert.equal(subscriptionHistoryPath(id),"/v1/finance/subscriptions?limit=20&after="+id);
  assert.throws(()=>subscriptionHistoryPath("foreign/path"),/SUBSCRIPTION_HISTORY_INVALID/);
 });
+test("signed lifecycle notice is current, not payment or transport delivery proof",()=>{
+ const valid={...item,provider_observed_at:timestamp,lifecycle_notice:{purpose:"STORE_SUBSCRIPTION_HOLD",created_at:timestamp,state:"TRANSPORT_NOT_CONFIGURED"}};
+ assert.equal(requireStoreSubscriptionHistory({...page,items:[valid]},20).items[0].lifecycle_notice?.state,"TRANSPORT_NOT_CONFIGURED");
+ for(const bad of [{...valid,lifecycle_notice:{...valid.lifecycle_notice,state:"DELIVERED"}},{...valid,lifecycle_notice:{...valid.lifecycle_notice,purpose:"STORE_SUBSCRIPTION_EXPIRED"}},{...valid,provider_observed_at:undefined},{...valid,lifecycle_notice:{...valid.lifecycle_notice,created_at:"invalid"}},{...valid,access_state:"ACTIVE",access_allowed:true}]){
+  assert.throws(()=>requireStoreSubscriptionHistory({...page,items:[bad]},20));
+ }
+});

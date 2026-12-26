@@ -42,6 +42,12 @@ def ts_type(schema: dict[str, Any]) -> str:
     if "$ref" in schema:
         return ref_name(str(schema["$ref"]))
 
+    alternatives = schema.get("oneOf")
+    if alternatives is not None:
+        if not isinstance(alternatives, list) or not alternatives or not all(isinstance(item, dict) for item in alternatives):
+            raise ContractGenerationError("oneOf must contain schema objects")
+        return " | ".join(ts_type(item) for item in alternatives)
+
     enum = schema.get("enum")
     if enum is not None:
         if not isinstance(enum, list) or not enum:
@@ -49,6 +55,8 @@ def ts_type(schema: dict[str, Any]) -> str:
         return " | ".join(json.dumps(value, ensure_ascii=False) for value in enum)
 
     schema_type = schema.get("type")
+    if schema_type == "null":
+        return "null"
     if schema_type == "string":
         return "string"
     if schema_type == "boolean":

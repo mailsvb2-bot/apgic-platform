@@ -1,5 +1,6 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
+import {subscriptionNoticeLabel} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {formatFinanceMinor} from "../../../packages/contracts/src/finance-money.ts";
 import {nativeEntitlementFreshMS,readNativeEntitlementHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
@@ -44,6 +45,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
    {result.page.items.length===0?<Text>Подтверждённых записей на этой странице нет.</Text>:null}
    {result.kind==="subscriptions"?result.page.items.map(item=><View key={item.entitlement_id} style={{gap:4}}>
     <Text>{item.product_ref}: {labels[item.access_state]}. Право {item.access_allowed?"действует":"не действует"}. Срок окончания неизвестен.</Text>
+    {subscriptionNoticeLabel(item)&&<Text accessibilityRole="summary">{subscriptionNoticeLabel(item)}</Text>}
     {item.management.action==="MANAGE_EXTERNALLY"?<Pressable accessibilityRole="link" disabled={busy} onPress={()=>void load({entitlement:item.entitlement_id,target:item.management.management_target})}><Text>Управлять в исходном магазине</Text></Pressable>:<Text>Путь управления не подтверждён.</Text>}
    </View>):result.kind==="live-event-purchases"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{livePurchaseLines(item).map(line=><Text key={line}>{line}</Text>)}</View>):result.page.items.map(item=><View key={item.entitlement_id} style={{gap:4}}>
     <Text>{labels[item.state]}. Действует до {new Date(item.valid_until).toLocaleString("ru-RU")}.</Text>

@@ -60,6 +60,10 @@ func registerSpecialistFinanceHistory(mux *http.ServeMux, store FinanceStore, se
 			writeDemandError(w, r, http.StatusBadRequest, "FINANCE_HISTORY_INVALID", "Некорректная страница истории.", false, nil)
 			return
 		}
+		if errors.Is(err, finance.ErrHistoryDenied) {
+			writeDemandError(w, r, http.StatusForbidden, "FINANCE_HISTORY_DENIED", "История недоступна для этой учётной записи.", false, nil)
+			return
+		}
 		if errors.Is(err, finance.ErrHistoryCursorNotOwned) {
 			writeDemandError(w, r, http.StatusNotFound, "FINANCE_HISTORY_CURSOR_NOT_FOUND", "Страница истории не найдена.", false, nil)
 			return

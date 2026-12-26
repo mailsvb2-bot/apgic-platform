@@ -40,6 +40,12 @@ class ClientContractGenerationTests(unittest.TestCase):
         }
         self.assertEqual(render_contract(left), render_contract(right))
 
+    def test_nullable_reference_from_openapi_one_of(self) -> None:
+        document = self.base_document()
+        example=document["components"]["schemas"]["Example"]
+        example["properties"]["nullable"]={"oneOf":[{"$ref":"#/components/schemas/Mode"},{"type":"null"}]}
+        self.assertIn("nullable?: Mode | null;", render_contract(document))
+
     def test_duplicate_operation_id_is_rejected(self) -> None:
         document = self.base_document()
         document["paths"]["/b"]["post"]["operationId"] = "alpha"

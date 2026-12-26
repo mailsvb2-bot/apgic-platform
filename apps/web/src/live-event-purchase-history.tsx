@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {LiveEventPurchaseHistory} from "../../../packages/contracts/src/generated/apgic-v1";
-import {livePurchasePath,requireLiveEventPurchaseHistory,livePurchaseRefreshMS,livePurchaseLines,livePurchaseDetailsPath} from "../../../packages/contracts/src/live-event-purchase-history";
+import {livePurchasePath,requireLiveEventPurchaseHistory,livePurchaseRefreshMS,livePurchaseLines,livePurchaseDetailsPath,livePurchaseDetailsLabel} from "../../../packages/contracts/src/live-event-purchase-history";
 export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost}:{expectedIdentity:string;onSessionLost:()=>void}){
  const [page,setPage]=useState<LiveEventPurchaseHistory|null>(null);
  const [busy,setBusy]=useState(false);
@@ -53,7 +53,7 @@ export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost}:{e
    {page.items.length===0?<p>Нет платных резервов на этой странице.</p>:<ul>{page.items.map(item=><li key={item.id}>
     <h3>{item.title}</h3><time dateTime={item.starts_at}>{new Date(item.starts_at).toLocaleString("ru-RU")}</time>
     {livePurchaseLines(item).map(line=><p key={line}>{line}</p>)}
-    {livePurchaseDetailsPath(item)&&<a href={livePurchaseDetailsPath(item)}>Открыть мероприятие</a>}
+    {livePurchaseDetailsPath(item)&&<a href={livePurchaseDetailsPath(item)}>{livePurchaseDetailsLabel(item)}</a>}
    </li>)}</ul>}
    <nav aria-label="Страницы мероприятий">
     <button type="button" disabled={path.current.length<2||busy} onClick={()=>{path.current.pop();void load();}}>Предыдущая</button>

@@ -1,10 +1,13 @@
 "use client";
 import { use, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import {requireLiveEventNotices,liveEventNoticeLine} from "../../../../../packages/contracts/src/live-event-notices";
+import type {LiveEventNotice} from "../../../../../packages/contracts/src/generated/apgic-v1";
+import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLines,type LiveSeatHold} from "../../../../../packages/contracts/src/live-event-seat";
 
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
-type SeatHold={id:string;state:string;expires_at:string;payment_available:false;payment_status?:string;refund_status?:string};
-type Registration={id:string;event_id:string;state:string;registered_at:string;payment_verified?:boolean};
+
+type Registration={id:string;event_id:string;identity_id:string;state:string;registered_at:string;payment_verified?:boolean;event_state?:string;notices?:LiveEventNotice[]};
 type MediaGrant={join_url:string;expires_at:string;role:string};
 function messageFromError(value:unknown){return value instanceof Error?value.message:"Не удалось выполнить операцию."}
 async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
@@ -16,7 +19,8 @@ async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
 export default function EventPage({params}:{params:Promise<{id:string}>}){
  const {id}=use(params);
  const [event,setEvent]=useState<LiveEvent|null>(null);
- const [seat,setSeat]=useState<SeatHold|null>(null);
+ const [seat,setSeat]=useState<LiveSeatHold|null>(null);
+ const [seatIdentity,setSeatIdentity]=useState("");
  const [seatKnown,setSeatKnown]=useState(false);
  const [registration,setRegistration]=useState<Registration|null>(null);
  const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
@@ -26,19 +30,25 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
  const path=`/v1/live-events/${encodeURIComponent(id)}`;
- const reload=useCallback(async ()=>{
-  setRegistrationState("CHECKING");
+ const reload=useCallback(async (expectedIdentity?:string)=>{
+  setRegistrationState("CHECKING");setRegistration(null);setGrant(null);
   try {
    const e=await api<LiveEvent>(path);setEvent(e);
+   let actor=expectedIdentity;
    if(e.price_minor>0){
     setRegistration(null);setSeatKnown(false);
-    const hold=await api<{hold:SeatHold|null}>(path+"/seat-hold");
-    setSeat(hold.hold);setSeatKnown(true);
+    const response=await fetch(path+"/seat-hold",{credentials:"include",cache:"no-store",headers:expectedIdentity?{"X-Live-Identity":expectedIdentity}:{}});
+    if(!response.ok)throw new Error("Состояние резерва не подтверждено.");
+    const readback=requireLiveSeatReadback(await response.json(),id,expectedIdentity);
+    setSeat(readback.hold);setSeatIdentity(readback.identity_id);actor=readback.identity_id;setSeatKnown(true);
    }
-   const registrationResponse=await fetch(path+"/registration",{credentials:"include",cache:"no-store"});
+   const registrationResponse=await fetch(path+"/registration",{credentials:"include",cache:"no-store",headers:actor?{"X-Live-Identity":actor}:{}});
    if(registrationResponse.ok){
     const current=await registrationResponse.json() as Registration;
-    if(!current||typeof current.state!=="string")throw new Error("Статус регистрации не подтверждён сервером.");
+    if(!current||typeof current.state!=="string"||(actor&&current.identity_id!==actor))throw new Error("Статус регистрации не подтверждён сервером.");
+    current.notices=requireLiveEventNotices(current.notices);
+    if(current.event_state==="CANCELLED"&&e.state!=="CANCELLED")setEvent({...e,state:"CANCELLED"});
+    if(current.notices.some(n=>(n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(e.state==="CANCELLED"||current.event_state==="CANCELLED"||current.state!=="REGISTERED")))throw new Error("Статус уведомлений не подтверждён.");
     setRegistration(current);
    }else if(registrationResponse.status===404){
     // Only canonical "not found" means the visitor has no registration.
@@ -54,8 +64,13 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
    setRegistrationState("UNAVAILABLE");
    throw error;
   }
- },[path]);
+ },[path,id]);
  useEffect(()=>{let active=true;reload().catch(e=>{if(active)setError(messageFromError(e))}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[reload]);
+ useEffect(()=>{
+  if(!seatKnown||!seatIdentity||busy||!(seat?.payment_status==="AWAITING_CONFIRMATION"||["REQUESTED","SENT","PENDING","AMBIGUOUS"].includes(seat?.refund_status??"")))return;
+  const timer=setTimeout(()=>{if(document.visibilityState==="visible")void reload(seatIdentity).catch(e=>setError(messageFromError(e)));},5000);
+  return()=>clearTimeout(timer);
+ },[seatKnown,seatIdentity,busy,seat,reload]);
  async function act(operation:"registrations"|"unregister"){
   setBusy(true);setError("");setNotice("");
   try{
@@ -66,13 +81,15 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   }catch(e){setError(messageFromError(e))}finally{setBusy(false)}
  }
  async function changeSeat(cancel:boolean){
+  if(!seatKnown||!seatIdentity||(cancel?!liveSeatCanCancel(seat):!liveSeatCanReserve(seat)))return;
+  const expected=seatIdentity;
   setBusy(true);setError("");setSeatKnown(false);
   try{
-   const response=await fetch(path+"/seat-hold",{method:cancel?"DELETE":"POST",credentials:"include",cache:"no-store",headers:cancel?{}:{"Idempotency-Key":crypto.randomUUID()}});
+   const response=await fetch(path+"/seat-hold",{method:cancel?"DELETE":"POST",credentials:"include",cache:"no-store",headers:cancel?{"X-Live-Identity":expected,"X-Live-Hold":seat!.id}:{"X-Live-Identity":expected,"Idempotency-Key":crypto.randomUUID()}});
    if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.message_safe||data.message||`Ошибка ${response.status}`)}
-   await reload();
-   setNotice(cancel?"Временный резерв снят.":"Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены.");
-  }catch(e){setError(messageFromError(e))}finally{setBusy(false)}
+   await reload(expected);
+   setNotice(cancel?"Исходный резерв обработан. Проверен текущий статус.":"Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены.");
+  }catch(e){setError(messageFromError(e));await reload(expected).catch(()=>{})}finally{setBusy(false)}
  }
  async function requestMediaGrant(){
   setBusy(true);setError("");setGrant(null);
@@ -91,17 +108,22 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     <p><strong>Завершение:</strong> {new Date(event.ends_at).toLocaleString("ru-RU")}</p>
     <p><strong>{event.price_minor>0?"Лимит мест:":"Свободно:"}</strong> {event.price_minor>0?event.capacity:`${Math.max(0,event.capacity-event.registered)} из ${event.capacity}`}</p>
     <p><strong>Стоимость:</strong> {event.price_minor===0?"Бесплатно":new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(event.price_minor/100)}</p>
-    {event.price_minor>0 && registration?.state!=="REGISTERED" && <section aria-label="Временный резерв">
-      <p role="status">{event.commercial_status==="RESERVATION_ONLY"?"Временный резерв не является оплатой или регистрацией. Доступ в эфир не выдаётся.":"Резервирование и оплата недоступны."}</p>
-      {seatKnown && seat?.payment_status==="CAPTURED" && seat?.refund_status && seat.refund_status!=="NONE" && <p role="status">{seat.refund_status==="SUCCEEDED"?"Возврат по этому резерву подтверждён банком.":seat.refund_status==="REQUESTED"?"Полный возврат запрошен, банковское исполнение ещё не подтверждено.":"Статус возврата уточняется; деньги не считаются возвращёнными до подтверждения банка."}</p>}
-      {seatKnown && seat?.state==="ACTIVE" && <><p>Ваш резерв до {new Date(seat.expires_at).toLocaleString("ru-RU")}. Оплата недоступна.</p><button disabled={busy} type="button" onClick={()=>void changeSeat(true)}>Снять резерв</button></>}
-      {seatKnown && seat?.state!=="ACTIVE" && seat?.state!=="CONSUMED" && seat?.refund_status!=="REQUESTED" && seat?.payment_status!=="AWAITING_CONFIRMATION" && event.state==="PUBLISHED" && event.commercial_status==="RESERVATION_ONLY" && <button type="button" disabled={busy||event.capacity<=event.registered+(event.reserved||0)} onClick={()=>void changeSeat(false)}>Временно зарезервировать место (до 10 минут, без оплаты)</button>}
+    {event.price_minor>0 && (event.state==="CANCELLED"||registration?.state!=="REGISTERED") && <section aria-label="Временный резерв">
+      <p role="status">{event.state==="CANCELLED"?"Мероприятие отменено. Доступ к эфиру закрыт.":event.commercial_status==="RESERVATION_ONLY"?"Временный резерв не является оплатой или регистрацией. Доступ в эфир не выдаётся.":"Резервирование и оплата недоступны."}</p>
+      {seatKnown&&seat&&liveSeatLines(seat).map(line=><p key={line} role="status">{line}</p>)}
+      {seatKnown&&seat?.state==="ACTIVE"&&<p>Новая оплата недоступна.</p>}
+      {seatKnown&&liveSeatCanCancel(seat)&&<button disabled={busy} type="button" onClick={()=>void changeSeat(true)}>Снять резерв</button>}
+      {seatKnown&&liveSeatCanReserve(seat)&&event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"&&<button type="button" disabled={busy||event.capacity<=event.registered+(event.reserved||0)} onClick={()=>void changeSeat(false)}>Временно зарезервировать место (до 10 минут, без оплаты)</button>}
       {!seatKnown && <button type="button" disabled={busy} onClick={()=>void reload().catch(e=>setError(messageFromError(e)))}>Проверить мой резерв</button>}
     </section>}
+    {registrationState==="KNOWN"&&!!registration?.notices?.length&&<section aria-label="Уведомления о мероприятии">
+      {registration.notices.map((n,i)=><p key={n.purpose+n.created_at+i}>{liveEventNoticeLine(n)}</p>)}
+    </section>}
+    {event.state==="CANCELLED"&&event.price_minor===0&&<p role="status">Мероприятие отменено. Доступ к эфиру закрыт.</p>}
     <p>Запись трансляции: {event.recording_available?"Предусмотрена с отдельным согласием":"не ведётся"}</p>
     {registrationState==="UNAVAILABLE"&&<div role="alert"><p>Статус участия не подтверждён. Повторная регистрация и вход в эфир заблокированы до проверки.</p><button type="button" disabled={busy} onClick={()=>{setError("");void reload().catch(e=>setError(messageFromError(e)))}}>Повторить проверку регистрации</button></div>}
     {registrationState==="CHECKING"&&<p role="status">Проверяем вашу регистрацию…</p>}
-    {registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
+    {event.state!=="CANCELLED"&&registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
      <p role="status">{event.price_minor>0?(registration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."):"Вы зарегистрированы."}</p>
      <div className="live-action-row">
       <button type="button" disabled={busy||(event.price_minor>0&&!registration.payment_verified)} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/booking"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/clientpersonal"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
@@ -401,6 +402,16 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof bool)
 		if e = store.db.QueryRowContext(ctx, "SELECT id::text FROM refund_requests WHERE order_id=$1::uuid", orderID).Scan(&refund); e != nil {
 			t.Fatal(e)
 		}
+		t.Setenv("APGIC_TBANK_ACADEMY_REFUND_ENABLED", "false")
+		t.Setenv("APGIC_TBANK_CONSULTATION_REFUND_ENABLED", "false")
+		t.Setenv("APGIC_TBANK_LIVE_EVENT_REFUND_ENABLED", "true")
+		if e = store.executeApprovedBankRefund(ctx, refund, func(context.Context, string, string, string) (bankRefundCanceller, error) {
+			t.Fatal("event flag dispatched consultation refund")
+			return nil, errors.New("cross-scope transport")
+		}); !errors.Is(e, academy.ErrConflict) {
+			t.Fatalf("event flag selected consultation refund %v", e)
+		}
+		t.Setenv("APGIC_TBANK_LIVE_EVENT_REFUND_ENABLED", "false")
 		// A pending refund is not notification evidence.
 		exec("SELECT apgic_record_live_refund_notice($1::uuid)", refund)
 		var early int

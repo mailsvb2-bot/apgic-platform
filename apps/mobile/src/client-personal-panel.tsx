@@ -6,6 +6,7 @@ import ClientWaitlistPanel from "./client-waitlist-panel.tsx";
 import NativeConsultationPackagePreparation from "./native-consultation-package-preparation.tsx";
 import NativeReschedulePanel from "./native-reschedule-panel.tsx";
 import ClientDeletionRequest from "./client-deletion-request.tsx";
+import NativeSpecialistFinanceHistoryPanel from "./native-specialist-finance-history-panel.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 import {
@@ -179,6 +180,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       </Pressable>:null}
       <Text>Последние запросы: {view.requests.length}</Text>
       <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
+      <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       {(["subscriptions","ai-packages","live-event-purchases"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
       <ClientDeletionRequest key={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"

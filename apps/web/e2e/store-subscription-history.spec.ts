@@ -3,8 +3,8 @@ import {expect,test} from "@playwright/test";
 // Browser-only UI acceptance with separately synthetic signed owner results.
 const id="00000000-0000-4000-8000-000000000001",owner="00000000-0000-4000-8000-000000000002",foreign="00000000-0000-4000-8000-000000000099";
 const personal={identity_id:owner,as_of:"2026-12-25T13:00:00Z",preferences:{display_name:"Тестовый клиент",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[],history:[],requests:[]};
-const history={identity_id:owner,scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:"2026-12-25T13:00:00Z",items:[{entitlement_id:id,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:"2026-12-25T12:00:00Z",provider_observed_at:"2026-12-25T12:30:00Z",period_end_known:false,management:{entitlement_id:id,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
-for(const scenario of ["401","403","foreign","503","malformed","late-after-session-loss","automatic-401"] as const){
+const history={identity_id:owner,scope:"EXTERNAL_STORE_SUBSCRIPTIONS",observed_at:"2026-12-25T13:00:00Z",items:[{entitlement_id:id,product_ref:"catalog/subscription",access_state:"HOLD",access_allowed:false,purchase_recorded_at:"2026-12-25T12:00:00Z",provider_observed_at:"2026-12-25T12:30:00Z",period_end_known:false,lifecycle_notice:{purpose:"STORE_SUBSCRIPTION_HOLD",state:"TRANSPORT_NOT_CONFIGURED",created_at:"2026-12-25T12:31:00Z"},management:{entitlement_id:id,action:"MANAGE_EXTERNALLY",management_target:"https://apps.apple.com/account/subscriptions",billing_cancelled_by_apgic:false,reason_code:"EXTERNAL_STORE_MANAGEMENT_AVAILABLE"}}]};
+for(const scenario of ["401","403","foreign","503","malformed","forged-delivery","late-after-session-loss","automatic-401"] as const){
  test(`personal subscription preserves signed cabinet boundary: ${scenario}`,async({page})=>{
   if(scenario==="automatic-401")await page.clock.install();
   let changed=false,reads=0,release!:()=>void,started!:()=>void;
@@ -18,6 +18,7 @@ for(const scenario of ["401","403","foreign","503","malformed","late-after-sessi
    if(scenario==="late-after-session-loss"){started();await gate;return route.fulfill({json:history});}
    if(scenario==="foreign")return route.fulfill({json:{...history,identity_id:foreign,items:[{...history.items[0],product_ref:"foreign/subscription"}]}});
    if(scenario==="malformed")return route.fulfill({json:{...history,items:[{...history.items[0],access_allowed:true}]}});
+   if(scenario==="forged-delivery")return route.fulfill({json:{...history,items:[{...history.items[0],lifecycle_notice:{...history.items[0].lifecycle_notice,state:"DELIVERED"}}]}});
    return route.fulfill({status:scenario==="automatic-401"?401:Number(scenario),json:{}});
   });
   await page.goto("/personal");
@@ -25,8 +26,9 @@ for(const scenario of ["401","403","foreign","503","malformed","late-after-sessi
   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
   expect(reads).toBe(0);
   await panel.getByRole("button",{name:"Проверить подписки"}).click();
-  await expect(panel.getByText("Доступ приостановлен (удержание оплаты). Право по подписке: не действует.")).toBeVisible();
+  await expect(panel.getByText("Доступ приостановлен по событию магазина. Право по подписке: не действует.")).toBeVisible();
   await expect(panel.getByText("Срок окончания: неизвестен.")).toBeVisible();
+  await expect(panel.getByText("Изменение подписки зафиксировано в APGIC. Внешнее уведомление не отправлено: доставка ещё не настроена.")).toBeVisible();
   await expect(panel.getByRole("link",{name:"Управлять подпиской в магазине"})).toHaveAttribute("href","https://apps.apple.com/account/subscriptions");
   changed=true;
   const before=reads;
@@ -42,7 +44,7 @@ for(const scenario of ["401","403","foreign","503","malformed","late-after-sessi
   await expect(panel.getByText("catalog/subscription")).toHaveCount(0);
   await expect(panel.getByRole("link",{name:"Управлять подпиской в магазине"})).toHaveCount(0);
   await expect(page.getByText("foreign/subscription")).toHaveCount(0);
-  if(scenario==="503"||scenario==="malformed"){
+  if(scenario==="503"||scenario==="malformed"||scenario==="forged-delivery"){
    await expect(panel.getByRole("alert")).toBeVisible();
    await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
   }else{

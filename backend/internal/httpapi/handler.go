@@ -201,6 +201,7 @@ func New(options Options) http.Handler {
 		registerLiveMedia(mux, options.LiveEvents, options.LiveMedia, sessions, sessionConfigErr, options.Now)
 	}
 	registerFinance(mux, options.Finance, options.ProviderWebhookKeys, sessions, sessionConfigErr)
+	registerStoreSubscriptionWebhook(mux, options.Finance, options.ProviderWebhookKeys, options.Now)
 	registerFinanceOperations(mux, options.FinanceOperations, sessions, stepUp, sessionConfigErr, options.Now)
 	registerFinanceMFA(mux, options.FinanceMFA, sessions, stepUp, options.FinanceMFAKey, sessionConfigErr, options.Now)
 	registerConsultationJourney(mux, options.ConsultationJourney, sessions, sessionConfigErr, options.Now)
