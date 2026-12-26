@@ -130,6 +130,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 		'calendar_failed',(SELECT count(*) FROM calendar_sync_jobs WHERE state IN ('FAILED_RETRYABLE','CONFLICT')),
 		'notification_unconfirmed',(SELECT count(*) FROM notification_deliveries WHERE state IN ('PENDING','SENT','FAILED_RETRYABLE') AND updated_at<now()-interval '5 minutes'),
         'subscription_notices_transport_blocked',(SELECT count(*) FROM notification_intents WHERE store_lifecycle_event_id IS NOT NULL AND channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb),
+        'academy_learning_notices_transport_blocked',(SELECT count(*) FROM notification_intents WHERE academy_learning_enrollment_id IS NOT NULL AND channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb),
         'academy_order_notices_transport_blocked',(SELECT count(*) FROM notification_intents WHERE academy_order_id IS NOT NULL AND channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb),
         'refund_notices_transport_blocked',(SELECT count(*) FROM notification_intents WHERE purpose='BOOKING_REFUND_CONFIRMED' AND channel_preferences='{"PUSH":false,"EMAIL":false,"SMS":false}'::jsonb),
 		'payment_uncertain',(SELECT count(*) FROM payment_attempts WHERE state='AMBIGUOUS' OR (state IN ('SENT','PENDING') AND updated_at<now()-interval '15 minutes')),
