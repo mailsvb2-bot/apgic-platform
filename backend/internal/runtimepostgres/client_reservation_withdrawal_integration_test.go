@@ -227,6 +227,36 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	}
 	request(client, "POST", path2, `{"revision":"`+blocked.Revision+`"}`, 409)
 	exec("UPDATE calendar_sync_jobs SET state='SYNCED',provider_event_ref='synthetic-event',updated_at=now() WHERE id=$1", job)
+	// One cancellation may project many provider destinations. A single
+	// operation timestamp must satisfy the exact PENDING creation invariant
+	// for every child, not depend on two volatile clock reads sharing a tick.
+	const calendarTargets = 64
+	addSettledCalendar := func(book string, targets int) {
+		t.Helper()
+		for i := 0; i < targets; i++ {
+			j := id()
+			exec(`INSERT INTO calendar_sync_jobs(id,booking_id,booking_version,provider_instance_id,target_ref,idempotency_key,state,created_at,updated_at)
+ VALUES($1,$2,1,$3,$4,$5,'PENDING',$6,$6)`, j, book, calendarProvider, "synthetic-calendar:"+j, "ci-calendar:"+j, now)
+			exec("UPDATE calendar_sync_jobs SET state='SYNCED',provider_event_ref=$2,updated_at=now() WHERE id=$1", j, "synthetic-event:"+j)
+		}
+	}
+	assertCalendarCancellation := func(book string, want int) {
+		t.Helper()
+		var total, exact, timestamps int
+		err := store.db.QueryRowContext(ctx, `
+ SELECT count(*),count(*) FILTER(WHERE child.state='PENDING' AND child.created_at=child.updated_at
+  AND child.provider_event_ref=parent.provider_event_ref AND child.idempotency_key='calendar-cancel:'||parent.booking_id::text||':'||parent.id::text
+  AND parent.state='SYNCED' AND parent.booking_version=1),
+ count(DISTINCT child.created_at)
+ FROM calendar_sync_jobs child
+ JOIN calendar_sync_jobs parent ON parent.booking_id=child.booking_id AND parent.provider_instance_id=child.provider_instance_id
+  AND parent.target_ref=child.target_ref AND parent.booking_version=child.booking_version-1
+ WHERE child.booking_id=$1 AND child.booking_version=2`, book).Scan(&total, &exact, &timestamps)
+		if err != nil || total != want || exact != want || timestamps != 1 {
+			t.Fatalf("calendar cancellation projection: total=%d exact=%d timestamps=%d want=%d err=%v", total, exact, timestamps, want, err)
+		}
+	}
+	addSettledCalendar(booking2, calendarTargets-1)
 	ready := parse(request(client, "GET", path2, "", 200))
 	if !ready.CanWithdraw || !ready.BookingMaterialized || ready.Revision == blocked.Revision {
 		t.Fatal(ready)
@@ -235,6 +265,16 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	if result.State != "CANCELLED" || result.BookingID != booking2 {
 		t.Fatal(result)
 	}
+	assertCalendarCancellation(booking2, calendarTargets)
+	if replay := parse(request(client, "POST", path2, `{"revision":"`+ready.Revision+`"}`, 200)); replay.Revision != result.Revision {
+		t.Fatal("materialized reservation replay changed receipt", replay)
+	}
+	var projectedAgain int
+	if e = store.db.QueryRowContext(ctx, "SELECT apgic_enqueue_cancelled_calendar($1::uuid)", booking2).Scan(&projectedAgain); e != nil || projectedAgain != 0 {
+		t.Fatalf("calendar projection replay %d %v", projectedAgain, e)
+	}
+	assertCalendarCancellation(booking2, calendarTargets)
+
 	if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM notification_intents WHERE booking_id=$1 AND purpose IN ('BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST')", booking2).Scan(&count); e != nil || count != 2 {
 		t.Fatalf("notifications %d %v", count, e)
 	}
@@ -310,6 +350,7 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	forge(booking2, seller, "wrong-specialist-cancellation:"+booking2)
 	request(client, "GET", "/v1/bookings/"+booking2+"/calendar.ics", "", 409)
 	hold3, booking3 := makeBooking(start.Add(2 * time.Hour))
+	addSettledCalendar(booking3, 8)
 	if e = store.SetPlatformAdminGrant(ctx, admin, "ci-operator", "synthetic admin", false); e != nil {
 		t.Fatal(e)
 	}
@@ -326,6 +367,7 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	decision := `{"reason":"synthetic cancellation","code":"` + financeMFACode(secret, logicalNow.Unix()/30) + `"}`
 	request(foreign, "POST", "/v1/admin/bookings/"+booking3+"/cancel", decision, 403)
 	request(admin, "POST", "/v1/admin/bookings/"+booking3+"/cancel", decision, 204)
+	assertCalendarCancellation(booking3, 8)
 	if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM notification_intents WHERE booking_id=$1 AND purpose IN ('BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST')", booking3).Scan(&count); e != nil || count != 2 {
 		t.Fatalf("admin notices %d %v", count, e)
 	}
