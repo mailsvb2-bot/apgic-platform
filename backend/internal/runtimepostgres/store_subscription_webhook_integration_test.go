@@ -475,6 +475,10 @@ func TestSignedStoreSubscriptionWebhookNoticeJourney(t *testing.T) {
 	}
 	read(subscriptionFixtureUser, "", 401)
 	observationPage(subscriptionFixtureUser, subscriptionFixtureEntitlement, "", subscriptionFixtureUser, 401)
+	if _, e := store.ReadStoreSubscriptionHistory(ctx, subscriptionFixtureUser, "", 20); !errors.Is(e, commerce.ErrSubscriptionHistoryForbidden) {
+		t.Fatalf("deleted owner history storage fence: %v", e)
+	}
+
 	if _, e := store.ReadStoreSubscriptionObservationPage(ctx, subscriptionFixtureUser, subscriptionFixtureEntitlement, "", 10); !errors.Is(e, commerce.ErrSubscriptionHistoryForbidden) {
 		t.Fatalf("deleted storage fence: %v", e)
 	}

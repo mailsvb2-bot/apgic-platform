@@ -481,6 +481,12 @@ INSERT INTO client_installations (
   now()
 );
 
+-- CI_SYNTHETIC_DELETE_INVARIANT_BEGIN
+-- The following independent privacy scenario deliberately reconfirms deletion
+-- for the shared synthetic store purchaser. Keep its checks intact but do not
+-- carry the deleted identity into subsequent legitimate owner-history tests.
+BEGIN;
+
 INSERT INTO delete_account_requests (
   id, identity_id, source_surface, state, created_at, updated_at
 ) VALUES (
@@ -574,6 +580,46 @@ BEGIN
   END;
   IF NOT invalid_terminal THEN
     RAISE EXCEPTION 'app-store instructions falsely counted as verified deletion';
+  END IF;
+END
+$$;
+
+-- A reconfirmed deletion must fence private owner access during this scenario.
+-- The same owner predicate is exercised through the real Go/HTTP history path.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM delete_account_requests
+    WHERE id='00000000-0000-0000-0000-00000000a920'
+      AND identity_id='00000000-0000-0000-0000-00000000b003'
+      AND state='PROVIDER_ERASURE_PENDING'
+  ) OR EXISTS (
+    SELECT 1 FROM identities i
+    WHERE i.id='00000000-0000-0000-0000-00000000b003'
+      AND NOT apgic_account_restricted(i.id)
+      AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED')
+  ) THEN
+    RAISE EXCEPTION 'reconfirmed synthetic account deletion did not fence owner access';
+  END IF;
+END
+$$;
+
+ROLLBACK;
+
+-- The rollback, not a deletion-state rewrite, returns the shared synthetic
+-- purchaser to its independent, originally verified subscription fixture.
+DO $$
+BEGIN
+  IF EXISTS(SELECT 1 FROM delete_account_requests WHERE id='00000000-0000-0000-0000-00000000a920')
+     OR NOT EXISTS(SELECT 1 FROM store_entitlements e
+       WHERE e.id='00000000-0000-0000-0000-00000000a902'
+         AND e.identity_id='00000000-0000-0000-0000-00000000b003' AND e.state='ACTIVE')
+     OR NOT EXISTS(SELECT 1 FROM identities i
+       WHERE i.id='00000000-0000-0000-0000-00000000b003'
+         AND NOT apgic_account_restricted(i.id)
+         AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))
+  THEN
+    RAISE EXCEPTION 'isolated deletion scenario changed the original subscription fixture';
   END IF;
 END
 $$;
