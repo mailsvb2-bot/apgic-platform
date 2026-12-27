@@ -1,12 +1,18 @@
-import React,{useEffect,useState} from "react";
+import React,{useEffect,useRef,useState} from "react";
 import {Linking,Pressable,ScrollView,Text,TextInput,View} from "react-native";
 import {actNativePersona,listNativePersonas,openNativePersona,sendNativePersona,readNativeActivePersona,
- type PersonaCard,type PersonaMode,type PersonaSession} from "./mobile-persona-client.ts";
+ type PersonaCard,type PersonaMode,type PersonaSession,type PersonaStart} from "./mobile-persona-client.ts";
 
+import type {PersonaAdmission} from "../../../packages/contracts/src/persona-package-admission.ts";
 type Entry={side:"user"|"assistant";text:string};
 export function AvatarCompanion({apiOrigin}:{apiOrigin:string}){
  const [catalog,setCatalog]=useState<PersonaCard[]>([]);
  const [available,setAvailable]=useState(false);
+ const [admission,setAdmission]=useState<PersonaAdmission>();
+ const [attempt,setAttempt]=useState<{key:string;input:PersonaStart;admission:PersonaAdmission}|null>(null);
+ const starting=useRef(false), epoch=useRef(0);
+ const [refresh,setRefresh]=useState(0);
+ const [statusPending,setStatusPending]=useState(true);
  const [selected,setSelected]=useState("");
  const [mode,setMode]=useState<PersonaMode>("TEXT");
  const [session,setSession]=useState<PersonaSession|null>(null);
@@ -16,32 +22,38 @@ export function AvatarCompanion({apiOrigin}:{apiOrigin:string}){
  const [lines,setLines]=useState<Entry[]>([]);
  const [busy,setBusy]=useState(false);
  useEffect(()=>{
-  let alive=true;
-  listNativePersonas(apiOrigin).then(result=>{
+  let alive=true;setStatusPending(true);
+  listNativePersonas(apiOrigin).then(async result=>{
    if(!alive)return;
-   setCatalog(result.personas);setAvailable(result.available);
+   setCatalog(result.personas);setAvailable(result.available);setAdmission(result.admission);
    if(result.personas.length){const p=result.personas[0];setSelected(p.id);setMode(p.supports_text?"TEXT":p.supports_video?"VIDEO":"VOICE");}
-  }).catch(()=>{if(alive)setMessage("Подключённого безопасного PersonaProvider пока нет.")});
-  // No persisted private history: only the server can resolve the active lease.
-  readNativeActivePersona(apiOrigin).then(resumed=>{
+   if(result.admission?.package_required&&!result.admission.identity_id)return null;
+   return readNativeActivePersona(apiOrigin,fetch,result.admission?.identity_id);
+  }).then(resumed=>{
     if(!alive||!resumed)return;
     setSession(resumed);setLaunchURL("");setLines([]);
     setSelected((resumed as PersonaSession & {persona_id?:string}).persona_id||"");
     setMessage("Сессия восстановлена без сохранения переписки на устройстве.");
-  }).catch(()=>{if(alive)setMessage("Предыдущий разговор нельзя подтвердить. Можно обратиться к живому специалисту.");});
-  return()=>{alive=false};
- },[apiOrigin]);
+  }).catch(()=>{if(alive){setAdmission(undefined);setMessage("Предыдущий разговор нельзя подтвердить. Можно обратиться к живому специалисту.");}}).finally(()=>{if(alive)setStatusPending(false)});
+  return()=>{alive=false;epoch.current++;starting.current=false};
+ },[apiOrigin,refresh]);
  const choose=(p:PersonaCard)=>{setSelected(p.id);setMode(p.supports_text?"TEXT":p.supports_video?"VIDEO":"VOICE")};
  async function start(){
-  const p=catalog.find(x=>x.id===selected);if(!p||busy)return;
+  const p=catalog.find(x=>x.id===selected);if(!p||busy||statusPending||starting.current||!admission)return;
+  if(admission.package_required&&(!admission.identity_id||(!attempt&&admission.available_units<1)))return;
+  starting.current=true;const generation=epoch.current;
   setBusy(true);setMessage("");
   try{
-   const result=await openNativePersona(apiOrigin,{persona_id:p.id,session_purpose:"LISTEN",mode,language:p.language,
-    style:"CALM",privacy_mode:"PRIVATE_EPHEMERAL"},`avatar-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+   const input:PersonaStart={persona_id:p.id,session_purpose:"LISTEN",mode,language:p.language,style:"CALM",privacy_mode:"PRIVATE_EPHEMERAL"};
+   const pending=attempt??{key:`avatar-${Date.now()}-${Math.random().toString(36).slice(2)}`,input,admission};
+   if(admission.package_required)setAttempt(pending);
+   const result=await openNativePersona(apiOrigin,pending.input,pending.key,fetch,pending.admission);
+   if(generation!==epoch.current)return;
+   setAttempt(null);
    setSession(result.session);setLaunchURL(result.transport.launch_url);setLines([]);
    setMessage(result.transport.mode===mode?"Сессия готова для разговора.":"Провайдер согласовал другой режим разговора.");
-  }catch(e){setMessage(e instanceof Error?e.message:"ИИ-персонаж недоступен")}
-  finally{setBusy(false)}
+  }catch(e){if(generation===epoch.current){if(e instanceof Error&&(e.message==="PERSONA_START_CLOSED"||e.message==="PERSONA_PACKAGE_CONTEXT_CHANGED"||e.message==="PERSONA_OTHER_START_PENDING")){setAttempt(null);setAdmission(undefined);setRefresh(x=>x+1);}setMessage(e instanceof Error?e.message:"ИИ-персонаж недоступен")}}
+  finally{if(generation===epoch.current){starting.current=false;setBusy(false)}}
  }
  async function send(){
   if(!session||session.state!=="ACTIVE"||busy||!draft.trim())return;
@@ -57,7 +69,8 @@ export function AvatarCompanion({apiOrigin}:{apiOrigin:string}){
   setBusy(true);
   try{
    const updated=await actNativePersona(apiOrigin,session.session_id,kind);
-   setSession(updated.session);setLaunchURL("");setLines([]);setDraft("");
+   setSession(kind==="END"&&updated.provider_close==="CONFIRMED"?null:updated.session);setLaunchURL("");setLines([]);setDraft("");
+   if(kind==="END"&&updated.provider_close==="CONFIRMED"&&admission?.package_required){setAdmission(undefined);setRefresh(x=>x+1);}
    if(updated.provider_close==="DELIVERY_UNCERTAIN")setMessage("Доступ закрыт, но удаление у внешнего провайдера пока не подтверждено.");
    else if(kind==="HUMAN_HANDOFF")setMessage("Аватар остановлен. Сформулируйте отдельный запрос живому специалисту; история не передаётся.");
    else if(kind==="SAFETY_ESCALATE")setMessage("При непосредственной опасности обратитесь в местную экстренную службу или к человеку рядом.");
@@ -77,11 +90,12 @@ export function AvatarCompanion({apiOrigin}:{apiOrigin:string}){
   <Text>Сообщения хранятся временно в памяти приложения и в памяти провайдера, но не сохраняются в APGIC.</Text>
   {message?<Text accessibilityRole="alert">{message}</Text>:null}
   {!session&&available?<>
-   {catalog.map(p=><React.Fragment key={p.id}>{button((p.id===selected?"✓ ":"")+p.label,()=>choose(p))}</React.Fragment>)}
-   {item?.supports_text?button((mode==="TEXT"?"✓ ":"")+"Текстовый разговор",()=>setMode("TEXT")):null}
-   {item?.supports_video?button((mode==="VIDEO"?"✓ ":"")+"Видео через внешний транспорт",()=>setMode("VIDEO")):null}
-   {item?.supports_voice?button((mode==="VOICE"?"✓ ":"")+"Голос через внешний транспорт",()=>setMode("VOICE")):null}
-   {button("Начать приватный разговор",()=>void start())}
+   {catalog.map(p=><React.Fragment key={p.id}>{button((p.id===selected?"✓ ":"")+p.label,()=>choose(p),Boolean(attempt))}</React.Fragment>)}
+   {item?.supports_text?button((mode==="TEXT"?"✓ ":"")+"Текстовый разговор",()=>setMode("TEXT"),Boolean(attempt)):null}
+   {item?.supports_video?button((mode==="VIDEO"?"✓ ":"")+"Видео через внешний транспорт",()=>setMode("VIDEO"),Boolean(attempt)):null}
+   {item?.supports_voice?button((mode==="VOICE"?"✓ ":"")+"Голос через внешний транспорт",()=>setMode("VOICE"),Boolean(attempt)):null}
+   {admission?.package_required?<Text>Доступно подтверждённых ИИ-сессий: {admission.available_units}. Новый разговор использует одну сессию; повторное подтверждение не расходует ещё одну.</Text>:null}
+   {button(attempt?"Проверить начатую сессию":admission?.package_required?"Начать и использовать 1 ИИ-сессию":"Начать приватный разговор",()=>void start(),statusPending||!admission||(admission.package_required&&(!admission.identity_id||(!attempt&&admission.available_units<1))))}
   </>:!session?<Text>Нет подключённого проверенного ИИ-провайдера. Живой специалист доступен независимо от ИИ.</Text>:<>
    <Text>Состояние: {session.state}. Режим: {session.mode}</Text>
    {session.state==="ACTIVE"&&launchURL?button("Открыть внешний разговор",()=>{void Linking.openURL(launchURL)}):null}

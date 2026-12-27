@@ -63,14 +63,14 @@ export function watchAcademyEnrollment<E extends EnrollmentAccess>(
   selected:Pick<EnrollmentAccess,"id"|"version_id">,
   read:(signal:AbortSignal)=>Promise<{enrollments:E[]}>,
   current:()=>boolean,
-  verified:(enrollments:E[])=>void,
+  verified:(enrollments:E[],data:{enrollments:E[]})=>void,
   lost:(error:unknown,enrollments?:E[])=>void,
   intervalMs=1000,deadlineMs=2000,
 ):()=>void {
   return watchAcademyAuthority(read,current,data=>{
     if(!Array.isArray(data?.enrollments))throw new Error("ACADEMY_INVALID_ENROLLMENTS");
     if(!academyEnrollmentStillActive(selected,data.enrollments))return new Error("ACADEMY_ENROLLMENT_NOT_CURRENT");
-  },data=>verified(data.enrollments),(error,data)=>lost(error,data?.enrollments),intervalMs,deadlineMs);
+  },data=>verified(data.enrollments,data),(error,data)=>lost(error,data?.enrollments),intervalMs,deadlineMs);
 }
 
 type AuthorOutline={version_id:string;state:string;modules:unknown[];lessons:unknown[]};

@@ -16,7 +16,7 @@ test("organization owner explicitly authors package price and recovers saved rev
   if(pathname===`/v1/organizations/${org}/products`&&method==="GET")return r.fulfill({json:{products:[{id:product,name:terms.product_name,status:"PUBLISHED",owner_type:"ORGANIZATION",owner_id:org,commercial_owner_ref:`organization/${org}`,author_refs:[`identity/${actor}`],revenue_beneficiary_ref:`identity/${actor}`,organization_direction_id:direction}]}});
   if(pathname===`/v1/organizations/${org}/products/${product}/consultation-package-terms`){
    if(method==="GET"){reads++;return r.fulfill({json:{identity_id:actor,product_id:product,checkout_state:blocked,eligible_offers:[{id:offer,service_name:terms.service_name,topic_id:"anxiety"}],...(saved?{terms}:{})}});}
-   expect(method).toBe("POST");expect(r.request().headers()["x-apgic-request"]).toBe("consultation-package-v1");expect(r.request().headers()["idempotency-key"]).toMatch(/^[a-z0-9-]{36}$/i);
+   expect(method).toBe("POST");expect(r.request().headers()["x-apgic-request"]).toBe("consultation-package-v1");expect(r.request().headers()["x-checkout-identity"]).toBe(actor);expect(r.request().headers()["idempotency-key"]).toMatch(/^[a-z0-9-]{36}$/i);
    expect(r.request().postDataJSON()).toEqual({specialist_offer_id:offer,expected_revision:0,session_units:5,validity_days:90,amount_minor:825000,currency:"RUB",planned_unit_amounts_minor:terms.planned_unit_amounts_minor});writes++;saved=true;return r.abort("connectionreset");
   }
   if(method!=="GET")otherWrites.push(pathname);throw Error(`unexpected route ${method} ${pathname}`);
@@ -45,9 +45,9 @@ test("client prepares exact quote, recovers lost reply, cancels and never orders
  await page.route("**/v1/client/personal",r=>r.fulfill({json:personal}));
  await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:actor,entries:[]}}));
  await page.route("**/v1/academy/bank/orders",r=>r.fulfill({json:{identity_id:actor,orders:[]}}));
- await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:actor,checkout_state:blocked,offers:[terms],preparations:prepared?[{...prep,state:cancelled?"CANCELLED":"PREPARED"}]:[]}}));
+ await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:actor,checkout_state:blocked,offers:[terms],preparations:prepared?[{...prep,state:cancelled?"CANCELLED":"PREPARED"}]:[],current_preparations:prepared&&!cancelled?[prep]:[]}}));
  await page.route(`**${path}/${product}/preparation`,r=>{
-  expect(r.request().method()).toBe("POST");expect(r.request().headers()["x-apgic-request"]).toBe("consultation-package-v1");expect(r.request().headers()["idempotency-key"]).toBeTruthy();expect(r.request().postDataJSON()).toEqual({terms_id:termsID});posts++;prepared=true;return r.abort("connectionreset");
+  expect(r.request().method()).toBe("POST");expect(r.request().headers()["x-apgic-request"]).toBe("consultation-package-v1");expect(r.request().headers()["x-checkout-identity"]).toBe(actor);expect(r.request().headers()["idempotency-key"]).toBeTruthy();expect(r.request().postDataJSON()).toEqual({terms_id:termsID});posts++;prepared=true;return r.abort("connectionreset");
  });
  await page.route(`**${path}/preparations/${prepID}`,r=>{expect(r.request().method()).toBe("DELETE");cancels++;cancelled=true;return r.fulfill({json:{...prep,state:"CANCELLED"}});});
  page.on("request",r=>{if(r.method()!=="GET"&&/\/v1\/(?:orders|payments|slot-holds|bookings)/.test(new URL(r.url()).pathname))payments.push(r.url());});
@@ -68,7 +68,7 @@ test("foreign package response revokes the cabinet instead of exposing prepared 
  await page.route("**/v1/client/personal",r=>r.fulfill({json:personal}));
  await page.route("**/v1/client/waitlist",r=>r.fulfill({json:{identity_id:actor,entries:[]}}));
  await page.route("**/v1/academy/bank/orders",r=>r.fulfill({json:{identity_id:actor,orders:[]}}));
- await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:org,checkout_state:blocked,offers:[terms],preparations:[]}}));
+ await page.route("**/v1/client/personal/consultation-packages",r=>r.fulfill({json:{identity_id:org,checkout_state:blocked,offers:[terms],preparations:[],current_preparations:[]}}));
  await page.goto("/personal");const panel=page.getByRole("region",{name:"Пакеты консультаций",exact:true});
  await panel.getByRole("button",{name:"Проверить пакеты консультаций"}).click();
  await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();await expect(panel).toHaveCount(0);

@@ -169,6 +169,11 @@ func (c *Checker) ReserveLiveEventSeat(ctx context.Context, actor, eventID, key 
 	return hold, nil
 }
 
+// Reuse the live refund owner's exact signed full-reversal policy and ledger
+// proof already used by notification admission, scoped to this original hold.
+const liveSeatRefundVerifiedSQL = `EXISTS(SELECT 1 FROM apgic_live_event_notice_refund_basis(refund.id,true) proof
+ WHERE proof.event_id=h.event_id AND proof.recipient_identity_id=h.buyer_identity_id AND proof.hold_id=h.id)`
+
 const liveSeatReadColumns = `h.id::text,h.event_id::text,h.product_id::text,h.price_minor,h.currency,
  CASE WHEN h.state='ACTIVE' AND h.expires_at<=clock_timestamp() THEN 'EXPIRED'
       WHEN h.state='ACTIVE' AND (e.state<>'PUBLISHED' OR NOT apgic_product_scope_active(h.product_id) OR p.status<>'PUBLISHED'
@@ -178,13 +183,13 @@ const liveSeatReadColumns = `h.id::text,h.event_id::text,h.product_id::text,h.pr
       WHEN apgic_live_event_capture_proven(o.id) THEN 'CAPTURED'
       WHEN pa.state IN ('SENT','PENDING','AMBIGUOUS') THEN 'AWAITING_CONFIRMATION'
       WHEN pa.state='FAILED_TERMINAL' THEN 'FAILED' ELSE 'UNKNOWN' END,
- COALESCE((SELECT CASE WHEN r.state='SUCCEEDED' AND EXISTS(SELECT 1 FROM refund_effects f WHERE f.refund_request_id=r.id) THEN 'SUCCEEDED'
-      WHEN r.state='SUCCEEDED' THEN 'UNKNOWN' ELSE r.state END
- FROM refund_requests r WHERE r.order_id=o.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'NONE')`
+ COALESCE(CASE WHEN refund.state='SUCCEEDED' AND (` + liveSeatRefundVerifiedSQL + `) THEN 'SUCCEEDED'
+      WHEN refund.state='SUCCEEDED' THEN 'UNKNOWN' ELSE refund.state END,'NONE')`
 
 const liveSeatReadJoins = ` FROM live_event_seat_holds h JOIN live_events e ON e.id=h.event_id JOIN products p ON p.id=h.product_id
  LEFT JOIN orders o ON o.live_event_hold_id=h.id
  LEFT JOIN LATERAL(SELECT id,state FROM payment_attempts WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) pa ON true
+ LEFT JOIN LATERAL(SELECT * FROM refund_requests WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) refund ON true
 `
 
 // Readback works on another device/restart. It never trusts a client hold ID.

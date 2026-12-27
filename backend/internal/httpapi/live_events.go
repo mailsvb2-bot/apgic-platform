@@ -315,6 +315,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		writeJSON(w, 201, registered)
 	})
 	mux.HandleFunc("GET /v1/live-events/{eventID}/registration", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if store == nil {
 			liveError(w, r, liveevents.ErrUnavailable)
 			return
@@ -340,7 +341,14 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			liveError(w, r, liveevents.ErrNotFound)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		current, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if current != actor || registered.IdentityID != actor || registered.EventID != r.PathValue("eventID") {
+			liveError(w, r, liveevents.ErrForbidden)
+			return
+		}
 		writeJSON(w, 200, registered)
 	})
 	mux.HandleFunc("POST /v1/live-events/{eventID}/unregister", func(w http.ResponseWriter, r *http.Request) {

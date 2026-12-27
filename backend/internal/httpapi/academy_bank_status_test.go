@@ -49,3 +49,32 @@ func TestAcademyBankStatusRequiresSignedOwnerAndNeverClaimsPayment(t *testing.T)
 		t.Fatalf("buyer bank readback broken status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestAcademyBankReadRejectsExpectedOwnerMismatchBeforeStore(t *testing.T) {
+	manager, err := newClientSessionManager([]byte(strings.Repeat("k", 32)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := "11111111-1111-4111-8111-111111111111"
+	other := "22222222-2222-4222-8222-222222222222"
+	cookie, err := manager.issue(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &academyBankStatusStub{academyStoreStub: &academyStoreStub{}}
+	mux := http.NewServeMux()
+	registerAcademyBankOrderStatus(mux, store, manager, nil)
+	for _, route := range []string{
+		"/v1/academy/bank/orders", "/v1/academy/bank/orders/" + other,
+		"/v1/academy/courses/" + other + "/checkout/status",
+	} {
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		req.AddCookie(cookie)
+		req.Header.Set("X-Checkout-Identity", other)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || rec.Header().Get("Cache-Control") != "private, no-store" || store.called != 0 {
+			t.Fatalf("mismatched owner read: %s %d", route, rec.Code)
+		}
+	}
+}

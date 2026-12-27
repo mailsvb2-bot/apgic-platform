@@ -191,7 +191,39 @@ func readSpecialistFinanceRowsTx(ctx context.Context, tx *sql.Tx, identity, afte
 			}
 		}
 		e.item.Status = status
+		notices, err := readSpecialistFinanceNoticesTx(ctx, tx, e.id, identity)
+		if err != nil {
+			return finance.SpecialistHistory{}, err
+		}
+		e.item.Notices = notices
 		out.Items = append(out.Items, e.item)
 	}
 	return out, nil
+}
+
+// Recheck current evidence and seller scope in the SAME snapshot as money.
+// A historical payout assertion is hidden if contradictory bank facts arrive.
+func readSpecialistFinanceNoticesTx(ctx context.Context, tx *sql.Tx, orderID, identity string) ([]finance.SpecialistFinanceNotice, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT n.id::text,n.purpose,n.created_at
+ FROM notification_intents n JOIN finance_provider_evidence e ON e.id=n.finance_evidence_id
+ JOIN finance_settlement_instructions i ON i.id=e.settlement_instruction_id
+ CROSS JOIN LATERAL apgic_specialist_finance_notice_basis(e.id,n.purpose) b
+ WHERE i.order_id=$1::uuid AND n.recipient_identity_id=$2::uuid
+ AND b.recipient_identity_id=n.recipient_identity_id AND b.booking_id=n.booking_id
+ AND n.idempotency_key='specialist-finance-notice:'||b.instruction_id::text||':'||n.purpose
+ ORDER BY n.created_at,n.id`, orderID, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []finance.SpecialistFinanceNotice
+	for rows.Next() {
+		var n finance.SpecialistFinanceNotice
+		if err = rows.Scan(&n.ID, &n.Purpose, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		n.DeliveryStatus = "TRANSPORT_NOT_CONFIGURED"
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import {liveEventProxyOrigin} from "../../../src/live-event-proxy-origin";
+import {liveEventProxyOrigin,consultationPackageProxyMutation} from "../../../src/live-event-proxy-origin";
 
 const origin = process.env.APGIC_API_ORIGIN ?? "http://127.0.0.1:43111";
 
@@ -13,12 +13,17 @@ async function proxy(
   const headers = new Headers(request.headers);
   headers.delete("host");
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
-  if(hasBody&&path[0]==="live-events"){
+  const packageMutation=consultationPackageProxyMutation(request.method,path);
+  const captureObservation=request.method==="POST"&&path.length===5&&path[0]==="finance"&&path[1]==="operations"&&path[2]==="capture-attempts"&&path[4]==="observation";
+  if(hasBody&&(path[0]==="live-events"||packageMutation||captureObservation)){
     try{
+      // Origin-less native signed calls remain supported. An actual browser
+      // mutation advertising Fetch Metadata must carry its same-origin Origin.
+      if((packageMutation||captureObservation)&&headers.has("sec-fetch-site")&&!headers.get("origin"))throw new Error("PACKAGE_ORIGIN_REQUIRED");
       const normalized=liveEventProxyOrigin(headers.get("origin"),request.headers.get("host"),target);
       if(normalized!==null)headers.set("Origin",normalized);
     }catch{
-      return Response.json({code:"LIVE_EVENT_FORBIDDEN",message_safe:"Недостаточно прав."},{status:403,headers:{"Cache-Control":"no-store"}});
+      return Response.json({code:captureObservation?"AUTH_PERMISSION_DENIED":packageMutation?"CONSULTATION_PACKAGE_DENIED":"LIVE_EVENT_FORBIDDEN",message_safe:"Недостаточно прав."},{status:403,headers:{"Cache-Control":"no-store"}});
     }
   }
   const response = await fetch(target, {

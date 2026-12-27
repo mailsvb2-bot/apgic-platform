@@ -44,6 +44,7 @@ type Booking struct {
 	SpecialistName       string                `json:"specialist_name"`
 	SpecialistProfession string                `json:"specialist_profession"`
 	ConsultationState    *string               `json:"consultation_state,omitempty"`
+	OrderCreatedAt       *time.Time            `json:"-"`
 	OrderID              *string               `json:"order_id,omitempty"`
 	Purchase             *ConsultationPurchase `json:"consultation_purchase,omitempty"`
 	ClientProgress       *string               `json:"client_progress,omitempty"`
@@ -62,6 +63,31 @@ type ConsultationPurchase struct {
 	RefundNotificationState string `json:"refund_notification_state,omitempty"`
 	RequiresReconciliation  bool   `json:"requires_reconciliation"`
 }
+
+// PurchasePage reads the same canonical consultation order facts as Booking,
+// ordered by immutable order creation rather than mutable meeting time.
+type ConsultationPurchasePage struct {
+	IdentityID string                      `json:"identity_id"`
+	ObservedAt time.Time                   `json:"observed_at"`
+	Items      []ConsultationPurchaseEntry `json:"items"`
+	NextCursor string                      `json:"next_cursor,omitempty"`
+}
+type ConsultationPurchaseEntry struct {
+	OrderID              string               `json:"order_id"`
+	OrderCreatedAt       time.Time            `json:"order_created_at"`
+	BookingID            string               `json:"booking_id"`
+	State                string               `json:"state"`
+	StartsAt             time.Time            `json:"starts_at"`
+	EndsAt               time.Time            `json:"ends_at"`
+	SpecialistName       string               `json:"specialist_name"`
+	SpecialistProfession string               `json:"specialist_profession"`
+	ConsultationState    *string              `json:"consultation_state,omitempty"`
+	Purchase             ConsultationPurchase `json:"consultation_purchase"`
+}
+
+var ErrPurchaseCursorNotOwned = errors.New("consultation purchase cursor not owned")
+
+func ValidPurchaseCursor(raw string) bool { return raw == "" || (len(raw) == 36 && uuidLike(raw)) }
 
 type Request struct {
 	ID        string    `json:"id"`

@@ -1,3 +1,4 @@
+import type {ParticipantAttendance} from "./live-event-participant-attendance.ts";
 import type {LiveEventNotice} from "./generated/apgic-v1";
 /** R9 candidate contract: core owns registration; connector owns SFU media. */
 export type LiveEventState = "DRAFT"|"PUBLISHED"|"LIVE"|"COMPLETED"|"CANCELLED";
@@ -18,7 +19,7 @@ export type LiveEvent = {
  organizer_refund_confirmed?:number;
 };
 export type LiveRegistration = {
- id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;payment_verified?:boolean;event_state?:LiveEventState;notices?:LiveEventNotice[];
+ id:string;event_id:string;identity_id:string;state:"REGISTERED"|"CANCELLED";registered_at:string;payment_verified?:boolean;event_state?:LiveEventState;notices?:LiveEventNotice[];attendance?:ParticipantAttendance;
 };
 export type LiveAccessEligibility = {
  allowed:boolean;reason_code:string;provider_ready:boolean;

@@ -1,3 +1,4 @@
+import {specialistWorkspaceFixture} from "./specialist-workspace-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
@@ -460,19 +461,17 @@ test("specialist calendar handles locally grouped entries and refresh races", as
     calls += 1;
     const call = calls;
     if (call === 1) {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [] }) });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,[])) });
       return;
     }
     if (call === 2) await new Promise(resolve => setTimeout(resolve, 250));
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-      entries: call === 2 ? [] : [{
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,call === 2 ? [] : [{
         slot_id: "slot-new", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
         topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE"
       }, {
         slot_id: "slot-locked", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
         topic_id: "anxiety", editable: false, bookable: false, availability: "RESERVED"
-      }]
-    }) });
+      }])) });
   });
   await page.goto("/specialist");
   await page.getByRole("navigation", { name: "Навигация кабинета специалиста" })
@@ -498,7 +497,7 @@ test("specialist calendar creates a slot through the canonical offer and reads i
   const ends = new Date(starts.getTime() + 3600000);
   let entries: Array<Record<string, unknown>> = [];
   let writes = 0;
-  await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: { entries } }));
+  await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: specialistWorkspaceFixture(route,entries) }));
   await page.route("**/v1/specialist/offers", route => route.fulfill({ json: { offers: [
     { id: "paused-offer", topic_id: "sleep", state: "PAUSED" },
     { id: "active-offer", topic_id: "anxiety", state: "ACTIVE" }

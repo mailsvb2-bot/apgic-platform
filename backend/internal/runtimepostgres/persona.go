@@ -48,6 +48,30 @@ func (c *Checker) ListPersonas(ctx context.Context, providerID, policyVersion st
 	}
 	return items, rows.Err()
 }
+func (c *Checker) ReadPersonaAdmission(ctx context.Context, providerID, policyVersion, owner string) (persona.Admission, error) {
+	if c == nil || c.db == nil {
+		return persona.Admission{}, persona.ErrUnavailable
+	}
+	a := persona.Admission{PolicyVersion: policyVersion}
+	err := c.db.QueryRowContext(ctx, `SELECT md.ai_package_product_id IS NOT NULL,
+ COALESCE((SELECT SUM(GREATEST(p.session_units-apgic_noncash_ai_package_used(p.entitlement_id)-apgic_noncash_ai_package_reserved(p.entitlement_id),0))
+ FROM noncash_ai_package_purchases p WHERE p.product_id=md.ai_package_product_id AND p.identity_id=NULLIF($3,'')::uuid AND p.access_state='ACTIVE'),0)
+ FROM persona_model_deployments md JOIN connector_instances ci ON ci.id=md.connector_instance_id
+ WHERE md.policy_version=$2 AND ci.id=$1::uuid AND md.state='ACTIVE'
+ AND ci.capability_class='PERSONA_PROVIDER' AND ci.status='ACTIVE'
+ AND NOT EXISTS (SELECT 1 FROM persona_model_disable_decisions d WHERE d.policy_version=md.policy_version)`, providerID, policyVersion, owner).Scan(&a.PackageRequired, &a.AvailableUnits)
+	if errors.Is(err, sql.ErrNoRows) {
+		return persona.Admission{}, persona.ErrUnavailable
+	}
+	if err != nil {
+		return persona.Admission{}, err
+	}
+	if a.PackageRequired {
+		a.IdentityID = owner
+	}
+	return a, nil
+}
+
 func (c *Checker) BeginAvatar(ctx context.Context, userID, providerID, idempotencyKey, policyVersion string, s persona.Start) (persona.Session, error) {
 	if c == nil || c.db == nil {
 		return persona.Session{}, persona.ErrUnavailable
@@ -104,16 +128,68 @@ func (c *Checker) BeginAvatar(ctx context.Context, userID, providerID, idempoten
 		return persona.Session{}, err
 	}
 	var startsPerHour, activeLimit int
-	err = tx.QueryRowContext(ctx, `SELECT starts_per_identity_hour,max_concurrent_per_identity
+	var packageRequired bool
+	err = tx.QueryRowContext(ctx, `SELECT starts_per_identity_hour,max_concurrent_per_identity,ai_package_product_id IS NOT NULL
 	FROM persona_model_deployments md WHERE md.policy_version=$1
 	AND md.connector_instance_id=$2::uuid AND md.state='ACTIVE'
 	AND NOT EXISTS (SELECT 1 FROM persona_model_disable_decisions d WHERE d.policy_version=md.policy_version)`,
-		policyVersion, providerID).Scan(&startsPerHour, &activeLimit)
+		policyVersion, providerID).Scan(&startsPerHour, &activeLimit, &packageRequired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return persona.Session{}, persona.ErrUnavailable
 	}
 	if err != nil {
 		return persona.Session{}, err
+	}
+	// A previously admitted paid attempt must never reserve or dispatch twice.
+	if packageRequired {
+		var priorID, state string
+		var exact, expired bool
+		err = tx.QueryRowContext(ctx, `SELECT s.id::text,s.state,
+    s.persona_id=$3::uuid AND s.provider_instance_id=$4::uuid AND s.policy_version=$5
+    AND s.session_purpose=$6 AND s.privacy_mode=$7 AND s.mode=$8 AND s.style=$9 AND s.language=$10
+    AND r.session_id IS NOT NULL,
+    COALESCE(r.expires_at<=clock_timestamp(),false)
+    FROM avatar_sessions s LEFT JOIN noncash_ai_package_reservations r ON r.session_id=s.id
+    WHERE s.user_id=$1::uuid AND s.idempotency_key=$2 FOR UPDATE OF s`,
+			userID, idempotencyKey, s.PersonaID, providerID, policyVersion, s.Purpose, s.PrivacyMode, s.Mode, s.Style, s.Language).Scan(&priorID, &state, &exact, &expired)
+		if err == nil {
+			if !exact {
+				return persona.Session{}, persona.ErrIdempotency
+			}
+			if state == persona.StatePending && expired {
+				if _, err = tx.ExecContext(ctx, `UPDATE avatar_sessions SET state='FAILED' WHERE id=$1::uuid AND state='PENDING'`, priorID); err != nil {
+					return persona.Session{}, err
+				}
+				if err = insertAvatarFact(ctx, tx, priorID, userID, "FAILED", persona.ReasonProviderUnavailable, policyVersion); err != nil {
+					return persona.Session{}, err
+				}
+			}
+			if err = tx.Commit(); err != nil {
+				return persona.Session{}, err
+			}
+			previous, err := c.ReadAvatar(ctx, priorID, userID)
+			previous.ReplayedStart = true
+			return previous, err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return persona.Session{}, err
+		}
+		// A new key after a page/app restart cannot spend a second unit while
+		// a previously admitted paid conversation is unresolved.
+		var unresolved, hasUnit bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM avatar_sessions s JOIN noncash_ai_package_reservations r ON r.session_id=s.id
+   WHERE s.user_id=$1::uuid AND ((s.state='PENDING' AND r.expires_at>clock_timestamp()) OR (s.state='ACTIVE' AND s.started_at>clock_timestamp()-interval '12 minutes'))),
+   EXISTS(SELECT 1 FROM noncash_ai_package_purchases p JOIN persona_model_deployments md ON md.ai_package_product_id=p.product_id
+   WHERE p.identity_id=$1::uuid AND p.access_state='ACTIVE' AND md.policy_version=$2 AND p.session_units>apgic_noncash_ai_package_used(p.entitlement_id)+apgic_noncash_ai_package_reserved(p.entitlement_id))`, userID, policyVersion).Scan(&unresolved, &hasUnit)
+		if err != nil {
+			return persona.Session{}, err
+		}
+		if unresolved {
+			if !hasUnit {
+				return persona.Session{}, persona.ErrPackageUnavailable
+			}
+			return persona.Session{}, persona.ErrStartInProgress
+		}
 	}
 	var hourlyCount, activeCount int
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE created_at > now()-interval '1 hour'),

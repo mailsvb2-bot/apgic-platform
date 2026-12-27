@@ -12,6 +12,10 @@ type BankOrderNotice struct {
 }
 
 type BankOrderStatus struct {
+	AttemptID              string            `json:"attempt_id"`
+	PaymentVerified        bool              `json:"payment_verified"`
+	CaptureConfirmedAt     *time.Time        `json:"capture_confirmed_at,omitempty"`
+	AccessRecoveryState    string            `json:"access_recovery_state"`
 	OrderID                string            `json:"order_id"`
 	CourseID               string            `json:"course_id"`
 	CourseTitle            string            `json:"course_title"`
@@ -66,3 +70,30 @@ func BankOrderNextAction(row BankOrderStatus) string {
 // A signed PSP webhook receipt and a fiscalization request are not a fiscal
 // document. No verified fiscal-document registry is available for this owner.
 const FiscalReceiptNotVerified = "NOT_VERIFIED"
+
+// BankOrderAccessRecoveryState describes current canonical access and repair
+// eligibility without creating another entitlement, charge or fiscal claim.
+func BankOrderAccessRecoveryState(row BankOrderStatus, entitlementState string, repairEligible bool) string {
+	switch {
+	case row.RefundState == "SUCCEEDED" && row.RefundVerified:
+		return "REFUNDED"
+	case row.RefundState == "SUCCEEDED":
+		return "REVIEW_REQUIRED"
+	case row.RefundState == "REQUESTED" || row.RefundState == "SENT" || row.RefundState == "PENDING" || row.RefundState == "AMBIGUOUS":
+		return "REFUND_PENDING"
+	case !row.PaymentVerified && row.PaymentState == "SUCCEEDED":
+		return "REVIEW_REQUIRED"
+	case !row.PaymentVerified:
+		return "PAYMENT_NOT_VERIFIED"
+	case row.EntitlementActive:
+		return "ACCESS_ACTIVE"
+	case entitlementState == "REVOKED":
+		return "ACCESS_REVOKED"
+	case entitlementState == "EXPIRED":
+		return "ACCESS_EXPIRED"
+	case repairEligible && entitlementState == "":
+		return "RESTORE_ELIGIBLE"
+	default:
+		return "REVIEW_REQUIRED"
+	}
+}

@@ -283,12 +283,36 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	}
 	forgeNotice(buyer, "ACADEMY_PAYMENT_CONFIRMED")
 	forgeNotice(foreign, "ACADEMY_ORDER_CREATED")
+	browserProof := func(phase string) {
+		if os.Getenv("APGIC_RUN_ACADEMY_ORDER_NOTICE_BROWSER") != "1" {
+			return
+		}
+		browserAPI := httptest.NewServer(New(Options{Academy: store, ClientPersonal: store, ClientSessionKey: key}))
+		defer browserAPI.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "foreignID": foreign, "order": order, "courseID": course.ID, "courseTitle": course.Title, "phase": phase})
+		harness, e := filepath.Abs("../../../apps/web/e2e/academy-order-notice-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		defer stop()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_ACADEMY_NOTICE_ORIGIN="+browserAPI.URL, "APGIC_ACADEMY_NOTICE_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real academy notice browser %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
 	raw := signedState("CONFIRMED")
 	capture, e := store.AcademyCommitBankCapture(ctx, order, raw, syntheticBank(raw))
 	if e != nil || !capture.Applied || !capture.Active {
 		t.Fatalf("signed academy capture %+v %v", capture, e)
 	}
 	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED")
+	if !status.PaymentVerified || status.CaptureConfirmedAt == nil || status.AccessRecoveryState != "ACCESS_ACTIVE" {
+		t.Fatalf("signed original access %+v", status)
+	}
 	paidNotices := append([]academy.BankOrderNotice(nil), status.Notices...)
 	if _, e = store.AcademyCommitBankCapture(ctx, order, raw, syntheticBank(raw)); e != nil {
 		t.Fatal(e)
@@ -307,19 +331,27 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if _, e = db.Exec("INSERT INTO notification_deliveries(intent_id) VALUES($1::uuid)", paidNotices[0].ID); e == nil || !strings.Contains(e.Error(), "academy commercial notification transport is not configured") {
 		t.Fatalf("uncertified delivery not denied: %v", e)
 	}
+	browserProof("OPEN_COURSE")
+	resumeEnrollment := ""
+	if os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME") == "1" {
+		resumeEnrollment = proveAcademyEnrollmentResume(t, store, db, course, author, buyer, foreign, key, newCookie, foreignCookie)
+	}
 	// Synthetic approved request; the actual existing canonical refund owner
 	// processes signed refund evidence, never calls Cancel in this fixture.
 	refund := id()
 	exec(`INSERT INTO refund_requests(id,booking_id,order_id,original_payment_attempt_id,original_provider_config_id,amount_minor,currency,policy_version,policy_decision,reason_code,idempotency_key,execution_owner,state,created_at,updated_at)
 	SELECT $1,NULL,o.id,pa.id,$2,o.amount_minor,o.currency,'ci-academy-approved-v1','ALLOW','CI_SYNTHETIC_APPROVAL',$3,'EXTERNAL_PROVIDER','REQUESTED',now(),now() FROM orders o JOIN payment_attempts pa ON pa.order_id=o.id WHERE o.id=$4`, refund, config, "ci-refund:"+refund, order)
 	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED")
+	if status.AccessRecoveryState != "REFUND_PENDING" {
+		t.Fatalf("pending refund recovery %+v", status)
+	}
 	exec("UPDATE refund_requests SET state='SENT',provider_reference=$2,updated_at=now() WHERE id=$1", refund, "tbank/"+terminal+"/765432111")
 	raw = signedState("REFUNDED")
 	if e = store.AcademyCommitBankRefund(ctx, order, raw, syntheticBank(raw)); e != nil {
 		t.Fatalf("signed refund %v", e)
 	}
 	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED", "ACADEMY_REFUND_CONFIRMED")
-	if !status.RefundVerified || status.EntitlementActive || status.NextAction != "REFUNDED" {
+	if !status.RefundVerified || status.EntitlementActive || status.NextAction != "REFUNDED" || status.AccessRecoveryState != "REFUNDED" {
 		t.Fatalf("refund/access projection %+v", status)
 	}
 	final := append([]academy.BankOrderNotice(nil), status.Notices...)
@@ -332,27 +364,39 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 			t.Fatal("refund replay rewrote notice")
 		}
 	}
-	if os.Getenv("APGIC_RUN_ACADEMY_ORDER_NOTICE_BROWSER") == "1" {
-		browserAPI := httptest.NewServer(New(Options{Academy: store, ClientPersonal: store, ClientSessionKey: key}))
-		defer browserAPI.Close()
-		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "order": order, "courseTitle": course.Title})
-		harness, e := filepath.Abs("../../../apps/web/e2e/academy-order-notice-real.mjs")
-		if e != nil {
-			t.Fatal(e)
+	browserProof("REFUNDED")
+	if resumeEnrollment != "" {
+		var resumed academy.EnrollmentPage
+		read("/v1/academy/my-enrollments?selected="+resumeEnrollment, newCookie, 200, &resumed)
+		if resumed.Progress == nil || resumed.Progress.Action != "ACCESS_REVOKED" || resumed.Progress.Total != 0 || resumed.Progress.NextLessonID != "" {
+			t.Fatalf("refunded resume leaked progress %+v", resumed)
 		}
-		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
-		defer stop()
-		cmd := execCommand.CommandContext(runCtx, "node", harness)
-		cmd.Env = append(os.Environ(), "APGIC_ACADEMY_NOTICE_ORIGIN="+browserAPI.URL, "APGIC_ACADEMY_NOTICE_FIXTURE="+string(fixture))
-		output, e := cmd.CombinedOutput()
-		if e != nil {
-			t.Fatalf("real academy notice browser %v %s", e, output)
-		}
-		t.Logf("%s", output)
 	}
 	if e = store.SetPlatformAdminGrant(ctx, author, "ci-operator", "synthetic academy notice observability", false); e != nil {
 		t.Fatal(e)
 	}
+	// Exact operator diagnostic retains the original access receipt but
+	// distinguishes it from current authority after confirmed refund.
+	adminNotices := func(expected map[string]string) {
+		t.Helper()
+		raw, e := store.PlatformAdminFilteredRecords(ctx, author, "notifications", "", "order_id", order)
+		var page struct {
+			Items []struct {
+				Action, Status string
+				ResourceID     string `json:"resource_id"`
+				RelatedID      string `json:"related_id"`
+			}
+		}
+		if e != nil || json.Unmarshal(raw, &page) != nil || len(page.Items) != 4 {
+			t.Fatalf("admin order readback %s %v", raw, e)
+		}
+		for _, item := range page.Items {
+			if item.ResourceID != order || expected[item.Action] != item.Status || item.Action == "ACADEMY_REFUND_CONFIRMED" && item.RelatedID != refund {
+				t.Fatalf("admin order historical receipt %+v", item)
+			}
+		}
+	}
+	adminNotices(map[string]string{"ACADEMY_ORDER_CREATED": "TRANSPORT_NOT_CONFIGURED", "ACADEMY_PAYMENT_CONFIRMED": "TRANSPORT_NOT_CONFIGURED", "ACADEMY_ACCESS_GRANTED": "SUPPRESSED_STALE", "ACADEMY_REFUND_CONFIRMED": "TRANSPORT_NOT_CONFIGURED"})
 	snapshot, e := store.PlatformAdminOperations(ctx, author, "")
 	if e != nil {
 		t.Fatal(e)
@@ -367,9 +411,23 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		t.Fatalf("academy order notice count %d %v", count, e)
 	}
 	exec("INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1,$2)", buyer, author)
-	read(history+"/"+order, newCookie, 200, &status)
-	if len(status.Notices) != 0 {
-		t.Fatal("restricted history exposed notice")
+	adminNotices(map[string]string{"ACADEMY_ORDER_CREATED": "SUPPRESSED_ACCOUNT", "ACADEMY_PAYMENT_CONFIRMED": "SUPPRESSED_ACCOUNT", "ACADEMY_ACCESS_GRANTED": "SUPPRESSED_ACCOUNT", "ACADEMY_REFUND_CONFIRMED": "SUPPRESSED_ACCOUNT"})
+	// Stage38 deliberately strengthens the production Academy read owner:
+	// restriction now denies the entire purchase record, not only its notice
+	// preview, even in this isolated API without ClientPersonal middleware.
+	read(history+"/"+order, newCookie, 403, nil)
+	read(history, newCookie, 403, nil)
+	// Restoring the synthetic restriction proves legitimate history and the
+	// immutable four notice receipts were not destroyed by the denial.
+	exec("UPDATE platform_account_restrictions SET restored_at=clock_timestamp() WHERE identity_id=$1", buyer)
+	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED", "ACADEMY_REFUND_CONFIRMED")
+	if status.AccessRecoveryState != "REFUNDED" || len(status.Notices) != len(final) {
+		t.Fatal("restored lawful history changed")
+	}
+	for i, n := range status.Notices {
+		if n.ID != final[i].ID {
+			t.Fatal("restriction rewrote historical notice")
+		}
 	}
 	t.Log("ACADEMY_ORDER_NOTICE_SIGNED_CANONICAL_LIFECYCLE_OK")
 }

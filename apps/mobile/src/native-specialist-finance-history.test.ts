@@ -32,3 +32,18 @@ test("native rejects revoked or unavailable sessions and stale response",async()
  await assert.rejects(readNativeSpecialistFinanceHistory(session,identity,"",()=>current,async(url)=>{if(String(url).endsWith("/personal"))return response(profile);current=false;return response(history);}),/PERSONAL_SESSION_CHANGED/);
  assert.throws(()=>specialistFinanceHistoryPath("../orders"));
 });
+
+test("finance notice is a private internal evidence projection, not delivery or payout authority",()=>{
+ const settledNotice={notice_id:"00000000-0000-4000-8000-000000000004",purpose:"FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST",created_at:paid,delivery_status:"TRANSPORT_NOT_CONFIGURED"};
+ const payoutNotice={notice_id:"00000000-0000-4000-8000-000000000005",purpose:"FINANCE_PAYOUT_CONFIRMED_SPECIALIST",created_at:paid,delivery_status:"TRANSPORT_NOT_CONFIGURED"};
+ const reviewNotice={notice_id:"00000000-0000-4000-8000-000000000006",purpose:"FINANCE_PAYOUT_REVIEW_SPECIALIST",created_at:paid,delivery_status:"TRANSPORT_NOT_CONFIGURED"};
+ const withNotices={...item,notices:[settledNotice,payoutNotice]};
+ const page=requireSpecialistFinanceHistory({...history,items:[withNotices]},20,identity);
+ assert.ok(specialistFinanceHistoryLines(page.items[0],value=>value).some(([label,value])=>label==="Выплата подтверждена провайдером"&&value.includes("Внешняя доставка не подключена")));
+ const blocked={...item,status:{...item.status,payout_status:"BLOCKED",payout_reason_code:"PAYOUT_BANK_FINAL_STATUS_CONFLICT"},payout_confirmed_at:undefined,notices:[settledNotice,reviewNotice]};
+ assert.ok(specialistFinanceHistoryLines(requireSpecialistFinanceHistory({...history,items:[blocked]},20,identity).items[0],v=>v).some(([label])=>label.includes("требуется сверка")));
+ for(const malformed of [
+  {...blocked,notices:[payoutNotice]},{...withNotices,notices:[reviewNotice]},{...withNotices,notices:[payoutNotice,payoutNotice]},
+  {...withNotices,notices:[{...settledNotice,delivery_status:"DELIVERED"}]}
+ ])assert.throws(()=>requireSpecialistFinanceHistory({...history,items:[malformed]},20,identity),/FINANCE_HISTORY_INVALID/);
+});

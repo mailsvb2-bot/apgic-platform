@@ -1,7 +1,8 @@
 // One owner-scoped APGIC persona contract on Web, iOS and Android.
 // Never cache transcripts, media or provider credentials on the device.
+import {requirePersonaAdmission,personaPackageHeaders,type PersonaAdmission} from "../../../packages/contracts/src/persona-package-admission.ts";
 export type PersonaCard={id:string;label:string;language:string;supports_video:boolean;supports_voice:boolean;supports_text:boolean};
-export type PersonaCatalog={available:boolean;personas:PersonaCard[];reason_code?:string};
+export type PersonaCatalog={available:boolean;personas:PersonaCard[];reason_code?:string;admission?:PersonaAdmission};
 export type PersonaMode="VIDEO"|"VOICE"|"TEXT";
 export type PersonaSession={session_id:string;state:"PENDING"|"ACTIVE"|"FAILED"|"ENDED";mode:PersonaMode;safety_state:string};
 export type PersonaStart={persona_id:string;session_purpose:"LISTEN"|"ORGANIZE_THOUGHTS"|"PREPARE_HUMAN"|"WAIT_FOR_HUMAN"|"NAVIGATE";mode:PersonaMode;language:string;style:"CALM"|"NEUTRAL"|"WARM"|"BUSINESS";privacy_mode:"PRIVATE_EPHEMERAL"};
@@ -23,13 +24,15 @@ async function requireSuccess(r:{ok:boolean;status:number;json():Promise<unknown
 export async function listNativePersonas(base:string,request:Fetcher=fetch):Promise<PersonaCatalog>{
  const result=await requireSuccess(await request(personaOrigin(base)+"/v1/personas",{credentials:"include",cache:"no-store"})) as PersonaCatalog;
  if(!Array.isArray(result.personas)||typeof result.available!=="boolean")throw Error("PERSONA_CATALOG_INVALID");
+ if(result.available)result.admission=requirePersonaAdmission(result.admission);
  return result;
 }
-export async function openNativePersona(base:string,input:PersonaStart,key:string,request:Fetcher=fetch):Promise<{session:PersonaSession;transport:{launch_url:string;mode:PersonaMode;expires_at:string}}>{
+export async function openNativePersona(base:string,input:PersonaStart,key:string,request:Fetcher=fetch,admission?:PersonaAdmission):Promise<{session:PersonaSession;transport:{launch_url:string;mode:PersonaMode;expires_at:string}}>{
  if(input.privacy_mode!=="PRIVATE_EPHEMERAL"||key.length<8)throw Error("PERSONA_REQUEST_INVALID");
  const response=await requireSuccess(await request(personaOrigin(base)+"/v1/avatar-sessions",{
-  method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","Idempotency-Key":key},body:JSON.stringify(input)
+  method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","Idempotency-Key":key,...(admission?personaPackageHeaders(admission):{})},body:JSON.stringify(input)
  })) as {session:PersonaSession;transport:{launch_url:string;mode:PersonaMode;expires_at:string}};
+ if(admission?.package_required&&(response.transport?.mode!=="TEXT"||response.transport?.launch_url))throw Error("PERSONA_TRANSPORT_INVALID");
  if(response.session?.state!=="ACTIVE"||!response.transport||(!response.transport.launch_url&&response.transport.mode==="VIDEO")||(response.transport.launch_url&&!safePersonaLaunchURL(response.transport.launch_url)))throw Error("PERSONA_TRANSPORT_INVALID");
  return response;
 }
@@ -52,9 +55,9 @@ export async function sendNativePersona(base:string,sessionID:string,message:str
 
 // Resumption uses the HttpOnly/APGIC-owned client session, not local transcript
 // storage or provider references. 401 is an ordinary first-use/no-cookie case.
-export async function readNativeActivePersona(base:string,request:Fetcher=fetch):Promise<PersonaSession|null>{
+export async function readNativeActivePersona(base:string,request:Fetcher=fetch,expectedOwner?:string):Promise<PersonaSession|null>{
  const response=await request(personaOrigin(base)+"/v1/avatar-sessions/current",{
-  credentials:"include",cache:"no-store"
+  credentials:"include",cache:"no-store",headers:expectedOwner?{"X-Persona-Package-Identity":expectedOwner}:{}
  });
  if(response.status===401)return null;
  const result=await requireSuccess(response) as {session?:PersonaSession|null};

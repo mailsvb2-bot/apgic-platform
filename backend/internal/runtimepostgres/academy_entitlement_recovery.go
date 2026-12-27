@@ -40,24 +40,44 @@ const verifiedAcademyEntitlementRecovery = `
   AND a.reason='signed_webhook_and_bank_getstate_confirmed' AND a.policy_version='academy-tbank-capture-v1'
   AND a.new_state->>'order_id'=o.id::text AND a.new_state->>'attempt_id'=pa.id::text
  WHERE v.entitlement_kind='ONE_TIME' AND v.policy_snapshot_id IS NULL
- AND EXISTS(SELECT 1 FROM academy_courses course WHERE course.product_id=o.product_id)
+ AND EXISTS(SELECT 1 FROM academy_courses course WHERE course.product_id=o.product_id AND o.offer_ref='academy/course/'||course.id::text)
  AND pa.provider_reference ~ '^tbank/[^/]+/[0-9]+$'
  AND v.provider_evidence_ref='tbank/confirmed/'||split_part(pa.provider_reference,'/',2)||'/'||split_part(pa.provider_reference,'/',3)
  AND NOT apgic_account_restricted(v.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=v.identity_id AND d.state<>'REQUESTED')
  AND NOT EXISTS(SELECT 1 FROM refund_requests r WHERE r.order_id=o.id)
  AND NOT EXISTS(SELECT 1 FROM payment_effects reversal WHERE reversal.attempt_id=pa.id AND reversal.effect_kind='REFUNDED')
  AND NOT EXISTS(SELECT 1 FROM store_entitlements e WHERE e.verification_id=v.id)
 `
 
+// Read diagnosis shares the exact candidate predicate and refuses ambiguity or
+// a conflicting original entitlement ID. This is eligibility, not a queued job.
+const academyRecoveryCandidateValidSQL = `coalesce(a.new_state->>'entitlement_id','') ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+ AND NOT EXISTS(SELECT 1 FROM store_entitlements occupied WHERE occupied.id::text=lower(a.new_state->>'entitlement_id'))`
+
 // restoreVerifiedAcademyEntitlementTx requires the original payment attempt
 // lock (same lock acquired by refund admission). Do not ever overwrite an
 // existing grant; in particular REVOKED and EXPIRED remain terminal.
 func restoreVerifiedAcademyEntitlementTx(ctx context.Context, tx *sql.Tx, attemptID string) (string, bool, error) {
-	var originalID, verificationID, buyerID, productID string
+	var originalID, verificationID, buyerID, productID, lockedBuyerID string
+	// Reuse the canonical account deletion/restriction lock. The attempt is
+	// already locked by both callers; a try-lock avoids reversing a waiting
+	// lock order with other account operations. A later worker cycle may retry.
+	if err := tx.QueryRowContext(ctx, `SELECT o.direct_buyer_identity_id::text FROM payment_attempts pa JOIN orders o ON o.id=pa.order_id WHERE pa.id=$1::uuid AND o.booking_id IS NULL AND o.direct_buyer_identity_id IS NOT NULL`, attemptID).Scan(&lockedBuyerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	var ownerLocked bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended($1,7301))", lockedBuyerID).Scan(&ownerLocked); err != nil || !ownerLocked {
+		return "", false, err
+	}
 	var verifiedAt time.Time
+	var candidateValid bool
 	// Require a uniquely matching immutable capture record; LIMIT 2 lets the
 	// caller fail closed on ambiguous historical audit rather than guessing.
-	rows, err := tx.QueryContext(ctx, `SELECT a.new_state->>'entitlement_id',v.id::text,v.identity_id::text,v.product_ref,v.verified_at`+
+	rows, err := tx.QueryContext(ctx, `SELECT a.new_state->>'entitlement_id',v.id::text,v.identity_id::text,v.product_ref,v.verified_at,`+academyRecoveryCandidateValidSQL+` `+
 		verifiedAcademyEntitlementRecovery+` AND pa.id=$1::uuid LIMIT 2`, attemptID)
 	if err != nil {
 		return "", false, err
@@ -67,7 +87,7 @@ func restoreVerifiedAcademyEntitlementTx(ctx context.Context, tx *sql.Tx, attemp
 		rows.Close()
 		return "", false, err
 	}
-	if err = rows.Scan(&originalID, &verificationID, &buyerID, &productID, &verifiedAt); err != nil {
+	if err = rows.Scan(&originalID, &verificationID, &buyerID, &productID, &verifiedAt, &candidateValid); err != nil {
 		rows.Close()
 		return "", false, err
 	}
@@ -77,11 +97,11 @@ func restoreVerifiedAcademyEntitlementTx(ctx context.Context, tx *sql.Tx, attemp
 	if err != nil {
 		return "", false, err
 	}
-	if ambiguous || !academyMediaUUID(originalID) {
+	if ambiguous || !candidateValid || buyerID != lockedBuyerID || !academyMediaUUID(originalID) {
 		return "", false, academy.ErrConflict
 	}
-	// Account restriction may race capture/recovery. The canonical read gate
-	// and admission check still reject a restricted identity.
+	// Owner restriction/deletion and this repair now share the same identity
+	// transaction lock; the evidence predicate was evaluated after acquiring it.
 	result, err := tx.ExecContext(ctx, `INSERT INTO store_entitlements(id,identity_id,product_ref,kind,state,verification_id,activated_at,updated_at)
  VALUES($1::uuid,$2::uuid,$3,'ONE_TIME','ACTIVE',$4::uuid,$5,$5)
  ON CONFLICT(verification_id) DO NOTHING`, originalID, buyerID, productID, verificationID, verifiedAt)

@@ -39,7 +39,7 @@ func (c *Checker) ReadFreeLiveRegistrationHistory(ctx context.Context, actor, af
 	if err = tx.QueryRowContext(request, "SELECT transaction_timestamp()").Scan(&out.ObservedAt); err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(request, `SELECT r.id::text,e.id::text,e.title,e.starts_at,e.ends_at,e.state,r.state,r.registered_at,apgic_live_event_notices(e.id,r.identity_id,NULL)
+	rows, err := tx.QueryContext(request, `SELECT r.id::text,e.id::text,e.title,e.starts_at,e.ends_at,e.state,r.state,r.registered_at,apgic_live_event_notices(e.id,r.identity_id,NULL),`+participantAttendance("r")+`
  FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id
  WHERE r.identity_id=$1::uuid AND e.price_minor=0 AND r.payment_order_id IS NULL
  AND (NULLIF($2,'') IS NULL OR r.id>NULLIF($2,'')::uuid) ORDER BY r.id LIMIT $3`, actor, after, limit+1)
@@ -50,7 +50,7 @@ func (c *Checker) ReadFreeLiveRegistrationHistory(ctx context.Context, actor, af
 	for rows.Next() {
 		var item liveevents.FreeRegistrationItem
 		var notices []byte
-		if err = rows.Scan(&item.ID, &item.EventID, &item.Title, &item.StartsAt, &item.EndsAt, &item.EventState, &item.RegistrationState, &item.RegisteredAt, &notices); err != nil {
+		if err = rows.Scan(&item.ID, &item.EventID, &item.Title, &item.StartsAt, &item.EndsAt, &item.EventState, &item.RegistrationState, &item.RegisteredAt, &notices, &item.Attendance); err != nil {
 			return out, err
 		}
 		if err = json.Unmarshal(notices, &item.Notices); err != nil {

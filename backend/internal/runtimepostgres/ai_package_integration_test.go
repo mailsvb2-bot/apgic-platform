@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/connector"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persona"
@@ -364,4 +367,200 @@ func TestAIPackageRevocationBeforeActivationAndFreePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPackage(t, c, f, "REVOKED", 0, 0, 0)
+}
+
+type packageRecoveryProvider struct {
+	opens  int
+	active bool
+}
+
+func (p *packageRecoveryProvider) Open(context.Context, connector.PersonaOpen) (connector.PersonaTransport, error) {
+	p.opens++
+	p.active = true
+	return connector.PersonaTransport{SessionRef: "synthetic-package-recovery", Mode: "TEXT", ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+func (p *packageRecoveryProvider) Close(context.Context, string) error { p.active = false; return nil }
+func (p *packageRecoveryProvider) Turn(context.Context, string, string) (string, error) {
+	return "synthetic", nil
+}
+func (p *packageRecoveryProvider) Active(context.Context, string) (bool, error) { return p.active, nil }
+
+func TestAIPackageSignedStartRecovery(t *testing.T) {
+	url := os.Getenv("APGIC_FINANCE_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("isolated finance integration database not configured")
+	}
+	ctx := context.Background()
+	c, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	f := createAIPackageFixture(t, c, 3, 3600)
+	captureAIPackageFixture(t, c, f)
+	key := []byte(strings.Repeat("r", 40))
+	provider := &packageRecoveryProvider{}
+	api := httpapi.New(httpapi.Options{ClientSessionKey: key, PersonaStore: c, PersonaProvider: provider, PersonaEnabled: true, PersonaProviderInstanceID: f.modelProvider, PersonaPolicyVersion: f.modelPolicy})
+	run := func(method, path, actor, expected, body string, consent bool, keys ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if actor != "" {
+			id, e := persistentid.New()
+			if e != nil {
+				t.Fatal(e)
+			}
+			payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, id, time.Now().Add(time.Hour).Unix())))
+			mac := hmac.New(sha256.New, key)
+			mac.Write([]byte(payload))
+			r.AddCookie(&http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))})
+		}
+		r.Header.Set("Idempotency-Key", "exact-recovery-attempt")
+		if len(keys) > 0 {
+			r.Header.Set("Idempotency-Key", keys[0])
+		}
+		if consent {
+			r.Header.Set("X-Persona-Package-Identity", expected)
+			r.Header.Set("X-Persona-Package-Policy", f.modelPolicy)
+			r.Header.Set("X-Persona-Package-Consent", "consume-one")
+		}
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, r)
+		return rec
+	}
+	body := fmt.Sprintf(`{"persona_id":"%s","session_purpose":"LISTEN","mode":"TEXT","language":"ru","style":"CALM","privacy_mode":"PRIVATE_EPHEMERAL"}`, f.persona)
+	admission := run("GET", "/v1/personas", f.owner, "", "", false)
+	if admission.Code != 200 || !strings.Contains(admission.Body.String(), `"available_units":3`) {
+		t.Fatal(admission.Code, admission.Body.String())
+	}
+	for _, actor := range []string{"", financeTestClientID} {
+		denied := run("POST", "/v1/avatar-sessions", actor, f.owner, body, true)
+		if denied.Code != 403 {
+			t.Fatalf("foreign/anonymous: %d %s", denied.Code, denied.Body.String())
+		}
+	}
+	if r := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, false); r.Code != 403 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	pending, err := beginPackage(t, c, f, f.owner, "pending-across-reload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	samePending := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true, "pending-across-reload")
+	if samePending.Code != 409 || !strings.Contains(samePending.Body.String(), "PERSONA_START_PENDING") {
+		t.Fatal(samePending.Code, samePending.Body.String())
+	}
+	blocked := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true, "different-key-pending")
+	if blocked.Code != 409 || !strings.Contains(blocked.Body.String(), "PERSONA_OTHER_START_PENDING") || provider.opens != 0 {
+		t.Fatal(blocked.Code, blocked.Body.String(), provider.opens)
+	}
+	expectPackage(t, c, f, "ACTIVE", 0, 1, 2)
+	if err = c.FailAvatar(ctx, pending.ID, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	expectPackage(t, c, f, "ACTIVE", 0, 0, 3)
+	first := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true)
+	if first.Code != 201 {
+		t.Fatal(first.Code, first.Body.String())
+	}
+	var original, again struct {
+		Session  persona.Session `json:"session"`
+		Replayed bool            `json:"replayed"`
+	}
+	if err = json.Unmarshal(first.Body.Bytes(), &original); err != nil {
+		t.Fatal(err)
+	}
+	// An app restart may lose its local key. A different key cannot spend a
+	// second package unit while the first accepted conversation is active.
+	second := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true, "new-key-after-reload")
+	if second.Code != 409 || !strings.Contains(second.Body.String(), "PERSONA_OTHER_START_PENDING") || provider.opens != 1 {
+		t.Fatal(second.Code, second.Body.String(), provider.opens)
+	}
+	current := run("GET", "/v1/avatar-sessions/current", f.owner, f.owner, "", true)
+	if current.Code != 200 || !strings.Contains(current.Body.String(), original.Session.ID) {
+		t.Fatal(current.Code, current.Body.String())
+	}
+	foreignRead := run("GET", "/v1/avatar-sessions/current", financeTestClientID, f.owner, "", true)
+	if foreignRead.Code != 403 {
+		t.Fatal(foreignRead.Code, foreignRead.Body.String())
+	}
+	// Deliberately discard the first acknowledgement and resend the same request.
+	retry := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true)
+	if retry.Code != 200 {
+		t.Fatal(retry.Code, retry.Body.String())
+	}
+	if err = json.Unmarshal(retry.Body.Bytes(), &again); err != nil {
+		t.Fatal(err)
+	}
+	if original.Session.ID == "" || original.Session.ID != again.Session.ID || !again.Replayed || provider.opens != 1 {
+		t.Fatalf("duplicate dispatch or different session: %+v %+v opens=%d", original, again, provider.opens)
+	}
+	expectPackage(t, c, f, "ACTIVE", 1, 0, 2)
+	changed := run("POST", "/v1/avatar-sessions", f.owner, f.owner, strings.Replace(body, "CALM", "WARM", 1), true)
+	if changed.Code != 409 || provider.opens != 1 {
+		t.Fatal(changed.Code, changed.Body.String(), provider.opens)
+	}
+	provider.active = false
+	closed := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true)
+	if closed.Code != 409 || !strings.Contains(closed.Body.String(), "PERSONA_START_CLOSED") || provider.opens != 1 {
+		t.Fatal(closed.Code, closed.Body.String(), provider.opens)
+	}
+	expectPackage(t, c, f, "ACTIVE", 1, 0, 2)
+	// Terminal previous session permits a deliberate independent new start.
+	fresh := run("POST", "/v1/avatar-sessions", f.owner, f.owner, body, true, "new-after-terminal")
+	if fresh.Code != 201 || provider.opens != 2 {
+		t.Fatal(fresh.Code, fresh.Body.String(), provider.opens)
+	}
+	expectPackage(t, c, f, "ACTIVE", 2, 0, 1)
+}
+
+// The browser fixture is opt-in and uses the real signed HTTP owner and a
+// synthetic connector, never a provider token or a production database.
+func TestAIPackageSignedBrowserRecovery(t *testing.T) {
+	dsn := os.Getenv("APGIC_FINANCE_TEST_DATABASE_URL")
+	if dsn == "" || os.Getenv("APGIC_RUN_PERSONA_RECOVERY_BROWSER") != "1" {
+		t.Skip("isolated signed browser fixture required")
+	}
+	ctx := context.Background()
+	c, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	f := createAIPackageFixture(t, c, 3, 3600)
+	captureAIPackageFixture(t, c, f)
+	key := []byte(strings.Repeat("b", 40))
+	provider := &packageRecoveryProvider{}
+	api := httpapi.New(httpapi.Options{ClientSessionKey: key, PersonaStore: c, PersonaProvider: provider, PersonaEnabled: true, PersonaProviderInstanceID: f.modelProvider, PersonaPolicyVersion: f.modelPolicy})
+	server := httptest.NewServer(api)
+	defer server.Close()
+	cookie := func(actor string) string {
+		id, e := persistentid.New()
+		if e != nil {
+			t.Fatal(e)
+		}
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, id, time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return "__Host-apgic_session=" + payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+	fixture, err := json.Marshal(map[string]string{"identity": f.owner, "owner_cookie": cookie(f.owner), "foreign_cookie": cookie(financeTestClientID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness, err := filepath.Abs("../../../apps/web/e2e/persona-package-recovery-real.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(deadline, "node", harness)
+	cmd.Env = append(os.Environ(), "APGIC_PERSONA_RECOVERY_TEST_ORIGIN="+server.URL, "APGIC_PERSONA_RECOVERY_TEST_FIXTURE="+string(fixture))
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("real package browser journey: %v %s", err, output)
+	}
+	t.Logf("%s", output)
+	if provider.opens != 2 {
+		t.Fatalf("expected exactly two deliberate starts; opens=%d", provider.opens)
+	}
+	expectPackage(t, c, f, "ACTIVE", 2, 0, 1)
 }

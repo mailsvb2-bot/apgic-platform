@@ -58,7 +58,7 @@ func (i Intent) validScope() bool {
 	booking := strings.TrimSpace(i.BookingID) != ""
 	waitlist := strings.TrimSpace(i.WaitlistID) != ""
 	store := strings.TrimSpace(i.StoreLifecycleEventID) != ""
-	storePurpose := i.Purpose == "STORE_SUBSCRIPTION_GRACE" || i.Purpose == "STORE_SUBSCRIPTION_HOLD" || i.Purpose == "STORE_SUBSCRIPTION_EXPIRED"
+	storePurpose := i.Purpose == "STORE_SUBSCRIPTION_GRACE" || i.Purpose == "STORE_SUBSCRIPTION_HOLD" || i.Purpose == "STORE_SUBSCRIPTION_EXPIRED" || i.Purpose == "STORE_SUBSCRIPTION_REVOKED"
 	return (booking && !waitlist && !store && i.Purpose != "WAITLIST_AVAILABLE" && !storePurpose) ||
 		(!booking && waitlist && !store && i.Purpose == "WAITLIST_AVAILABLE") ||
 		(!booking && !waitlist && store && storePurpose)

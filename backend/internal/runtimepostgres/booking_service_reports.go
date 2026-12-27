@@ -11,11 +11,12 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
-// SubmitBookingServiceReport records a client allegation, never a confirmed
+// SubmitBookingServiceReport records a participant allegation, never a confirmed
 // safety incident. Booking ownership is derived inside the transaction.
-func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, bookingID, kind string) (string, error) {
+func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, bookingID, kind, role string) (string, error) {
 	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) ||
-		(kind != "COMPLAINT" && kind != "SAFETY_REPORT" && kind != "TECHNICAL_FAILURE") {
+		(role != "CLIENT" && role != "SPECIALIST") ||
+		(kind != "TECHNICAL_FAILURE" && (role != "CLIENT" || (kind != "COMPLAINT" && kind != "SAFETY_REPORT"))) {
 		return "", specialist.ErrFeedbackInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
@@ -29,7 +30,7 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 		return "", err
 	}
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+bookingServiceReportScopeSQL+`)`, bookingID, actor).Scan(&allowed)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+bookingServiceReportScopeSQL+`)`, bookingID, actor, role).Scan(&allowed)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +41,7 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 		if _, err = tx.ExecContext(ctx, `SELECT id FROM bookings WHERE id=$1::uuid FOR UPDATE`, bookingID); err != nil {
 			return "", err
 		}
-		err = tx.QueryRowContext(ctx, `SELECT apgic_booking_technical_report_eligible($1::uuid) OR EXISTS(SELECT 1 FROM booking_service_reports r WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE' AND COALESCE(to_jsonb(r)->>'reporter_role','CLIENT')='CLIENT')`, bookingID).Scan(&allowed)
+		err = tx.QueryRowContext(ctx, `SELECT apgic_booking_technical_report_eligible($1::uuid) OR EXISTS(SELECT 1 FROM booking_service_reports WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE' AND reporter_role=$2)`, bookingID, role).Scan(&allowed)
 		if err != nil {
 			return "", err
 		}
@@ -48,7 +49,7 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 			return "", specialist.ErrFeedbackNotEligible
 		}
 		var previous string
-		err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports r WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE' AND COALESCE(to_jsonb(r)->>'reporter_role','CLIENT')='CLIENT'`, bookingID).Scan(&previous)
+		err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports WHERE booking_id=$1::uuid AND kind='TECHNICAL_FAILURE' AND reporter_role=$2`, bookingID, role).Scan(&previous)
 		if err == nil {
 			return previous, tx.Commit()
 		}
@@ -60,12 +61,12 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 	if err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_service_reports(id,booking_id,kind)
-		VALUES($1::uuid,$2::uuid,$3) ON CONFLICT DO NOTHING`, id, bookingID, kind); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO booking_service_reports(id,booking_id,kind,reporter_role)
+		VALUES($1::uuid,$2::uuid,$3,$4) ON CONFLICT(booking_id,reporter_role,kind) DO NOTHING`, id, bookingID, kind, role); err != nil {
 		return "", err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports r
-		WHERE booking_id=$1::uuid AND kind=$2 AND COALESCE(to_jsonb(r)->>'reporter_role','CLIENT')='CLIENT'`, bookingID, kind).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT id::text FROM booking_service_reports
+		WHERE booking_id=$1::uuid AND kind=$2 AND reporter_role=$3`, bookingID, kind, role).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", specialist.ErrFeedbackNotEligible
 	}
@@ -75,32 +76,30 @@ func (c *Checker) SubmitBookingServiceReport(ctx context.Context, actor, booking
 	return id, tx.Commit()
 }
 
-// The bridge reads only CLIENT receipts even after schema 204 adds a role.
-// Untargeted conflict handling preserves writes under both unique-key shapes.
 // A single owner scope for writes and receipt reads. Restricted accounts and
 // deletion-in-progress cannot retrieve reports through a historical booking.
 const bookingServiceReportScopeSQL = `SELECT b.id FROM bookings b
  JOIN booking_slots s ON s.id=b.slot_id
- WHERE b.id=$1::uuid AND b.client_identity_id=$2::uuid
+ WHERE b.id=$1::uuid AND (($3='CLIENT' AND b.client_identity_id=$2::uuid)
+ OR ($3='SPECIALIST' AND s.specialist_identity_id=$2::uuid))
  AND s.tenant_scope='specialist/live'
  AND b.state IN ('CONFIRMED','COMPLETED','NO_SHOW','CANCELLED')
  AND NOT apgic_account_restricted($2::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests
  WHERE identity_id=$2::uuid AND state<>'REQUESTED')`
 
-func (c *Checker) ReadBookingServiceReports(ctx context.Context, actor, bookingID string) (specialist.BookingServiceReportView, error) {
-	view := specialist.BookingServiceReportView{IdentityID: actor, BookingID: bookingID, ReporterRole: "CLIENT", Reports: []specialist.BookingServiceReport{}}
-	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) {
+func (c *Checker) ReadBookingServiceReports(ctx context.Context, actor, bookingID, role string) (specialist.BookingServiceReportView, error) {
+	view := specialist.BookingServiceReportView{IdentityID: actor, BookingID: bookingID, ReporterRole: role, Reports: []specialist.BookingServiceReport{}}
+	if !feedbackUUID.MatchString(actor) || !feedbackUUID.MatchString(bookingID) || (role != "CLIENT" && role != "SPECIALIST") {
 		return view, specialist.ErrFeedbackInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	rows, err := c.db.QueryContext(ctx, `SELECT r.id::text,r.kind,COALESCE(d.outcome,'RECEIVED'),r.created_at,d.decided_at,apgic_booking_technical_report_eligible(owned.id)
  FROM (`+bookingServiceReportScopeSQL+`) owned
- LEFT JOIN booking_service_reports r ON r.booking_id=owned.id
- AND COALESCE(to_jsonb(r)->>'reporter_role','CLIENT')='CLIENT'
+ LEFT JOIN booking_service_reports r ON r.booking_id=owned.id AND r.reporter_role=$3
  LEFT JOIN booking_service_report_decisions d ON d.report_id=r.id
- ORDER BY r.created_at,r.id`, bookingID, actor)
+ ORDER BY r.created_at,r.id`, bookingID, actor, role)
 	if err != nil {
 		return view, err
 	}

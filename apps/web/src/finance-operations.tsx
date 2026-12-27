@@ -2,6 +2,8 @@
 
 import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
 
+import FinanceStoreSubscriptionReadback from "./finance-store-subscription-readback";
+import FinanceLiveEventRefundReadback from "./finance-live-event-refund-readback";
 import FinanceCaptureReadback from "./finance-capture-readback";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FinanceOpenDiscrepancy, FinanceOpenDiscrepancyList, FinanceDiscrepancyReadback } from "../../../packages/contracts/src/generated/apgic-v1";
@@ -263,6 +265,8 @@ export default function FinanceOperationsQueue() {
                 {mfaState === "ERROR" ? <p role="alert">MFA не подтверждён.</p> : null}
               </section>}
       {state === "READY" && <FinanceCaptureReadback onStepUpRequired={()=>setMfaState("IDLE")}/>}
+      {state === "READY" && <FinanceLiveEventRefundReadback onStepUpRequired={()=>setMfaState("IDLE")}/>}
+      {state === "READY" && <FinanceStoreSubscriptionReadback onStepUpRequired={()=>setMfaState("IDLE")}/>}
       {state === "READY" && <VariableCostAttribution onStepUpRequired={()=>setMfaState("IDLE")}/>}
       <p>Очередь показывает только расхождения, подтверждённые серверной сверкой с платёжным провайдером. APGIC не хранит и не переводит деньги.</p>
       <button type="button" onClick={() => void verifyQueue()} disabled={state === "LOADING" || checkingReadback || submitting}>

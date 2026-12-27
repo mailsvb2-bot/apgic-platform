@@ -91,6 +91,7 @@ type Registration struct {
 	PaymentVerified bool      `json:"payment_verified"`
 	Notices         []Notice  `json:"notices,omitempty"`
 	EventState      State     `json:"event_state,omitempty"`
+	Attendance      string    `json:"attendance,omitempty"`
 }
 type Access struct {
 	Allowed       bool   `json:"allowed"`

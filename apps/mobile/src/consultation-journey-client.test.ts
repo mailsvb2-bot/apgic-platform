@@ -148,3 +148,20 @@ test("only explicit room authority rejection retires the pending request key",as
    assert.equal(consultationJoinMustRenewKey(error),false);return true;
  });
 });
+
+test("selected specialist appointment binds subsequent readiness and join to exact signed identity",async()=>{
+ const expectedIdentity="11111111-1111-4111-8111-111111111111";
+ const scoped={...cfg,expectedIdentity};
+ let reads=0;
+ const both={...ready,role:"SPECIALIST",client_ready_at:"2026-10-12T11:00:00Z",specialist_ready_at:"2026-10-12T11:00:00Z"} as const;
+ await readConsultationReadiness(scoped,id,async(_url,init)=>{
+  assert.equal(init.headers["X-Consultation-Participant-Identity"],expectedIdentity);reads++;
+  return {status:200,async json(){return both;}};
+ });
+ await assert.rejects(requestConsultationJoin(scoped,id,"owned-specialist-join-0001",async(_url,init)=>{
+  assert.equal(init.headers["X-Consultation-Participant-Identity"],expectedIdentity);reads++;
+  return {status:403,async json(){return {code:"CONSULT_PARTICIPANT_CHANGED"};}};
+ }),/CONSULT_SESSION_REQUIRED/);
+ assert.equal(reads,2);
+ await assert.rejects(readConsultationReadiness({...cfg,expectedIdentity:"not-a-uuid"},id,async()=>{throw Error("transport must not run");}),/CONSULT_PARTICIPANT_INVALID/);
+});

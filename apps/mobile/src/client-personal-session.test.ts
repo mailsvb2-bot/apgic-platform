@@ -91,7 +91,7 @@ test("native consultation package preparation uses the signed client owner and n
  const actor="00000000-0000-4000-8000-000000000001",product="00000000-0000-4000-8000-000000000002",offer="00000000-0000-4000-8000-000000000003";
  const terms={id:actor,product_id:product,product_name:"Пакет",specialist_offer_id:offer,service_name:"Консультация",revision:1,session_units:5,validity_days:90,amount_minor:825000,currency:"RUB",created_at:"2026-12-25T13:00:00Z",eligible:true,planned_unit_amounts_minor:[150000,160000,170000,170000,175000]};
  const preparation={id:offer,identity_id:actor,terms,state:"PREPARED",expires_at:"2026-12-25T13:10:00Z",checkout_state:consultationPackageBlocked,order_created:false,service_access:false};
- const view={identity_id:actor,checkout_state:consultationPackageBlocked,offers:[terms],preparations:[preparation]};
+ const view={identity_id:actor,checkout_state:consultationPackageBlocked,offers:[terms],preparations:[preparation],current_preparations:[preparation]};
  const reply=await readPersonalSessionJSON(session,consultationPackagePath,{},()=>true,async(url,init)=>{assert.equal(url,session.baseURL+consultationPackagePath);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);return new Response(JSON.stringify(view));});
  const read=consultationPackageReadback(reply.status,reply.value,actor);
  assert.equal(read.preparations[0].service_access,false);
@@ -101,4 +101,16 @@ test("native consultation package preparation uses the signed client owner and n
  assert.equal(requireConsultationPackagePreparation(prepared.value,actor).order_created,false);
  assert.throws(()=>requireConsultationPackagePreparation({...preparation,identity_id:product},actor),/SESSION_CHANGED/);
  assert.throws(()=>requireConsultationPackagePreparation({...preparation,service_access:true},actor),/INVALID/);
+});
+
+test("personal Academy history allows only exact signed GET surfaces",async()=>{
+ const id="00000000-0000-4000-8000-000000000008",base="/v1/academy/bank/orders";
+ for(const path of [base,base+"?cursor="+id,base+"/"+id]){
+  const reply=await readPersonalSessionJSON(session,path,{},()=>true,async(url,init)=>{
+   assert.equal(url,session.baseURL+path);assert.equal(init?.cache,"no-store");return new Response("{}",{status:200});});
+  assert.equal(reply.status,200);
+ }
+ const denied:typeof fetch=async()=>{assert.fail("private read escaped exact route");};
+ for(const [path,init] of [[base,{method:"POST"}],[base+"/"+id,{method:"POST"}],[base,{body:"{}"}],[base+"/../orders",{}],[base+"?cursor="+id+"&extra=1",{}],["/v1/academy/courses/"+id+"/checkout",{}]] as const)
+  await assert.rejects(readPersonalSessionJSON(session,path,init,()=>true,denied),/PERSONAL_REQUEST_INVALID/);
 });

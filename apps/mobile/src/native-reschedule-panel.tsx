@@ -74,7 +74,10 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   <Pressable accessibilityRole="button" accessibilityLabel={label(open?"Скрыть предложения":"Перенести консультацию / предложения")} accessibilityState={{expanded:open,disabled:busy,busy}} disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
   {incoming>0&&<Text accessibilityRole="summary" accessibilityLiveRegion="polite">На согласование: {incoming}</Text>}
   {snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.ends_at)>Date.now()&&<Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void run(async current=>{
-   if(!current())return;await Linking.openURL(canonicalAPGICOrigin+bookingCalendarPagePath(bookingID));
+   const fresh=await refresh(current);
+   if(!current())return;
+   if(!fresh||fresh.booking.state!=="CONFIRMED"||Date.parse(fresh.booking.ends_at)<=Date.now())throw Error("Экспорт записи больше недоступен.");
+   await Linking.openURL(canonicalAPGICOrigin+bookingCalendarPagePath(bookingID));
   })}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
   {!open&&error&&<Text accessibilityRole="summary" accessibilityLiveRegion="polite">{error}</Text>}
   {open&&<>

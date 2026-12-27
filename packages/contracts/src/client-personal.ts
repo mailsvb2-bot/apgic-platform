@@ -164,3 +164,38 @@ export const personalProgressLabel: Record<ClientPersonalCheckInInput["progress_
 export function personalConsultationMayOpen(booking:ClientPersonalBooking,history:boolean):boolean{
   return validConsultationBookingID(booking.booking_id)&&(history?booking.state==="COMPLETED"&&booking.consultation_state==="COMPLETED":booking.state==="CONFIRMED");
 }
+
+export type ConsultationPurchaseEntry = Omit<ClientPersonalBooking,"order_id"|"consultation_purchase"|"client_progress"|"match_satisfaction"> & {
+ order_id:string;order_created_at:string;consultation_purchase:ConsultationPurchase;
+};
+export type ConsultationPurchasePage={identity_id:string;observed_at:string;items:ConsultationPurchaseEntry[];next_cursor?:string};
+const purchaseUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function consultationPurchasesPath(after="",limit=20):string{
+ if((after&&!purchaseUUID.test(after))||!Number.isInteger(limit)||limit<1||limit>50)throw Error("CONSULTATION_PURCHASE_PAGE_INVALID");
+ const q=new URLSearchParams({limit:String(limit)});if(after)q.set("after",after);
+ return "/v1/client/personal/consultation-purchases?"+q;
+}
+export function requireConsultationPurchasePage(raw:unknown,expectedIdentity:string,limit=20):ConsultationPurchasePage{
+ const fail=()=>new Error("CONSULTATION_PURCHASE_PAGE_INVALID");
+ if(!raw||typeof raw!=="object"||!purchaseUUID.test(expectedIdentity))throw fail();
+ const page=raw as ConsultationPurchasePage;
+ if(page.identity_id!==expectedIdentity)throw Error("CONSULTATION_PURCHASE_SESSION_CHANGED");
+ if(typeof page.observed_at!=="string"||!Number.isFinite(Date.parse(page.observed_at))||!Array.isArray(page.items)||page.items.length>limit)throw fail();
+ const orders=new Set<string>(),bookings=new Set<string>();let last=Infinity;
+ for(const row of page.items){
+  if(!validBooking(row)||!purchaseUUID.test(row.booking_id)||typeof row.order_id!=="string"||!purchaseUUID.test(row.order_id)||
+   typeof row.order_created_at!=="string"||!Number.isFinite(Date.parse(row.order_created_at))||Date.parse(row.order_created_at)>last||
+   !row.consultation_purchase||!validPurchase(row.consultation_purchase)||orders.has(row.order_id)||bookings.has(row.booking_id))throw fail();
+  last=Date.parse(row.order_created_at);orders.add(row.order_id);bookings.add(row.booking_id);
+ }
+ if(page.next_cursor!==undefined&&(!purchaseUUID.test(page.next_cursor)||page.items.length!==limit||page.next_cursor!==page.items.at(-1)?.order_id))throw fail();
+ return page;
+}
+// Payment is not entry authorization: the linked canonical consultation
+// runtime must still verify identity, current readiness and provider evidence.
+export function consultationPurchaseMayOpen(row:ConsultationPurchaseEntry):"ACTIVE"|"REVIEW"|null{
+ const p=row.consultation_purchase;
+ if(!p.payment_verified||p.requires_reconciliation)return null;
+ if(personalConsultationMayOpen(row,true))return "REVIEW";
+ return p.refund_state==="NOT_REQUESTED"&&personalConsultationMayOpen(row,false)?"ACTIVE":null;
+}

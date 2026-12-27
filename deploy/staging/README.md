@@ -277,3 +277,22 @@ remain outside GitHub. GitHub versions the provisioning instructions and
 scripts, not a copy of staging user data. A fresh host still requires
 authorized host verification, TLS certificate issuance, private secrets and
 real external event proof before production claims.
+
+### Participant report schema transition (migration 204)
+
+Deploy the verified client-report compatibility bridge **first**, and confirm
+the actual running API reports its exact deployed SHA and
+`booking_report_compatibility: participant-receipts-v1` in `/v1/meta`.
+Only then deploy the participant technical-support release with migration 204.
+The target updater rejects a skipped bridge or mismatched live binary before
+building or applying migrations. A fresh pre-204 system uses this same sequence.
+
+Migration 204 preserves existing client receipts and their independent
+decisions. A binary older than the bridge must not run against schema 204:
+it does not distinguish the specialist's receipt from the client's receipt.
+If recovery requires withdrawing the specialist feature, use only the verified
+bridge-compatible binary under the existing approved recovery procedure; the
+database and role-isolated receipts must remain intact. The ordinary updater
+remains forward-only; this is not a new rollback command or permission to
+alter a live database. For a normal forward recovery release, preserve
+migration 204 and the bridge-compatible report reader.

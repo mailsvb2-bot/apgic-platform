@@ -174,6 +174,14 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 		t.Fatal("owner order not found")
 		return finance.SpecialistHistoryItem{}
 	}
+	mismatch := httptest.NewRequest(http.MethodGet, "https://localhost/v1/finance/specialist/orders", nil)
+	mismatch.AddCookie(cookie(financeTestSpecialistID))
+	mismatch.Header.Set("X-Finance-Identity", financeTestClientID)
+	mismatchReply := httptest.NewRecorder()
+	api.ServeHTTP(mismatchReply, mismatch)
+	if mismatchReply.Code != 403 {
+		t.Fatalf("identity mismatch disclosed history: %d %s", mismatchReply.Code, mismatchReply.Body)
+	}
 	read("", "", 401)
 	read(financeTestClientID, "?after="+financeTestOrderID, 404)
 	for _, item := range read(financeTestClientID, "", 200).Items {
@@ -181,7 +189,25 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 			t.Fatal("buyer saw specialist sale")
 		}
 	}
-	state("NOT_INSTRUCTED", "NOT_ELIGIBLE", nil)
+	assertNotices := func(item finance.SpecialistHistoryItem, want ...string) {
+		t.Helper()
+		actual := make(map[string]bool)
+		for _, n := range item.Notices {
+			if n.ID == "" || n.CreatedAt.IsZero() || n.DeliveryStatus != "TRANSPORT_NOT_CONFIGURED" || actual[n.Purpose] {
+				t.Fatalf("unverified or duplicate finance notice: %+v", n)
+			}
+			actual[n.Purpose] = true
+		}
+		if len(actual) != len(want) {
+			t.Fatalf("notices=%v want=%v", actual, want)
+		}
+		for _, purpose := range want {
+			if !actual[purpose] {
+				t.Fatalf("missing notice=%s", purpose)
+			}
+		}
+	}
+	assertNotices(state("NOT_INSTRUCTED", "NOT_ELIGIBLE", nil))
 	result, e := store.SettleOrder(ctx, financeTestOrderID)
 	if e != nil || result.Status != "INSTRUCTED" {
 		t.Fatalf("settle %v %+v", e, result)
@@ -222,10 +248,12 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 	}
 	settle := FinanceEvidencePayload{EvidenceKind: "SETTLEMENT_EXECUTED", SettlementInstructionID: result.SettlementInstructionID, ProviderReference: "bank/settled", GrossAmountMinor: 20000, Currency: "RUB"}
 	signed(settle, false, 401)
-	state("INSTRUCTED", "AWAITING_PROVIDER_ELIGIBILITY", nil)
+	assertNotices(state("INSTRUCTED", "AWAITING_PROVIDER_ELIGIBILITY", nil))
 	settledAt := signed(settle, true, 200)
 	if item := state("PROVIDER_SETTLED", "AWAITING_PROVIDER_ELIGIBILITY", nil); !item.SettlementConfirmedAt.Equal(settledAt) {
 		t.Fatal("wrong settlement date")
+	} else {
+		assertNotices(item, "FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST")
 	}
 	eligible := true
 	signed(FinanceEvidencePayload{EvidenceKind: "PAYOUT_ELIGIBILITY", SettlementInstructionID: result.SettlementInstructionID, ProviderReference: "bank/eligible", PayoutEligible: &eligible, ComplianceEvidenceRef: "bank/kyc", Currency: "RUB"}, true, 200)
@@ -238,12 +266,26 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 	final.EvidenceKind, final.BankStatus, final.BankObservationSource = "PAYOUT_EXECUTED", "COMPLETED", "GET_STATE"
 	signed(final, true, 409)
 	signed(accepted, true, 200)
-	state("PROVIDER_SETTLED", "INSTRUCTED", nil)
+	assertNotices(state("PROVIDER_SETTLED", "INSTRUCTED", nil), "FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST")
 	wrong := final
 	wrong.GrossAmountMinor = 17999
 	signed(wrong, true, 409)
 	paidAt := signed(final, true, 200)
-	state("PROVIDER_SETTLED", "PROVIDER_PAID_OUT", &paidAt)
+	paidItem := state("PROVIDER_SETTLED", "PROVIDER_PAID_OUT", &paidAt)
+	assertNotices(paidItem, "FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST", "FINANCE_PAYOUT_CONFIRMED_SPECIALIST")
+	// Fresh receipt identity for the same provider fact must not duplicate
+	// the already committed internal settlement notice.
+	signed(settle, true, 200)
+	assertNotices(state("PROVIDER_SETTLED", "PROVIDER_PAID_OUT", &paidAt), "FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST", "FINANCE_PAYOUT_CONFIRMED_SPECIALIST")
+	var noticeCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM notification_intents WHERE finance_evidence_id IS NOT NULL AND recipient_identity_id=$1::uuid`, financeTestSpecialistID).Scan(&noticeCount); err != nil || noticeCount != 2 {
+		t.Fatalf("committed notice count %d %v", noticeCount, err)
+	}
+	// No provider dispatch can be created even if a future worker tries.
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO notification_deliveries(id,intent_id,channel,endpoint_ref,provider_instance_id,delivery_idempotency_key,state,created_at,updated_at)
+      VALUES(gen_random_uuid(),$1::uuid,'EMAIL','synthetic', $2::uuid,'finance-test-closed','PENDING',now(),now())`, paidItem.Notices[0].ID, financeTestProviderB); err == nil || !strings.Contains(err.Error(), "specialist finance notification transport is not configured") {
+		t.Fatalf("transport was not closed: %v", err)
+	}
 	// Signed API and native/Web same-source proof performed before/after conflict.
 	browser := func(want string) {
 		t.Helper()
@@ -286,6 +328,41 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 	item := state("PROVIDER_SETTLED", "BLOCKED", nil)
 	if item.Status.PayoutReasonCode != "PAYOUT_BANK_FINAL_STATUS_CONFLICT" {
 		t.Fatalf("conflict not exposed: %+v", item.Status)
+	}
+	assertNotices(item, "FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST", "FINANCE_PAYOUT_REVIEW_SPECIALIST")
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM notification_intents WHERE finance_evidence_id IS NOT NULL AND recipient_identity_id=$1::uuid`, financeTestSpecialistID).Scan(&noticeCount); err != nil || noticeCount != 3 {
+		t.Fatalf("historical notice count %d %v", noticeCount, err)
+	}
+	admin := id()
+	if _, err := store.db.ExecContext(ctx, "INSERT INTO identities(id) VALUES($1::uuid)", admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PlatformAdminRecords(ctx, admin, "notifications", ""); err == nil {
+		t.Fatal("ungranted admin read")
+	}
+	if err := store.SetPlatformAdminGrant(ctx, admin, "ci-operator", "synthetic-finance-notice", false); err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.PlatformAdminRecords(ctx, admin, "notifications", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adminPage struct {
+		Items []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Action string `json:"action"`
+		} `json:"items"`
+	}
+	if err = json.Unmarshal(records, &adminPage); err != nil {
+		t.Fatal(err)
+	}
+	adminStatuses := map[string]string{}
+	for _, row := range adminPage.Items {
+		adminStatuses[row.Action] = row.Status
+	}
+	if adminStatuses["FINANCE_PAYOUT_CONFIRMED_SPECIALIST"] != "SUPPRESSED_STALE" || adminStatuses["FINANCE_PAYOUT_REVIEW_SPECIALIST"] != "TRANSPORT_NOT_CONFIGURED" || adminStatuses["FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST"] != "TRANSPORT_NOT_CONFIGURED" {
+		t.Fatalf("unreliable admin projection: %s", records)
 	}
 	browser("BLOCKED")
 	// A revoked account cannot retrieve either page or known order cursor.

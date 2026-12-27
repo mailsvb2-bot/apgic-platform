@@ -6,6 +6,11 @@ const timestamp=(value:unknown):value is string=>typeof value==="string"&&Number
 const paymentStates=["NOT_STARTED","CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"];
 const refundStates=["NOT_REQUESTED","REQUESTED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"];
 const invalid=()=>new Error("FINANCE_HISTORY_INVALID");
+const noticeLabels={
+ FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST:"Расчёт подтверждён провайдером",
+ FINANCE_PAYOUT_CONFIRMED_SPECIALIST:"Выплата подтверждена провайдером",
+ FINANCE_PAYOUT_REVIEW_SPECIALIST:"Противоречивые банковские сведения: требуется сверка",
+} as const;
 
 export function requireSpecialistFinanceHistory(raw:unknown,limit:number,identity?:string):SpecialistFinanceHistory {
   if(!raw||typeof raw!=="object")throw invalid();
@@ -26,6 +31,18 @@ export function requireSpecialistFinanceHistory(raw:unknown,limit:number,identit
        ||typeof item.confirmed_refund_minor!=="string"||!/^\d{1,20}$/.test(item.confirmed_refund_minor)
        ||BigInt(item.confirmed_refund_minor)>BigInt(status.total_amount_minor)
        ||(BigInt(item.confirmed_refund_minor)>0n&&!item.payment_captured_at))throw invalid();
+    if(item.notices!==undefined){
+      if(!Array.isArray(item.notices)||item.notices.length>3)throw invalid();
+      const roles=new Set<string>(),noticeIDs=new Set<string>();
+      for(const notice of item.notices){
+        if(!notice||!uuid.test(notice.notice_id)||noticeIDs.has(notice.notice_id)||roles.has(notice.purpose)
+          ||!Object.hasOwn(noticeLabels,notice.purpose)||!timestamp(notice.created_at)||notice.delivery_status!=="TRANSPORT_NOT_CONFIGURED"
+          ||(notice.purpose==="FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST"&&status.settlement_status!=="PROVIDER_SETTLED")
+          ||(notice.purpose==="FINANCE_PAYOUT_CONFIRMED_SPECIALIST"&&status.payout_status!=="PROVIDER_PAID_OUT")
+          ||(notice.purpose==="FINANCE_PAYOUT_REVIEW_SPECIALIST"&&status.payout_reason_code!=="PAYOUT_BANK_FINAL_STATUS_CONFLICT"))throw invalid();
+        noticeIDs.add(notice.notice_id);roles.add(notice.purpose);
+      }
+    }
   }
   if(data.next_cursor!==undefined&&(!uuid.test(data.next_cursor)||data.items.length!==limit||data.next_cursor!==data.items.at(-1)?.status.order_id))throw invalid();
   return data as SpecialistFinanceHistory;
@@ -54,5 +71,6 @@ export function specialistFinanceHistoryLines(item:SpecialistFinanceHistoryItem,
  ["Выплата",describePayout(s)+(item.payout_confirmed_at?" · "+time(item.payout_confirmed_at):"")],
  ["Сверка",reconciliationLabels[s.reconciliation_outcome]],
  ["Фискальный чек","Не подтверждён. История расчёта не является фискальным чеком."],
+ ...(item.notices??[]).map((notice):[string,string]=>[noticeLabels[notice.purpose],"Зарегистрировано в кабинете: "+time(notice.created_at)+". Внешняя доставка не подключена."]),
  ];
 }

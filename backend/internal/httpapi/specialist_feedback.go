@@ -95,71 +95,79 @@ func registerSpecialistFeedback(mux *http.ServeMux, store specialist.Store,
 
 func registerBookingServiceReports(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionConfigErr error) {
 	reports, _ := store.(interface {
-		SubmitBookingServiceReport(context.Context, string, string, string) (string, error)
-		ReadBookingServiceReports(context.Context, string, string) (specialist.BookingServiceReportView, error)
+		SubmitBookingServiceReport(context.Context, string, string, string, string) (string, error)
+		ReadBookingServiceReports(context.Context, string, string, string) (specialist.BookingServiceReportView, error)
 	})
-	mux.HandleFunc("GET /v1/client/bookings/{id}/service-reports", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "private, no-store")
-		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
-		if !ok {
-			return
-		}
-		if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
-			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
-			return
-		}
-		if reports == nil {
-			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "История обращений недоступна.")
-			return
-		}
-		view, err := reports.ReadBookingServiceReports(r.Context(), actor, r.PathValue("id"))
-		if bookingReportFailure(w, r, err) {
-			return
-		}
-		writeJSON(w, http.StatusOK, view)
-	})
-	mux.HandleFunc("POST /v1/booking-service-reports", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "private, no-store")
-		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
-		if !ok {
-			return
-		}
-		if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
-			writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
-			return
-		}
-		if reports == nil {
-			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Приём обращений недоступен.")
-			return
-		}
-		var body struct {
-			BookingID string `json:"booking_id"`
-			Kind      string `json:"kind"`
-		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
-		decoder.DisallowUnknownFields()
-		var extra any
-		if decoder.Decode(&body) != nil || decoder.Decode(&extra) != io.EOF {
-			writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
-			return
-		}
-		id, err := reports.SubmitBookingServiceReport(r.Context(), actor, body.BookingID, body.Kind)
-		if bookingReportFailure(w, r, err) {
-			return
-		}
-		// Do not return a stale RECEIVED after an immutable administrative decision.
-		view, err := reports.ReadBookingServiceReports(r.Context(), actor, body.BookingID)
-		if bookingReportFailure(w, r, err) {
-			return
-		}
-		for _, receipt := range view.Reports {
-			if receipt.ID == id {
-				writeJSON(w, http.StatusOK, receipt)
+	read := func(role string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+			if !ok {
 				return
 			}
+			if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
+				writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
+				return
+			}
+			if reports == nil {
+				writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "История обращений недоступна.")
+				return
+			}
+			view, err := reports.ReadBookingServiceReports(r.Context(), actor, r.PathValue("id"), role)
+			if bookingReportFailure(w, r, err) {
+				return
+			}
+			writeJSON(w, http.StatusOK, view)
 		}
-		writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось подтвердить обращение.")
-	})
+	}
+	submit := func(role string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+			if !ok {
+				return
+			}
+			if expected := r.Header.Get("X-Booking-Report-Identity"); (expected != "" && expected != actor) || r.URL.RawQuery != "" {
+				writeSpecialistError(w, r, http.StatusForbidden, "BOOKING_REPORT_DENIED", "Запись недоступна.")
+				return
+			}
+			if reports == nil {
+				writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Приём обращений недоступен.")
+				return
+			}
+			var body struct {
+				BookingID string `json:"booking_id"`
+				Kind      string `json:"kind"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+			decoder.DisallowUnknownFields()
+			var extra any
+			if decoder.Decode(&body) != nil || decoder.Decode(&extra) != io.EOF {
+				writeSpecialistError(w, r, http.StatusBadRequest, "BOOKING_REPORT_INVALID", "Проверьте данные обращения.")
+				return
+			}
+			id, err := reports.SubmitBookingServiceReport(r.Context(), actor, body.BookingID, body.Kind, role)
+			if bookingReportFailure(w, r, err) {
+				return
+			}
+			// Do not return a stale RECEIVED after an immutable administrative decision.
+			view, err := reports.ReadBookingServiceReports(r.Context(), actor, body.BookingID, role)
+			if bookingReportFailure(w, r, err) {
+				return
+			}
+			for _, receipt := range view.Reports {
+				if receipt.ID == id {
+					writeJSON(w, http.StatusOK, receipt)
+					return
+				}
+			}
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "BOOKING_REPORT_UNAVAILABLE", "Не удалось подтвердить обращение.")
+		}
+	}
+	mux.HandleFunc("GET /v1/client/bookings/{id}/service-reports", read("CLIENT"))
+	mux.HandleFunc("POST /v1/booking-service-reports", submit("CLIENT"))
+	mux.HandleFunc("GET /v1/specialist/bookings/{id}/technical-reports", read("SPECIALIST"))
+	mux.HandleFunc("POST /v1/specialist/booking-technical-reports", submit("SPECIALIST"))
 }
 
 func bookingReportFailure(w http.ResponseWriter, r *http.Request, err error) bool {

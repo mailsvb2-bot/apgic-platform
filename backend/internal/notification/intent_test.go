@@ -38,16 +38,20 @@ func TestDeliveryKeyKeepsOneBusinessIntentAcrossChannels(t *testing.T) {
 }
 
 func TestSubscriptionNoticeUsesLifecycleScopeNotBooking(t *testing.T) {
-	intent := Intent{ID: "intent", StoreLifecycleEventID: "effect", Purpose: "STORE_SUBSCRIPTION_EXPIRED", IdempotencyKey: "notice:effect", DataClass: "TRANSACTIONAL_SUBSCRIPTION", CreatedAt: time.Now()}
-	if _, err := NewTransactional(intent); err != nil {
-		t.Fatal(err)
-	}
-	intent.BookingID = "unrelated-booking"
-	if _, err := NewTransactional(intent); err == nil {
-		t.Fatal("subscription notice borrowed a booking scope")
-	}
-	intent.StoreLifecycleEventID = ""
-	if _, err := NewTransactional(intent); err == nil {
-		t.Fatal("subscription notice lacked lifecycle scope")
+	for _, purpose := range []string{"STORE_SUBSCRIPTION_EXPIRED", "STORE_SUBSCRIPTION_REVOKED"} {
+		t.Run(purpose, func(t *testing.T) {
+			intent := Intent{ID: "intent", StoreLifecycleEventID: "effect", Purpose: purpose, IdempotencyKey: "notice:effect", DataClass: "TRANSACTIONAL_SUBSCRIPTION", CreatedAt: time.Now()}
+			if _, err := NewTransactional(intent); err != nil {
+				t.Fatal(err)
+			}
+			intent.BookingID = "unrelated-booking"
+			if _, err := NewTransactional(intent); err == nil {
+				t.Fatal("subscription notice borrowed a booking scope")
+			}
+			intent.StoreLifecycleEventID = ""
+			if _, err := NewTransactional(intent); err == nil {
+				t.Fatal("subscription notice lacked lifecycle scope")
+			}
+		})
 	}
 }

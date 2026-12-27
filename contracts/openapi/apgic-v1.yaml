@@ -4,6 +4,74 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/specialist/workspace:
+    get:
+      operationId: readSpecialistWorkspace
+      summary: Read the signed specialist's current owner-scoped calendar and booking history
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: until, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: X-Specialist-Workspace-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Exact signed identity and range with owner-scoped entries, no private client data or room grant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistWorkspaceView' }
+        '400': { description: Invalid period }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner changed }
+        '503': { description: Canonical workspace unavailable }
+  /v1/specialist/bookings/{id}/technical-reports:
+    get:
+      operationId: readSpecialistBookingTechnicalReports
+      summary: Read the signed specialist's independent technical-support receipt for an owned consultation
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Booking-Report-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The specialist's own receipt only, not client complaints or medical evidence
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistTechnicalReportView' }
+        '400': { description: Invalid booking identifier }
+        '401': { description: Signed session required }
+        '403': { description: Non-owner or restricted account }
+        '503': { description: Report owner unavailable }
+  /v1/specialist/booking-technical-reports:
+    post:
+      operationId: submitSpecialistBookingTechnicalReport
+      summary: Register an independent technical-support report based on canonical consultation failure
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Booking-Report-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [booking_id, kind]
+              properties:
+                booking_id: { type: string, format: uuid }
+                kind: { type: string, enum: [TECHNICAL_FAILURE] }
+      responses:
+        '200':
+          description: Canonical immutable receipt, no financial or consultation lifecycle effect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistTechnicalReportReceipt' }
+        '400': { description: Invalid report request }
+        '401': { description: Signed session required }
+        '403': { description: Owner or canonical technical failure not confirmed }
+        '503': { description: Receipt status unavailable; read before trying again }
   /v1/academy/me/learning-notices:
     get:
       operationId: readAcademyLearningNotices
@@ -116,6 +184,34 @@ paths:
         '403': { description: Account authorization denied }
         '404': { description: Cursor not within commercial owner scope }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/my-enrollments:
+    get:
+      operationId: readAcademyEnrollmentPage
+      summary: Read the current learner's bounded enrollment page or exact resume projection
+      description: Cursor and selected enrollment are mutually exclusive and owner-scoped. Exact selection reports canonical progress and next available action without issuing certificates or material access. Revoked access reports no lesson identifiers or counts. No writes.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+        - name: selected
+          in: query
+          schema: { type: string, format: uuid }
+        - name: X-Academy-Identity
+          in: header
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Private no-store enrollment readback
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyEnrollmentPage' }
+        '400': { description: Invalid query }
+        '401': { description: Trusted session required }
+        '403': { description: Owner unavailable }
+        '404': { description: Enrollment or cursor not found }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/bank/orders:
     get:
       operationId: getAcademyBankOrderHistory
@@ -335,18 +431,74 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/client/personal/consultation-purchases:
+    get:
+      operationId: getClientConsultationPurchases
+      description: Signed client's canonical consultation order history in immutable purchase chronology. No payment or service access action.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Consultation-Purchase-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50 }
+        - name: after
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Owner-scoped original orders, current financial and booking states.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationPurchasePage' }
+        '400':
+          description: Invalid cursor or limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401':
+          description: Signed client identity required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '403':
+          description: Current signed owner differs from expected view.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '404':
+          description: Cursor unavailable to signed owner.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503':
+          description: Canonical history unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
   /v1/client/personal/consultation-packages:
     get:
       operationId: getClientConsultationPackagePreparations
       description: Signed owner readback of explicit package terms and nonbinding preparations. Payment, slot reservation and service access are unavailable.
       security: [{ ClientSession: [] }]
+      parameters:
+        - { name: offer_cursor, in: query, schema: { type: string, format: uuid } }
+        - { name: preparation_cursor, in: query, schema: { type: string, format: uuid } }
+        - { name: X-Checkout-Identity, in: header, schema: { type: string, format: uuid } }
       responses:
         '200':
-          description: Current actor and bounded package history.
+          description: Current actor, independently paged offers and history, exact current preparation for visible offers.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConsultationPackageView' }
         '401': { description: Signed identity required. }
+        '403': { description: Current account denied or changed. }
+        '404': { description: Cursor unavailable in current scope. }
         '503': { description: Canonical owner unavailable. }
   /v1/client/personal/consultation-packages/{productID}/preparation:
     post:
@@ -357,6 +509,7 @@ paths:
         - { name: productID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
         - { name: X-APGIC-Request, in: header, required: true, schema: { type: string, enum: [consultation-package-v1] } }
+        - { name: X-Checkout-Identity, in: header, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
@@ -381,6 +534,7 @@ paths:
       parameters:
         - { name: preparationID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: X-APGIC-Request, in: header, required: true, schema: { type: string, enum: [consultation-package-v1] } }
+        - { name: X-Checkout-Identity, in: header, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Cancelled or already terminal nonbinding preparation, no refund claims.
@@ -1159,6 +1313,7 @@ paths:
     parameters:
       - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: productID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: X-Checkout-Identity, in: header, schema: { type: string, format: uuid } }
     get:
       operationId: getConsultationPackageConfiguration
       security: [{ ClientSession: [] }]
@@ -2276,6 +2431,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/BookingFulfillment'
   /v1/consultations/{bookingID}/ready:
+    parameters:
+      - { name: X-Consultation-Participant-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getConsultationReadiness
       summary: Check both real participants' persisted readiness without inferring media presence
@@ -2310,6 +2467,8 @@ paths:
         '404': { description: Booking not accessible }
         '503': { description: Provider or storage unavailable }
   /v1/consultations/{bookingID}/join:
+    parameters:
+      - { name: X-Consultation-Participant-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     post:
       operationId: issueConsultationRoomJoin
       summary: Issue a short-lived provider-scoped room credential after both participants are ready and entitlement is current
@@ -2331,6 +2490,8 @@ paths:
         '409': { description: Credential was issued but durable grant authorization rejected }
         '503': { description: CommunicationProvider unavailable or issuer failed }
   /v1/consultations/{bookingID}/timeline:
+    parameters:
+      - { name: X-Consultation-Participant-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getConsultationTimeline
       summary: Read durable signed provider facts and technical failure history without media or transcript
@@ -2347,6 +2508,8 @@ paths:
         '404': { description: Booking absent or foreign }
         '503': { description: PostgreSQL unavailable }
   /v1/consultations/{bookingID}/outcome:
+    parameters:
+      - { name: X-Consultation-Participant-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getConsultationClientOutcome
       summary: Read personal self-reported progress after verified provider completion
@@ -2385,6 +2548,8 @@ paths:
         '409': { description: Outcome not completed or key reused with changed fields }
         '503': { description: Canonical outcome storage unavailable }
   /v1/consultations/{bookingID}/result:
+    parameters:
+      - { name: X-Consultation-Participant-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getConsultationResult
       summary: Read provider-signed consultation outcome owned by APGIC PostgreSQL
@@ -2646,6 +2811,32 @@ paths:
         '401': { description: Trusted client session is required }
         '404': { description: Cursor is not owned by the session identity }
         '503': { description: History unavailable }
+  /v1/live-events/me/purchases/{holdID}:
+    get:
+      operationId: getLiveEventPurchaseDetail
+      description: Signed exact owned original paid seat and canonical receipt evidence. No financial operation or media grant.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: holdID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Live-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact owned reservation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveEventPurchaseDetail' }
+        '400': { description: Invalid hold }
+        '401': { description: Trusted client session required }
+        '403': { description: Owner scope changed }
+        '404': { description: Hold not owned }
+        '503': { description: Detail unavailable }
   /v1/live-events/me/registrations:
     get:
       operationId: listMyFreeLiveEventRegistrations
@@ -2732,6 +2923,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/subscriptions/{entitlementID}/observations:
+    get:
+      operationId: listMySubscriptionObservations
+      description: Exact owner-bound, signed applied nonfinancial access observations, immutable event cursor, not renewal or financial evidence.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: entitlementID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Subscription-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact signed observation page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoreSubscriptionObservationPage' }
+        '400': { description: Invalid page }
+        '401': { description: Client session required }
+        '403': { description: Owner scope changed or restricted }
+        '404': { description: Entitlement or cursor not owned }
+        '503': { description: History unavailable }
+
   /v1/finance/ai-packages:
     get:
       operationId: listMyAIPackages
@@ -2831,6 +3055,152 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/operations/capture-attempts/{attemptID}/observation:
+    post:
+      operationId: requestFinanceCaptureObservation
+      summary: Seed existing read-only bank observation schedule for an exact eligible capture attempt
+      description: Requires audited active finance operator grant, current identity and fresh TOTP. Seeds only a previously unscheduled eligible stale attempt; repeated requests preserve the original schedule, cooldown and results. Does not call a bank, create a capture, authorize payment, grant access, or retry a refund.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: attemptID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Finance-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store exact evidence snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceCaptureReadback'
+        '400':
+          description: Invalid attempt identifier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: No current operator authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Bank attempt not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '428':
+          description: Fresh TOTP step-up required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Evidence unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/operations/live-event-refunds/{refundID}:
+    get:
+      operationId: readFinanceLiveEventRefund
+      summary: Read exact persisted T-Bank live event refund evidence independently of queue pagination
+      description: Requires an audited active finance operator grant and fresh TOTP for this signed session. Returns historical bank observation, original event hold/order/attempt and canonical signed reversal separately. Does not perform a bank request, refund, retry, payment, media or settlement.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: refundID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Finance-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: No-store exact evidence snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceLiveEventRefundReadback'
+        '400':
+          description: Invalid refund identifier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Trusted session required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: No current operator authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Live event refund not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '428':
+          description: Fresh TOTP step-up required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: Evidence unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/finance/operations/store-subscriptions/{entitlementID}:
+    get:
+      operationId: readFinanceStoreSubscription
+      description: MFA exact local subscription support diagnosis; distinguishes signed original purchase, applied nonfinancial observation and legacy lifecycle, never renews or charges.
+      security:
+        - ClientSession: []
+      parameters:
+        - name: entitlementID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Finance-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact subscription diagnosis
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceStoreSubscriptionReadback' }
+        '400': { description: Invalid ID }
+        '401': { description: Client session required }
+        '403': { description: Operator scope denied }
+        '404': { description: Store subscription not found }
+        '428': { description: Fresh TOTP required }
+        '503': { description: Diagnosis unavailable }
+
   /v1/finance/operations/discrepancies:
     get:
       operationId: listOpenFinanceDiscrepancies
@@ -3182,6 +3552,53 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    SpecialistWorkspaceView:
+      type: object
+      required: [identity_id, from, until, entries]
+      properties:
+        identity_id: { type: string, format: uuid }
+        from: { type: string, format: date-time }
+        until: { type: string, format: date-time }
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/SpecialistWorkspaceEntry' }
+    SpecialistWorkspaceEntry:
+      type: object
+      required: [slot_id, editable, bookable, priority, availability, starts_at, ends_at]
+      properties:
+        slot_id: { type: string, format: uuid }
+        editable: { type: boolean }
+        bookable: { type: boolean }
+        priority: { type: boolean }
+        availability: { type: string }
+        booking_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        booking_state: { type: string }
+        consultation_state: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        topic_id: { type: string }
+    SpecialistTechnicalReportReceipt:
+      type: object
+      required: [id, kind, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [TECHNICAL_FAILURE] }
+        state: { type: string, enum: [RECEIVED, CONFIRMED, NOT_CONFIRMED] }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+    SpecialistTechnicalReportView:
+      type: object
+      required: [identity_id, booking_id, reporter_role, technical_failure_eligible, reports]
+      properties:
+        identity_id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid }
+        reporter_role: { type: string, enum: [SPECIALIST] }
+        technical_failure_eligible: { type: boolean }
+        reports:
+          type: array
+          maxItems: 1
+          items: { $ref: '#/components/schemas/SpecialistTechnicalReportReceipt' }
     AcademyLearningNoticePage:
       type: object
       additionalProperties: false
@@ -3280,10 +3697,47 @@ components:
         purpose: { type: string, enum: [ACADEMY_ORDER_CREATED, ACADEMY_PAYMENT_CONFIRMED, ACADEMY_ACCESS_GRANTED, ACADEMY_REFUND_CONFIRMED] }
         created_at: { type: string, format: date-time }
         delivery_state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+    AcademyEnrollmentPage:
+      type: object
+      required: [identity_id, enrollments]
+      properties:
+        identity_id: { type: string, format: uuid }
+        enrollments:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/AcademyEnrollmentResumeItem' }
+        next_cursor: { type: string, format: uuid }
+        progress: { $ref: '#/components/schemas/AcademyEnrollmentProgress' }
+    AcademyEnrollmentResumeItem:
+      type: object
+      required: [id, identity_id, version_id, state, access_state, course_id, course_title, version_no, enrolled_at]
+      properties:
+        id: { type: string, format: uuid }
+        identity_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        state: { type: string, enum: [ACTIVE, COMPLETED, REVOKED] }
+        access_state: { type: string, enum: [ACTIVE, REVOKED] }
+        course_id: { type: string, format: uuid }
+        course_title: { type: string }
+        version_no: { type: integer, minimum: 1 }
+        enrolled_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+    AcademyEnrollmentProgress:
+      type: object
+      required: [action, total, completed]
+      properties:
+        action: { type: string, enum: [ACCESS_REVOKED, REVIEW_REQUIRED, CHECK_CERTIFICATE, COMPLETE_COURSE, CONTINUE_LESSON, WAIT_REVIEW, WAIT_RELEASE] }
+        total: { type: integer, minimum: 0 }
+        completed: { type: integer, minimum: 0 }
+        next_lesson_id: { type: string, format: uuid }
     AcademyBankOrderStatus:
       type: object
-      required: [order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, refund_verified, fiscal_receipt_state, next_action, notices]
+      required: [attempt_id, payment_verified, access_recovery_state, order_id, course_id, course_title, ordered_at, amount_minor, currency, payment_state, provider_reference_recorded, entitlement_active, requires_reconciliation, refund_verified, fiscal_receipt_state, next_action, notices]
       properties:
+        attempt_id: { type: string, format: uuid }
+        payment_verified: { type: boolean }
+        capture_confirmed_at: { type: string, format: date-time }
+        access_recovery_state: { type: string, enum: [PAYMENT_NOT_VERIFIED, REVIEW_REQUIRED, REFUND_PENDING, REFUNDED, ACCESS_ACTIVE, ACCESS_REVOKED, ACCESS_EXPIRED, RESTORE_ELIGIBLE] }
         order_id: { type: string, format: uuid }
         course_id: { type: string, format: uuid }
         course_title: { type: string }
@@ -3408,6 +3862,33 @@ components:
         refund_verified_minor: { type: integer, minimum: 1 }
         refund_notification_state: { type: string, enum: [INTENT_CREATED_TRANSPORT_BLOCKED, NOT_RECORDED], description: Internal refund notice evidence only, not a provider delivery. }
         requires_reconciliation: { type: boolean }
+    ConsultationPurchasePage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsultationPurchaseEntry'
+        next_cursor: { type: string, format: uuid }
+    ConsultationPurchaseEntry:
+      type: object
+      additionalProperties: false
+      required: [order_id, order_created_at, booking_id, state, starts_at, ends_at, specialist_name, specialist_profession, consultation_purchase]
+      properties:
+        order_id: { type: string, format: uuid }
+        order_created_at: { type: string, format: date-time }
+        booking_id: { type: string, format: uuid }
+        state: { type: string, enum: [HELD, PENDING_PAYMENT, CONFIRMED, CANCELLED, EXPIRED, COMPLETED, NO_SHOW] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        specialist_name: { type: string }
+        specialist_profession: { type: string }
+        consultation_state: { type: string, enum: [SCHEDULED, READY, IN_PROGRESS, RECOVERING, TECHNICAL_FAILURE, COMPLETED] }
+        consultation_purchase: { $ref: '#/components/schemas/ConsultationPurchase' }
     ClientPersonalBooking:
       type: object
       additionalProperties: false
@@ -4891,6 +5372,22 @@ components:
           type: string
           pattern: '^[0-9]+$'
           description: Confirmed refund effect sum in the order currency, not an available balance.
+        notices:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/SpecialistFinanceNotice'
+    SpecialistFinanceNotice:
+      type: object
+      additionalProperties: false
+      required: [notice_id, purpose, created_at, delivery_status]
+      properties:
+        notice_id: { type: string, format: uuid }
+        purpose:
+          type: string
+          enum: [FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST, FINANCE_PAYOUT_CONFIRMED_SPECIALIST, FINANCE_PAYOUT_REVIEW_SPECIALIST]
+        created_at: { type: string, format: date-time }
+        delivery_status: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
     ConsultationPackageTermsInput:
       type: object
       additionalProperties: false
@@ -4968,7 +5465,7 @@ components:
     ConsultationPackageView:
       type: object
       additionalProperties: false
-      required: [identity_id, checkout_state, offers, preparations]
+      required: [identity_id, checkout_state, offers, preparations, current_preparations]
       properties:
         identity_id: { type: string, format: uuid }
         checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
@@ -4980,6 +5477,12 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
+        current_preparations:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
+        next_offer_cursor: { type: string, format: uuid }
+        next_preparation_cursor: { type: string, format: uuid }
     LiveEventPurchaseHistory:
       type: object
       additionalProperties: false
@@ -4992,6 +5495,23 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/LiveEventPurchaseItem' }
         next_cursor: { type: string, format: uuid }
+    LiveEventPurchaseDetail:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, item, hold_created_at, current_reservation, fiscal_receipt_state, media_entry_state]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        item: { $ref: '#/components/schemas/LiveEventPurchaseItem' }
+        hold_created_at: { type: string, format: date-time }
+        current_reservation: { type: boolean }
+        order_id: { type: string, format: uuid }
+        order_recorded_at: { type: string, format: date-time }
+        captured_amount_minor: { type: integer, minimum: 1 }
+        refund_verified_minor: { type: integer, minimum: 1 }
+        registration_id: { type: string, format: uuid }
+        fiscal_receipt_state: { type: string, enum: [NOT_APPLICABLE, NOT_VERIFIED] }
+        media_entry_state: { type: string, enum: [PAID_SERVICE_NOT_CONFIGURED] }
     LiveEventSeatReservation:
       type: object
       additionalProperties: false
@@ -5052,6 +5572,7 @@ components:
         payment_status: { type: string, enum: [NOT_STARTED, CAPTURED, AWAITING_CONFIRMATION, FAILED, UNKNOWN] }
         refund_status: { type: string, enum: [NONE, REQUESTED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL, UNKNOWN] }
         payment_verified: { type: boolean, description: Canonical registration proof; not a media token. }
+        attendance: { type: string, enum: [MEDIA_CONFIRMED, TRANSPORT_ONLY, UNVERIFIED], description: Historical participant evidence only; not admission or completion. }
         notices:
           type: array
           maxItems: 12
@@ -5081,6 +5602,7 @@ components:
         event_state: { type: string, enum: [PUBLISHED, LIVE, COMPLETED, CANCELLED] }
         registration_state: { type: string, enum: [REGISTERED, CANCELLED] }
         registered_at: { type: string, format: date-time }
+        attendance: { type: string, enum: [MEDIA_CONFIRMED, TRANSPORT_ONLY, UNVERIFIED], description: Historical participant evidence only; not admission or completion. }
         notices:
           type: array
           maxItems: 12
@@ -5115,7 +5637,7 @@ components:
             external_transaction_id: { type: string, minLength: 1, maxLength: 512 }
             subscription_ref: { type: string, minLength: 1, maxLength: 512 }
             provider_sequence: { type: integer, minimum: 1 }
-            event_type: { type: string, enum: [GRACE_STARTED, HOLD_STARTED, EXPIRED] }
+            event_type: { type: string, enum: [GRACE_STARTED, HOLD_STARTED, EXPIRED, REVOCATION] }
             provider_evidence_ref: { type: string, minLength: 1, maxLength: 512 }
             occurred_at: { type: string, format: date-time }
         signature: { type: string, minLength: 1, description: Base64 Ed25519 connector signature. }
@@ -5140,6 +5662,28 @@ components:
           items:
             $ref: '#/components/schemas/StoreSubscriptionItem'
         next_cursor: { type: string, format: uuid }
+    StoreSubscriptionObservationPage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, entitlement_id, access_state, observed_at, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+        access_state: { type: string, enum: [INITIAL_PURCHASE, ACTIVE, GRACE, HOLD, EXPIRED, REVOKED] }
+        observed_at: { type: string, format: date-time }
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [event_id, occurred_at, state_after, current]
+            properties:
+              event_id: { type: string, format: uuid }
+              occurred_at: { type: string, format: date-time }
+              state_after: { type: string, enum: [GRACE, HOLD, EXPIRED, REVOKED] }
+              current: { type: boolean }
+        next_cursor: { type: string, format: uuid }
     StoreSubscriptionItem:
       type: object
       additionalProperties: false
@@ -5162,9 +5706,28 @@ components:
           additionalProperties: false
           required: [purpose, created_at, state]
           properties:
-            purpose: { type: string, enum: [STORE_SUBSCRIPTION_GRACE, STORE_SUBSCRIPTION_HOLD, STORE_SUBSCRIPTION_EXPIRED] }
+            purpose: { type: string, enum: [STORE_SUBSCRIPTION_GRACE, STORE_SUBSCRIPTION_HOLD, STORE_SUBSCRIPTION_EXPIRED, STORE_SUBSCRIPTION_REVOKED] }
             created_at: { type: string, format: date-time }
             state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+        observation_history:
+          type: object
+          description: Recent owner-bound signed and applied nonfinancial access observations, not renewal/payment evidence.
+          additionalProperties: false
+          required: [items, truncated]
+          properties:
+            truncated: { type: boolean }
+            items:
+              type: array
+              maxItems: 10
+              items:
+                type: object
+                additionalProperties: false
+                required: [event_id, occurred_at, state_after, current]
+                properties:
+                  event_id: { type: string, format: uuid }
+                  occurred_at: { type: string, format: date-time }
+                  state_after: { type: string, enum: [GRACE, HOLD, EXPIRED, REVOKED] }
+                  current: { type: boolean }
         management:
           type: object
           additionalProperties: false
@@ -5265,8 +5828,12 @@ components:
         created_at: { type: string, format: date-time }
     FinanceCaptureReadback:
       type: object
-      required: [attempt_id, order_id, attempt_state, observed_at, amount_minor, currency, capture_proof, observation_status, observation_attempts]
+      required: [operator_identity_id, observation_schedule_state, attempt_id, order_id, attempt_state, observed_at, amount_minor, currency, capture_proof, observation_status, observation_attempts]
       properties:
+        operator_identity_id: { type: string, format: uuid }
+        observation_schedule_state: { type: string, enum: [ELIGIBLE, SCHEDULED, NOT_ELIGIBLE] }
+        last_operator_request_at: { type: string, format: date-time }
+        last_operator_request_outcome: { type: string, enum: [SCHEDULE_CREATED, ALREADY_SCHEDULED, NOT_ELIGIBLE] }
         attempt_id: { type: string, format: uuid }
         order_id: { type: string, format: uuid }
         attempt_state: { type: string, enum: [CREATED, SENT, PENDING, AMBIGUOUS, SUCCEEDED, FAILED_TERMINAL] }
@@ -5280,6 +5847,57 @@ components:
         bank_observed_confirmed_at: { type: string, format: date-time }
         observation_attempts: { type: integer, minimum: 0, maximum: 12 }
         retry_after: { type: string, format: date-time }
+    FinanceLiveEventRefundReadback:
+      type: object
+      additionalProperties: false
+      required: [operator_identity_id, refund_id, order_id, attempt_id, event_id, hold_id, refund_state, policy, amount_minor, currency, observed_at, refund_proof, observation_status]
+      properties:
+        operator_identity_id: { type: string, format: uuid }
+        refund_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        attempt_id: { type: string, format: uuid }
+        event_id: { type: string, format: uuid }
+        hold_id: { type: string, format: uuid }
+        refund_state: { type: string, enum: [REQUESTED, SENT, PENDING, SUCCEEDED, FAILED_TERMINAL, AMBIGUOUS] }
+        policy: { type: string, enum: [live-event-late-capture-v1, live-event-organizer-cancellation-v1] }
+        amount_minor: { type: integer, format: int64, minimum: 1 }
+        currency: { type: string, enum: [RUB] }
+        observed_at: { type: string, format: date-time }
+        captured_minor: { type: integer, format: int64, minimum: 1 }
+        refund_proof: { type: string, enum: [SIGNED_REFUND_RECORDED, REVIEW_REQUIRED, SIGNED_RECOVERY_QUEUED, NOT_PROVEN] }
+        verified_refund_minor: { type: integer, format: int64, minimum: 1 }
+        verified_refund_at: { type: string, format: date-time }
+        recovery_received_at: { type: string, format: date-time }
+        observation_status: { type: string, enum: [BANK_REFUNDED_AT_OBSERVATION, CHECK_SCHEDULED, NOT_RECORDED] }
+        bank_observed_refunded_at: { type: string, format: date-time }
+        retry_after: { type: string, format: date-time }
+    FinanceStoreSubscriptionReadback:
+      type: object
+      additionalProperties: false
+      required: [operator_identity_id, entitlement_id, original_order_id, store_method, observed_at, original_capture_proof, effective_access_state, subject_restricted, latest_evidence, last_transport_sequence, next_expected_transport_sequence, signed_applied_observations, signed_stale_observations, deferred_receipts, renewal_evidence, period_end_known]
+      properties:
+        operator_identity_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+        original_order_id: { type: string, format: uuid }
+        store_method: { type: string, enum: [APPLE_IAP, GOOGLE_PLAY_BILLING] }
+        observed_at: { type: string, format: date-time }
+        original_capture_proof: { type: string, enum: [SIGNED_ORIGINAL_CAPTURE, NOT_PROVEN] }
+        original_captured_minor: { type: integer, minimum: 1 }
+        original_currency: { type: string }
+        original_verified_at: { type: string, format: date-time }
+        effective_access_state: { type: string, enum: [INITIAL_PURCHASE, ACTIVE, GRACE, HOLD, EXPIRED, REVOKED, REVIEW_REQUIRED, UNVERIFIED] }
+        subject_restricted: { type: boolean }
+        latest_evidence: { type: string, enum: [SIGNED_NONFINANCIAL_OBSERVATION, LEGACY_LOCAL_RECORD, NO_PROJECTION, REVIEW_REQUIRED] }
+        latest_event_type: { type: string, enum: [RENEWAL, REFUND, REVOCATION, CHARGEBACK, GRACE_STARTED, HOLD_STARTED, EXPIRED] }
+        latest_event_at: { type: string, format: date-time }
+        last_domain_sequence: { type: string }
+        last_transport_sequence: { type: string }
+        next_expected_transport_sequence: { type: string }
+        signed_applied_observations: { type: integer, minimum: 0 }
+        signed_stale_observations: { type: integer, minimum: 0 }
+        deferred_receipts: { type: integer, minimum: 0 }
+        renewal_evidence: { type: string, enum: [NOT_CONFIGURED] }
+        period_end_known: { type: boolean }
     FinanceDiscrepancyReadback:
       type: object
       additionalProperties: false

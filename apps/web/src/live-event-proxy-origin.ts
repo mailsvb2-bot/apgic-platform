@@ -11,3 +11,13 @@ export function liveEventProxyOrigin(origin:string|null,publicHost:string|null,t
  if((source.protocol!=="https:"&&!local)||source.username||source.password||source.pathname!=="/"||source.search||source.hash||source.host.toLowerCase()!==publicHost.toLowerCase())throw new Error("LIVE_ORIGIN_INVALID");
  return target.origin;
 }
+
+// Package preparation uses the same backend Origin-vs-Host check as live
+// events. Select only the three canonical mutation shapes, never a prefix.
+const packageUUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export function consultationPackageProxyMutation(method:string,path:string[]):boolean{
+ if(path.length!==5)return false;
+ if(path[0]==="organizations"&&packageUUID.test(path[1])&&path[2]==="products"&&packageUUID.test(path[3])&&path[4]==="consultation-package-terms")return method==="POST";
+ if(path[0]!=="client"||path[1]!=="personal"||path[2]!=="consultation-packages")return false;
+ return method==="POST"&&packageUUID.test(path[3])&&path[4]==="preparation"||method==="DELETE"&&path[3]==="preparations"&&packageUUID.test(path[4]);
+}

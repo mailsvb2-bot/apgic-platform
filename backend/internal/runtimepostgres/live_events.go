@@ -468,12 +468,12 @@ func (c *Checker) MyLiveRegistration(ctx context.Context, actor, eventID string)
 	var out liveevents.Registration
 	var notices []byte
 	err := c.db.QueryRowContext(ctx, `SELECT r.id::text,r.event_id::text,r.identity_id::text,r.state,r.registered_at,e.state,
- (e.price_minor>0 AND apgic_live_registration_has_access(r.id)),apgic_live_event_notices(e.id,r.identity_id,o.live_event_hold_id)
+ (e.price_minor>0 AND apgic_live_registration_has_access(r.id)),apgic_live_event_notices(e.id,r.identity_id,o.live_event_hold_id),`+participantAttendance("r")+`
  FROM live_event_registrations r JOIN live_events e ON e.id=r.event_id LEFT JOIN orders o ON o.id=r.payment_order_id
  WHERE r.event_id=$1::uuid AND r.identity_id=$2::uuid
  AND (e.state IN ('PUBLISHED','LIVE','COMPLETED','CANCELLED') OR e.organizer_identity_id=$2::uuid)
  AND NOT apgic_account_restricted(r.identity_id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=r.identity_id AND d.state<>'REQUESTED')`, eventID, actor).
-		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &out.EventState, &out.PaymentVerified, &notices)
+		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt, &out.EventState, &out.PaymentVerified, &notices, &out.Attendance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

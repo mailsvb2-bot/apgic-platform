@@ -20,4 +20,5 @@ type FreeRegistrationItem struct {
 	RegistrationState string    `json:"registration_state"`
 	RegisteredAt      time.Time `json:"registered_at"`
 	Notices           []Notice  `json:"notices,omitempty"`
+	Attendance        string    `json:"attendance,omitempty"`
 }

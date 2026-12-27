@@ -59,6 +59,14 @@ func TestSpecialistFinanceHistoryRequiresSignedSessionAndValidPage(t *testing.T)
 			t.Fatalf("invalid query %q reached store: %d %d", query, rec.Code, s.calls)
 		}
 	}
+	mismatch := httptest.NewRequest(http.MethodGet, "/v1/finance/specialist/orders", nil)
+	mismatch.AddCookie(cookie)
+	mismatch.Header.Set("X-Finance-Identity", "00000000-0000-4000-8000-0000000000a3")
+	mismatchResponse := httptest.NewRecorder()
+	h.ServeHTTP(mismatchResponse, mismatch)
+	if mismatchResponse.Code != 403 || s.calls != 0 {
+		t.Fatalf("mismatched expected identity reached history owner")
+	}
 	if rec := read(h, "?after=foreign", true); rec.Code != http.StatusNotFound || s.calls != 1 {
 		t.Fatalf("foreign cursor: %d %d", rec.Code, s.calls)
 	}

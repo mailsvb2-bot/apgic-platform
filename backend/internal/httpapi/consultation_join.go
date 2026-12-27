@@ -27,7 +27,7 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 			writeDemandError(w, r, http.StatusBadRequest, "CONSULT_BOOKING_ID_INVALID", "Некорректная запись.", false, nil)
 			return
 		}
-		identity, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		identity, ok := trustedConsultationIdentity(w, r, sessions, sessionErr)
 		if !ok {
 			return
 		}

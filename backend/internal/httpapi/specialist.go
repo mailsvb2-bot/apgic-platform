@@ -170,8 +170,12 @@ func registerSpecialist(
 	})
 
 	mux.HandleFunc("GET /v1/specialist/workspace", func(w http.ResponseWriter, r *http.Request) {
-		owner, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		owner, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Specialist-Workspace-Identity"); expected != "" && expected != owner {
+			writeSpecialistError(w, r, http.StatusForbidden, "SPECIALIST_WORKSPACE_OWNER_CHANGED", "Кабинет специалиста изменился.")
 			return
 		}
 		workspace, supported := store.(specialist.WorkspaceStore)
@@ -179,9 +183,10 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_WORKSPACE_UNAVAILABLE", "Расписание временно недоступно.")
 			return
 		}
-		from, errFrom := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
-		until, errUntil := time.Parse(time.RFC3339, r.URL.Query().Get("until"))
-		if errFrom != nil || errUntil != nil || !until.After(from) || until.Sub(from) > 370*24*time.Hour {
+		query := r.URL.Query()
+		from, errFrom := time.Parse(time.RFC3339, query.Get("from"))
+		until, errUntil := time.Parse(time.RFC3339, query.Get("until"))
+		if len(query) != 2 || len(query["from"]) != 1 || len(query["until"]) != 1 || errFrom != nil || errUntil != nil || !until.After(from) || until.Sub(from) > 370*24*time.Hour {
 			writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_WORKSPACE_RANGE_INVALID", "Выберите период до 370 дней.")
 			return
 		}
@@ -191,7 +196,7 @@ func registerSpecialist(
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+		writeJSON(w, http.StatusOK, map[string]any{"identity_id": owner, "from": from.UTC(), "until": until.UTC(), "entries": entries})
 	})
 	registerSpecialistBookableOffers(mux, store, sessions, sessionConfigErr)
 	registerSpecialistEvidenceDocuments(mux, store, sessions, sessionConfigErr)

@@ -60,3 +60,34 @@ The canonical server still owns identity, eligibility and step-up; the client
 never turns a request into an erasure. The regression exercises delayed 401,
 old factor delivery, and new-account access with synthetic transport. Real
 physical device cookie/step-up certification remains separate.
+
+## Exact historical Academy purchases in Web and native Personal
+The existing canonical Academy bank order history and exact order status
+owners are reused; the personal client does not own commerce or initiate
+a payment. The Web history deep link is keyed by original order ID. The
+signed account is checked before, during (expected-owner header) and after
+the exact detail read. Other accounts cannot read the order. The details
+show the amount, recorded order date, access and refund evidence, and
+explicitly distinguish unavailable fiscal documents from payment proof.
+Only the canonical eligible next action links to the existing catalog;
+a linked checkout or enrollment first rechecks the exact order. Native
+Personal uses the same bounded signed GET paths and clears its projection
+on account and foreground changes. Existing Academy native checkout
+actions also bind selected historical order IDs; a missing selected
+order never falls through to a new checkout.
+
+## Unified purchase access
+The existing Personal read owner exposes a separate signed, owner-context-bound,
+read-only consultation order history at GET /v1/client/personal/consultation-purchases.
+It reuses the exact booking/order/payment/refund projection and scanner; no new
+commercial owner, payment action or entitlement is created. Unlike the capped
+upcoming and appointment history lists, purchase chronology is by immutable
+order snapshot creation (`orders.captured_at`, not payment capture) and exact owner-scoped order cursor. A rescheduled consultation
+keeps its original order, creation date and verified payment. A pending order
+does not imply a charge or access. The Web Personal purchase hub groups existing
+Academy, subscription, live and AI views, adds consultation purchases and links
+to existing signed booking details. Native reads the same owner page and uses
+the existing consultation authorization runtime for the selected booking.
+Free registrations remain separate from paid orders. Account mismatch and
+hidden-page transitions clear private Personal projections, not just purchase
+details. Browser, native and PostgreSQL acceptance use only synthetic data.

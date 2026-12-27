@@ -90,6 +90,9 @@ func authorizeFinanceOperator(
 	if granted {
 		principal.Permissions[financeOpsActionList] = struct{}{}
 		principal.Permissions[finance.CaptureReadbackAction] = struct{}{}
+		principal.Permissions[finance.CaptureObservationRequestAction] = struct{}{}
+		principal.Permissions[finance.LiveEventRefundReadbackAction] = struct{}{}
+		principal.Permissions[finance.StoreSubscriptionReadbackAction] = struct{}{}
 		principal.Permissions[financeOpsActionResolve] = struct{}{}
 		if action == financeOpsActionCost {
 			if checker, supported := store.(interface {
@@ -108,7 +111,7 @@ func authorizeFinanceOperator(
 		}
 	}
 	if evidence := stepUp.evidenceFromRequest(r, identityID, sessionRef); evidence != nil {
-		acceptable := action != finance.CaptureReadbackAction || evidence.Method == "TOTP"
+		acceptable := (action != finance.CaptureObservationRequestAction && action != finance.CaptureReadbackAction && action != finance.LiveEventRefundReadbackAction && action != finance.StoreSubscriptionReadbackAction) || evidence.Method == "TOTP"
 		if evidence.Method == "TOTP" {
 			// A revoked/reprovisioned factor must invalidate its old signed
 			// step-up cookie immediately, not merely after the ten-minute TTL.
@@ -165,6 +168,8 @@ func registerFinanceOperations(
 	now func() time.Time,
 ) {
 	registerFinanceCaptureReadback(mux, store, sessions, stepUp, sessionConfigErr, now)
+	registerFinanceLiveEventRefundReadback(mux, store, sessions, stepUp, sessionConfigErr, now)
+	registerFinanceStoreSubscriptionReadback(mux, store, sessions, stepUp, sessionConfigErr, now)
 	mux.HandleFunc("POST /v1/finance/operations/variable-costs/{ledgerID}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-APGIC-Finance") != "cost-v1" {

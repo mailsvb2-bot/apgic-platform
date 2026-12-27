@@ -42,6 +42,8 @@ LEFT JOIN bookings booking ON booking.slot_id=slot.id
 LEFT JOIN orders o ON o.booking_id=booking.id
 LEFT JOIN consultation_sessions session ON session.booking_id=booking.id
 WHERE profile.identity_id=$1::uuid AND slot.tenant_scope='specialist/live'
+  AND NOT apgic_account_restricted($1::uuid)
+  AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED')
   AND slot.starts_at >= $2 AND slot.starts_at < $3
 ORDER BY slot.starts_at ASC,slot.id ASC,booking.id ASC`, identityID, from.UTC(), until.UTC())
 	if err != nil {

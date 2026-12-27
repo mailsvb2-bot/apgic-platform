@@ -38,12 +38,14 @@ try {
    if(index===0){
     assert.equal(native.page.items.length,1);
     const item=native.page.items[0];
-    assert.equal(item.access_state,"EXPIRED");
+    assert.equal(item.access_state,"REVOKED");
     assert.equal(item.access_allowed,false);
-    assert.equal(item.lifecycle_notice?.purpose,"STORE_SUBSCRIPTION_EXPIRED");
+    assert.equal(item.lifecycle_notice?.purpose,"STORE_SUBSCRIPTION_REVOKED");
     assert.equal(item.lifecycle_notice?.state,"TRANSPORT_NOT_CONFIGURED");
     assert.equal(item.management.management_target,"https://apps.apple.com/account/subscriptions");
     assert.equal(item.period_end_known,false);
+    assert.deepEqual(item.observation_history?.items.map(event=>[event.state_after,event.current]),[["REVOKED",true],["EXPIRED",false],["HOLD",false],["GRACE",false]]);
+    assert.equal(item.observation_history.truncated,false);
    }else assert.equal(native.page.items.length,0);
    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
      const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
@@ -55,14 +57,31 @@ try {
        const panel=page.getByRole("region",{name:"Подписки в магазинах приложений"});
        await panel.getByRole("button",{name:"Проверить подписки"}).click();
        if(index===0){
-        await panel.getByText("Подписка истекла. Право по подписке: не действует.").waitFor();
+        await panel.getByText("Право отозвано. Право по подписке: не действует.").waitFor();
         await panel.getByText("Изменение подписки зафиксировано в APGIC. Внешнее уведомление не отправлено: доставка ещё не настроена.").waitFor();
         await panel.getByText("Срок окончания: неизвестен.").waitFor();
-        const link=panel.getByRole("link",{name:"Управлять подпиской в магазине"});
-        assert.equal(await link.getAttribute("href"),"https://apps.apple.com/account/subscriptions");
+        const history=panel.getByLabel("История подтверждённых наблюдений подписки");
+        assert.equal(await history.locator("ol > li").count(),4);
+        await history.getByText(/Льготный период.*историческое наблюдение/).waitFor();
+        await history.getByText(/Право отозвано.*текущее подтверждённое наблюдение/).waitFor();
+        await panel.getByText(/APGIC не подтверждает возврат или новое списание/).waitFor();
+        const management=panel.getByRole("button",{name:"Управлять подпиской в магазине"});
+        await management.waitFor();
+        assert.equal(await panel.locator("a[href*='apps.apple.com']").count(),0);
+        const external=[];
+        await page.route("**/*",r=>{
+          if(new URL(r.request().url()).hostname==="127.0.0.1")return r.continue();
+          external.push(r.request().url());
+          return r.abort();
+        });
+        const attempted=page.waitForEvent("requestfailed",r=>r.url()==="https://apps.apple.com/account/subscriptions");
+        await management.click();
+        await attempted;
+        assert.deepEqual(external,["https://apps.apple.com/account/subscriptions"]);
        }else{
         await panel.getByText("Нет подтверждённых записей о подписках на этой странице.").waitFor();
-        assert.equal(await panel.getByRole("link",{name:"Управлять подпиской в магазине"}).count(),0);
+        assert.equal(await panel.getByRole("button",{name:"Управлять подпиской в магазине"}).count(),0);
+        assert.equal(await panel.getByLabel("История подтверждённых наблюдений подписки").count(),0);
        }
        console.log("REAL_WEB_STORE_NOTICE_OK",index,viewport.width);
      }finally{await context.close()}

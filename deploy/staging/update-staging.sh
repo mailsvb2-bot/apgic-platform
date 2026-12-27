@@ -222,6 +222,17 @@ if [[ "${APGIC_UPDATE_REEXEC:-0}" != "1" ]]; then
   APGIC_UPDATE_REEXEC=1 exec bash "$REPO_ROOT/deploy/staging/update-staging.sh" "$TARGET_SHA"
 fi
 
+# Schema 204 can add a specialist receipt that old binaries cannot safely
+# interpret. Require the exact compatible predecessor (and its live compiled
+# marker) before building or applying any migration. Re-execution above runs
+# the target updater, including when a legacy release initiates an upgrade.
+report_migration=backend/migrations/000204_booking_participant_technical_report.sql
+report_meta=""
+if git cat-file -e "$TARGET_SHA:$report_migration" 2>/dev/null; then
+  report_meta="$(curl -fsS --max-time 5 http://127.0.0.1:43111/v1/meta)"
+fi
+bash "$REPO_ROOT/deploy/staging/check-booking-report-bridge.sh" "$REPO_ROOT" "$CURRENT_SHA" "$TARGET_SHA" "$report_meta"
+
 # Runtime artifacts are consumed by DynamicUser services, not by the root
 # deploy operator. A restrictive caller umask must not make a successful build
 # unexecutable. Isolate the artifact umask from secrets, logs and migrations.

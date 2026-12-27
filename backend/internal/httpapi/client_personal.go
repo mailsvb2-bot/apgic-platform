@@ -22,6 +22,7 @@ type clientPersonalStore interface {
 func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error, now func() time.Time) {
 	registerClientPersonalCheckIn(mux, store, sessions, sessionConfigErr)
 	registerBookingNoticeHistory(mux, store, sessions, sessionConfigErr)
+	registerClientConsultationPurchases(mux, store, sessions, sessionConfigErr)
 	registerConsultationPackagePreparation(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/client/personal", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -148,4 +149,51 @@ func registerClientPersonalCheckIn(mux *http.ServeMux, store clientPersonalStore
 
 func writeClientPersonalUnavailable(w http.ResponseWriter, r *http.Request) {
 	writeDemandError(w, r, http.StatusServiceUnavailable, "PERSONAL_STORE_UNAVAILABLE", "Личный кабинет временно недоступен. Повторите попытку.", true, nil)
+}
+
+// Only a signed owner and its expected current view can read this page.
+func registerClientConsultationPurchases(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error) {
+	mux.HandleFunc("GET /v1/client/personal/consultation-purchases", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		identity, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
+		if !ok {
+			return
+		}
+		if r.Header.Get("X-Consultation-Purchase-Identity") != identity {
+			writeDemandError(w, r, 403, "CONSULTATION_PURCHASE_SESSION_CHANGED", "Аккаунт изменился. Обновите кабинет.", false, nil)
+			return
+		}
+		owner, ok := store.(interface {
+			ReadClientConsultationPurchases(context.Context, string, string, int) (clientpersonal.ConsultationPurchasePage, error)
+		})
+		if !ok {
+			writeClientPersonalUnavailable(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Has("identity_id") {
+			writeDemandError(w, r, 400, "PERSONAL_IDENTITY_NOT_ACCEPTED", "Идентификатор клиента задаётся сессией.", false, nil)
+			return
+		}
+		limit := 20
+		var err error
+		if raw := q.Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+		}
+		after := q.Get("after")
+		if err != nil || limit < 1 || limit > clientpersonal.MaxHistoryLimit || !clientpersonal.ValidPurchaseCursor(after) {
+			writeDemandError(w, r, 400, "PERSONAL_CURSOR_INVALID", "Страница заказов недействительна.", false, nil)
+			return
+		}
+		page, err := owner.ReadClientConsultationPurchases(r.Context(), identity, after, limit)
+		if errors.Is(err, clientpersonal.ErrPurchaseCursorNotOwned) {
+			writeDemandError(w, r, 404, "CONSULTATION_PURCHASE_CURSOR_NOT_FOUND", "Страница заказов недоступна.", false, nil)
+			return
+		}
+		if err != nil {
+			writeClientPersonalUnavailable(w, r)
+			return
+		}
+		writeJSON(w, 200, page)
+	})
 }

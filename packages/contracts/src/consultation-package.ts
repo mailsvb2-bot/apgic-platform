@@ -2,6 +2,13 @@ import type {ConsultationPackageConfiguration,ConsultationPackageTerms,Consultat
 export const consultationPackageBlocked="BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
 export const consultationPackageMessage="Покупка и использование пакета недоступны: не подтверждены приём оплаты пакета, правила отмены и возврата, распределение цены между консультациями и учёт использования каждой консультации. Подготовка не создаёт заказ, оплату, резерв времени или право на консультацию.";
 export const consultationPackagePath="/v1/client/personal/consultation-packages";
+export type ConsultationPackagePage={offer?:string;preparation?:string};
+export function consultationPackagePagePath(page:ConsultationPackagePage):string{
+ const params=new URLSearchParams();if(page.offer){if(!isUUID(page.offer))throw invalid();params.set("offer_cursor",page.offer);}if(page.preparation){if(!isUUID(page.preparation))throw invalid();params.set("preparation_cursor",page.preparation);}const encoded=params.toString();return consultationPackagePath+(encoded?`?${encoded}`:"");
+}
+export function consultationPackageVisiblePreparations(v:ConsultationPackageView){return [...v.current_preparations,...v.preparations.filter(p=>!v.current_preparations.some(c=>c.id===p.id))];}
+export function consultationPackageOfferPrepared(v:ConsultationPackageView,productID:string){return v.current_preparations.some(p=>p.terms.product_id===productID);}
+
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const isUUID=(value:unknown):value is string=>typeof value==="string"&&uuid.test(value);
 const int=(value:unknown,min:number,max:number):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=min&&value<=max;
@@ -30,10 +37,13 @@ export function requireConsultationPackagePreparation(value:unknown,expectedIden
 }
 export function requireConsultationPackageView(value:unknown,expectedIdentity:string):ConsultationPackageView{
  const v=value as ConsultationPackageView;if(!v)throw invalid();owner(v.identity_id,expectedIdentity);
- if(v.checkout_state!==consultationPackageBlocked||!Array.isArray(v.offers)||v.offers.length>50||!Array.isArray(v.preparations)||v.preparations.length>50)throw invalid();
+ if(v.checkout_state!==consultationPackageBlocked||!Array.isArray(v.offers)||v.offers.length>50||!Array.isArray(v.preparations)||v.preparations.length>50||!Array.isArray(v.current_preparations)||v.current_preparations.length>50)throw invalid();
  for(const row of v.offers){requireConsultationPackageTerms(row);if(!row.eligible)throw invalid();}
  for(const row of v.preparations)requireConsultationPackagePreparation(row,expectedIdentity);
  const active=v.preparations.filter(x=>["PREPARED","STALE_TERMS","BLOCKED"].includes(x.state));
+ for(const row of v.current_preparations){requireConsultationPackagePreparation(row,expectedIdentity);if(!["PREPARED","STALE_TERMS","BLOCKED"].includes(row.state)||!v.offers.some(o=>o.product_id===row.terms.product_id))throw invalid();const history=v.preparations.find(p=>p.id===row.id);if(history&&(history.state!==row.state||history.terms.id!==row.terms.id))throw invalid();}
+ if(new Set(v.current_preparations.map(p=>p.id)).size!==v.current_preparations.length||new Set(v.current_preparations.map(p=>p.terms.product_id)).size!==v.current_preparations.length||active.some(p=>v.offers.some(o=>o.product_id===p.terms.product_id)&&!v.current_preparations.some(c=>c.id===p.id)))throw invalid();
+ if(v.next_offer_cursor!==undefined&&(!isUUID(v.next_offer_cursor)||v.offers.length!==50||v.offers[v.offers.length-1]?.id!==v.next_offer_cursor)||v.next_preparation_cursor!==undefined&&(!isUUID(v.next_preparation_cursor)||v.preparations.length!==50||v.preparations[v.preparations.length-1]?.id!==v.next_preparation_cursor))throw invalid();
  if(new Set(v.offers.map(x=>x.product_id)).size!==v.offers.length||new Set(v.preparations.map(x=>x.id)).size!==v.preparations.length||new Set(active.map(x=>x.terms.product_id)).size!==active.length)throw invalid();return v;
 }
 export function requireConsultationPackageConfiguration(value:unknown,expectedProduct:string,expectedIdentity?:string):ConsultationPackageConfiguration{

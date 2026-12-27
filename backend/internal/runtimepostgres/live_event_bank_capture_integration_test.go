@@ -23,6 +23,7 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
@@ -209,6 +210,10 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	}
 	event := makeEvent(time.Now().UTC().Add(10 * time.Minute))
 	hold, attempt := makeAttempt(event, first, 12001)
+	pendingDetail, e := store.ReadLiveEventPurchaseDetail(ctx, first, hold.ID)
+	if e != nil || pendingDetail.Item.PaymentStatus != "AWAITING_CONFIRMATION" || pendingDetail.OrderID == nil || *pendingDetail.OrderID != attempt.OrderID || pendingDetail.CapturedAmountMinor != nil || pendingDetail.RefundVerifiedMinor != nil {
+		t.Fatalf("pending exact detail %+v %v", pendingDetail, e)
+	}
 	raw := signed(attempt, 12001, "CONFIRMED", attempt.AmountMinor)
 	bank := fakeBank(raw)
 	// Incorrect signature, mismatched amount, or unsigned local callbacks cannot mint rights.
@@ -310,6 +315,10 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if current, e := store.MyLiveEventSeat(ctx, second, event.ID); e != nil || current == nil || current.ID != lateHold.ID || current.State != "CANCELLED" || current.PaymentStatus != "CAPTURED" || current.RefundStatus != "REQUESTED" {
 		t.Fatalf("cancelled hold changed %+v %v", current, e)
 	}
+	latePending, e := store.ReadLiveEventPurchaseDetail(ctx, second, lateHold.ID)
+	if e != nil || latePending.OrderID == nil || *latePending.OrderID != late.OrderID || latePending.CapturedAmountMinor == nil || *latePending.CapturedAmountMinor != late.AmountMinor || latePending.RefundVerifiedMinor != nil || latePending.Item.RefundStatus != "REQUESTED" || latePending.RegistrationID != nil {
+		t.Fatalf("late pending detail %+v %v", latePending, e)
+	}
 	// Immediate event-specific counts remain visible even before the generic
 	// stale-refund queue's 15-minute threshold.
 	admin := id()
@@ -328,6 +337,17 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		}
 	}
 	adminCounts(1, 0)
+	operatorID := id()
+	exec(`INSERT INTO identities(id) VALUES($1::uuid)`, operatorID)
+	operator := newEventRefundOperator(t, store, operatorID)
+	operator.read(refund, operatorID, 401)
+	operator.read(refund, operatorID, 403, operator.signedCookie(first))
+	operator.read(refund, operatorID, 428, operator.session)
+	operator.verify()
+	operator.read(refund, first, 403, operator.session, operator.step)
+	operator.read(id(), operatorID, 404, operator.session, operator.step)
+	operator.assert(refund, late.OrderID, late.AttemptID, event.ID, lateHold.ID, "REQUESTED", "NOT_PROVEN", "NOT_RECORDED", late.AmountMinor)
+	operator.browser(refund, first, "requested", admin)
 	t.Setenv("APGIC_TBANK_LIVE_EVENT_REFUND_ENABLED", "false")
 	t.Setenv("APGIC_TBANK_ACADEMY_REFUND_ENABLED", "true")
 	if e = store.AcademyExecuteApprovedBankRefund(ctx, refund); !errors.Is(e, academy.ErrConflict) {
@@ -400,9 +420,21 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		t.Fatalf("ambiguous request misreported as refunded %+v %v", current, e)
 	}
 	adminCounts(0, 1)
+	operator.assert(refund, late.OrderID, late.AttemptID, event.ID, lateHold.ID, "SENT", "NOT_PROVEN", "NOT_RECORDED", late.AmountMinor)
+	// A synthetic stored observation cannot mint a signed reversal.
+	exec(`INSERT INTO bank_refund_readback_schedule(refund_id,confirmed_at) VALUES($1::uuid,clock_timestamp())`, refund)
+	operator.assert(refund, late.OrderID, late.AttemptID, event.ID, lateHold.ID, "SENT", "NOT_PROVEN", "BANK_REFUNDED_AT_OBSERVATION", late.AmountMinor)
 	// Only the independently signed incoming reversal can confirm the refund.
 	refundRaw := signed(late, 12002, "REFUNDED", late.AmountMinor)
 	refundBank := fakeBank(refundRaw)
+	unavailableBank, e := payments.NewTBankAcquiring(terminal, secret, &http.Client{Transport: waitlistBankTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("isolated readback unavailable") })})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.AcademyCommitBankRefund(ctx, late.OrderID, refundRaw, unavailableBank); e == nil {
+		t.Fatal("unconfirmed recovery incorrectly committed")
+	}
+	operator.assert(refund, late.OrderID, late.AttemptID, event.ID, lateHold.ID, "SENT", "SIGNED_RECOVERY_QUEUED", "BANK_REFUNDED_AT_OBSERVATION", late.AmountMinor)
 	if e = store.AcademyCommitBankRefund(ctx, late.OrderID, refundRaw, refundBank); e != nil {
 		t.Fatal(e)
 	}
@@ -416,6 +448,26 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		t.Fatalf("buyer refund readback %+v %v", current, e)
 	}
 	adminCounts(0, 0)
+	operator.assert(refund, late.OrderID, late.AttemptID, event.ID, lateHold.ID, "SUCCEEDED", "SIGNED_REFUND_RECORDED", "BANK_REFUNDED_AT_OBSERVATION", late.AmountMinor)
+	var exactAudit string
+	if e = store.db.QueryRowContext(ctx, `SELECT id::text FROM audit_records WHERE actor_id=$1 AND action='authorization.decision' AND resource_ref=$2 AND new_state->>'decision'='ALLOW' ORDER BY occurred_at DESC,id DESC LIMIT 1`, operatorID, "tenant/apgic/finance-operations/resource/live-event-refund/"+refund).Scan(&exactAudit); e != nil {
+		t.Fatal(e)
+	}
+	operatorSessionRef := fmt.Sprintf("session:%x", sha256.Sum256([]byte(operator.session.Value)))
+	if _, e = store.FinanceLiveEventRefundReadback(ctx, operatorID, operator.grant, operatorSessionRef, exactAudit, id()); !errors.Is(e, finance.ErrOperatorNotGranted) {
+		t.Fatalf("different refund reused audit %v", e)
+	}
+	operator.browser(refund, first, "confirmed", admin)
+	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, operatorID, owner)
+	operator.read(refund, operatorID, 403, operator.session, operator.step)
+	if e = store.RevokeFinanceMFA(ctx, operatorID, "synthetic/approval", "isolated factor revoke", time.Now().UTC()); e != nil {
+		t.Fatal(e)
+	}
+	operator.read(refund, operatorID, 428, operator.session, operator.step)
+	if e = store.RevokeFinanceOperator(ctx, operator.grant, "synthetic/approval", "isolated role revoke", time.Now().UTC()); e != nil {
+		t.Fatal(e)
+	}
+	operator.read(refund, operatorID, 403, operator.session, operator.step)
 	// Recover the actual persisted signed capture and independently observed
 	// refund from a fresh signed HTTP session, not a local browser cache.
 	// An independent signed account must exist to exercise a real empty cabinet.
@@ -558,6 +610,49 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	request(second, historyPath+"?after="+hold.ID, 404)
 	request(first, historyPath+"?identity_id="+second, 400)
 	request(first, historyPath+"?limit=1&limit=2", 400)
+	detailHTTP := func(actor, expected, holdID string, want int) liveevents.PurchaseDetail {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "https://localhost/v1/live-events/me/purchases/"+holdID, nil)
+		if actor != "" {
+			req.AddCookie(cookie(actor))
+		}
+		req.Header.Set("X-Live-Identity", expected)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, req)
+		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("detail %d want %d %s", w.Code, want, w.Body.String())
+		}
+		var detail liveevents.PurchaseDetail
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return detail
+	}
+	paidDetail := detailHTTP(first, first, hold.ID, 200)
+	if paidDetail.OrderID == nil || *paidDetail.OrderID != attempt.OrderID || paidDetail.CapturedAmountMinor == nil || *paidDetail.CapturedAmountMinor != attempt.AmountMinor || paidDetail.RefundVerifiedMinor != nil || paidDetail.RegistrationID == nil || !paidDetail.CurrentReservation || paidDetail.FiscalReceiptState != "NOT_VERIFIED" || paidDetail.MediaEntryState != "PAID_SERVICE_NOT_CONFIGURED" {
+		t.Fatalf("paid detail %+v", paidDetail)
+	}
+	newer, e := store.ReserveLiveEventSeat(ctx, second, event.ID, id())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.CancelLiveEventSeatExpected(ctx, second, event.ID, newer.ID); e != nil {
+		t.Fatal(e)
+	}
+	oldDetail := detailHTTP(second, second, lateHold.ID, 200)
+	if oldDetail.CurrentReservation || oldDetail.OrderID == nil || *oldDetail.OrderID != late.OrderID || oldDetail.CapturedAmountMinor == nil || *oldDetail.CapturedAmountMinor != late.AmountMinor || oldDetail.RefundVerifiedMinor == nil || *oldDetail.RefundVerifiedMinor != late.AmountMinor || oldDetail.RegistrationID != nil {
+		t.Fatalf("historical exact detail %+v", oldDetail)
+	}
+	newerDetail := detailHTTP(second, second, newer.ID, 200)
+	if !newerDetail.CurrentReservation || newerDetail.OrderID != nil || newerDetail.CapturedAmountMinor != nil || newerDetail.RefundVerifiedMinor != nil {
+		t.Fatalf("new reservation mixed old order %+v", newerDetail)
+	}
+	detailHTTP(third, third, hold.ID, 404)
+	detailHTTP(second, first, hold.ID, 403)
+	detailHTTP(first, "", hold.ID, 403)
+	detailHTTP("", "", hold.ID, 401)
 	// Optional real browser/native API proof runs only with the isolated
 	// fixture database and explicit local harness flag.
 	if os.Getenv("APGIC_RUN_LIVE_PURCHASE_BROWSER") == "1" {
@@ -686,6 +781,11 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 			t.Fatalf("cancel/replay %+v", result)
 		}
 	}
+	organizerOperatorID := id()
+	exec(`INSERT INTO identities(id) VALUES($1::uuid)`, organizerOperatorID)
+	organizerOperator := newEventRefundOperator(t, store, organizerOperatorID)
+	organizerOperator.verify()
+	var organizerRefundIDs []string
 	for i, buyer := range buyers {
 		page := request(buyer, historyPath, 200)
 		if len(page.Items) != 1 || page.Items[0].ID != cancelHolds[i].ID || page.Items[0].EventState != "CANCELLED" || page.Items[0].RefundStatus != "REQUESTED" || page.Items[0].PaymentVerified {
@@ -696,6 +796,15 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		var attemptID, policy, reason string
 		if err := store.db.QueryRowContext(ctx, `SELECT amount_minor,original_payment_attempt_id::text,policy_version,reason_code FROM refund_requests WHERE order_id=$1::uuid`, cancelAttempts[i].OrderID).Scan(&amount, &attemptID, &policy, &reason); err != nil || amount != cancelAttempts[i].AmountMinor || attemptID != cancelAttempts[i].AttemptID || policy != "live-event-organizer-cancellation-v1" || reason != "ORGANIZER_CANCELLED_BEFORE_SERVICE" {
 			t.Fatalf("original refund basis %d %s %s %s %v", amount, attemptID, policy, reason, err)
+		}
+		var organizerRefundID string
+		if e = store.db.QueryRowContext(ctx, `SELECT id::text FROM refund_requests WHERE order_id=$1::uuid`, cancelAttempts[i].OrderID).Scan(&organizerRefundID); e != nil {
+			t.Fatal(e)
+		}
+		organizerRefundIDs = append(organizerRefundIDs, organizerRefundID)
+		organizerOperator.assert(organizerRefundID, cancelAttempts[i].OrderID, cancelAttempts[i].AttemptID, cancelEvent.ID, cancelHolds[i].ID, "REQUESTED", "NOT_PROVEN", "NOT_RECORDED", amount)
+		if exact := organizerOperator.read(organizerRefundID, organizerOperatorID, 200, organizerOperator.session, organizerOperator.step); exact.Policy != "live-event-organizer-cancellation-v1" {
+			t.Fatalf("organizer reason mixed %+v", exact)
 		}
 		calendarHTTP(buyer, cancelEvent.ID, buyer, 409)
 		access, err := store.LiveEventAccess(ctx, buyer, cancelEvent.ID, time.Now().UTC().Add(time.Hour))
@@ -761,6 +870,7 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 			t.Fatalf("signed final refund %+v", page)
 		}
 		assertNotices(page.Items[0], "LIVE_EVENT_CANCELLED", "LIVE_EVENT_REFUND_CONFIRMED")
+		organizerOperator.assert(organizerRefundIDs[i], a.OrderID, a.AttemptID, cancelEvent.ID, cancelHolds[i].ID, "SUCCEEDED", "SIGNED_REFUND_RECORDED", "NOT_RECORDED", a.AmountMinor)
 	}
 	ownerView, err = store.LiveEvent(ctx, cancelEvent.ID, owner)
 	if err != nil || ownerView.OrganizerRefundConfirmed != 2 || ownerView.OrganizerRefundRequested != 0 || ownerView.OrganizerRefundUnconfirmed != 0 {
@@ -806,6 +916,10 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("attendance race did not finish")
+	}
+	transport := request(attBuyer, historyPath, 200)
+	if len(transport.Items) != 1 || transport.Items[0].Attendance != "TRANSPORT_ONLY" {
+		t.Fatalf("transport did not project separately from media %+v", transport)
 	}
 	if _, err := store.ChangeLiveEvent(ctx, owner, attended.ID, liveevents.Live, time.Now().UTC().Add(time.Hour)); !errors.Is(err, liveevents.ErrPaymentRequired) {
 		t.Fatalf("paid service accidentally enabled %v", err)
@@ -1042,6 +1156,46 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if grant := joinHTTP(freeBuyer, active.ID, freeBuyer, 200); grant["role"] != "attendee" {
 		t.Fatalf("attendee grant %+v", grant)
 	}
+	// A grant alone is not attendance. Reuse the canonical immutable provider
+	// projection via the existing store, using synthetic facts only.
+	attendanceRead := func(expected string) {
+		t.Helper()
+		items := freeHistory(freeBuyer, freeHistoryPath, 200).Items
+		for _, item := range items {
+			if item.EventID == active.ID {
+				if item.Attendance != expected {
+					t.Fatalf("participant history %s want %s", item.Attendance, expected)
+				}
+				req := httptest.NewRequest(http.MethodGet, "https://localhost/v1/live-events/"+active.ID+"/registration", nil)
+				req.AddCookie(cookie(freeBuyer))
+				req.Header.Set("X-Live-Identity", freeBuyer)
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, req)
+				var result liveevents.Registration
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Attendance != expected || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+					t.Fatalf("participant readback %d %s", w.Code, w.Body.String())
+				}
+				return
+			}
+		}
+		t.Fatal("missing participant registration")
+	}
+	attendanceRead("UNVERIFIED")
+	exec(`INSERT INTO live_event_attendance_facts(id,event_id,registration_id,connector_instance_id,provider_event_id,fact_type,occurred_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,'JOINED',clock_timestamp())`, id(), active.ID, activeReg.ID, mediaProvider, "ci-free-attendance-"+id())
+	attendanceRead("TRANSPORT_ONLY")
+	room, _, err := store.LiveMediaForJoin(ctx, freeBuyer, active.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	fact := liveevents.MediaParticipantFact{Joined: true, MediaReady: true, JoinCount: 1, MediaReadyCount: 1, ConnectedSeconds: 12, FirstJoinedAt: at.Add(-12 * time.Second), FirstMediaReadyAt: at.Add(-11 * time.Second)}
+	if err = store.SaveLiveAttendance(ctx, room, freeBuyer, fact, at); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SaveLiveAttendance(ctx, room, freeBuyer, fact, at); err != nil {
+		t.Fatal(err)
+	}
+	attendanceRead("MEDIA_CONFIRMED")
 	if media.joins.Load() != 2 || media.enrolls.Load() != 1 {
 		t.Fatalf("free canonical media calls joins=%d enrolls=%d", media.joins.Load(), media.enrolls.Load())
 	}
@@ -1103,9 +1257,32 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 	if e != nil || !expOut.RefundRequested || expOut.Active || expOut.RegistrationID != "" {
 		t.Fatalf("expired %+v %v", expOut, e)
 	}
+	expiredDetail := detailHTTP(third, third, expHold.ID, 200)
+	if expiredDetail.OrderID == nil || *expiredDetail.OrderID != expired.OrderID || expiredDetail.Item.State != "EXPIRED" || expiredDetail.Item.RefundStatus != "REQUESTED" || expiredDetail.CapturedAmountMinor == nil || *expiredDetail.CapturedAmountMinor != expired.AmountMinor || expiredDetail.RefundVerifiedMinor != nil || expiredDetail.RegistrationID != nil {
+		t.Fatalf("expired exact detail %+v", expiredDetail)
+	}
 	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, freeBuyer, owner)
 	freeHistory(freeBuyer, freeHistoryPath, 403)
 	calendarHTTP(freeBuyer, active.ID, freeBuyer, 404)
 	exec(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, first, owner)
 	request(first, historyPath, 403)
+	detailHTTP(first, first, hold.ID, 403)
+	// Retained immutable evidence is no longer visible after confirmed
+	// account deletion, consistently with free history and registration detail.
+	request(attBuyer, historyPath, 200)
+	if receipt, e := store.SubmitAccountDeletionRequest(ctx, attBuyer, "WEB"); e != nil || receipt.State != "REQUESTED" {
+		t.Fatalf("canonical deletion request %+v %v", receipt, e)
+	}
+	sessionRef := fmt.Sprintf("session:%x", sha256.Sum256([]byte(cookie(attBuyer).Value)))
+	if receipt, e := store.ConfirmAccountDeletionFromSession(ctx, attBuyer, sessionRef); e != nil || receipt.State != "IDENTITY_RECONFIRMED" {
+		t.Fatalf("canonical reconfirmation %+v %v", receipt, e)
+	}
+	request(attBuyer, historyPath, 403)
+	deletedReq := httptest.NewRequest(http.MethodGet, "https://localhost/v1/live-events/"+attended.ID+"/registration", nil)
+	deletedReq.AddCookie(cookie(attBuyer))
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, deletedReq)
+	if rec.Code != 404 || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("historical detail after deletion %d %s", rec.Code, rec.Body.String())
+	}
 }

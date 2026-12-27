@@ -18,7 +18,7 @@ JSON object with exactly these fields:
 - `external_transaction_id`, `subscription_ref`, `provider_evidence_ref` —
   opaque provider-attested references (no credentials or personal data).
 - `provider_sequence` — positive monotonic source sequence.
-- `event_type` — only `GRACE_STARTED`, `HOLD_STARTED`, or `EXPIRED`.
+- `event_type` — only `GRACE_STARTED`, `HOLD_STARTED`, `EXPIRED`, or nonfinancial `REVOCATION`.
 - `occurred_at` — exact provider observation time, matching signed envelope
   time, never an inferred period end or a future billing date.
 
@@ -31,7 +31,11 @@ distinguishes receipt handling (`delivery_decision`) from lifecycle application
 (`lifecycle_applied`, `reason_code`). An old provider observation is not applied
 to rights or notifications even if its connector receipt is acknowledged.
 No renewal, cancellation, refund, charge or ledger mutation is admitted by
-this endpoint.
+this endpoint. A signed revocation denies subsequent service access through the
+canonical subscription access gate; no refund or charge is inferred. Stale
+observations cannot reopen the revoked right. Only the original store can
+manage its billing; Web and native revalidate the signed owner and exact store
+destination before navigation.
 
 The existing canonical lifecycle projection atomically creates an immutable,
 owner-bound notification intent only when the exact signed applied observation
@@ -43,3 +47,17 @@ the admin registry and operations count expose blocked intents. The actual
 store-certified connector and notice-specific delivery adapter remain
 separate prerequisites before activation. Do not enable the inbound flag on a
 deployed system merely because these isolated synthetic tests pass.
+
+The same signed owner history now returns, for a verified non-review entitlement,
+a bounded list of up to ten most recent applied nonfinancial observations that
+have exact immutable canonical lifecycle/effect, signed connector receipt and
+owner-bound blocked notice evidence. A superseded observation remains historical;
+it cannot authorize service or infer payment. Duplicate, stale and unsigned
+DB-only observations are not listed as signed history. Even if more than ten
+exist, the response labels the bound explicitly; the present access state remains
+separate. Web/native explain the current recovery step and preserve existing
+fresh owner revalidation before opening the original store. No positive renewal
+can be admitted yet: the canonical store verification has no immutable linkage
+of a new verified capture to the original subscription lineage and period, and
+the normalized adapter is not a certified native receipt verifier. Neither a
+renewal charge nor a refund is derived from this timeline.

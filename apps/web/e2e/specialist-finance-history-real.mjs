@@ -40,6 +40,8 @@ try {
    const item=native.items.find(row=>row.status.order_id===order);
    if(index===0){
     assert.ok(item);assert.equal(item.status.payout_status,expected);
+    assert.deepEqual(new Set(item.notices.map(n=>n.purpose)), new Set(["FINANCE_SETTLEMENT_CONFIRMED_SPECIALIST",expected==="PROVIDER_PAID_OUT"?"FINANCE_PAYOUT_CONFIRMED_SPECIALIST":"FINANCE_PAYOUT_REVIEW_SPECIALIST"]));
+    assert.ok(item.notices.every(n=>n.delivery_status==="TRANSPORT_NOT_CONFIGURED"));
     assert.ok(item.settlement_confirmed_at);assert.equal(Boolean(item.payout_confirmed_at),expected==="PROVIDER_PAID_OUT");
    }else assert.equal(item,undefined);
    const report=await readNativeSpecialistFinanceReport({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,from,until,()=>true);
@@ -62,12 +64,16 @@ try {
         await row.getByText("Не подтверждён. История расчёта не является фискальным чеком.").waitFor();
         if(expected==="PROVIDER_PAID_OUT"){
          await row.getByText("Провайдер подтвердил выплату",{exact:false}).waitFor();
+         await row.getByText("Выплата подтверждена провайдером",{exact:true}).waitFor();
          await row.getByText("Провайдер выплатил специалисту").waitFor();
         }else{
          await row.getByText("Банк сообщил противоречивые окончательные статусы выплаты.",{exact:false}).waitFor();
          assert.equal(await row.getByText("Провайдер подтвердил выплату",{exact:false}).count(),0);
+         assert.equal(await row.getByText("Выплата подтверждена провайдером",{exact:true}).count(),0);
+         await row.getByText("Противоречивые банковские сведения: требуется сверка",{exact:true}).waitFor();
         }
        }else assert.equal(await panel.getByRole("heading",{name:"Заказ "+order}).count(),0);
+       if(index===0)await panel.getByText(/Внешняя доставка не подключена/).first().waitFor();
        const exportPanel=panel.getByRole("region",{name:"Выгрузка отчёта по консультациям"});
        await exportPanel.getByLabel("С даты UTC",{exact:true}).fill(from);
        await exportPanel.getByLabel("До даты UTC (не включая)",{exact:true}).fill(until);
@@ -78,6 +84,15 @@ try {
        if(index===0){assert.ok(text.includes(order));assert.ok(text.includes('"'+expected+'"'));if(expected==="PROVIDER_PAID_OUT")assert.ok(text.includes('"PROVIDER_PAID_OUT","18000"'));else assert.ok(text.includes('"BLOCKED","","","PAYOUT_BANK_FINAL_STATUS_CONFLICT"'));}
        else assert.ok(!text.includes(order));
        assert.ok(!text.includes("CI-terminal")&&!text.includes("bank/settled"));
+       if(index===0){
+        const foreignCookie=buyers[1].cookie;
+        const split=foreignCookie.indexOf("=");
+        await context.addCookies([{name:foreignCookie.slice(0,split),value:foreignCookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);
+        await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+        await panel.getByRole("heading",{name:"Заказ "+order}).waitFor({state:"detached"});
+        await panel.getByRole("button",{name:"Обновить историю"}).click();
+        await panel.getByText("Нет консультационных заказов на этой странице.").waitFor();
+       }
        console.log("REAL_WEB_SPECIALIST_REPORT_OK",expected,index,viewport.width);
        console.log("REAL_WEB_SPECIALIST_HISTORY_OK",expected,index,viewport.width);
      }finally{await context.close()}

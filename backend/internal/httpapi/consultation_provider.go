@@ -56,7 +56,7 @@ func registerConsultationProvider(mux *http.ServeMux, store ConsultationProvider
 			writeDemandError(w, r, http.StatusServiceUnavailable, "CONSULT_PROVIDER_NOT_CONFIGURED", "Результат консультации недоступен.", false, nil)
 			return
 		}
-		identity, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identity, ok := trustedConsultationIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}

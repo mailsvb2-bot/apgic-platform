@@ -2,7 +2,7 @@ package specialist
 
 import "time"
 
-// BookingServiceReport is the client's own report receipt. It contains neither
+// BookingServiceReport is the participant's own report receipt. It contains neither
 // internal moderator evidence nor a conclusion about payment or medical care.
 type BookingServiceReport struct {
 	ID        string     `json:"id"`

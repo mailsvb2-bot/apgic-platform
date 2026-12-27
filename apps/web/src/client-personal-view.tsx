@@ -11,6 +11,7 @@ import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
 import ReservationWithdrawalPanel from "./reservation-withdrawal";
 import BookingReschedulePanel from "./booking-reschedule-panel";
+import ConsultationPurchaseHistory from "./consultation-purchase-history";
 import {AcademyPurchaseHistory} from "./academy-purchases";
 import {StoreSubscriptionHistoryView} from "./store-subscription-history";
 import {ConsultationPackagePreparationView} from "./consultation-package-preparation";
@@ -95,7 +96,7 @@ export default function ClientPersonalView(){
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const reload=useCallback(async()=>{
     const current=++epoch.current;
-    setStatus("loading");setData(null);setError("");setDraft(null);
+    setStatus("loading");setData(null);setError("");setDraft(null);setLoadingMore(false);setSaving(false);
     try{
       const value=await loadClientPersonal();
       if(current!==epoch.current)return;
@@ -108,12 +109,16 @@ export default function ClientPersonalView(){
   },[]);
   useEffect(()=>{
     const changed=()=>void reload();
+    let hidden=false;
+    const conceal=()=>{hidden=true;epoch.current++;setData(null);setDraft(null);setStatus("loading");setLoadingMore(false);setSaving(false);};
+    const visibility=()=>{if(document.visibilityState==="hidden")conceal();else if(hidden){hidden=false;void reload();}};
     void reload();window.addEventListener("apgic:client-session-established",changed);
-    return ()=>{epoch.current++;window.removeEventListener("apgic:client-session-established",changed);};
+    document.addEventListener("visibilitychange",visibility);window.addEventListener("pagehide",conceal);window.addEventListener("pageshow",visibility);
+    return ()=>{epoch.current++;window.removeEventListener("apgic:client-session-established",changed);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",conceal);window.removeEventListener("pageshow",visibility);};
   },[reload]);
   const revokeSession=useCallback(()=>{
     epoch.current++;
-    setData(null);setDraft(null);setStatus("unauthorized");
+    setData(null);setDraft(null);setStatus("unauthorized");setLoadingMore(false);setSaving(false);
     setError("Нет подтверждённой сессии. Войдите повторно.");
   },[]);
   // A scoped proposal 404 cannot distinguish an unsupported booking from
@@ -144,7 +149,7 @@ export default function ClientPersonalView(){
     try{
       const value=await loadClientPersonal(cursor);
       if(current!==epoch.current)return;
-      if(value.identity_id!==data.identity_id)throw new Error("Сессия изменилась. Обновите страницу.");
+      if(value.identity_id!==data.identity_id){revokeSession();return;}
       setData(previous=>{
         if(!previous||previous.identity_id!==value.identity_id)return previous;
         const existing=new Set(previous.history.map(x=>x.booking_id));
@@ -181,7 +186,7 @@ export default function ClientPersonalView(){
         setError(e instanceof Error?e.message:"Не удалось сохранить настройки.");
       }
     }
-    finally{setSaving(false);}
+    finally{if(current===epoch.current)setSaving(false);}
   };
   return <section className="personal-main" aria-label="Личный кабинет клиента">
     {status==="loading"?<p role="status">Загружаем ваши записи с сервера…</p>:null}
@@ -215,12 +220,20 @@ export default function ClientPersonalView(){
           </li>)}</ul>}
         </section>
       </div>
-      <AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
-      <StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
+      <section aria-labelledby="personal-purchases" className="personal-section">
+        <h2 id="personal-purchases">Мои покупки</h2>
+        <p>Исходные заказы, подтверждённая оплата и доступ. Подготовленный заказ не означает списание.</p>
+        <nav aria-label="Категории покупок">
+          <a href="#purchase-consultations">Консультации</a>{" · "}<a href="#purchase-academy">Курсы</a>{" · "}<a href="#purchase-live">Мероприятия</a>{" · "}<a href="#purchase-subscriptions">Подписки</a>{" · "}<a href="#purchase-ai">Пакеты ИИ</a>
+        </nav>
+        <div id="purchase-consultations"><ConsultationPurchaseHistory key={data.identity_id+":consultation-purchases"} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+        <div id="purchase-academy"><AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+        <div id="purchase-live"><LiveEventPurchaseHistoryView key={`live-event-purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+        <div id="purchase-subscriptions"><StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+        <div id="purchase-ai"><AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+      </section>
       <BookingNoticesView key={data.identity_id+":booking-notices"} expectedIdentity={data.identity_id} role="CLIENT" onSessionLost={revokeSession}/>
-      <LiveEventPurchaseHistoryView key={`live-event-purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <LiveEventPurchaseHistoryView free key={`free-live-event-registrations-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
-      <AIPackageHistoryView key={`packages-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
       <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
       <ReservationWithdrawalPanel expectedIdentity={data.identity_id} key={data.identity_id+":reservations"} onChanged={r=>{if(r.booking_materialized)void reload()}}/>
       <ClientWaitlist key={data.identity_id} identity={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>

@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {requireParticipantAttendance,participantAttendanceLine} from "../../../packages/contracts/src/live-event-participant-attendance.ts";
+import {requireFreeLiveRegistrationHistory,freeLiveRegistrationLines,freeLiveMayRequestEntry} from "../../../packages/contracts/src/free-live-registration-history.ts";
+import {requireLiveEventPurchaseHistory,livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
+const identity="10000000-0000-4000-8000-000000000001",event="10000000-0000-4000-8000-000000000002",id="10000000-0000-4000-8000-000000000003";
+const now="2026-01-01T10:00:00Z";
+const free={id,event_id:event,title:"Webinar",starts_at:now,ends_at:"2026-01-01T11:00:00Z",event_state:"COMPLETED",registration_state:"REGISTERED",registered_at:now};
+const paid={id,event_id:event,product_id:event,title:"Paid",starts_at:now,expires_at:now,event_state:"CANCELLED",registration_state:"CANCELLED",price_minor:1000,currency:"RUB",state:"CONSUMED",payment_available:false,payment_status:"CAPTURED",payment_verified:false,refund_status:"SUCCEEDED"};
+const page=(item:object)=>({identity_id:identity,observed_at:now,items:[item]});
+test("attendance evidence is strict and does not imply absence, completion, payment or access",()=>{
+ assert.equal(requireParticipantAttendance(undefined),undefined);
+ assert.match(participantAttendanceLine(undefined),/недоступны/);
+ assert.match(participantAttendanceLine("UNVERIFIED"),/не означает, что вы отсутствовали/);
+ assert.match(participantAttendanceLine("TRANSPORT_ONLY"),/Участие с работающим медиа не подтверждено/);
+ assert.match(participantAttendanceLine("MEDIA_CONFIRMED"),/завершение не подтверждены/);
+ for(const invalid of [null,{},true,"JOINED","PRESENT","COMPLETED"])assert.throws(()=>requireParticipantAttendance(invalid),/INVALID/);
+ const historical=requireFreeLiveRegistrationHistory(page({...free,attendance:"MEDIA_CONFIRMED"}),identity).items[0];
+ assert.equal(freeLiveMayRequestEntry(historical),false);assert.match(freeLiveRegistrationLines(historical).join(" "),/Участие подтверждено медиасервисом/);
+ assert.throws(()=>requireFreeLiveRegistrationHistory(page({...free,attendance:"JOINED"}),identity),/INVALID/);
+ const refunded=requireLiveEventPurchaseHistory(page({...paid,attendance:"TRANSPORT_ONLY"}),identity).items[0];
+ assert.match(livePurchaseLines(refunded).join(" "),/Возврат подтверждён банком/);
+ assert.match(livePurchaseLines(refunded).join(" "),/Участие с работающим медиа не подтверждено/);
+ assert.equal(refunded.payment_verified,false);
+ assert.throws(()=>requireLiveEventPurchaseHistory(page({...paid,registration_state:"NONE",attendance:"MEDIA_CONFIRMED"}),identity),/INVALID/);
+ assert.throws(()=>requireLiveEventPurchaseHistory(page({...paid,attendance:"JOINED"}),identity),/INVALID/);
+});

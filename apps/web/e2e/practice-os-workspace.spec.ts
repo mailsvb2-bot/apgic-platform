@@ -1,3 +1,4 @@
+import {specialistWorkspaceFixture} from "./specialist-workspace-fixture";
 import {expect,test} from "@playwright/test";
 
 const booking="11111111-1111-4111-8111-111111111111";
@@ -7,9 +8,9 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.setViewportSize({width:390,height:844});
  const date=new Date();date.setDate(15);date.setHours(12,0,0,0);
  const end=new Date(date.getTime()+3600000);
- await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{
+ await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{
   slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
- }]}}));
+ }])}));
  let phase: "INSTRUCTED" | "BLOCKED" | "PROVIDER_PAID_OUT" | "NOT_ELIGIBLE" = "INSTRUCTED";
  let settled = true;
  let outcome = "NOT_RECONCILED";
@@ -123,7 +124,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
 
  test("operational overview distinguishes unavailable data from an empty practice",async({page})=>{
  let unavailable=true;
- await page.route("**/v1/specialist/workspace?*",r=>unavailable?r.fulfill({status:503,json:{}}):r.fulfill({json:{entries:[]}}));
+ await page.route("**/v1/specialist/workspace?*",r=>unavailable?r.fulfill({status:503,json:{}}):r.fulfill({json:specialistWorkspaceFixture(r,[])}));
  await page.goto("/specialist");
  await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Обзор практики"}).click();
  await expect(page.getByText("Не удалось загрузить календарь и записи.")).toBeVisible();
@@ -199,7 +200,7 @@ test("calendar rejects damaged provider rows and recovers without hiding valid p
  const end=new Date(start.getTime()+3600000);
  const valid={slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:start.toISOString(),ends_at:end.toISOString()};
  let entry:unknown={...valid,starts_at:"not a timestamp"};
- await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[entry]}}));
+ await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[entry])}));
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
   settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
@@ -312,4 +313,25 @@ test("returning to the finance screen rechecks a paid status and removes obsolet
  expect(calls).toBe(3);
  await page.clock.fastForward(60_000);
  expect(calls).toBe(3);
+});
+
+test("specialist calendar discards prior account slot-offer response on session transition",async({page})=>{
+ const first="123e4567-e89b-42d3-a456-426614174000",second="123e4567-e89b-42d3-a456-426614174003";
+ let owner=first,started=false,release:()=>void=()=>{};
+ const delayed=new Promise<void>(resolve=>{release=resolve;});
+ await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[],owner)}));
+ await page.route("**/v1/specialist/offers",async r=>{started=true;await delayed;await r.fulfill({json:{offers:[{id:"old-owner-offer",topic_id:"anxiety",state:"ACTIVE"}]}});});
+ await page.goto("/specialist");
+ await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();
+ const panel=page.getByRole("region",{name:"Календарь и записи специалиста"});
+ await panel.getByRole("button",{name:"Добавить свободное время"}).click();
+ await expect.poll(()=>started).toBe(true);
+ owner=second;
+ await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+ await expect(panel.getByRole("heading",{name:"Предстоящие записи (0)"})).toBeVisible();
+ const oldResponse=page.waitForResponse(r=>r.url().endsWith("/v1/specialist/offers"));
+ release();await (await oldResponse).finished();
+ await page.evaluate(async()=>{await new Promise<void>(r=>requestAnimationFrame(()=>r()));await new Promise<void>(r=>requestAnimationFrame(()=>r()));});
+ await expect(panel.getByRole("heading",{name:"Новое свободное время"})).toHaveCount(0);
+ await expect(panel.locator('option[value="old-owner-offer"]')).toHaveCount(0);
 });

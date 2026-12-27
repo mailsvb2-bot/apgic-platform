@@ -14,6 +14,7 @@ type subscriptionHistoryReader interface {
 }
 
 func registerStoreSubscriptionHistory(mux *http.ServeMux, store FinanceStore, sessions *clientSessionManager, sessionConfigErr error) {
+	registerStoreSubscriptionObservationPage(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/finance/subscriptions", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if sessions == nil || sessionConfigErr != nil {
@@ -49,6 +50,10 @@ func registerStoreSubscriptionHistory(mux *http.ServeMux, store FinanceStore, se
 			return
 		}
 		out, err := history.ReadStoreSubscriptionHistory(r.Context(), owner, query.Get("after"), limit)
+		if errors.Is(err, commerce.ErrSubscriptionHistoryForbidden) {
+			writeDemandError(w, r, 403, "SUBSCRIPTION_SCOPE_CHANGED", "Доступ к подпискам ограничен.", false, nil)
+			return
+		}
 		if errors.Is(err, commerce.ErrSubscriptionHistoryInvalid) {
 			writeDemandError(w, r, http.StatusBadRequest, "SUBSCRIPTION_HISTORY_INVALID", "Некорректная страница подписок.", false, nil)
 			return

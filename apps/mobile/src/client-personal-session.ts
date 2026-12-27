@@ -1,3 +1,4 @@
+import {bankUUID} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 import {parseClientPersonalView,type ClientPersonalView} from "../../../packages/contracts/src/client-personal.ts";
 /** The existing signed client HTTP session, fenced to the current native
  * management view. No account IDs, codes or personal records are persisted. */
@@ -8,11 +9,19 @@ export async function readPersonalSessionJSON(
 ):Promise<PersonalSessionResponse>{
   if(!current())throw new Error("PERSONAL_SESSION_CHANGED");
   const entitlementRead=["/v1/finance/subscriptions?","/v1/finance/ai-packages?","/v1/finance/specialist/orders?","/v1/finance/specialist/report?","/v1/live-events/me/purchases?","/v1/live-events/me/registrations?","/v1/specialist/offers/readiness?"].some(prefix=>path.startsWith(prefix))&&(!init.method||init.method==="GET")&&init.body==null;
-  const reportWrite=path==="/v1/booking-service-reports"&&init.method==="POST"&&typeof init.body==="string";
+  const subscriptionObservationRead=/^\/v1\/finance\/subscriptions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/observations\?limit=10(?:&after=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i.test(path)&&(!init.method||init.method==="GET")&&init.body==null;
+  const livePurchaseDetailRead=/^\/v1\/live-events\/me\/purchases\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path)&&(!init.method||init.method==="GET")&&init.body==null;
+  const academyOrderBase="/v1/academy/bank/orders";
+  const academyDetail=path.startsWith(academyOrderBase+"/")&&bankUUID.test(path.slice(academyOrderBase.length+1));
+  const academyPage=path.startsWith(academyOrderBase+"?cursor=")&&bankUUID.test(path.slice(academyOrderBase.length+8));
+  const academyPurchaseRead=(path===academyOrderBase||academyDetail||academyPage)&&
+    (!init.method||init.method==="GET")&&init.body==null;
+  const specialistReportRead=/^\/v1\/specialist\/bookings\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/technical-reports$/i.test(path)&&(!init.method||init.method==="GET")&&init.body==null;
+  const reportWrite=(path==="/v1/booking-service-reports"||path==="/v1/specialist/booking-technical-reports")&&init.method==="POST"&&typeof init.body==="string";
   const feedbackWrite=path==="/v1/specialist-feedback"&&init.method==="POST"&&typeof init.body==="string";
-  if((!path.startsWith("/v1/client/")&&!entitlementRead&&!reportWrite&&!feedbackWrite)||path.startsWith("//"))throw new Error("PERSONAL_REQUEST_INVALID");
+  if((!path.startsWith("/v1/client/")&&!entitlementRead&&!subscriptionObservationRead&&!livePurchaseDetailRead&&!academyPurchaseRead&&!reportWrite&&!specialistReportRead&&!feedbackWrite)||path.startsWith("//"))throw new Error("PERSONAL_REQUEST_INVALID");
   const url=new URL(path,session.baseURL);
-  if(url.origin!==new URL(session.baseURL).origin||(!url.pathname.startsWith("/v1/client/")&&!(reportWrite&&url.pathname==="/v1/booking-service-reports")&&!(feedbackWrite&&url.pathname==="/v1/specialist-feedback")&&!(entitlementRead&&["/v1/finance/subscriptions","/v1/finance/ai-packages","/v1/finance/specialist/orders","/v1/finance/specialist/report","/v1/live-events/me/purchases","/v1/live-events/me/registrations","/v1/specialist/offers/readiness"].includes(url.pathname))))
+  if(url.origin!==new URL(session.baseURL).origin||(!url.pathname.startsWith("/v1/client/")&&!(subscriptionObservationRead&&url.pathname+url.search===path)&&!(livePurchaseDetailRead&&url.pathname===path)&&!(academyPurchaseRead&&(url.pathname===academyOrderBase||(academyDetail&&url.pathname===path)))&&!(reportWrite&&url.pathname===path)&&!(specialistReportRead&&url.pathname===path)&&!(feedbackWrite&&url.pathname==="/v1/specialist-feedback")&&!(entitlementRead&&["/v1/finance/subscriptions","/v1/finance/ai-packages","/v1/finance/specialist/orders","/v1/finance/specialist/report","/v1/live-events/me/purchases","/v1/live-events/me/registrations","/v1/specialist/offers/readiness"].includes(url.pathname))))
     throw new Error("PERSONAL_REQUEST_INVALID");
   const headers=new Headers(init.headers);
   headers.set("Accept","application/json");

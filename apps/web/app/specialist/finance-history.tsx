@@ -23,7 +23,7 @@ export function SpecialistFinanceHistoryView(){
     const timeout=setTimeout(()=>controller.abort(),8000);
     try{
       const cursor=path.current.at(-1)??"";
-      const request=(url:string)=>fetch(url,{credentials:"include",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
+      const request=(url:string,expected?:string)=>fetch(url,{credentials:"include",cache:"no-store",redirect:"error",headers:{Accept:"application/json",...(expected?{"X-Finance-Identity":expected}:{})},signal:controller.signal});
       const owner=async()=>{
         const scope=await request("/v1/client/personal");
         if(scope.status===401||scope.status===403)throw new Error("Сессия не подтверждена. Войдите снова.");
@@ -31,13 +31,13 @@ export function SpecialistFinanceHistoryView(){
         return parseClientPersonalView(await scope.json()).identity_id;
       };
       const identity=await owner();
-      const response=await request(specialistFinanceHistoryPath(cursor));
+      const response=await request(specialistFinanceHistoryPath(cursor),identity);
       if(response.status===401||response.status===403)throw new Error("Сессия не подтверждена. Войдите снова.");
       if(response.status===404){path.current=[""];throw new Error("Страница больше недоступна. Обновите историю.");}
       if(!response.ok)throw new Error("Не удалось получить историю расчётов.");
       const result=requireSpecialistFinanceHistory(await response.json(),specialistFinancePageSize,identity);
       if(await owner()!==identity)throw new Error("Учётная запись изменилась. Обновите историю.");
-      if(active.current!==controller||controller.signal.aborted)return;
+      if(active.current!==controller||controller.signal.aborted||document.visibilityState!=="visible")return;
       setPage(result);
       expire.current=setTimeout(()=>{clear();if(document.visibilityState==="visible")void load();},5000);
     }catch(cause){
@@ -53,9 +53,14 @@ export function SpecialistFinanceHistoryView(){
       if(document.visibilityState!=="visible"){clear();setError("");}
       else {path.current=[""];void load();}
     };
+    const revoke=()=>{clear();path.current=[""];setError("");};
+    window.addEventListener("apgic:client-session-established",revoke);
+    window.addEventListener("pagehide",revoke);
     document.addEventListener("visibilitychange",visibility);
     return ()=>{
       document.removeEventListener("visibilitychange",visibility);
+      window.removeEventListener("apgic:client-session-established",revoke);
+      window.removeEventListener("pagehide",revoke);
       active.current?.abort();active.current=null;
       if(expire.current!==null)clearTimeout(expire.current);
     };

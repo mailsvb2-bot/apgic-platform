@@ -32,6 +32,9 @@ type Props = {
   enabled: boolean;
   onMediaObservation?: (value: MediaObservation | null) => void;
   ownedBookingID?: string;
+  expectedRole?: "CLIENT"|"SPECIALIST";
+  expectedIdentity?:string;
+  onAccessLost?:()=>void;
   reviewOnly?: boolean;
   parentReportAvailable?: boolean;
   onClose?: () => void;
@@ -43,7 +46,7 @@ type Props = {
  * LiveKit, SFU/TURN, reconnection and track events are owned by the provider
  * browser session and its signed webhook, not the React Native component.
  */
-export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, reviewOnly=false, parentReportAvailable=false, onClose}: Props) {
+export default function NativeConsultationAccess({baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID, expectedRole="CLIENT", expectedIdentity, onAccessLost, reviewOnly=false, parentReportAvailable=false, onClose}: Props) {
   const [inputID, setInputID] = useState("");
   const [manualBookingID, setBookingID] = useState("");
   const bookingID=ownedBookingID??manualBookingID;
@@ -68,8 +71,8 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     setBusy(false);setReadiness(null);setVerified(null);setOutcome(null);setFormOpen(false);setOutcomeStatus("");
     pendingFeedback.current=null;setOutcomePending(false);setProgress(null);setSatisfaction(null);setOutcomeRead("loading");
     return () => authority.invalidate();
-  }, [authority, bookingID, baseURL, sessionCookie, enabled,reviewOnly]);
-  const config: BookingClientConfig = {baseURL, sessionCookie};
+  }, [authority, bookingID, baseURL, sessionCookie, enabled,expectedRole,expectedIdentity,reviewOnly]);
+  const config: BookingClientConfig&{expectedIdentity?:string} = {baseURL, sessionCookie,expectedIdentity};
 
   useEffect(() => {
     onMediaObservation?.(null);
@@ -87,7 +90,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       try {
         const ready = await readConsultationReadiness(config, bookingID);
         if (!active || !current()) return;
-        if (ownedBookingID && ready.role !== "CLIENT") throw new Error("CONSULT_NOT_FOUND");
+        if (ownedBookingID && ready.role !== expectedRole) throw new Error("CONSULT_NOT_FOUND");
         setReadiness(ready);
         // Never synthesize completed from the booking's state or a timeout.
         try {
@@ -96,14 +99,15 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
           if (active && current()) {
             setVerified(result); onMediaObservation?.({state: result.state, observedAt});
           }
-        } catch {
-          if (active && current()) { setVerified(null); onMediaObservation?.(null); }
+        } catch (error) {
+          if (active && current()) { setVerified(null); onMediaObservation?.(null); if(expectedIdentity&&error instanceof Error&&["CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);onAccessLost?.();} }
         }
       } catch (error) {
         if (active && current()) {
           onMediaObservation?.(null);
           setReadiness(null);
           setVerified(null);
+          if(ownedBookingID&&error instanceof Error&&["CONSULT_NOT_FOUND","CONSULT_SESSION_REQUIRED"].includes(error.message))onAccessLost?.();
           setStatus(error instanceof Error && error.message === "CONSULT_SESSION_REQUIRED"
             ? "Сначала войдите в APGIC как участник записи."
             : "Не удалось проверить запись. Повторите запрос.");
@@ -116,7 +120,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     return () => {active = false; clearInterval(timer); subscription.remove(); onMediaObservation?.(null);};
     // Cookie config is owned by the caller's canonical logged-in session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookingID, baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID,reviewOnly]);
+  }, [bookingID, baseURL, sessionCookie, enabled, onMediaObservation, ownedBookingID,expectedRole,expectedIdentity,reviewOnly]);
 
   function openBooking() {
     const id = inputID.trim();
@@ -164,8 +168,8 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       if (!current()) return;
       setReadiness(value);
       setStatus("Готовность подтверждена сервером. Ожидаем второго участника.");
-    } catch {
-      if (current()) { setReadiness(null); setVerified(null); setStatus("Готовность не подтверждена. Проверьте статус и время записи."); }
+    } catch (error) {
+      if (current()) { setReadiness(null); setVerified(null); setStatus("Готовность не подтверждена. Проверьте статус и время записи."); if(ownedBookingID&&error instanceof Error&&["CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND","CONSULT_ACCESS_CHANGED"].includes(error.message))onAccessLost?.(); }
     } finally {
       if (current()) { locked.current = false; setBusy(false); }
     }
@@ -191,7 +195,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
           pendingKey.current=null;
           setStatus("Доступ к комнате изменился. Повторите вход с новой проверкой записи. Повторная оплата не нужна.");
         }else{
-          if(error instanceof Error && ["CONSULT_ACCESS_CHANGED","CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);setVerified(null);onMediaObservation?.(null);}
+          if(error instanceof Error && ["CONSULT_ACCESS_CHANGED","CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND"].includes(error.message)){setReadiness(null);setVerified(null);onMediaObservation?.(null);if(ownedBookingID)onAccessLost?.();}
           setStatus("Комната недоступна или токен не выдан. Повторная оплата не требуется.");
         }
       }
@@ -233,7 +237,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
       {verified ? <Text accessibilityLabel="native-consultation-provider-state">Медиасеанс: {verified.state}</Text> : null}
       {ended ? <Text accessibilityLabel="native-consultation-provider-completed">Медиапровайдер подтвердил завершение. Результат сохранён в APGIC.</Text> : null}
       {(verified?.state === "TECHNICAL_FAILURE"||readiness.consultation_state==="TECHNICAL_FAILURE") ?
-        <><Text accessibilityRole="alert">Технический сбой подтверждён. Для переноса или возврата используйте владельца записи; повторная оплата автоматически не требуется. {parentReportAvailable&&readiness.role==="CLIENT"?"Запросите разбор в разделе «Обращение по записи».":""}</Text>{readiness.role==="CLIENT"&&!parentReportAvailable?<NativeBookingServiceReport baseURL={baseURL} sessionCookie={sessionCookie} bookingID={bookingID}/>:null}</> : null}
+        <><Text accessibilityRole="alert">Технический сбой подтверждён. Для переноса или возврата используйте владельца записи; повторная оплата автоматически не требуется. {parentReportAvailable?"Запросите разбор в разделе «Обращение по записи».":""}</Text>{!parentReportAvailable?<NativeBookingServiceReport key={readiness.role+bookingID} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={bookingID} role={readiness.role}/>:null}</> : null}
       {!reviewOnly && !terminal && readiness.booking_state === "CONFIRMED" ? <>
         <Pressable accessibilityRole="button" accessibilityLabel="Я готов к консультации"
           disabled={busy} onPress={() => void becomeReady()}

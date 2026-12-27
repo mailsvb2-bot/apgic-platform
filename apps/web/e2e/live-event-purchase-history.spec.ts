@@ -24,18 +24,18 @@ for(const scenario of ["refund","401","foreign","503","malformed"] as const){
   expect(reads).toBe(0);
   await panel.getByRole("button",{name:"Проверить мероприятия"}).click();
   await expect(panel.getByText("Подтверждена оплата и регистрация. Возможность входа проверяется отдельно.")).toBeVisible();
-  await expect(panel.getByRole("link",{name:"Открыть мероприятие"})).toHaveAttribute("href","/live-events/"+event);
+  await expect(panel.getByRole("link",{name:"Открыть исходный резерв"})).toHaveAttribute("href","/live-events/purchases/"+owner);
   const before=reads;changed=true;
   await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
   await expect.poll(()=>reads).toBeGreaterThan(before);
   await expect(panel.getByText("Подтверждена оплата и регистрация.",{exact:false})).toHaveCount(0);
-  await expect(panel.getByRole("link",{name:"Открыть мероприятие"})).toHaveCount(0);
+  await expect(panel.getByRole("link",{name:"Открыть исходный резерв"})).toHaveCount(0);
   if(scenario==="refund"){
-    await expect(panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"})).toHaveAttribute("href","/live-events/"+event);
+    await expect(panel.getByRole("link",{name:"Проверить исходный резерв и возврат"})).toHaveAttribute("href","/live-events/purchases/"+owner);
     await expect(panel.getByText("Возврат подтверждён банком.")).toBeVisible();
     await expect(panel.getByText("Подтверждённой регистрации нет.")).toBeVisible();
   }else if(scenario==="503"||scenario==="malformed"){
-    await expect(panel.getByRole("link",{name:"Проверить статус мероприятия и возврата"})).toHaveCount(0);
+    await expect(panel.getByRole("link",{name:"Проверить исходный резерв и возврат"})).toHaveCount(0);
     await expect(panel.getByRole("alert")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toBeVisible();
   }else{
