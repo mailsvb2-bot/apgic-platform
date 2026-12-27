@@ -12,6 +12,7 @@ type BookingServiceReport struct {
 	DecidedAt *time.Time `json:"decided_at,omitempty"`
 }
 type BookingServiceReportView struct {
+	ReporterRole             string                 `json:"reporter_role"`
 	IdentityID               string                 `json:"identity_id"`
 	TechnicalFailureEligible bool                   `json:"technical_failure_eligible"`
 	BookingID                string                 `json:"booking_id"`

@@ -940,6 +940,7 @@ export interface MatchList {
 }
 
 export interface Meta {
+  booking_report_compatibility?: "participant-receipts-v1";
   commit_sha?: string;
   release_track: string;
   service: string;

@@ -95,7 +95,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 		AND NOT EXISTS(SELECT 1 FROM booking_service_current_coverage c WHERE c.booking_id=b.id)
 		ORDER BY b.updated_at DESC,b.id LIMIT 50) q),
 		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
-		SELECT r.id,r.booking_id,r.kind,r.created_at FROM booking_service_reports r
+		SELECT r.id,r.booking_id,r.kind,COALESCE(to_jsonb(r)->>'reporter_role','CLIENT') AS reporter_role,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
         'capture_readback_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
