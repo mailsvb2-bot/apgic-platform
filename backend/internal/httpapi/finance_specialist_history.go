@@ -71,6 +71,10 @@ func registerSpecialistFinanceHistory(mux *http.ServeMux, store FinanceStore, se
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Finance-Identity"); expected != "" && expected != identity {
+			writeDemandError(w, r, http.StatusForbidden, "FINANCE_HISTORY_DENIED", "Учётная запись изменилась.", false, nil)
+			return
+		}
 		history, ok := store.(specialistFinanceHistoryReader)
 		if !ok {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_HISTORY_UNAVAILABLE", "История расчётов недоступна.", true, nil)

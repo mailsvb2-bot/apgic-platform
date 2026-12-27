@@ -18,9 +18,12 @@ const overviewLabels: Record<string,string> = {
 
 const registryLabels: Record<string,string> = {
  users:"Пользователи", specialists:"Специалисты", organizations:"Организации",
- organization_members:"Участники организаций", organization_products:"Продукты организаций", outbox:"Очередь событий", connectors:"Интеграции", notification_deliveries:"Неподтверждённые доставки", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", waitlist:"Лист ожидания", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления о записях",
+ organization_members:"Участники организаций", organization_products:"Продукты организаций", outbox:"Очередь событий", connectors:"Интеграции", notification_deliveries:"Неподтверждённые доставки", directions:"Направления организаций", slots:"Будущие слоты", bookings:"Записи", waitlist:"Лист ожидания", consultations:"Консультации", deletions:"Удаление аккаунтов", payments:"Платежи", refunds:"Возвраты",store_subscriptions:"Подписки магазинов", audit:"Журнал изменений", calendar:"Календарная синхронизация", notifications:"Уведомления и доказательства",
 };
-type RegistryItem={availability_checked_at?:string;availability_notified_at?:string;registration_state?:string;email_hint?:string;verified_at?:string;active_sessions?:number;attempts?:number;can_retry?:boolean;retry_queued?:boolean;identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
+const noticeScopes:Record<string,string>={ACADEMY_LEARNING:"Academy: обучение",ACADEMY_ORDER:"Academy: покупки",STORE:"Подписки в магазинах",LIVE_EVENT:"Мероприятия",FINANCE:"Расчёты специалиста",BOOKING_REFUND:"Возвраты консультаций",WAITLIST:"Лист ожидания",BOOKING:"Записи"};
+const noticeStates:Record<string,string>={TRANSPORT_NOT_CONFIGURED:"Уведомление зарегистрировано; доставка не подключена",SUPPRESSED_STALE:"Историческая запись; текущее основание утрачено",SUPPRESSED_PREFERENCE:"Историческая запись; согласие на эту категорию отключено",SUPPRESSED_ACCOUNT:"Историческая запись; аккаунт ограничен или выведен из обслуживания",DELIVERY_EVIDENCE_CONFLICT:"Противоречие доказательств доставки; нужна проверка",DELIVERED:"Доставка подтверждена",DELIVERY_RECORDED:"Запись о доставке есть; получение не подтверждено",INTENT_CREATED:"Уведомление зарегистрировано; доставка не подтверждена"};
+const validRegistryID=(v:string)=>/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
+type RegistryItem={bank_capture_readback?:boolean;live_event_refund?:boolean;scope?:string;resource_id?:string;related_id?:string;availability_checked_at?:string;availability_notified_at?:string;registration_state?:string;email_hint?:string;verified_at?:string;active_sessions?:number;attempts?:number;can_retry?:boolean;retry_queued?:boolean;identity_id?:string;direction_id?:string;cancellation_blocker?:string;can_cancel?:boolean;order_id?:string;payment_attempt_id?:string;booking_id?:string;specialist_identity_id?:string;client_identity_id?:string;slot_id?:string;transfer_candidates?:{id:string;starts_at:string;ends_at:string}[];amount_minor?:number;currency?:string;action?:string;resource_ref?:string;organization_id?:string;organization_name?:string;id:string;name?:string;status:string;roles?:string[];profession?:string;starts_at?:string;ends_at?:string;created_at?:string;updated_at?:string};
 
 function SlotAction({item,onDone,onClose}:{item:RegistryItem;onDone:()=>void;onClose:()=>void}){
  const [action,setAction]=useState("move");
@@ -167,13 +170,14 @@ function BookingReschedule({item,onDone,onClose}:{item:RegistryItem;onDone:()=>v
  <button disabled={busy} onClick={onClose}>Отмена</button></section>;
 }
 
-function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
+function PlatformRegistry({initialKind="users",adminIdentity=""}:{initialKind?:string;adminIdentity?:string}){
  const [selectedRetry,setSelectedRetry]=useState<RegistryItem|null>(null);
  const [selectedTransfer,setSelectedTransfer]=useState<RegistryItem|null>(null);
  const [kind,setKind]=useState(initialKind);
  const [filter,setFilter]=useState<{field:string;value:string}|null>(null);
  const [history,setHistory]=useState<{kind:string;filter:{field:string;value:string}|null}[]>([]);
  const [lookup,setLookup]=useState("");
+ const [lookupField,setLookupField]=useState("id");
 
  const [selectedSlot,setSelectedSlot]=useState<RegistryItem|null>(null);
  const [selectedBooking,setSelectedBooking]=useState<RegistryItem|null>(null);
@@ -187,7 +191,7 @@ function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
  const actionOpen=Boolean(selectedRetry||selectedTransfer||selectedSlot||selectedBooking||selectedAccount||selectedDirection);
  function navigate(next:string,field="",value=""){
   if(actionOpen)return;
-  setHistory(h=>[...h,{kind,filter}]);setKind(next);setFilter(field?{field,value}:null);setCursor("");setData(null);setOperationNotice("");setLookup("");
+  setHistory(h=>[...h,{kind,filter}]);setKind(next);setFilter(field?{field,value}:null);setCursor("");setData(null);setOperationNotice("");setLookup("");setLookupField("id");
  }
  function back(){
   const previous=history[history.length-1];if(!previous||actionOpen)return;
@@ -198,22 +202,33 @@ function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
   setData(null);setStatus("Загрузка…");
   async function load(){
    try{
-    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?"+new URLSearchParams({after:cursor,...(filter||{})}).toString(),{credentials:"include",cache:"no-store",signal:controller.signal});
+    if(kind==="notifications"&&!validRegistryID(adminIdentity))throw new Error("Не удалось подтвердить текущего администратора. Проверьте доступ.");
+    const response=await fetch("/v1/admin/records/"+encodeURIComponent(kind)+"?"+new URLSearchParams({after:cursor,...(filter||{})}).toString(),{credentials:"include",cache:"no-store",signal:controller.signal,headers:kind==="notifications"?{"X-APGIC-Admin-Identity":adminIdentity}:{} });
     if(!response.ok)throw new Error(response.status===401?"Войдите в систему.":response.status===403?"Нет полномочий администратора платформы.":"Реестр недоступен.");
     const result=await response.json() as {items:RegistryItem[];next_cursor:string};
+    if(kind==="notifications"&&response.headers.get("X-APGIC-Admin-Identity")!==adminIdentity)throw new Error("Сессия администратора изменена.");
     if(!controller.signal.aborted){setData(result);setStatus("");}
    }catch(error){if(!controller.signal.aborted){setData(null);setStatus(error instanceof Error?error.message:"Ошибка загрузки.");}}
   }
-  void load();return ()=>controller.abort();
- },[kind,cursor,revision,filter]);
+  void load();
+  const refresh=()=>{if(kind==="notifications"&&document.visibilityState==="visible"){setData(null);setRevision(n=>n+1);}};
+  const timer=kind==="notifications"?setInterval(refresh,15000):undefined;
+  window.addEventListener("focus",refresh);
+  return ()=>{controller.abort();window.removeEventListener("focus",refresh);if(timer!==undefined)clearInterval(timer);};
+ },[kind,cursor,revision,filter,adminIdentity]);
  return <section aria-label="Реестры платформы"><h2>Реестры платформы</h2>
  <label>Раздел <select value={kind} disabled={actionOpen} onChange={event=>navigate(event.target.value)}>{Object.entries(registryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
  <button disabled={actionOpen} onClick={()=>{setData(null);setCursor("");setRevision(n=>n+1);}}>Обновить</button>
  <button disabled={actionOpen||history.length===0} onClick={back}>Назад по связям</button>
  {filter&&<p>Фильтр: {filter.field} · <code>{filter.value}</code> <button disabled={actionOpen} onClick={()=>navigate(kind)}>Все записи</button></p>}
- <form onSubmit={e=>{e.preventDefault();if(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim()))navigate(kind,"id",lookup.trim());}}>
+ {kind==="notifications"&&<>
+  <p>Реестр показывает сохранённое основание и состояние доставки. История не разрешает повторную отправку; сведения об оплате и доступе подтверждаются своими сервисами.</p>
+  <label>Контур уведомлений <select value={filter?.field==="scope"?filter.value:""} onChange={e=>e.target.value?navigate(kind,"scope",e.target.value):navigate(kind)}><option value="">Все контуры</option>{Object.entries(noticeScopes).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
+ </>}
+ <form onSubmit={e=>{e.preventDefault();if(validRegistryID(lookup.trim()))navigate(kind,kind==="notifications"?lookupField:"id",lookup.trim());}}>
+ {kind==="notifications"&&<label>Вид идентификатора <select value={lookupField} onChange={e=>setLookupField(e.target.value)}><option value="id">Запись уведомления</option><option value="resource_id">Основной объект</option><option value="related_id">Связанный объект</option><option value="booking_id">Запись консультации</option><option value="order_id">Заказ Academy</option></select></label>}
  <label>Найти запись по ID <input value={lookup} onChange={e=>setLookup(e.target.value)} disabled={actionOpen}/></label>
- <button disabled={actionOpen||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lookup.trim())}>Найти</button></form>
+ <button disabled={actionOpen||!validRegistryID(lookup.trim())}>Найти</button></form>
  {operationNotice&&<p role="status">{operationNotice}</p>}
  {selectedRetry&&<RetryOperation kind={kind} id={selectedRetry.id} onClose={()=>setSelectedRetry(null)} onDone={()=>{setSelectedRetry(null);setOperationNotice("Приоритет повтора сохранён. Исполнение и результат подтверждает штатный обработчик.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {selectedTransfer&&<BookingReschedule key={selectedTransfer.id} item={selectedTransfer} onClose={()=>setSelectedTransfer(null)} onDone={()=>{setSelectedTransfer(null);setOperationNotice("Консультация перенесена. Уведомления поставлены в очередь. Состояние календаря доступно в реестре синхронизации.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
@@ -223,15 +238,20 @@ function PlatformRegistry({initialKind="users"}:{initialKind?:string}){
  {selectedSlot&&<SlotAction key={selectedSlot.id} item={selectedSlot} onClose={()=>setSelectedSlot(null)} onDone={()=>{setSelectedSlot(null);setOperationNotice("Расписание изменено.");setData(null);setCursor("");setRevision(n=>n+1);}}/>}
  {status&&<p role="status">{status}</p>}
  {data&&<>{data.items.length===0?<p>Нет записей.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Идентификатор / название</th><th>Статус</th><th>Сведения</th></tr></thead><tbody>
- {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{kind==="notifications"&&item.status==="TRANSPORT_NOT_CONFIGURED"?"Уведомление зарегистрировано; доставка не подключена":item.status}</td><td>{[item.action,item.resource_ref,item.availability_checked_at&&`Проверено: ${new Date(item.availability_checked_at).toLocaleString("ru-RU")}`,item.availability_notified_at&&`Сигнал в кабинете: ${new Date(item.availability_notified_at).toLocaleString("ru-RU")}`,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.registration_state==="VERIFIED_EMAIL"?"Email подтверждён":item.registration_state==="LEGACY"?"Без email":null,item.email_hint,typeof item.active_sessions==="number"?`Активные сессии: ${item.active_sessions}`:null,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}
+ {data.items.map(item=><tr key={item.id}><td>{item.name&&<strong>{item.name} </strong>}<code>{item.id}</code></td><td>{kind==="notifications"?noticeStates[item.status]??"Статус не подтверждён":item.status}</td><td>{[kind==="notifications"&&item.scope?noticeScopes[item.scope]:null,item.action,item.resource_ref,item.related_id&&"Связанный объект: "+item.related_id,item.availability_checked_at&&`Проверено: ${new Date(item.availability_checked_at).toLocaleString("ru-RU")}`,item.availability_notified_at&&`Сигнал в кабинете: ${new Date(item.availability_notified_at).toLocaleString("ru-RU")}`,typeof item.amount_minor==="number"&&item.currency?new Intl.NumberFormat("ru-RU",{style:"currency",currency:item.currency}).format(item.amount_minor/100):null,item.organization_name,item.specialist_identity_id&&`Специалист: ${item.specialist_identity_id}`,item.client_identity_id&&`Клиент: ${item.client_identity_id}`,item.registration_state==="VERIFIED_EMAIL"?"Email подтверждён":item.registration_state==="LEGACY"?"Без email":null,item.email_hint,typeof item.active_sessions==="number"?`Активные сессии: ${item.active_sessions}`:null,item.roles?.join(", "),item.profession,item.starts_at&&new Date(item.starts_at).toLocaleString("ru-RU"),item.ends_at&&new Date(item.ends_at).toLocaleString("ru-RU"),item.created_at&&new Date(item.created_at).toLocaleString("ru-RU"),item.updated_at&&new Date(item.updated_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}
  {typeof item.attempts==="number"&&<p>Попыток: {item.attempts}</p>}{item.retry_queued&&<p>Приоритет повтора установлен</p>}{(kind==="outbox"||kind==="calendar")&&item.can_retry&&<button disabled={actionOpen} onClick={()=>setSelectedRetry(item)}>Приоритетный повтор</button>}
  <div aria-label="Связанные записи">
+ {kind==="notifications"&&item.resource_id&&<button disabled={actionOpen} onClick={()=>navigate(kind,"resource_id",item.resource_id!)}>Уведомления объекта</button>}
+ {kind==="notifications"&&item.related_id&&<button disabled={actionOpen} onClick={()=>navigate(kind,"related_id",item.related_id!)}>Уведомления связанного объекта</button>}
  {item.specialist_identity_id&&<>{["payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"specialist_identity_id",item.specialist_identity_id!)}>{registryLabels[section]} по записям специалиста</button>)}<button disabled={actionOpen} onClick={()=>navigate("users","id",item.specialist_identity_id!)}>Аккаунт специалиста</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.specialist_identity_id!)}>Профиль специалиста</button><button disabled={actionOpen} onClick={()=>navigate("slots","specialist_identity_id",item.specialist_identity_id!)}>Расписание специалиста</button><button disabled={actionOpen} onClick={()=>navigate("bookings","specialist_identity_id",item.specialist_identity_id!)}>Записи специалиста</button></>}
  {item.client_identity_id&&<button disabled={actionOpen} onClick={()=>navigate("users","id",item.client_identity_id!)}>Аккаунт клиента</button>}
  {kind==="users"&&<>{["payments","refunds"].map(section=><button key={section} disabled={actionOpen} onClick={()=>navigate(section,"client_identity_id",item.id)}>{registryLabels[section]} клиента</button>)}<button disabled={actionOpen} onClick={()=>navigate("bookings","client_identity_id",item.id)}>Записи клиента</button><button disabled={actionOpen} onClick={()=>navigate("specialists","specialist_identity_id",item.id)}>Профиль специалиста</button></>}
  {kind==="slots"&&<button disabled={actionOpen} onClick={()=>navigate("bookings","slot_id",item.id)}>Записи слота</button>}
  {item.slot_id&&<button disabled={actionOpen} onClick={()=>navigate("slots","id",item.slot_id!)}>Слот</button>}
  {item.payment_attempt_id&&<button disabled={actionOpen} onClick={()=>navigate("payments","id",item.payment_attempt_id!)}>Исходный платёж</button>}
+ {kind==="payments"&&item.bank_capture_readback===true&&validRegistryID(item.id)&&<a href={"/finance/operations#capture-attempt="+encodeURIComponent(item.id)}>Диагностика банковской попытки (MFA)</a>}
+ {kind==="store_subscriptions"&&validRegistryID(item.id)&&<a href={"/finance/operations#store-subscription="+encodeURIComponent(item.id)}>Диагностика подписки (MFA)</a>}
+ {kind==="refunds"&&item.live_event_refund===true&&validRegistryID(item.id)&&<a href={"/finance/operations#live-refund="+encodeURIComponent(item.id)}>Проверить возврат мероприятия (MFA)</a>}
  {kind==="payments"&&<button disabled={actionOpen} onClick={()=>navigate("refunds","payment_attempt_id",item.id)}>Возвраты платежа</button>}
  {item.order_id&&<><button disabled={actionOpen} onClick={()=>navigate("payments","order_id",item.order_id!)}>Платежи заказа</button><button disabled={actionOpen} onClick={()=>navigate("refunds","order_id",item.order_id!)}>Возвраты заказа</button></>}
  {item.booking_id&&<button disabled={actionOpen} onClick={()=>navigate("bookings","id",item.booking_id!)}>Запись</button>}
@@ -313,9 +333,10 @@ function ModerationPanel(){
 }
 
 type Access="loading"|"owner"|"moderator"|"denied"|"signin"|"error";
-const sections=[{id:"overview",label:"Обзор",icon:"◈"},{id:"operations",label:"Мониторинг",icon:"◉"},{id:"users",label:"Пользователи",icon:"◎"},{id:"specialists",label:"Специалисты",icon:"◇"},{id:"organizations",label:"Организации",icon:"▦"},{id:"bookings",label:"Записи",icon:"▣"},{id:"waitlist",label:"Лист ожидания",icon:"◷"},{id:"payments",label:"Финансы",icon:"₽"},{id:"moderation",label:"Модерация",icon:"✓"},{id:"audit",label:"Журнал",icon:"≡"}];
+const sections=[{id:"overview",label:"Обзор",icon:"◈"},{id:"operations",label:"Мониторинг",icon:"◉"},{id:"users",label:"Пользователи",icon:"◎"},{id:"specialists",label:"Специалисты",icon:"◇"},{id:"organizations",label:"Организации",icon:"▦"},{id:"bookings",label:"Записи",icon:"▣"},{id:"waitlist",label:"Лист ожидания",icon:"◷"},{id:"payments",label:"Финансы",icon:"₽"},{id:"notifications",label:"Уведомления",icon:"◌"},{id:"moderation",label:"Модерация",icon:"✓"},{id:"audit",label:"Журнал",icon:"≡"}];
 export default function AdminPage(){
  const [access,setAccess]=useState<Access>("loading");
+ const [adminIdentity,setAdminIdentity]=useState("");
  const [section,setSection]=useState("overview");
  const [revision,setRevision]=useState(0);
  useEffect(()=>{
@@ -328,7 +349,8 @@ export default function AdminPage(){
     const options={credentials:"include" as const,cache:"no-store" as const,signal:controller.signal};
     const owner=await fetch("/v1/admin/overview",options);
     if(controller.signal.aborted)return;
-    if(owner.ok){setAccess("owner");return;}
+    if(owner.ok){setAdminIdentity(owner.headers.get("X-APGIC-Admin-Identity")??"");setAccess("owner");return;}
+    setAdminIdentity("");
     if(owner.status!==401&&owner.status!==403){setAccess("error");return;}
     const moderator=await fetch("/v1/admin/specialists/pending",options);
     if(controller.signal.aborted)return;
@@ -340,12 +362,15 @@ export default function AdminPage(){
   void check();
   const focus=()=>void check();
   const timer=setInterval(()=>{if(document.visibilityState==="visible")void check();},30000);
-  window.addEventListener("focus",focus);
-  return()=>{controller.abort();clearInterval(timer);window.removeEventListener("focus",focus);};
+  const invalidate=()=>{controller.abort();setAccess("loading");setAdminIdentity("");setRevision(n=>n+1);};
+  const hide=()=>{controller.abort();setAccess("loading");setAdminIdentity("");};
+  const visibility=()=>{if(document.visibilityState==="visible")invalidate();else hide();};
+  window.addEventListener("focus",focus);window.addEventListener("apgic:client-session-established",invalidate);window.addEventListener("pagehide",hide);window.addEventListener("pageshow",invalidate);document.addEventListener("visibilitychange",visibility);
+  return()=>{controller.abort();clearInterval(timer);window.removeEventListener("focus",focus);window.removeEventListener("apgic:client-session-established",invalidate);window.removeEventListener("pagehide",hide);window.removeEventListener("pageshow",invalidate);document.removeEventListener("visibilitychange",visibility);};
  },[revision]);
  if(access!=="owner"&&access!=="moderator")return <main className="apgic-admin-login"><div className="admin-login-card"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><h1>Администрирование APGIC</h1>
  {access==="loading"?<p role="status">Проверяем полномочия…</p>:access==="error"?<><p role="alert">Сервис проверки доступа недоступен.</p><button onClick={()=>setRevision(n=>n+1)}>Повторить проверку</button></>:<><p role="status">{access==="denied"?"Нет полномочий администратора платформы или модератора. Войдите в аккаунт с назначенными полномочиями.":"Войдите в защищённый кабинет."}</p><EmailAccount loginDestination="/admin"/><a href="/account">Регистрация и восстановление доступа</a></>}
  </div></main>;
  const visible=access==="moderator"?sections.filter(x=>x.id==="moderation"):sections;
- return <main className="apgic-admin"><aside className="admin-sidebar"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><p className="admin-role">{access==="owner"?"Администратор платформы":"Модератор"}</p><nav aria-label="Разделы управления">{visible.map(x=><button key={x.id} type="button" aria-current={section===x.id?"page":undefined} onClick={()=>setSection(x.id)}><span aria-hidden="true">{x.icon}</span>{x.label}</button>)}</nav><a href="/account">Учётная запись и выход</a><a href="/">На сайт</a></aside><div className="admin-workspace"><header className="admin-topbar"><div><p>Панель управления</p><h1>Администрирование APGIC</h1></div><button onClick={()=>{setAccess("loading");setRevision(n=>n+1)}}>Проверить доступ</button></header><div className="admin-content" key={section}>{access==="moderator"||section==="moderation"?<ModerationPanel/>:section==="overview"?<PlatformOverview/>:section==="operations"?<><OperationsPanel/><PlatformRegistry initialKind="outbox"/></>:section==="payments"?<><FinancePanel/><PlatformRegistry initialKind="payments"/></>:<PlatformRegistry initialKind={section}/>}</div></div></main>;
+ return <main className="apgic-admin"><aside className="admin-sidebar"><a className="admin-brand" href="/">APGIC <small>CONTROL CENTER</small></a><p className="admin-role">{access==="owner"?"Администратор платформы":"Модератор"}</p><nav aria-label="Разделы управления">{visible.map(x=><button key={x.id} type="button" aria-current={section===x.id?"page":undefined} onClick={()=>setSection(x.id)}><span aria-hidden="true">{x.icon}</span>{x.label}</button>)}</nav><a href="/account">Учётная запись и выход</a><a href="/">На сайт</a></aside><div className="admin-workspace"><header className="admin-topbar"><div><p>Панель управления</p><h1>Администрирование APGIC</h1></div><button onClick={()=>{setAccess("loading");setRevision(n=>n+1)}}>Проверить доступ</button></header><div className="admin-content" key={section+"|"+adminIdentity}>{access==="moderator"||section==="moderation"?<ModerationPanel/>:section==="overview"?<PlatformOverview/>:section==="operations"?<><OperationsPanel/><PlatformRegistry initialKind="outbox" adminIdentity={adminIdentity}/></>:section==="payments"?<><FinancePanel/><PlatformRegistry initialKind="payments" adminIdentity={adminIdentity}/></>:<PlatformRegistry initialKind={section} adminIdentity={adminIdentity}/>}</div></div></main>;
 }

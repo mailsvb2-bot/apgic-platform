@@ -21,8 +21,21 @@ export function requireStoreSubscriptionHistory(raw:unknown,limit:number,expecte
     ||item.management.billing_cancelled_by_apgic!==false)throw invalid();
   const notice=item.lifecycle_notice;
   if(notice!==undefined){
-   const expected:Record<string,string>={GRACE:"STORE_SUBSCRIPTION_GRACE",HOLD:"STORE_SUBSCRIPTION_HOLD",EXPIRED:"STORE_SUBSCRIPTION_EXPIRED"};
+   const expected:Record<string,string>={GRACE:"STORE_SUBSCRIPTION_GRACE",HOLD:"STORE_SUBSCRIPTION_HOLD",EXPIRED:"STORE_SUBSCRIPTION_EXPIRED",REVOKED:"STORE_SUBSCRIPTION_REVOKED"};
    if(!notice||notice.state!=="TRANSPORT_NOT_CONFIGURED"||notice.purpose!==expected[item.access_state]||!timestamp(notice.created_at)||!item.provider_observed_at)throw invalid();
+  }
+  const history=item.observation_history;
+  if(history!==undefined){
+   if(!history||["UNVERIFIED","REVIEW_REQUIRED"].includes(item.access_state)||typeof history.truncated!=="boolean"||
+      !Array.isArray(history.items)||history.items.length>10||(history.truncated&&history.items.length!==10))throw invalid();
+   const eventIDs=new Set<string>();
+   for(const [index,event] of history.items.entries()){
+    if(!event||typeof event.event_id!=="string"||!uuid.test(event.event_id)||eventIDs.has(event.event_id)||
+       !timestamp(event.occurred_at)||!["GRACE","HOLD","EXPIRED","REVOKED"].includes(event.state_after)||
+       typeof event.current!=="boolean"||(event.current&&(index!==0||event.state_after!==item.access_state||!item.lifecycle_notice)))throw invalid();
+    eventIDs.add(event.event_id);
+   }
+   if(item.lifecycle_notice&&!history.items[0]?.current)throw invalid();
   }
   ids.add(item.entitlement_id);
   const management=item.management;
@@ -32,6 +45,15 @@ export function requireStoreSubscriptionHistory(raw:unknown,limit:number,expecte
  }
  if(data.next_cursor!==undefined&&(!uuid.test(data.next_cursor)||data.items.length!==limit||data.next_cursor!==data.items.at(-1)?.entitlement_id))throw invalid();
  return data as StoreSubscriptionHistory;
+}
+
+// An action must use the exact, freshly reread owner row and original store.
+// No caller-provided arbitrary target can be substituted after state changes.
+export function requireSubscriptionManagementTarget(page:StoreSubscriptionHistory,entitlement:string,target:string):string{
+ const item=page.items.find(candidate=>candidate.entitlement_id===entitlement);
+ if(!item||item.management.action!=="MANAGE_EXTERNALLY"||item.management.management_target!==target||!managementTargets.includes(target))
+  throw new Error("ENTITLEMENT_MANAGEMENT_CHANGED");
+ return target;
 }
 
 // One read-only owner contract for web and native. Identity mismatch is not
@@ -60,4 +82,20 @@ export const subscriptionPurchaseLabel=(state:string)=>["UNVERIFIED","REVIEW_REQ
 
 export function subscriptionNoticeLabel(item:StoreSubscriptionHistory["items"][number]):string|undefined{
  return item.lifecycle_notice?"Изменение подписки зафиксировано в APGIC. Внешнее уведомление не отправлено: доставка ещё не настроена.":undefined;
+}
+
+// Recovery advice is derived from the current canonical access status; the
+// historical observations themselves never authorize or confirm a renewal.
+export function subscriptionRecoveryLabel(item:StoreSubscriptionHistory["items"][number]):string|undefined{
+ if(item.management.action!=="MANAGE_EXTERNALLY")return undefined;
+ switch(item.access_state){
+  case "GRACE":return "Доступ пока действует. Проверьте способ оплаты в исходном магазине, затем обновите этот список.";
+  case "HOLD":return "Доступ приостановлен. Проверьте оплату в исходном магазине и обновите список. Если магазин подтвердил оплату, а доступ не восстановился, обратитесь в поддержку. Автоматическое подтверждение продления пока не подключено.";
+  case "EXPIRED":return "Доступ истёк. Если магазин подтвердил продление, обновите список; если доступ не восстановился, обратитесь в поддержку. Автоматическое подтверждение продления пока не подключено.";
+  case "REVOKED":return "Доступ отозван. Уточните состояние подписки в исходном магазине. APGIC не подтверждает возврат или новое списание.";
+  default:return undefined;
+ }
+}
+export function subscriptionObservationLabel(event:NonNullable<StoreSubscriptionHistory["items"][number]["observation_history"]>["items"][number]):string{
+ return new Date(event.occurred_at).toLocaleString("ru-RU")+" — "+subscriptionStateLabels[event.state_after]+(event.current?" (текущее подтверждённое наблюдение)":" (историческое наблюдение)");
 }

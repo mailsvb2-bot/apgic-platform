@@ -43,7 +43,7 @@ func (c *Checker) ApplyStoreSubscriptionWebhook(ctx context.Context, envelope co
 		return commerce.StoreSubscriptionIngressResult{}, connector.ErrInvalidWebhook
 	}
 	switch fact.EventType {
-	case commerce.StoreEventGraceStarted, commerce.StoreEventHoldStarted, commerce.StoreEventExpired:
+	case commerce.StoreEventGraceStarted, commerce.StoreEventHoldStarted, commerce.StoreEventExpired, commerce.StoreEventRevocation:
 	default:
 		return commerce.StoreSubscriptionIngressResult{}, connector.ErrInvalidWebhook
 	}

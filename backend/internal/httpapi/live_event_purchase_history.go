@@ -24,6 +24,50 @@ func registerLiveEventPurchaseHistory(mux *http.ServeMux, store LiveEventStore, 
 			}
 			return liveevents.PurchaseHistory{}, liveevents.ErrUnavailable
 		}, func(history liveevents.PurchaseHistory) string { return history.IdentityID })
+	mux.HandleFunc("GET /v1/live-events/me/purchases/{holdID}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if sessions == nil || sessionErr != nil {
+			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Сессия клиента недоступна.", false, nil)
+			return
+		}
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		if r.Header.Get("X-Live-Identity") != actor {
+			liveError(w, r, liveevents.ErrForbidden)
+			return
+		}
+		if r.URL.RawQuery != "" {
+			liveError(w, r, liveevents.ErrInvalid)
+			return
+		}
+		reader, ok := store.(interface {
+			ReadLiveEventPurchaseDetail(context.Context, string, string) (liveevents.PurchaseDetail, error)
+		})
+		if !ok {
+			liveError(w, r, liveevents.ErrUnavailable)
+			return
+		}
+		detail, err := reader.ReadLiveEventPurchaseDetail(r.Context(), actor, r.PathValue("holdID"))
+		if err != nil {
+			liveError(w, r, err)
+			return
+		}
+		if detail.IdentityID != actor || detail.Item.ID != r.PathValue("holdID") {
+			liveError(w, r, liveevents.ErrUnavailable)
+			return
+		}
+		current, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		if !ok {
+			return
+		}
+		if current != actor {
+			liveError(w, r, liveevents.ErrForbidden)
+			return
+		}
+		writeJSON(w, 200, detail)
+	})
 }
 func registerFreeLiveRegistrationHistory(mux *http.ServeMux, store LiveEventStore, sessions *clientSessionManager, sessionErr error) {
 	registerOwnedLiveHistory(mux, "GET /v1/live-events/me/registrations", sessions, sessionErr,

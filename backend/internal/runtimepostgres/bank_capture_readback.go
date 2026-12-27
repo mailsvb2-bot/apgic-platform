@@ -9,8 +9,7 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/payments"
 )
 
-const captureReadbackSeedSQL = `INSERT INTO bank_capture_readback_schedule(attempt_id)
- SELECT pa.id FROM payment_attempts pa
+const captureReadbackEligibleSQL = ` FROM payment_attempts pa
  JOIN payment_routing_decisions route ON route.id=pa.routing_decision_id
  JOIN payment_provider_config_versions cfg ON cfg.id=route.provider_config_id
  JOIN connector_instances ci ON ci.id=cfg.provider_instance_id
@@ -19,8 +18,14 @@ const captureReadbackSeedSQL = `INSERT INTO bank_capture_readback_schedule(attem
  AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER'
  AND route.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND route.selected_method_code='BANK_CARD'
  AND NOT EXISTS(SELECT 1 FROM bank_capture_notification_recovery n WHERE n.attempt_id=pa.id)
+`
+
+const captureReadbackSeedSQL = `INSERT INTO bank_capture_readback_schedule(attempt_id) SELECT pa.id ` + captureReadbackEligibleSQL + `
  AND NOT EXISTS(SELECT 1 FROM bank_capture_readback_schedule q WHERE q.attempt_id=pa.id)
  ORDER BY pa.updated_at,pa.id LIMIT $1 ON CONFLICT DO NOTHING`
+
+const captureReadbackSeedExactSQL = `INSERT INTO bank_capture_readback_schedule(attempt_id) SELECT pa.id ` + captureReadbackEligibleSQL + `
+ AND pa.id=$1::uuid ON CONFLICT DO NOTHING`
 
 const captureReadbackClaimSQL = `WITH due AS (
  SELECT q.attempt_id FROM bank_capture_readback_schedule q JOIN payment_attempts pa ON pa.id=q.attempt_id

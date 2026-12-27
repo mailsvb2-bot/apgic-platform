@@ -51,3 +51,19 @@ test("native restart resumes only authenticated active session, never an old tra
  assert.equal(fresh,null);
  await assert.rejects(()=>readNativeActivePersona("https://apgic.ru/",async()=>({ok:false,status:503,json:async()=>({code:"PERSONA_PROVIDER_UNAVAILABLE"})})));
 });
+
+test("native package retries preserve exact owner, terms and idempotency key",async()=>{
+ const seen:unknown[]=[];const input={persona_id:"p",session_purpose:"LISTEN",mode:"TEXT",language:"ru",style:"CALM",privacy_mode:"PRIVATE_EPHEMERAL"} as const;
+ const admission={package_required:true,identity_id:"00000000-0000-0000-0000-000000000311",policy_version:"paid-v1",available_units:2};
+ const request=async(_url:string,init?:{body?:string;headers?:Record<string,string>})=>{
+  seen.push(init);
+  if(seen.length===1)throw Error("lost acknowledgement");
+  return {ok:true,status:200,json:async()=>({session:{session_id:"s",state:"ACTIVE",mode:"TEXT",safety_state:"NORMAL"},transport:{launch_url:"",mode:"TEXT",expires_at:""}})};
+ };
+ await assert.rejects(()=>openNativePersona("https://apgic.ru/",input,"same-key-123",request,admission));
+ await openNativePersona("https://apgic.ru/",input,"same-key-123",request,admission);
+ assert.deepEqual(seen[0],seen[1]);
+ assert.equal((seen[1] as {headers:Record<string,string>}).headers["X-Persona-Package-Identity"],admission.identity_id);
+ await assert.rejects(()=>openNativePersona("https://apgic.ru/",input,"same-key-123",request,{...admission,identity_id:undefined}),/CONTEXT_CHANGED/);
+ assert.equal(seen.length,2);
+});

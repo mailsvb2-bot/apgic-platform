@@ -22,7 +22,7 @@ export function LiveEventPurchaseHistoryView({expectedIdentity,onSessionLost,fre
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
    const response=await Promise.race([
-    (async()=>{const res=await fetch(free?freeLiveHistoryPath(path.current.at(-1)):livePurchasePath(path.current.at(-1)),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});return {status:res.status,ok:res.ok,value:res.ok?await res.json():null};})(),
+    (async()=>{const res=await fetch(free?freeLiveHistoryPath(path.current.at(-1)):livePurchasePath(path.current.at(-1)),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json","X-Live-Identity":expectedIdentity},signal:controller.signal});return {status:res.status,ok:res.ok,value:res.ok?await res.json():null};})(),
     new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("LIVE_PURCHASE_TIMEOUT")),5000);}),
    ]);
    if(!current())return;

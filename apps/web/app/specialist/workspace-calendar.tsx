@@ -4,35 +4,10 @@ import BookingReschedulePanel from "../../src/booking-reschedule-panel";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import FinanceStatusView from "../../src/finance-status";
 import {SchedulePolicyEditor} from "./schedule-policy";
+import {parseSpecialistWorkspace,specialistMonthRange,specialistWorkspaceGroups,specialistWorkspaceEntryState as state,specialistConsultationMayInspect,type SpecialistWorkspaceEntry as Entry} from "../../../../packages/contracts/src/specialist-workspace";
 
 type Offer = {id:string;topic_id:string;state:string};
-type Entry = {slot_id:string;editable?:boolean;bookable?:boolean;priority?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
-function isEntry(value:unknown):value is Entry {
- if(!value||typeof value!=="object")return false;
- const entry=value as Partial<Entry>;
- if(typeof entry.slot_id!=="string"||!entry.slot_id.trim()
-    ||typeof entry.starts_at!=="string"||typeof entry.ends_at!=="string")return false;
- const start=Date.parse(entry.starts_at),end=Date.parse(entry.ends_at);
- return Number.isFinite(start)&&Number.isFinite(end)&&start<end
-   &&[entry.booking_id,entry.order_id,entry.booking_state,entry.consultation_state,entry.topic_id,entry.availability]
-     .every(field=>field===undefined||typeof field==="string")
-   &&[entry.editable,entry.bookable,entry.priority].every(field=>field===undefined||typeof field==="boolean");
-}
-function monthRange(month:string){
- const [year,part]=month.split("-").map(Number);
- const from=new Date(year,part-1,1);
- const until=new Date(year,part,1);
- return {from:from.toISOString(),until:until.toISOString()};
-}
-function state(entry:Entry){
- if(entry.consultation_state==="COMPLETED")return "Консультация завершена";
- if(entry.consultation_state==="TECHNICAL_FAILURE")return "Техническая проблема";
- if(entry.booking_state==="COMPLETED")return "Запись завершена; результат уточняется";
- if(entry.booking_state==="CONFIRMED")return "Запись подтверждена";
- if(entry.booking_id)return "Запись: "+entry.booking_state;
- return ({BOOKABLE:"Доступно для записи",RESERVED:"Зарезервировано",BOOKED:"Занято",CLOSED:"Время закрыто",UNAVAILABLE:"Недоступно для записи"} as Record<string,string>)[entry.availability??""]??"Доступность не подтверждена";
-}
 function dateLabel(value:string){return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short"}).format(new Date(value));}
 function localDay(value:string){
  const date=new Date(value);
@@ -51,7 +26,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const [items,setItems]=useState<Entry[]>([]);
  const [error,setError]=useState("");
  const [loading,setLoading]=useState(true);
- const requestRef=useRef(0);
+ const requestRef=useRef(0),ownerRef=useRef<string|null>(null),scopeRef=useRef(0);
  const [offers,setOffers]=useState<Offer[]>([]);
  const [offerID,setOfferID]=useState("");
  const [creating,setCreating]=useState(false);
@@ -62,66 +37,76 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const [mutationError,setMutationError]=useState("");
  const savingRef=useRef(false);
  const fetchEntries=useCallback(async(signal?:AbortSignal)=>{
-  const request=++requestRef.current;
+  const request=++requestRef.current,expectedOwner=ownerRef.current??undefined;
   if(!validMonth(month)){setError("Выберите корректный месяц.");setLoading(false);return;}
   setLoading(true);setError("");
   try{
-   const range=monthRange(month);
+   const range=specialistMonthRange(month);
    const params=new URLSearchParams(range);
-   const response=await fetch(`/v1/specialist/workspace?${params}`,{cache:"no-store",credentials:"include",signal});
-   if(!response.ok)throw new Error(response.status===401?"Войдите в кабинет специалиста.":"Не удалось загрузить календарь и записи.");
-   const entries=(await response.json() as {entries?:unknown}|null)?.entries;
-   if(!Array.isArray(entries)||!entries.every(isEntry))throw new Error("Сервер не подтвердил список записей.");
-   if(!signal?.aborted&&request===requestRef.current)setItems(entries);
+   const response=await fetch(`/v1/specialist/workspace?${params}`,{cache:"no-store",credentials:"include",signal,headers:expectedOwner?{"X-Specialist-Workspace-Identity":expectedOwner}:undefined});
+   if(!response.ok){
+    if((response.status===401||response.status===403)&&request===requestRef.current)ownerRef.current=null;
+    throw new Error(response.status===401?"Войдите в кабинет специалиста.":response.status===403?"Кабинет изменился. Обновите записи.":"Не удалось загрузить календарь и записи.");
+   }
+   let fresh;try{fresh=parseSpecialistWorkspace(await response.json(),range,expectedOwner);}catch{throw new Error("Сервер не подтвердил список записей.");}
+   if(!signal?.aborted&&request===requestRef.current){ownerRef.current=fresh.identity_id;setItems(fresh.entries);}
   }catch(e){if(!signal?.aborted&&request===requestRef.current){setError(e instanceof Error?e.message:"Ошибка загрузки.");setItems([]);}}
   finally{if(!signal?.aborted&&request===requestRef.current)setLoading(false);}
  },[month]);
- useEffect(()=>{const controller=new AbortController();void fetchEntries(controller.signal);return()=>controller.abort();},[fetchEntries]);
+ useEffect(()=>{const controller=new AbortController();void fetchEntries(controller.signal);return()=>{requestRef.current++;controller.abort();};},[fetchEntries]);
+ useEffect(()=>{
+  const invalidate=(forget=false)=>{requestRef.current++;scopeRef.current++;savingRef.current=false;setSaving(false);if(forget)ownerRef.current=null;setItems([]);setOffers([]);setOfferID("");setCreating(false);setEditing(null);setNewStart("");setNewEnd("");setMutationError("");setError("");setLoading(false);};
+  const visible=()=>{invalidate();if(document.visibilityState==="visible")void fetchEntries();};
+  const session=()=>{invalidate(true);if(document.visibilityState==="visible")void fetchEntries();};
+  const hide=()=>invalidate();
+  document.addEventListener("visibilitychange",visible);window.addEventListener("pagehide",hide);
+  window.addEventListener("apgic:client-session-established",session);
+  return()=>{document.removeEventListener("visibilitychange",visible);window.removeEventListener("pagehide",hide);window.removeEventListener("apgic:client-session-established",session);requestRef.current++;};
+ },[fetchEntries]);
  async function openCreate(){
   if(savingRef.current)return;
-  savingRef.current=true;setSaving(true);setMutationError("");
+  savingRef.current=true;setSaving(true);setMutationError("");const scope=scopeRef.current;
   try{
    const response=await fetch("/v1/specialist/offers",{cache:"no-store",credentials:"include"});
    if(!response.ok)throw new Error("Не удалось получить услуги.");
    const data=await response.json() as {offers:Offer[]};
+   if(scope!==scopeRef.current)return;
    const active=(data.offers??[]).filter(o=>o.state==="ACTIVE");
    if(!active.length)throw new Error("Сначала создайте действующее предложение в разделе «Услуги и цены».");
    setOffers(active);setOfferID(active[0].id);setEditing(null);setNewStart("");setNewEnd("");setCreating(true);
-  }catch(e){setMutationError(e instanceof Error?e.message:"Ошибка загрузки услуг.");}
-  finally{savingRef.current=false;setSaving(false);}
+  }catch(e){if(scope===scopeRef.current)setMutationError(e instanceof Error?e.message:"Ошибка загрузки услуг.");}
+  finally{if(scope===scopeRef.current){savingRef.current=false;setSaving(false);}}
  }
  async function createSlot(){
   if(savingRef.current)return;
-  savingRef.current=true;setSaving(true);setMutationError("");
+  savingRef.current=true;setSaving(true);setMutationError("");const scope=scopeRef.current;
   try{
    const start=new Date(newStart),end=new Date(newEnd);
    if(!offerID||!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<=start||start.getTime()<=Date.now()+900000||end.getTime()-start.getTime()>14400000)throw new Error("Выберите услугу, будущее время и длительность до четырёх часов.");
    const response=await fetch(`/v1/specialist/offers/${encodeURIComponent(offerID)}/slots`,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({starts_at:start.toISOString(),ends_at:end.toISOString()})});
+   if(scope!==scopeRef.current)return;
    if(!response.ok)throw new Error(response.status===409?"Время пересекается с существующим слотом или услуга недоступна.":"Не удалось создать свободное время.");
    setCreating(false);
    const target=localDay(start.toISOString()).slice(0,7);
    if(target!==month)setMonth(target);else await fetchEntries();
-  }catch(e){setMutationError(e instanceof Error?e.message:"Ошибка создания.");}
-  finally{savingRef.current=false;setSaving(false);}
+  }catch(e){if(scope===scopeRef.current)setMutationError(e instanceof Error?e.message:"Ошибка создания.");}
+  finally{if(scope===scopeRef.current){savingRef.current=false;setSaving(false);}}
  }
  async function changeSlot(entry:Entry,remove:boolean){
   if(savingRef.current)return;
   if(remove&&!window.confirm("Удалить свободное время?"))return;
-  savingRef.current=true;setSaving(true);setMutationError("");
+  savingRef.current=true;setSaving(true);setMutationError("");const scope=scopeRef.current;
   try{
    const start=new Date(newStart),end=new Date(newEnd);
    if(!remove&&(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<=start))throw new Error("Укажите корректные начало и окончание.");
    const response=await fetch(`/v1/specialist/slots/${encodeURIComponent(entry.slot_id)}`,{method:remove?"DELETE":"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:remove?undefined:JSON.stringify({starts_at:start.toISOString(),ends_at:end.toISOString()})});
+   if(scope!==scopeRef.current)return;
    if(!response.ok)throw new Error(response.status===409?"Слот занят или имеет историю. Изменение запрещено.":"Не удалось изменить расписание.");
    setEditing(null);await fetchEntries();
-  }catch(e){setMutationError(e instanceof Error?e.message:"Ошибка изменения.");}
-  finally{savingRef.current=false;setSaving(false);}
+  }catch(e){if(scope===scopeRef.current)setMutationError(e instanceof Error?e.message:"Ошибка изменения.");}
+  finally{if(scope===scopeRef.current){savingRef.current=false;setSaving(false);}}
  }
- const booked=useMemo(()=>items.filter(e=>Boolean(e.booking_id)),[items]);
- const completed=booked.filter(e=>e.consultation_state==="COMPLETED");
- const upcoming=booked.filter(e=>e.booking_state==="CONFIRMED"&&e.consultation_state!=="COMPLETED"&&new Date(e.ends_at).getTime()>=Date.now());
- const pending=booked.filter(e=>e.consultation_state!=="COMPLETED"&&(e.booking_state==="HELD"||e.booking_state==="PENDING_PAYMENT"));
- const history=booked.filter(e=>!completed.includes(e)&&!upcoming.includes(e)&&!pending.includes(e));
+ const {completed,upcoming,pending,history}=specialistWorkspaceGroups(items);
  const byDay=useMemo(()=>items.reduce<Record<string,Entry[]>>((all,e)=>{
   const day=localDay(e.starts_at);if(day)(all[day]??=[]).push(e);return all;
  },{}),[items]);
@@ -162,7 +147,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    <h3>Ожидают подтверждения ({pending.length})</h3>
    {pending.length?<ul>{pending.map(e=><li key={e.booking_id}>{dateLabel(e.starts_at)} · {state(e)}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    <h3>Другие записи и история ({history.length})</h3>
-   {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {(e.booking_state==="CONFIRMED"||e.booking_state==="COMPLETED")&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
+   {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {specialistConsultationMayInspect(e)&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    {!overview&&<>
    <h3>Доступно для платной записи ({availabilityKnown?available.length:"нет данных"})</h3>{availabilityKnown&&available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}{e.priority&&" · Предпочтительное время"}</li>)}</ul>}
    <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable).length})</h3>

@@ -71,6 +71,34 @@ func TestStoreSubscriptionOwnerLifecycleExpiryAndReplay(t *testing.T) {
 	}
 	defer tx.Rollback()
 	readFixtureSubscription(t, ctx, tx, "REVOKED", false)
+	// Prove the existing owner gate in the same actual PostgreSQL transaction,
+	// without mutating or reopening a committed account deletion. The positive
+	// receipt below is the original owner/entitlement after fixture rollback.
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT subscription_owner_deletion"); err != nil {
+		t.Fatal(err)
+	}
+	const deletion = "00000000-0000-0000-0000-0000000f4e90"
+	if _, err = tx.ExecContext(ctx, `INSERT INTO delete_account_requests(id,identity_id,source_surface,state,created_at,updated_at)
+	 VALUES($1::uuid,$2::uuid,'IOS','REQUESTED',now(),now())`, deletion, subscriptionFixtureUser); err != nil {
+		t.Fatal(err)
+	}
+	readFixtureSubscription(t, ctx, tx, "REVOKED", false)
+	if _, err = tx.ExecContext(ctx, `UPDATE delete_account_requests SET state='IDENTITY_RECONFIRMED',reconfirmed_at=now(),
+	 reconfirmation_method='VERIFIED_TOTP',reconfirmation_session_ref='session:ci-verified-factor-evidence',
+	 updated_at=now()+interval '1 second' WHERE id=$1::uuid`, deletion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = readStoreSubscriptionHistoryTx(ctx, tx, subscriptionFixtureUser, "", 20); !errors.Is(err, commerce.ErrSubscriptionHistoryForbidden) {
+		t.Fatalf("reconfirmed deletion exposed private subscription history: %v", err)
+	}
+	if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT subscription_owner_deletion"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT subscription_owner_deletion"); err != nil {
+		t.Fatal(err)
+	}
+	readFixtureSubscription(t, ctx, tx, "REVOKED", false)
+
 	other, err := readStoreSubscriptionHistoryTx(ctx, tx, financeTestClientID, "", 20)
 	if err != nil {
 		t.Fatal(err)

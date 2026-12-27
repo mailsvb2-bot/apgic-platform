@@ -52,6 +52,43 @@ try{
    await check.click();await switched;await page.unroute("**/v1/academy/me/learning-notices**");assert.equal(await panel.getByText("Уведомление создано. Внешняя доставка не настроена.",{exact:true}).count(),0);
    await check.click();await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).waitFor();assert.equal(await panel.getByText("Уведомление создано. Внешняя доставка не настроена.",{exact:true}).count(),2);assert.equal(await panel.getByText(academyLearningNoticeLabels.ACADEMY_LEARNER_ENROLLED,{exact:true}).count(),0);
    console.log("REAL_SIGNED_WEB_ACADEMY_LEARNING_NOTICES_OK",viewport.width);
+   // New read-only admin oversight uses a real signed owner grant and canonical
+   // notification receipts, not an intercepted registry response.
+   await context.clearCookies();await setCookie(fixture.admin);await page.goto(tlsBase+"/admin");
+   await page.getByRole("button",{name:"Уведомления",exact:true}).click();
+   const registry=page.getByRole("region",{name:"Реестры платформы"});
+   await registry.getByLabel("Контур уведомлений").selectOption("ACADEMY_LEARNING");
+   await registry.getByRole("button",{name:"Следующая страница"}).waitFor();
+   assert.equal(await registry.getByRole("row").count(),51);
+   await registry.getByRole("button",{name:"Следующая страница"}).click();
+   await registry.getByRole("button",{name:"Первая страница"}).waitFor();
+   assert.equal(await registry.getByRole("row").count(),12);
+   await registry.getByLabel("Вид идентификатора").selectOption("resource_id");
+   await registry.getByLabel("Найти запись по ID").fill(fixture.enrollment);
+   await registry.getByRole("button",{name:"Найти",exact:true}).click();
+   await registry.getByText("Уведомление зарегистрировано; доставка не подключена",{exact:true}).first().waitFor();
+   assert.equal(await registry.getByText("Уведомление зарегистрировано; доставка не подключена",{exact:true}).count(),7);
+   assert.equal(await registry.getByRole("button",{name:"Приоритетный повтор"}).count(),0);
+   const person=native(fixture.owner),ownerPrefs=await readAcademyNoticePreferences(person,fixture.ownerID);
+   await saveAcademyNoticePreferences(person,fixture.ownerID,{...ownerPrefs.preferences,enabled:false});
+   await registry.getByRole("button",{name:"Обновить",exact:true}).click();
+   await registry.getByText("Историческая запись; согласие на эту категорию отключено",{exact:true}).first().waitFor();
+   assert.equal(await registry.getByText("Историческая запись; согласие на эту категорию отключено",{exact:true}).count(),7);
+   await saveAcademyNoticePreferences(person,fixture.ownerID,ownerPrefs.preferences);
+   // Late real admin response after session change must not display records.
+   let resolveAdminSwitch;const adminSwitched=new Promise(resolve=>{resolveAdminSwitch=resolve});
+   await page.route("**/v1/admin/records/notifications**",async route=>{
+    assert.equal(route.request().headers()["x-apgic-admin-identity"],fixture.adminID);
+    const response=await route.fetch();assert.equal(response.status(),200);
+    await context.clearCookies();await setCookie(fixture.partial);
+    await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+    await route.fulfill({response}).catch(()=>{});resolveAdminSwitch();
+   });
+   await registry.getByRole("button",{name:"Обновить",exact:true}).click();await adminSwitched;
+   await page.getByText("Нет полномочий администратора платформы или модератора.",{exact:false}).waitFor();
+   assert.equal(await registry.count(),0);
+   assert.equal(await page.getByText(fixture.intentID,{exact:true}).count(),0);
+   console.log("REAL_SIGNED_WEB_ADMIN_NOTIFICATION_OVERSIGHT_OK",viewport.width);
   }finally{await context.close()}
  }
  }finally{await browser.close()}

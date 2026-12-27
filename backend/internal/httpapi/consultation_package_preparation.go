@@ -14,7 +14,7 @@ type consultationPackageOwnerStore interface {
 	ConfigureConsultationPackage(context.Context, string, string, string, string, commerce.ConsultationPackageTermsInput) (commerce.ConsultationPackageTerms, error)
 }
 type consultationPackageClientStore interface {
-	ReadConsultationPackages(context.Context, string) (commerce.ConsultationPackageView, error)
+	ReadConsultationPackages(context.Context, string, string, string) (commerce.ConsultationPackageView, error)
 	PrepareConsultationPackage(context.Context, string, string, string, string) (commerce.ConsultationPackagePreparation, error)
 	CancelConsultationPackagePreparation(context.Context, string, string) (commerce.ConsultationPackagePreparation, error)
 }
@@ -22,7 +22,7 @@ type consultationPackageClientStore interface {
 func consultationPackageIdentity(w http.ResponseWriter, r *http.Request, sessions *clientSessionManager, sessionErr error) (string, bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 0 {
+	if err != nil || (len(query) != 0 && !(r.Method == "GET" && r.URL.Path == "/v1/client/personal/consultation-packages")) {
 		consultationPackageError(w, r, commerce.ErrConsultationPackageInvalid)
 		return "", false
 	}
@@ -30,7 +30,12 @@ func consultationPackageIdentity(w http.ResponseWriter, r *http.Request, session
 		consultationPackageError(w, r, commerce.ErrConsultationPackageDenied)
 		return "", false
 	}
-	return requiredClientSessionIdentity(w, r, sessions, sessionErr)
+	actor, ok := requiredClientSessionIdentity(w, r, sessions, sessionErr)
+	if ok && r.Header.Get("X-Checkout-Identity") != "" && r.Header.Get("X-Checkout-Identity") != actor {
+		consultationPackageError(w, r, commerce.ErrConsultationPackageDenied)
+		return "", false
+	}
+	return actor, ok
 }
 func consultationPackageError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := http.StatusServiceUnavailable, "CONSULTATION_PACKAGE_UNAVAILABLE", "Подготовка пакетов пока недоступна. Покупка не производится."
@@ -108,7 +113,14 @@ func registerConsultationPackagePreparation(mux *http.ServeMux, store clientPers
 			consultationPackageError(w, r, nil)
 			return
 		}
-		result, err := owner.ReadConsultationPackages(r.Context(), actor)
+		query := r.URL.Query()
+		for k, v := range query {
+			if (k != "offer_cursor" && k != "preparation_cursor") || len(v) != 1 || v[0] == "" {
+				consultationPackageError(w, r, commerce.ErrConsultationPackageInvalid)
+				return
+			}
+		}
+		result, err := owner.ReadConsultationPackages(r.Context(), actor, query.Get("offer_cursor"), query.Get("preparation_cursor"))
 		if err != nil {
 			consultationPackageError(w, r, err)
 			return
@@ -117,7 +129,7 @@ func registerConsultationPackagePreparation(mux *http.ServeMux, store clientPers
 			consultationPackageError(w, r, nil)
 			return
 		}
-		for _, p := range result.Preparations {
+		for _, p := range append(append([]commerce.ConsultationPackagePreparation{}, result.Preparations...), result.CurrentPreparations...) {
 			if !validConsultationPackagePreparation(p, actor) {
 				consultationPackageError(w, r, nil)
 				return

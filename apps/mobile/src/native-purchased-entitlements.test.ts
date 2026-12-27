@@ -89,6 +89,12 @@ test("native signed subscription notice is current and cannot assert external de
  const result=await read(valid);assert.equal(result.kind,"subscriptions");
  if(result.kind==="subscriptions")assert.equal(result.page.items[0].lifecycle_notice?.state,"TRANSPORT_NOT_CONFIGURED");
  await assert.rejects(read({...valid,items:[{...valid.items[0],lifecycle_notice:{...valid.items[0].lifecycle_notice,state:"DELIVERED"}}]}),/SUBSCRIPTION_HISTORY_INVALID/);
+ const revoke={...valid,items:[{...valid.items[0],access_state:"REVOKED",access_allowed:false,lifecycle_notice:{...valid.items[0].lifecycle_notice,purpose:"STORE_SUBSCRIPTION_REVOKED"}}]};
+ const revoked=await read(revoke);
+ if(revoked.kind!=="subscriptions")throw Error("wrong entitlement kind");
+ assert.equal(revoked.page.items[0].access_allowed,false);
+ assert.equal(revoked.page.items[0].lifecycle_notice?.purpose,"STORE_SUBSCRIPTION_REVOKED");
+ await assert.rejects(read({...revoke,items:[{...revoke.items[0],access_allowed:true}]}),/SUBSCRIPTION_HISTORY_INVALID/);
 });
 
  test("native signed live registration binds current owner and rejects stale delivery",async()=>{
@@ -155,4 +161,48 @@ test("signed seller checkout readiness is owner scoped and cannot fabricate payo
  await assert.rejects(read({...page,items:[{...item,payout_state:"CONFIRMED"}]}),/CONSULTATION_READINESS_INVALID/);
  await assert.rejects(read({...page,items:[{...item,route_state:"HEALTH_STALE"}]}),/CONSULTATION_READINESS_INVALID/);
  await assert.rejects(read({...page,items:[{...item,terminal_key:"credential"}]}),/CONSULTATION_READINESS_INVALID/);
+});
+
+test("native recovery timeline validates historical vs current store observations",async()=>{
+ const event={event_id:identity,occurred_at:timestamp,state_after:"HOLD",current:true};
+ const item={...sub.items[0],provider_observed_at:timestamp,lifecycle_notice:{purpose:"STORE_SUBSCRIPTION_HOLD",created_at:timestamp,state:"TRANSPORT_NOT_CONFIGURED"},observation_history:{items:[event,{...event,event_id:other,state_after:"GRACE",current:false}],truncated:false}};
+ const read=async(value:unknown)=>readNativeEntitlementHistory(session,identity,"subscriptions","",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():value));
+ const result=await read({...sub,items:[item]});assert.equal(result.kind,"subscriptions");
+ if(result.kind==="subscriptions")assert.equal(result.page.items[0].observation_history?.items[1].current,false);
+ await assert.rejects(read({...sub,items:[{...item,observation_history:{items:[{...event,state_after:"GRACE"}],truncated:false}}]}),/SUBSCRIPTION_HISTORY_INVALID/);
+});
+
+test("native exact live purchase recovers only current signed buyer and expected hold",async()=>{
+ const {readNativeLivePurchaseDetail}=await import("./native-live-purchase-detail.ts");
+ const item={id:identity,event_id:other,product_id:other,title:"Исходный резерв",price_minor:52000,currency:"RUB",state:"CANCELLED",expires_at:timestamp,payment_available:false,payment_status:"CAPTURED",refund_status:"SUCCEEDED",registration_state:"NONE",payment_verified:false,event_state:"PUBLISHED",starts_at:timestamp};
+ const detail={identity_id:identity,observed_at:timestamp,item,hold_created_at:timestamp,current_reservation:false,order_id:other,order_recorded_at:timestamp,captured_amount_minor:52000,refund_verified_minor:52000,fiscal_receipt_state:"NOT_VERIFIED",media_entry_state:"PAID_SERVICE_NOT_CONFIGURED"};
+ const path="/v1/live-events/me/purchases/"+identity,seen:string[]=[];
+ const got=await readNativeLivePurchaseDetail(session,identity,identity,()=>true,async(url,init)=>{
+  const actual=new URL(String(url)).pathname;seen.push(actual);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+  if(actual==="/v1/client/personal")return reply(personal());
+  assert.equal(actual,path);assert.equal(new Headers(init?.headers).get("X-Live-Identity"),identity);assert.equal(init?.cache,"no-store");assert.ok(!init?.method||init.method==="GET");
+  return reply(detail);
+ });
+ assert.equal(got.refund_verified_minor,52000);assert.equal(got.current_reservation,false);assert.deepEqual(seen,["/v1/client/personal",path,"/v1/client/personal"]);
+ let reads=0;
+ await assert.rejects(readNativeLivePurchaseDetail(session,identity,identity,()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++reads===1?identity:other):detail)),/SESSION_CHANGED/);
+ await assert.rejects(readNativeLivePurchaseDetail(session,identity,identity,()=>true,async url=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,404)),/UNAVAILABLE/);
+ await assert.rejects(readNativeLivePurchaseDetail(session,identity,"../foreign",()=>true,async()=>assert.fail("invalid path requested")),/LIVE_PURCHASE_INVALID/);
+});
+
+test("native exact subscription timeline never returns a stale owner, foreign cursor or unproven history",async()=>{
+ const {readNativeSubscriptionObservationPage}=await import("./native-subscription-observation-page.ts");
+ const page={identity_id:identity,entitlement_id:other,access_state:"REVOKED",observed_at:timestamp,items:[{event_id:identity,occurred_at:timestamp,state_after:"REVOKED",current:true}]};
+ const paths:string[]=[];
+ const got=await readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async(url,init)=>{
+  const path=new URL(String(url)).pathname;paths.push(path);
+  if(path==="/v1/client/personal")return reply(personal());
+  assert.equal(new Headers(init?.headers).get("X-Subscription-Identity"),identity);assert.equal(init?.cache,"no-store");
+  return reply(page);
+ });
+ assert.equal(got.entitlement_id,other);assert.deepEqual(paths,["/v1/client/personal","/v1/finance/subscriptions/"+other+"/observations","/v1/client/personal"]);
+ let calls=0;
+ await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++calls===1?identity:other):page)),/SESSION_CHANGED/);
+ await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async url=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,404)),/UNAVAILABLE/);
+ await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,identity,()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():page)),/INVALID/);
 });

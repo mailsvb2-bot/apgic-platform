@@ -38,36 +38,7 @@ func TestBankCaptureMissingNotificationReadbackIsNotCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "ci_r4_finance_fixture.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix, _, ok := strings.Cut(string(raw), "UPDATE payment_attempts SET state='SUCCEEDED'")
-	if !ok {
-		t.Fatal("synthetic fixture missing pending payment")
-	}
-	prefix = strings.ReplaceAll(prefix, "'SBP'", "'BANK_CARD'")
-	prefix = strings.ReplaceAll(prefix, "ci-b/attempt-r4", "tbank/CI-terminal/123")
-	prefix = strings.ReplaceAll(prefix, "now()", "(now()-interval '6 minutes')")
-	// Original CI config was activated just now; an older attempt needs an
-	// actually effective historical config and its own health snapshot.
-	mustExec(t, tx, `INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref)
-      VALUES('00000000-0000-0000-0000-0000000f4498','PAYMENT_PROVIDER','TBANK','ACTIVE','secret://ci/missing-webhook');
-      INSERT INTO payment_provider_config_versions(id,provider_instance_id,config_version,status,priority,manifest_version,
-      certification_evidence_refs,jurisdiction_codes,currencies,method_codes,rail_codes,execution_owner,credential_version_ref,effective_from)
-      SELECT '00000000-0000-0000-0000-0000000f4499','00000000-0000-0000-0000-0000000f4498',
-      'capture-readback-ci-v1',status,priority,manifest_version,certification_evidence_refs,jurisdiction_codes,currencies,
-      method_codes,rail_codes,execution_owner,credential_version_ref,now()-interval '1 day'
-      FROM payment_provider_config_versions WHERE id='00000000-0000-0000-0000-00000000d102';
-      INSERT INTO payment_provider_health_snapshots(id,provider_config_id,health,conversion_rate_bps,latency_p95_ms,
-      provider_reported_fee_bps,reconciliation_pending_count,reconciliation_mismatch_count,guardrail_action,evidence_refs,observed_at)
-      SELECT '00000000-0000-0000-0000-0000000f4409','00000000-0000-0000-0000-0000000f4499',
-      health,conversion_rate_bps,latency_p95_ms,provider_reported_fee_bps,reconciliation_pending_count,
-      reconciliation_mismatch_count,guardrail_action,evidence_refs,now()-interval '10 minutes'
-      FROM payment_provider_health_snapshots WHERE id='00000000-0000-0000-0000-00000000d112'`)
-	prefix = strings.ReplaceAll(prefix, "00000000-0000-0000-0000-00000000d102", "00000000-0000-0000-0000-0000000f4499")
-	prefix = strings.ReplaceAll(prefix, "00000000-0000-0000-0000-00000000d112", "00000000-0000-0000-0000-0000000f4409")
-	mustExec(t, tx, prefix)
+	raw := seedPendingCaptureForReadback(t, tx)
 	const attempt = "00000000-0000-0000-0000-0000000f4470"
 	calls := 0
 	resolver := func(_ context.Context, order, id, terminal string) (bankCaptureReadback, error) {
@@ -240,4 +211,39 @@ func TestBankCaptureMissingNotificationReadbackIsNotCapture(t *testing.T) {
 			t.Fatal("unknown component admitted")
 		}
 	})
+}
+
+func seedPendingCaptureForReadback(t *testing.T, tx *sql.Tx) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "ci_r4_finance_fixture.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, ok := strings.Cut(string(raw), "UPDATE payment_attempts SET state='SUCCEEDED'")
+	if !ok {
+		t.Fatal("synthetic fixture missing pending payment")
+	}
+	prefix = strings.ReplaceAll(prefix, "'SBP'", "'BANK_CARD'")
+	prefix = strings.ReplaceAll(prefix, "ci-b/attempt-r4", "tbank/CI-terminal/123")
+	prefix = strings.ReplaceAll(prefix, "now()", "(now()-interval '6 minutes')")
+	// Original CI config was activated just now; an older attempt needs an
+	// actually effective historical config and its own health snapshot.
+	mustExec(t, tx, `INSERT INTO connector_instances(id,capability_class,provider_kind,status,config_ref)
+      VALUES('00000000-0000-0000-0000-0000000f4498','PAYMENT_PROVIDER','TBANK','ACTIVE','secret://ci/missing-webhook');
+      INSERT INTO payment_provider_config_versions(id,provider_instance_id,config_version,status,priority,manifest_version,
+      certification_evidence_refs,jurisdiction_codes,currencies,method_codes,rail_codes,execution_owner,credential_version_ref,effective_from)
+      SELECT '00000000-0000-0000-0000-0000000f4499','00000000-0000-0000-0000-0000000f4498',
+      'capture-readback-ci-v1',status,priority,manifest_version,certification_evidence_refs,jurisdiction_codes,currencies,
+      method_codes,rail_codes,execution_owner,credential_version_ref,now()-interval '1 day'
+      FROM payment_provider_config_versions WHERE id='00000000-0000-0000-0000-00000000d102';
+      INSERT INTO payment_provider_health_snapshots(id,provider_config_id,health,conversion_rate_bps,latency_p95_ms,
+      provider_reported_fee_bps,reconciliation_pending_count,reconciliation_mismatch_count,guardrail_action,evidence_refs,observed_at)
+      SELECT '00000000-0000-0000-0000-0000000f4409','00000000-0000-0000-0000-0000000f4499',
+      health,conversion_rate_bps,latency_p95_ms,provider_reported_fee_bps,reconciliation_pending_count,
+      reconciliation_mismatch_count,guardrail_action,evidence_refs,now()-interval '10 minutes'
+      FROM payment_provider_health_snapshots WHERE id='00000000-0000-0000-0000-00000000d112'`)
+	prefix = strings.ReplaceAll(prefix, "00000000-0000-0000-0000-00000000d102", "00000000-0000-0000-0000-0000000f4499")
+	prefix = strings.ReplaceAll(prefix, "00000000-0000-0000-0000-00000000d112", "00000000-0000-0000-0000-0000000f4409")
+	mustExec(t, tx, prefix)
+	return raw
 }

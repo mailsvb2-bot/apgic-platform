@@ -1,3 +1,4 @@
+import {specialistWorkspaceFixture} from "./specialist-workspace-fixture";
 import {expect,test,type Page} from "@playwright/test";
 const booking="123e4567-e89b-42d3-a456-426614174001",identity="123e4567-e89b-42d3-a456-426614174000",key="123e4567-e89b-42d3-a456-426614174003";
 const local=(d:Date)=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -13,7 +14,7 @@ test("client and specialist agree on exact minute without changing order or comm
    return r.fulfill({json:{identity_id:identity,orders:[]}});
   });
   await p.route("**/v1/client/personal",r=>r.fulfill({json:{identity_id:identity,as_of:new Date().toISOString(),preferences:{display_name:"Тест",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),specialist_name:"Ирина",specialist_profession:"PSYCHOLOGIST"}],history:[],requests:[]}}));
-  await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:{entries:[{slot_id:"live-slot",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}]}}));
+  await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{slot_id:"live-slot",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}],identity)}));
   const row=()=>({id:proposalID,booking_id:booking,original_start:original,original_end:ends(original),proposed_start:proposal,created_at:start.toISOString(),mine:role===proposer,state});
   await p.route("**/v1/bookings/"+booking+"/reschedule-requests",r=>{
    if(r.request().method()==="POST"){

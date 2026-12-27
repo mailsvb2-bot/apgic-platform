@@ -164,13 +164,108 @@ func TestAcademyLearningNoticeSignedPostgres(t *testing.T) {
 		t.Fatalf("learning external delivery not blocked %v", err)
 	}
 	key := []byte(strings.Repeat("l", 48))
-	api := httpapi.New(httpapi.Options{Academy: store, ClientPersonal: store, ClientSessionKey: key})
+	api := httpapi.New(httpapi.Options{Academy: store, Specialists: store, ClientPersonal: store, ClientSessionKey: key})
 	cookie := func(actor string) *http.Cookie {
 		payload := base64.RawURLEncoding.EncodeToString([]byte(actor + "|" + id() + "|" + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)))
 		data := "v2." + payload
 		mac := hmac.New(sha256.New, key)
 		mac.Write([]byte(data))
 		return &http.Cookie{Name: "__Host-apgic_session", Value: data + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	if err = store.SetPlatformAdminGrant(ctx, author, "ci-operator", "synthetic learning notice observability", false); err != nil {
+		t.Fatal(err)
+	}
+	type adminNotice struct {
+		ID         string
+		Status     string
+		Scope      string
+		ResourceID string `json:"resource_id"`
+		RelatedID  string `json:"related_id"`
+	}
+	type adminPage struct {
+		Items      []adminNotice
+		NextCursor string `json:"next_cursor"`
+	}
+	adminRead := func(actor, expected, query string, status int) adminPage {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "https://localhost/v1/admin/records/notifications"+query, nil)
+		if actor != "" {
+			r.AddCookie(cookie(actor))
+		}
+		if expected != "" {
+			r.Header.Set("X-APGIC-Admin-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != status || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("admin notice read %d want %d %s", w.Code, status, w.Body.String())
+		}
+		var page adminPage
+		if status == 200 {
+			if w.Header().Get("X-APGIC-Admin-Identity") != actor || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+				t.Fatal("admin notice scope")
+			}
+			for _, secret := range []string{"recipient_identity_id", "channel_preferences", "endpoint_ref", "SYNTHETIC_ANSWER", "private/revocation-evidence", main.certificate.VerificationToken} {
+				if strings.Contains(w.Body.String(), secret) {
+					t.Fatalf("private admin notice leaked %s", secret)
+				}
+			}
+		}
+		return page
+	}
+	resourceQuery := "?field=resource_id&value=" + main.en.ID
+	requireStatus := func(want string) {
+		t.Helper()
+		page := adminRead(author, author, resourceQuery, 200)
+		if len(page.Items) != 7 || page.NextCursor != "" {
+			t.Fatalf("exact enrollment notices %+v", page)
+		}
+		for _, row := range page.Items {
+			if row.Scope != "ACADEMY_LEARNING" || row.Status != want || row.ResourceID != main.en.ID {
+				t.Fatalf("notice scope/status %+v want %s", row, want)
+			}
+		}
+	}
+	requireStatus("TRANSPORT_NOT_CONFIGURED")
+	adminRead("", "", resourceQuery, 401)
+	adminRead(learner, author, resourceQuery, 403)
+	adminRead(learner, learner, resourceQuery, 403)
+	adminRead(author, author, "?field=resource_id&field=id&value="+main.en.ID, 400)
+	adminRead(author, author, "?field=scope&value=UNKNOWN", 403)
+	// Many real canonical enrollments, not invented NotificationIntents. Exact
+	// scope pagination must return all receipts without duplicates or leakage.
+	for j := 0; j < 52; j++ {
+		actor := id()
+		execute(`INSERT INTO identities(id) VALUES($1::uuid)`, actor)
+		if _, e := store.AcademySaveNotificationPreferences(actor, academy.NotificationPreferences{Enabled: true, LearningUpdates: true}); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := store.AcademyEnroll(actor, course.ID); e != nil {
+			t.Fatal(e)
+		}
+	}
+	pageOne := adminRead(author, author, "?field=scope&value=ACADEMY_LEARNING", 200)
+	if len(pageOne.Items) != 50 || pageOne.NextCursor == "" {
+		t.Fatalf("admin notice first page %+v", pageOne)
+	}
+	pageTwo := adminRead(author, author, "?field=scope&value=ACADEMY_LEARNING&after="+pageOne.NextCursor, 200)
+	if len(pageTwo.Items) != 11 || pageTwo.NextCursor != "" {
+		t.Fatalf("admin notice second page %+v", pageTwo)
+	}
+	seen := map[string]bool{}
+	for _, row := range append(pageOne.Items, pageTwo.Items...) {
+		if seen[row.ID] {
+			t.Fatal("admin notice duplicate")
+		}
+		seen[row.ID] = true
+	}
+	if len(adminRead(author, author, "?field=related_id&value="+main.certificate.ID, 200).Items) != 2 {
+		t.Fatal("certificate notice exact relationship")
+	}
+	// Report the audited resource, not notice body or recipient data.
+	var audits int
+	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_records WHERE actor_id=$1 AND action='platform.admin.read' AND resource_ref=$2 AND new_state->>'decision'='ALLOW'`, author, "notifications/resource_id/"+main.en.ID).Scan(&audits); err != nil || audits < 1 {
+		t.Fatalf("admin read audit %d %v", audits, err)
 	}
 	path := "/v1/academy/me/learning-notices"
 	read := func(actor, expected, path string, want int) academy.LearningNoticePage {
@@ -238,17 +333,19 @@ func TestAcademyLearningNoticeSignedPostgres(t *testing.T) {
 		t.Fatal("withdrawn notice displayed")
 	}
 	checkCount(learner, 7)
+	requireStatus("SUPPRESSED_PREFERENCE")
 	if _, err = store.AcademySaveNotificationPreferences(learner, all); err != nil {
 		t.Fatal(err)
 	}
 	if e := read(learner, learner, path, 200); len(e.Items) != 7 {
 		t.Fatal("previously recorded exact receipts not recovered")
 	}
+	requireStatus("TRANSPORT_NOT_CONFIGURED")
 	if os.Getenv("APGIC_RUN_ACADEMY_LEARNING_NOTICE_BROWSER") == "1" {
 		server := httptest.NewServer(api)
 		defer server.Close()
 		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
-		fixture, _ := json.Marshal(map[string]string{"owner": signed(learner), "ownerID": learner, "partial": signed(partial), "partialID": partial, "off": signed(off), "offID": off, "courseTitle": course.Title})
+		fixture, _ := json.Marshal(map[string]string{"owner": signed(learner), "ownerID": learner, "partial": signed(partial), "partialID": partial, "off": signed(off), "offID": off, "courseTitle": course.Title, "admin": signed(author), "adminID": author, "enrollment": main.en.ID, "intentID": intent})
 		harness, e := filepath.Abs("../../../apps/web/e2e/academy-learning-notice-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -266,9 +363,6 @@ func TestAcademyLearningNoticeSignedPostgres(t *testing.T) {
 	checkCount(learner, 7)
 	checkCount(partial, 2)
 	checkCount(off, 0)
-	if err = store.SetPlatformAdminGrant(ctx, author, "ci-operator", "synthetic learning notice observability", false); err != nil {
-		t.Fatal(err)
-	}
 	snapshot, err := store.PlatformAdminOperations(ctx, author, "")
 	if err != nil {
 		t.Fatal(err)
@@ -281,4 +375,15 @@ func TestAcademyLearningNoticeSignedPostgres(t *testing.T) {
 	}
 	execute(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, learner, author)
 	read(learner, learner, path, 403)
+	requireStatus("SUPPRESSED_ACCOUNT")
+	// Restriction and grant revocation are independent fences. Keep the grant
+	// active for the first denial, then restore and verify access before revoke.
+	execute(`INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, author, partial)
+	adminRead(author, author, resourceQuery, 403)
+	execute(`UPDATE platform_account_restrictions SET restored_at=clock_timestamp() WHERE identity_id=$1::uuid`, author)
+	requireStatus("SUPPRESSED_ACCOUNT")
+	if err = store.SetPlatformAdminGrant(ctx, author, "ci-operator", "synthetic admin revoke", true); err != nil {
+		t.Fatal(err)
+	}
+	adminRead(author, author, resourceQuery, 403)
 }

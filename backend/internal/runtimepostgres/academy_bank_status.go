@@ -54,8 +54,8 @@ func (c *Checker) academyReadBankOrderStatus(buyer, orderID, courseID, key strin
 	return rows[0], nil
 }
 
-// A single PostgreSQL statement gives the order, latest routed attempt,
-// refund and entitlement under the same MVCC snapshot. No provider operation,
+// A repeatable-read snapshot binds owner and cursor to exact order,
+// latest routed attempt, refund and entitlement. No provider operation,
 // enrollment write or payment claim is possible on this read path.
 func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor string, limit int) ([]AcademyBankOrderStatus, error) {
 	if c == nil || c.db == nil {
@@ -63,8 +63,30 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 	}
 	ctx, cancel := academyContext()
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT o.id::text,course.id::text,course.title,o.amount_minor,o.currency,o.captured_at,
- pa.state,pa.provider_reference,t.id::text,
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities i WHERE id=$1::uuid AND NOT apgic_account_restricted(i.id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))`, buyer).Scan(&allowed); err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, academy.ErrDenied
+	}
+	if cursor != "" {
+		var valid bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM orders o JOIN academy_courses course ON o.offer_ref='academy/course/'||course.id::text AND course.product_id=o.product_id `+academyDirectAttemptJoin+` WHERE o.id=$2::uuid AND o.direct_buyer_identity_id=$1::uuid AND o.booking_id IS NULL)`, buyer, cursor).Scan(&valid); err != nil {
+			return nil, err
+		}
+		if !valid {
+			return nil, academy.ErrNotFound
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.id::text,pa.id::text,course.id::text,course.title,o.amount_minor,o.currency,o.captured_at,
+ pa.state,pa.provider_reference,t.id::text,coalesce(t.state,''),capture.occurred_at,
+ CASE WHEN capture.verification_id IS NOT NULL AND t.id IS NULL THEN (SELECT count(*)=1 AND coalesce(bool_and(`+academyRecoveryCandidateValidSQL+`),false) `+verifiedAcademyEntitlementRecovery+` AND v.id=capture.verification_id) ELSE false END,
  coalesce(pa.state='SUCCEEDED' AND t.state='ACTIVE' AND academy_entitlement_is_active(t.id) AND refund.state IS DISTINCT FROM 'SUCCEEDED',false),
  refund.id::text,refund.state,capture.verification_id IS NOT NULL,reversal.amount_minor IS NOT NULL,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('id',n.id::text,'purpose',n.purpose,'created_at',n.created_at,'delivery_state','TRANSPORT_NOT_CONFIGURED') ORDER BY n.created_at,n.id)
@@ -96,10 +118,11 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 	for rows.Next() {
 		var row AcademyBankOrderStatus
 		var ref, entitlement, refundID, refundState sql.NullString
-		var captureVerified bool
+		var captureVerified, repairEligible bool
+		var entitlementState string
 		var notices string
-		if err = rows.Scan(&row.OrderID, &row.CourseID, &row.CourseTitle, &row.AmountMinor, &row.Currency, &row.OrderedAt,
-			&row.PaymentState, &ref, &entitlement, &row.EntitlementActive, &refundID, &refundState, &captureVerified, &row.RefundVerified, &notices); err != nil {
+		if err = rows.Scan(&row.OrderID, &row.AttemptID, &row.CourseID, &row.CourseTitle, &row.AmountMinor, &row.Currency, &row.OrderedAt,
+			&row.PaymentState, &ref, &entitlement, &entitlementState, &row.CaptureConfirmedAt, &repairEligible, &row.EntitlementActive, &refundID, &refundState, &captureVerified, &row.RefundVerified, &notices); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(notices), &row.Notices); err != nil {
@@ -108,6 +131,7 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 		if row.Notices == nil {
 			row.Notices = []academy.BankOrderNotice{}
 		}
+		row.PaymentVerified = captureVerified
 		row.HasProviderReference = ref.Valid
 		if entitlement.Valid {
 			row.EntitlementID = entitlement.String
@@ -117,6 +141,7 @@ func (c *Checker) academyBankOrderStatuses(buyer, orderID, courseID, key, cursor
 		}
 		row.FiscalReceiptState = academy.FiscalReceiptNotVerified
 		row.RequiresReconciliation = (row.PaymentState == "SUCCEEDED" && !captureVerified) || (row.RefundState == "SUCCEEDED" && !row.RefundVerified) || row.RefundState == "SENT" || row.RefundState == "PENDING" || row.RefundState == "AMBIGUOUS" || row.PaymentState == "AMBIGUOUS" || (row.PaymentState == "SENT" && !ref.Valid)
+		row.AccessRecoveryState = academy.BankOrderAccessRecoveryState(row, entitlementState, repairEligible)
 		row.NextAction = academy.BankOrderNextAction(row)
 		out = append(out, row)
 	}

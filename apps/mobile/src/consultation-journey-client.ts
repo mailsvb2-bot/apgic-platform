@@ -3,6 +3,7 @@ import type { BookingClientConfig } from "./mobile-booking-client.ts";
 import {requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
 import type { ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
+export type ConsultationClientConfig=BookingClientConfig&{expectedIdentity?:string};
 export type ConsultationReadiness = ConsultationReadySnapshot;
 export type ConsultationResult = ProviderConsultationResult;
 export type ClientOutcome = ConsultationOutcome;
@@ -10,7 +11,12 @@ type Transport = (url: string, init: {
   method: string; credentials: "include"; cache: "no-store"; headers: Record<string,string>; body?: string;
 }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
-function endpoint(config: BookingClientConfig, bookingID: string, endpointName: "ready" | "result" | "outcome"): string {
+function expectedParticipant(config:ConsultationClientConfig):Record<string,string>{
+ if(config.expectedIdentity===undefined)return {};
+ if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(config.expectedIdentity))throw Error("CONSULT_PARTICIPANT_INVALID");
+ return {"X-Consultation-Participant-Identity":config.expectedIdentity};
+}
+function endpoint(config: ConsultationClientConfig, bookingID: string, endpointName: "ready" | "result" | "outcome"): string {
   if (!/^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(bookingID)) {
     throw new Error("CONSULT_BOOKING_ID_INVALID");
   }
@@ -31,12 +37,12 @@ function readOrThrow(status: number) {
 function transportDefault(url: string, init: Parameters<Transport>[1]) {
   return fetch(url, init);
 }
-async function execute(config: BookingClientConfig, bookingID: string,
+async function execute(config: ConsultationClientConfig, bookingID: string,
   segment: "ready" | "result" | "outcome", method: "GET" | "POST",
   request: Transport = transportDefault, body?: string): Promise<unknown> {
   const response = await request(endpoint(config, bookingID, segment), {
     method, credentials: "include", cache: "no-store",
-    headers: { Accept: "application/json",
+    headers: { Accept: "application/json", ...expectedParticipant(config),
       ...(config.sessionCookie ? { Cookie: config.sessionCookie } : {}),
       ...(method === "POST" ? { "X-APGIC-Request": "consultation-v1" } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -45,28 +51,28 @@ async function execute(config: BookingClientConfig, bookingID: string,
   readOrThrow(response.status);
   return response.json();
 }
-export async function readConsultationReadiness(config: BookingClientConfig, bookingID: string,
+export async function readConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
   const v = await execute(config, bookingID, "ready", "GET", request);
   return requireConsultationReadiness(v, bookingID);
 }
-export async function confirmConsultationReadiness(config: BookingClientConfig, bookingID: string,
+export async function confirmConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
   const v = await execute(config, bookingID, "ready", "POST", request);
   return requireConsultationReadiness(v, bookingID);
 }
-export async function readProviderConsultationResult(config: BookingClientConfig, bookingID: string,
+export async function readProviderConsultationResult(config: ConsultationClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationResult> {
   const v = await execute(config, bookingID, "result", "GET", request);
   return requireProviderConsultationResult(v,bookingID);
 }
-export async function readClientOutcome(config:BookingClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
-  const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
+export async function readClientOutcome(config:ConsultationClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
+  const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
   if(response.status===404)return null;
   readOrThrow(response.status);
   return requireConsultationOutcome(await response.json(),bookingID);
 }
-export async function recordClientOutcome(config: BookingClientConfig, bookingID: string, progress: number,
+export async function recordClientOutcome(config: ConsultationClientConfig, bookingID: string, progress: number,
   satisfaction: number, idempotencyKey: string, request?: Transport): Promise<ClientOutcome> {
   if (!Number.isInteger(progress) || progress < -2 || progress > 2 ||
       !Number.isInteger(satisfaction) || satisfaction < 1 || satisfaction > 5 ||
@@ -80,7 +86,7 @@ export type CommunicationJoinGrant = {
   booking_id: string; provider_instance_id: string; join_uri: string;
   credential_scope: "ROOM_JOIN"; credential_expires_at: string; reason_code: string;
 };
-export async function requestConsultationJoin(config: BookingClientConfig, bookingID: string,
+export async function requestConsultationJoin(config: ConsultationClientConfig, bookingID: string,
   idempotencyKey: string, request: Transport = transportDefault): Promise<CommunicationJoinGrant> {
   if (idempotencyKey.length < 16 || idempotencyKey.length > 128 || /\s/.test(idempotencyKey)) {
     throw new Error("COMM_JOIN_KEY_INVALID");
@@ -88,7 +94,7 @@ export async function requestConsultationJoin(config: BookingClientConfig, booki
   const url = endpoint(config, bookingID, "ready").replace(/ready$/, "join");
   const response = await request(url, {
     method: "POST", credentials: "include", cache: "no-store",
-    headers: {Accept:"application/json", "X-APGIC-Request":"consultation-v1",
+    headers: {Accept:"application/json", ...expectedParticipant(config), "X-APGIC-Request":"consultation-v1",
       "Idempotency-Key":idempotencyKey,
       ...(config.sessionCookie ? {Cookie:config.sessionCookie} : {})},
   });
@@ -101,7 +107,7 @@ export async function requestConsultationJoin(config: BookingClientConfig, booki
 /** Execute the native handoff inside the current screen/identity lifetime.
  * It returns the confirmed readiness only after the external handoff; the
  * provider remains responsible for actual attendance and completion. */
-export async function openNativeConsultationRoom(config: BookingClientConfig, bookingID: string,
+export async function openNativeConsultationRoom(config: ConsultationClientConfig, bookingID: string,
   role: ConsultationReadiness["role"], key:string,current:()=>boolean,
   open:(uri:string)=>Promise<unknown>, issued:()=>void,request?:Transport):Promise<ConsultationReadiness|null>{
   if(!current())return null;

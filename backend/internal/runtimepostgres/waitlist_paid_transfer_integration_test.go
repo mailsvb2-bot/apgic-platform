@@ -55,6 +55,9 @@ func TestLivePaidConsultationWaitlistTransfer(t *testing.T) {
 	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL"), false, false)
 }
 
+func TestSignedConsultationPurchaseHistoryJourney(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_CONSULTATION_HISTORY_TEST_DATABASE_URL"), false, false, false, false, false, true)
+}
 func TestLiveConsultationPurchaseRefund(t *testing.T) {
 	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_CONSULTATION_PURCHASE_TEST_DATABASE_URL"), true, false)
 }
@@ -68,6 +71,14 @@ func TestLivePaidConsultationProviderAdmission(t *testing.T) {
 func TestVerifiedFeedbackAfterLiveSlot(t *testing.T) {
 	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_VERIFIED_FEEDBACK_LIVE_TEST_DATABASE_URL"), false, true)
 }
+
+// A short independent signed fixture for the actual specialist workspace
+// journey. The existing exhaustive transfer matrix remains unchanged and is
+// separately runnable; this fixture tests the new cross-device path directly.
+func TestSpecialistWorkspaceSignedConfirmedJourney(t *testing.T) {
+	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_SPECIALIST_WORKSPACE_TEST_DATABASE_URL"), false, false, false, false, true)
+}
+
 func TestTechnicalFailureReportSignedJourney(t *testing.T) {
 	runLivePaidConsultationPurchase(t, os.Getenv("APGIC_TECHNICAL_REPORT_TEST_DATABASE_URL"), false, false, false, true)
 }
@@ -163,6 +174,8 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 6).Add(12 * time.Hour)
 	mediaProof := len(providerProof) > 0 && providerProof[0]
 	technicalProof := len(providerProof) > 1 && providerProof[1]
+	workspaceProof := len(providerProof) > 2 && providerProof[2]
+	purchaseHistoryProof := len(providerProof) > 3 && providerProof[3]
 	duration := 50 * time.Minute
 	if feedbackProof || mediaProof || technicalProof {
 		start = time.Now().UTC().Truncate(time.Microsecond).Add(16 * time.Minute)
@@ -321,6 +334,14 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	readPersonalPurchase(nil, api, false, "")
 	readPersonalPurchase(foreignCookie, api, false, "")
 	readPersonalPurchase(cookie, api, false, "CREATED")
+	var purchaseCreation time.Time
+	if purchaseHistoryProof {
+		firstPage := readConsultationPurchaseHistoryProof(t, api, cookie, intent.ClientIdentityID, "", 20, 200)
+		if len(firstPage.Items) != 1 || firstPage.Items[0].OrderID != orderID || firstPage.Items[0].Purchase.PaymentVerified || firstPage.Items[0].Purchase.AttemptState != "CREATED" {
+			t.Fatalf("unpaid purchase chronology %+v", firstPage)
+		}
+		purchaseCreation = firstPage.Items[0].OrderCreatedAt
+	}
 	if mediaProof {
 		tx, e := store.db.BeginTx(ctx, nil)
 		if e != nil {
@@ -587,6 +608,10 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	if err != nil || storedNotice == nil || storedNotice.ID != fulfillment.Notice.ID {
 		t.Fatalf("restart notice differs %+v %v", storedNotice, err)
 	}
+	if workspaceProof {
+		proveSpecialistWorkspaceJourney(t, store, service, booked.ID, specialistIdentityID, cookie, foreignCookie, key, source.StartsAt, "confirmed")
+		return
+	}
 	if mediaProof {
 		if delay := time.Until(source.StartsAt.Add(-14 * time.Minute)); delay > 0 {
 			time.Sleep(delay)
@@ -627,6 +652,13 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 		}
 		readRefund := func(handler http.Handler, expected string, verified bool) {
 			t.Helper()
+			purchases := readConsultationPurchaseHistoryProof(t, handler, cookie, intent.ClientIdentityID, "", 20, 200)
+			if len(purchases.Items) != 1 || purchases.Items[0].OrderID != orderID || purchases.Items[0].BookingID != booked.ID || purchases.Items[0].Purchase.RefundState != expected || (purchases.Items[0].Purchase.RefundVerifiedMinor != nil) != verified {
+				t.Fatalf("purchase-only refund readback %+v", purchases)
+			}
+			if verified && (*purchases.Items[0].Purchase.RefundVerifiedMinor != offer.PriceMinor || purchases.Items[0].Purchase.RefundNotificationState != "INTENT_CREATED_TRANSPORT_BLOCKED") {
+				t.Fatalf("verified purchase-only refund %+v", purchases)
+			}
 			r := httptest.NewRequest(http.MethodGet, "/v1/client/personal", nil)
 			r.AddCookie(cookie)
 			w := httptest.NewRecorder()
@@ -696,6 +728,9 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 			t.Fatal(e)
 		}
 		readRefund(restartAPI, "SUCCEEDED", true)
+		if os.Getenv("APGIC_RUN_SPECIALIST_WORKSPACE_BROWSER") == "1" {
+			proveSpecialistWorkspaceJourney(t, store, service, booked.ID, specialistIdentityID, cookie, foreignCookie, key, source.StartsAt, "cancelled")
+		}
 		var count int
 		if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM refund_effects WHERE refund_request_id=$1::uuid", refund).Scan(&count); e != nil || count != 1 {
 			t.Fatalf("refund replay %d %v", count, e)
@@ -846,6 +881,38 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	}
 	if calls != 1 {
 		t.Fatal("reschedule called external bank again")
+	}
+	if purchaseHistoryProof {
+		secondHold, e := service.AcquireHold(intent.ID, later.ID, intent.ClientIdentityID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		created := time.Now().UTC()
+		secondBooking, e := booking.New(secondHold.BookingID, later.ID, secondHold.ID, intent.ClientIdentityID, secondHold.ExpiresAt, later.StartsAt, later.EndsAt, created)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = secondBooking.Transition(booking.StatePendingPayment, created); e != nil {
+			t.Fatal(e)
+		}
+		draft := order
+		draft.ID = id()
+		draft.BookingID = secondBooking.ID
+		draft.CapturedAt = created
+		secondOrder, e := commerce.NewOrderSnapshot(draft)
+		if e != nil {
+			t.Fatal(e)
+		}
+		secondInstruction := *instruction
+		secondInstruction.ID = id()
+		secondInstruction.HoldID = secondHold.ID
+		secondInstruction.BookingID = secondBooking.ID
+		secondInstruction.OrderID = secondOrder.ID
+		if reason, e := store.CreateCheckout(demand.CheckoutPersistence{Booking: secondBooking, Instruction: &secondInstruction, LegalSnapshot: legalSnapshot, Order: secondOrder, ProviderConfigID: config, RoutingPolicyVersion: "ci-route-v1", DecidedAt: created}); e != nil || reason != "BOOK_CREATED" {
+			t.Fatalf("second uncharged order %s %v", reason, e)
+		}
+		proveConsultationPurchaseHistory(t, store, api, cookie, foreignCookie, intent.ClientIdentityID, foreignIntent.ClientIdentityID, specialistIdentityID, orderID, secondOrder.ID, booked.ID, purchaseCreation, target.StartsAt)
+		return
 	}
 	// Same paid booking: both participants can initiate, only the other can
 	// accept. The first minute shift overlaps its original duration.
@@ -1105,6 +1172,10 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 
 	if err = store.db.QueryRowContext(ctx, `SELECT count(*) FROM booking_reschedules WHERE booking_id=$1`, booked.ID).Scan(&revisions); err != nil || revisions != 2+len(moves) {
 		t.Fatalf("concurrent revision count %d %v", revisions, err)
+	}
+
+	if os.Getenv("APGIC_RUN_SPECIALIST_WORKSPACE_BROWSER") == "1" {
+		proveSpecialistWorkspaceJourney(t, store, service, booked.ID, specialistIdentityID, cookie, foreignCookie, key, actual, "confirmed")
 	}
 
 }

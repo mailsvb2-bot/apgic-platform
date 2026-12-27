@@ -63,8 +63,11 @@ type ConsultationPackagePreparation struct {
 	ServiceAccess   bool                     `json:"service_access"`
 }
 type ConsultationPackageView struct {
-	IdentityID    string                           `json:"identity_id"`
-	CheckoutState string                           `json:"checkout_state"`
-	Offers        []ConsultationPackageTerms       `json:"offers"`
-	Preparations  []ConsultationPackagePreparation `json:"preparations"`
+	IdentityID            string                           `json:"identity_id"`
+	CheckoutState         string                           `json:"checkout_state"`
+	Offers                []ConsultationPackageTerms       `json:"offers"`
+	Preparations          []ConsultationPackagePreparation `json:"preparations"`
+	CurrentPreparations   []ConsultationPackagePreparation `json:"current_preparations"`
+	NextOfferCursor       string                           `json:"next_offer_cursor,omitempty"`
+	NextPreparationCursor string                           `json:"next_preparation_cursor,omitempty"`
 }

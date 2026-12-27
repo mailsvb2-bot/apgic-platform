@@ -14,7 +14,7 @@ export async function readNativeSpecialistFinanceHistory(session:PersonalSession
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
   const read=async()=>{
-   const response=await readPersonalSessionJSON(session,path,{method:"GET",signal:controller.signal},current,send);
+   const response=await readPersonalSessionJSON(session,path,{method:"GET",signal:controller.signal,headers:{"X-Finance-Identity":identity}},current,send);
    if(response.status===401||response.status===403)throw new Error("PERSONAL_SCOPE_SESSION_LOST");
    if(response.status===404)throw new Error("FINANCE_HISTORY_CURSOR_CHANGED");
    if(!response.ok)throw new Error("FINANCE_HISTORY_UNAVAILABLE");

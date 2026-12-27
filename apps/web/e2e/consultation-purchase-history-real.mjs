@@ -1,0 +1,64 @@
+// Actual isolated signed PostgreSQL + production Next + desktop/mobile browser.
+import assert from "node:assert/strict";
+import {spawn,execFileSync} from "node:child_process";
+import {createServer} from "node:https";
+import {request} from "node:http";
+import {mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {chromium} from "@playwright/test";
+import {readNativeConsultationPurchases} from "../../mobile/src/native-consultation-purchases.ts";
+import {consultationPurchaseMayOpen} from "../../../packages/contracts/src/client-personal.ts";
+const api=process.env.APGIC_PURCHASE_HISTORY_TEST_ORIGIN, buyers=JSON.parse(process.env.APGIC_PURCHASE_HISTORY_TEST_BUYERS||"[]"),order=process.env.APGIC_PURCHASE_HISTORY_TEST_ORDER,booking=process.env.APGIC_PURCHASE_HISTORY_TEST_BOOKING;
+assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(buyers.length,2);
+const port=43378,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43379";
+const temp=mkdtempSync(join(tmpdir(),"apg-purchase-history-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
+execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
+const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
+await new Promise(resolve=>proxy.listen(43379,"127.0.0.1",resolve));
+const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+try{
+ let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
+ assert.ok(ready);
+ const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+ try{
+  for(const [index,buyer] of buyers.entries()){
+   const native=await readNativeConsultationPurchases({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"",()=>true);
+   assert.equal(native.identity_id,buyer.identity);
+   if(index===0){
+    assert.equal(native.items.length,2);const paid=native.items.find(row=>row.order_id===order);
+    assert.ok(paid);assert.equal(paid.booking_id,booking);assert.equal(paid.consultation_purchase.payment_verified,true);assert.equal(consultationPurchaseMayOpen(paid),"ACTIVE");
+    assert.equal(consultationPurchaseMayOpen(native.items[0]),null);
+   }else assert.equal(native.items.length,0);
+   for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+    const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
+    const install=async b=>{const split=b.cookie.indexOf("=");await context.addCookies([{name:b.cookie.slice(0,split),value:b.cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}])};
+    try{
+     await install(buyer);const page=await context.newPage();
+     await page.route("**/*",route=>new URL(route.request().url()).hostname==="127.0.0.1"?route.continue():route.abort());
+     await page.goto(tlsBase+"/personal");
+     const hub=page.getByRole("region",{name:"Мои покупки"});
+     const panel=hub.getByRole("region",{name:"Мои заказы консультаций"});
+     await panel.getByRole("button",{name:"Проверить заказы консультаций"}).click();
+     if(index===0){
+      const target=panel.locator("a[href='/bookings/"+booking+"']");
+      await target.waitFor();const paid=target.locator("xpath=..");
+      await paid.getByText("Оплата подтверждена").waitFor();
+      await paid.getByText("Фискальный чек в APGIC не подтверждён.").waitFor();
+      assert.equal(await panel.locator("li").count(),2);
+      await target.click();await page.getByRole("region",{name:"Подтверждённое состояние записи"}).getByText("Запись подтверждена",{exact:true}).waitFor();
+      await page.goto(tlsBase+"/personal");await panel.getByRole("button",{name:"Проверить заказы консультаций"}).click();await target.waitFor();
+      await install(buyers[1]);await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+      await panel.getByRole("button",{name:"Проверить заказы консультаций"}).click();await panel.getByText("Заказов консультаций нет.").waitFor();assert.equal(await target.count(),0);
+     }else{
+      await panel.getByText("Заказов консультаций нет.").waitFor();assert.equal(await panel.getByRole("link",{name:"Открыть исходную запись"}).count(),0);
+      await page.goto(tlsBase+"/bookings/"+booking);await page.getByText("Запись не найдена или не принадлежит вашему аккаунту.").waitFor();
+     }
+     console.log("REAL_WEB_CONSULTATION_PURCHASE_HISTORY_OK",index,viewport.width);
+    }finally{await context.close()}
+   }
+   console.log("REAL_NATIVE_CONSULTATION_PURCHASE_HISTORY_OK",index);
+  }
+ }finally{await browser.close()}
+}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}

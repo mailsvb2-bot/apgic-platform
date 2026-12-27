@@ -16,16 +16,26 @@ type SpecialistHistory struct {
 }
 
 type SpecialistHistoryItem struct {
-	Status                *OrderStatus `json:"status"`
-	OrderSnapshotAt       time.Time    `json:"order_snapshot_at"`
-	OrderCommissionMinor  string       `json:"order_commission_minor"`
-	OrderCommissionPolicy string       `json:"order_commission_policy"`
-	PaymentState          string       `json:"payment_state"`
-	PaymentCapturedAt     *time.Time   `json:"payment_captured_at,omitempty"`
-	RefundState           string       `json:"refund_state"`
-	SettlementConfirmedAt *time.Time   `json:"settlement_confirmed_at,omitempty"`
-	PayoutConfirmedAt     *time.Time   `json:"payout_confirmed_at,omitempty"`
-	ConfirmedRefundMinor  string       `json:"confirmed_refund_minor"`
+	Status                *OrderStatus              `json:"status"`
+	OrderSnapshotAt       time.Time                 `json:"order_snapshot_at"`
+	OrderCommissionMinor  string                    `json:"order_commission_minor"`
+	OrderCommissionPolicy string                    `json:"order_commission_policy"`
+	PaymentState          string                    `json:"payment_state"`
+	PaymentCapturedAt     *time.Time                `json:"payment_captured_at,omitempty"`
+	RefundState           string                    `json:"refund_state"`
+	SettlementConfirmedAt *time.Time                `json:"settlement_confirmed_at,omitempty"`
+	PayoutConfirmedAt     *time.Time                `json:"payout_confirmed_at,omitempty"`
+	ConfirmedRefundMinor  string                    `json:"confirmed_refund_minor"`
+	Notices               []SpecialistFinanceNotice `json:"notices,omitempty"`
+}
+
+// SpecialistFinanceNotice is a committed internal notification, never
+// a receipt of external delivery or financial execution authority.
+type SpecialistFinanceNotice struct {
+	ID             string    `json:"notice_id"`
+	Purpose        string    `json:"purpose"`
+	CreatedAt      time.Time `json:"created_at"`
+	DeliveryStatus string    `json:"delivery_status"`
 }
 
 var ErrHistoryInvalid = errors.New("invalid finance history page")

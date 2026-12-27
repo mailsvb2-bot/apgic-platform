@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import {spawn,execFileSync} from "node:child_process";
+import {createServer} from "node:https";
+import {request} from "node:http";
+import {mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {chromium} from "@playwright/test";
+import {readNativeSpecialistWorkspace,inspectNativeSpecialistConsultation} from "../../mobile/src/native-specialist-workspace.ts";
+import {readReschedules,rescheduleKey,proposeReschedule,decideReschedule} from "../../mobile/src/booking-reschedule-client.ts";
+import {readBookingReportJourney} from "../../../packages/contracts/src/booking-service-report.ts";
+import {readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
+import {specialistWorkspaceGroups,localSpecialistMonth,specialistConsultationMayEnter} from "../../../packages/contracts/src/specialist-workspace.ts";
+import {privateCalendarSnapshotValid} from "../../../packages/contracts/src/booking-calendar-export.ts";
+const api=process.env.APGIC_SPECIALIST_WORKSPACE_ORIGIN, f=JSON.parse(process.env.APGIC_SPECIALIST_WORKSPACE_FIXTURE||"{}");
+assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
+const month=localSpecialistMonth(new Date(f.start)),session={baseURL:api,sessionCookie:f.seller};
+const native=await readNativeSpecialistWorkspace(session,month,()=>true,f.sellerID);
+const row=native.entries.find(e=>e.booking_id===f.booking);assert.ok(row);assert.equal(Date.parse(row.starts_at),Date.parse(f.start));
+const groups=specialistWorkspaceGroups(native.entries);
+if(f.state==="confirmed"){
+ assert.ok(groups.upcoming.some(x=>x.booking_id===f.booking));assert.equal(specialistConsultationMayEnter(row),true);
+ const ready=await inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true);assert.equal(ready.readiness.role,"SPECIALIST");
+ const reschedules=await readReschedules(session,f.booking,()=>true);assert.equal(Date.parse(reschedules.booking.starts_at),Date.parse(f.start));
+ const cal=await fetch(api+"/v1/bookings/"+f.booking+"/calendar.ics",{headers:{Cookie:f.seller}});assert.equal(cal.status,200);assert.equal(privateCalendarSnapshotValid(await cal.text(),"booking"),true);
+ // Real existing native proposal owner -> other signed participant approves.
+ const next=new Date(Date.parse(f.start)+60000).toISOString();
+ const key=await rescheduleKey(session,f.booking,()=>true),proposal=await proposeReschedule(session,f.booking,key,next,()=>true);
+ const clientSession={baseURL:api,sessionCookie:f.client},incoming=(await readReschedules(clientSession,f.booking,()=>true)).requests.find(q=>q.id===proposal.id);
+ assert.ok(incoming&&!incoming.mine);await decideReschedule(clientSession,f.booking,incoming,"ACCEPTED",()=>true);
+ const moved=await inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true);
+ assert.equal(Date.parse(moved.view.entries.find(e=>e.booking_id===f.booking).starts_at),Date.parse(next));
+ const after=await fetch(api+"/v1/bookings/"+f.booking+"/calendar.ics",{headers:{Cookie:f.seller}});assert.equal(after.status,200);
+ const snapshot=await after.text();assert.equal(privateCalendarSnapshotValid(snapshot,"booking"),true);
+ assert.ok(snapshot.includes("DTSTART:"+next.replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z")));f.start=next;
+ console.log("REAL_SIGNED_NATIVE_SPECIALIST_RESCHEDULE_AND_CALENDAR_OK");
+}else{
+ assert.ok(groups.history.some(x=>x.booking_id===f.booking));assert.equal(specialistConsultationMayEnter(row),false);
+ if(f.state==="technical"){
+  const ready=await inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true);assert.equal(ready.readiness.consultation_state,"TECHNICAL_FAILURE");
+  const report=await readBookingReportJourney(f.booking,undefined,(path,init)=>readPersonalSessionJSON(session,path,init??{},()=>true),f.sellerID,"SPECIALIST");
+  assert.equal(report.technical_failure_eligible,true);
+ }else await assert.rejects(inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true));
+}
+await assert.rejects(readNativeSpecialistWorkspace({baseURL:api,sessionCookie:f.foreign},month,()=>true,f.sellerID));
+let changed=false;
+await assert.rejects(readNativeSpecialistWorkspace(session,month,()=>true,f.sellerID,async(url,init)=>{
+ if(new URL(String(url)).pathname==="/v1/specialist/workspace"){changed=true;}
+ const headers=new Headers(init?.headers);if(changed&&new URL(String(url)).pathname==="/v1/mobile/workspaces")headers.set("Cookie",f.client);
+ return fetch(url,{...init,headers});
+}));
+console.log("REAL_SIGNED_NATIVE_SPECIALIST_WORKSPACE_OK",f.state);
+const port=43471,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43472";
+const temp=mkdtempSync(join(tmpdir(),"apg-specialist-workspace-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
+execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
+const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
+await new Promise(r=>proxy.listen(43472,"127.0.0.1",r));
+const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+try{
+ let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
+ const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+ try{for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
+  const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
+  try{
+   const setCookie=async cookie=>{const split=cookie.indexOf("=");await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}])};
+   await setCookie(f.seller);const page=await context.newPage();await page.goto(tlsBase+"/specialist");
+   await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();
+   const panel=page.getByRole("region",{name:"Календарь и записи специалиста"});
+   await panel.getByLabel("Месяц").fill(month);
+   const name=f.state==="confirmed"?"Открыть консультацию":f.state==="technical"?"Проверить состояние":null;
+   if(name){
+    const exact=panel.locator('a[href="/specialist/consultations/'+f.booking+'"]');await exact.waitFor();assert.equal(await exact.count(),1);
+    await exact.click();await page.getByRole("region",{name:"Готовность участников и личный отклик"}).waitFor();
+    if(f.state==="technical"){
+     await page.getByText("Медиасервис подтвердил технический сбой.",{exact:false}).waitFor();await page.getByRole("region",{name:"Обращение по записи"}).getByRole("button",{name:"Проверить обращения"}).click();await page.getByRole("region",{name:"Обращение по записи"}).getByLabel("Тип обращения").waitFor();
+    }
+    await page.goto(tlsBase+"/specialist");await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();await panel.getByLabel("Месяц").fill(month);await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').waitFor();
+   }else{
+    await panel.getByText("Запись отменена",{exact:false}).waitFor();assert.equal(await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').count(),0);
+   }
+   await context.clearCookies();await setCookie(f.client);
+   await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+   await panel.getByRole("heading",{name:"Предстоящие записи (0)"}).waitFor();
+   assert.equal(await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').count(),0);
+   assert.equal(await panel.getByText("Запись отменена",{exact:false}).count(),0);
+   console.log("REAL_SIGNED_WEB_SPECIALIST_WORKSPACE_OK",f.state,viewport.width);
+  }finally{await context.close()}
+ }}finally{await browser.close()}
+}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}

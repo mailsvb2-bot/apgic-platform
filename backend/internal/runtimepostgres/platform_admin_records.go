@@ -17,7 +17,11 @@ func (c *Checker) PlatformAdminRecords(ctx context.Context, actor, kind, after s
 
 // PlatformAdminFilteredRecords applies exact relationship filters before pagination.
 func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind, after, field, value string) (json.RawMessage, error) {
-	if field != "" || value != "" {
+	if kind == "notifications" {
+		if !validAdminNotificationFilter(field, value) {
+			return nil, specialist.ErrOfferNotAuthorized
+		}
+	} else if field != "" || value != "" {
 		switch field {
 		case "id", "specialist_identity_id", "client_identity_id", "slot_id", "booking_id", "organization_id", "order_id", "payment_attempt_id", "identity_id", "direction_id":
 		default:
@@ -120,13 +124,19 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 	case "payments":
 		query = `SELECT p.id, jsonb_build_object('id',p.id,'status',p.state,'amount_minor',p.amount_minor,'currency',p.currency,
 			'created_at',p.created_at,'updated_at',p.updated_at,'order_id',p.order_id,'booking_id',o.booking_id,
+ 'bank_capture_readback',EXISTS(SELECT 1 FROM payment_routing_decisions r JOIN payment_provider_config_versions c ON c.id=r.provider_config_id JOIN connector_instances ci ON ci.id=c.provider_instance_id WHERE r.id=p.routing_decision_id AND p.currency='RUB' AND ci.provider_kind='TBANK' AND ci.capability_class='PAYMENT_PROVIDER' AND r.selected_rail_code='APGIC_PAYMENT_PROVIDER' AND r.selected_method_code='BANK_CARD'),
 			'client_identity_id',b.client_identity_id,'specialist_identity_id',s.specialist_identity_id) AS item
 			FROM payment_attempts p LEFT JOIN orders o ON o.id=p.order_id
 			LEFT JOIN bookings b ON b.id=o.booking_id LEFT JOIN booking_slots s ON s.id=b.slot_id`
+	case "store_subscriptions":
+		query = `SELECT e.id,jsonb_build_object('id',e.id,'status',apgic_store_subscription_access_status(e.id),'action',r.selected_method_code,'created_at',v.verified_at) AS item
+  FROM store_entitlements e JOIN store_transaction_verifications v ON v.id=e.verification_id AND v.identity_id=e.identity_id AND v.product_ref=e.product_ref AND v.entitlement_kind=e.kind
+  JOIN payment_attempts pa ON pa.id=v.payment_attempt_id JOIN payment_routing_decisions r ON r.id=pa.routing_decision_id
+  WHERE e.kind='SUBSCRIPTION' AND r.selected_rail_code='STORE_BILLING' AND r.selected_method_code IN ('APPLE_IAP','GOOGLE_PLAY_BILLING')`
 	case "refunds":
 		query = `SELECT r.id, jsonb_build_object('id',r.id,'status',r.state,'amount_minor',r.amount_minor,'currency',r.currency,
 			'created_at',r.created_at,'updated_at',r.updated_at,'order_id',r.order_id,'booking_id',r.booking_id,
-			'payment_attempt_id',r.original_payment_attempt_id,'client_identity_id',b.client_identity_id,
+			'payment_attempt_id',r.original_payment_attempt_id,'live_event_refund',r.policy_version IN ('live-event-late-capture-v1','live-event-organizer-cancellation-v1'),'client_identity_id',b.client_identity_id,
 			'specialist_identity_id',s.specialist_identity_id) AS item FROM refund_requests r
 			LEFT JOIN bookings b ON b.id=r.booking_id LEFT JOIN booking_slots s ON s.id=b.slot_id`
 	case "outbox":
@@ -154,10 +164,8 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 			AND NOT EXISTS(SELECT 1 FROM calendar_sync_jobs newer WHERE newer.booking_id=j.booking_id AND newer.provider_instance_id=j.provider_instance_id AND newer.target_ref=j.target_ref AND newer.booking_version>j.booking_version)) AS item
 			FROM calendar_sync_jobs j`
 	case "notifications":
-		query = `SELECT i.id, jsonb_build_object('id',i.id,'status',CASE WHEN i.live_event_id IS NOT NULL THEN CASE WHEN EXISTS(SELECT 1 FROM apgic_live_event_notice_basis(i.live_event_id,i.live_event_registration_id,i.live_event_registration_at,i.live_event_reminder_id,i.live_event_refund_request_id,i.purpose) b WHERE b.recipient_identity_id=i.recipient_identity_id) THEN 'TRANSPORT_NOT_CONFIGURED' ELSE 'SUPPRESSED_STALE' END WHEN i.purpose='BOOKING_REFUND_CONFIRMED' OR i.store_lifecycle_event_id IS NOT NULL THEN 'TRANSPORT_NOT_CONFIGURED' WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id AND d.state='DELIVERED') THEN 'DELIVERED'
-			WHEN EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.intent_id=i.id) THEN 'DELIVERY_RECORDED' ELSE 'INTENT_CREATED' END,
-			'action',i.purpose,'booking_id',i.booking_id,'resource_ref',CASE WHEN i.refund_request_id IS NOT NULL THEN 'refund:'||i.refund_request_id::text WHEN i.store_lifecycle_event_id IS NOT NULL THEN 'store-lifecycle:'||i.store_lifecycle_event_id::text WHEN i.live_event_id IS NOT NULL THEN 'live-event:'||i.live_event_id::text ELSE 'booking:'||i.booking_id::text END,'created_at',i.created_at) AS item
-			FROM notification_intents i WHERE i.purpose IN ('BOOKING_CONFIRMED','BOOKING_CANCELLED','BOOKING_CANCELLED_SPECIALIST','BOOKING_RESCHEDULED','BOOKING_RESCHEDULED_SPECIALIST','BOOKING_REFUND_CONFIRMED','STORE_SUBSCRIPTION_GRACE','STORE_SUBSCRIPTION_HOLD','STORE_SUBSCRIPTION_EXPIRED','LIVE_EVENT_REGISTERED','LIVE_EVENT_REMINDER','LIVE_EVENT_CANCELLED','LIVE_EVENT_REFUND_REQUESTED','LIVE_EVENT_REFUND_CONFIRMED')`
+		// Exact scoped pagination occurs before any current-evidence predicates.
+		query = platformAdminNotificationPageSQL
 	case "audit":
 		query = `SELECT id, jsonb_build_object('id',id,'status',COALESCE(new_state->>'decision','RECORDED'),'action',action,'resource_ref',resource_ref,'created_at',occurred_at) AS item
 			FROM audit_records WHERE action LIKE 'platform.admin.%' OR action='client.booking.reschedule' OR (action='BOOKING_WITHDRAWAL' AND policy_version IN ('platform-admin-undelivered-v1','client-unfunded-withdrawal-v1'))`
@@ -176,17 +184,28 @@ func (c *Checker) PlatformAdminFilteredRecords(ctx context.Context, actor, kind,
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = authorizePlatformAdminRead(ctx, tx, actor, kind); err != nil {
+	resource := kind
+	if kind == "notifications" && field != "" {
+		resource += "/" + field + "/" + value
+	}
+	if err = authorizePlatformAdminRead(ctx, tx, actor, resource); err != nil {
 		return nil, err
 	}
 	// The SQL fragment is selected exclusively by the fixed switch above.
 	var result []byte
-	err = tx.QueryRowContext(ctx, `WITH records AS (`+query+`),
+	if kind == "notifications" {
+		if _, err = tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
+			return nil, err
+		}
+		err = tx.QueryRowContext(ctx, query, after, field, value).Scan(&result)
+	} else {
+		err = tx.QueryRowContext(ctx, `WITH records AS (`+query+`),
 		page AS (SELECT id,item FROM records WHERE ($1='' OR id>NULLIF($1,'')::uuid)
 		AND ($2='' OR lower(item->>$2)=lower($3)) ORDER BY id LIMIT 51),
 		visible AS (SELECT id,item FROM page ORDER BY id LIMIT 50)
 		SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg(item ORDER BY id) FROM visible),'[]'::jsonb),
 			'next_cursor',CASE WHEN (SELECT count(*) FROM page)>50 THEN (SELECT id::text FROM visible ORDER BY id DESC LIMIT 1) ELSE '' END)`, after, field, value).Scan(&result)
+	}
 	if err != nil {
 		return nil, err
 	}

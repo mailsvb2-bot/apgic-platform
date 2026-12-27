@@ -23,13 +23,27 @@ type ConsultationJourneyStore interface {
 
 var consultationUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+// A selected owned appointment may bind subsequent readiness and credential
+// calls to the same signed identity. Never trust a header as authentication.
+func trustedConsultationIdentity(w http.ResponseWriter, r *http.Request, sessions *clientSessionManager, configErr error) (string, bool) {
+	identity, ok := trustedClientIdentity(w, r, sessions, configErr, "")
+	if !ok {
+		return "", false
+	}
+	if expected := r.Header.Get("X-Consultation-Participant-Identity"); expected != "" && expected != identity {
+		writeDemandError(w, r, http.StatusForbidden, "CONSULT_PARTICIPANT_CHANGED", "Аккаунт участника консультации изменился.", false, nil)
+		return "", false
+	}
+	return identity, true
+}
+
 func registerConsultationJourney(mux *http.ServeMux, store ConsultationJourneyStore, sessions *clientSessionManager, configErr error, now func() time.Time) {
 	identityFor := func(w http.ResponseWriter, r *http.Request) (string, bool) {
 		if !consultationUUID.MatchString(r.PathValue("bookingID")) {
 			writeDemandError(w, r, http.StatusBadRequest, "CONSULT_BOOKING_ID_INVALID", "Некорректный идентификатор консультации.", false, nil)
 			return "", false
 		}
-		return trustedClientIdentity(w, r, sessions, configErr, "")
+		return trustedConsultationIdentity(w, r, sessions, configErr)
 	}
 	available := func(w http.ResponseWriter, r *http.Request) bool {
 		if store == nil {

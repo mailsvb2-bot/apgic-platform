@@ -16,6 +16,10 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Checkout-Identity"); expected != "" && expected != buyer {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		courseID := r.PathValue("courseID")
 		key := r.Header.Get("Idempotency-Key")
 		_, valid := academyBuyerCheckoutKey(r.Header)
@@ -43,6 +47,10 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Checkout-Identity"); expected != "" && expected != buyer {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		cursor := r.URL.Query().Get("cursor")
 		if cursor != "" && !academyUUID(cursor) {
 			academyHTTPError(w, r, academy.ErrInvalid)
@@ -63,8 +71,13 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 		writeJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("GET /v1/academy/bank/orders/{orderID}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		buyer, ok := academyIdentity(w, r, sessions, sessionErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Checkout-Identity"); expected != "" && expected != buyer {
+			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		orderID := r.PathValue("orderID")
@@ -84,7 +97,6 @@ func registerAcademyBankOrderStatus(mux *http.ServeMux, store academyStore,
 			academyHTTPError(w, r, err)
 			return
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, http.StatusOK, status)
 	})
 }

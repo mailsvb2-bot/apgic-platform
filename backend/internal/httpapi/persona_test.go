@@ -22,6 +22,9 @@ type personaStoreFake struct {
 func (s *personaStoreFake) ListPersonas(context.Context, string, string) ([]persona.CatalogItem, error) {
 	return s.catalog, nil
 }
+func (s *personaStoreFake) ReadPersonaAdmission(_ context.Context, _, policy, _ string) (persona.Admission, error) {
+	return persona.Admission{PolicyVersion: policy}, nil
+}
 func (s *personaStoreFake) BeginAvatar(_ context.Context, id, provider, _, policy string, request persona.Start) (persona.Session, error) {
 	s.owner = id
 	s.session = persona.Session{ID: "00000000-0000-0000-0000-000000000301", UserID: id, PersonaID: request.PersonaID, ProviderInstanceID: provider,

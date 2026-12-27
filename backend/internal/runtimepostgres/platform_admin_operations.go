@@ -95,7 +95,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 		AND NOT EXISTS(SELECT 1 FROM booking_service_current_coverage c WHERE c.booking_id=b.id)
 		ORDER BY b.updated_at DESC,b.id LIMIT 50) q),
 		'booking_report_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
-		SELECT r.id,r.booking_id,r.kind,COALESCE(to_jsonb(r)->>'reporter_role','CLIENT') AS reporter_role,r.created_at FROM booking_service_reports r
+		SELECT r.id,r.booking_id,r.kind,r.reporter_role,r.created_at FROM booking_service_reports r
 		WHERE NOT EXISTS(SELECT 1 FROM booking_service_report_decisions d WHERE d.report_id=r.id)
 		ORDER BY r.created_at,r.id LIMIT 50) q),
         'capture_readback_queue',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
@@ -112,6 +112,7 @@ func (c *Checker) PlatformAdminOperations(ctx context.Context, actor, payoutAfte
 		SELECT r.id AS refund_id,r.order_id,r.state,r.updated_at,r.policy_version,q.confirmed_at AS bank_refunded_at FROM refund_requests r
 		LEFT JOIN bank_refund_readback_schedule q ON q.refund_id=r.id
 		WHERE r.state='AMBIGUOUS' OR (r.state IN ('SENT','PENDING','REQUESTED') AND (r.updated_at<now()-interval '15 minutes' OR q.confirmed_at IS NOT NULL))
+ OR (r.policy_version IN ('live-event-late-capture-v1','live-event-organizer-cancellation-v1') AND r.state IN ('REQUESTED','SENT','PENDING','FAILED_TERMINAL'))
 		ORDER BY (q.confirmed_at IS NOT NULL) DESC,r.updated_at,r.id LIMIT 100) q),
 		'counts',jsonb_build_object(
 		'finance_bank_deal_settlements',(SELECT count(*) FROM finance_settlement_instructions i JOIN bank_deal_bindings d ON d.payment_attempt_id=i.payment_attempt_id AND d.provider_config_id=i.provider_config_id),

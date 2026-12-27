@@ -14,6 +14,8 @@ import ClientDeletionRequest from "./client-deletion-request.tsx";
 import NativeConsultationCheckoutReadinessPanel from "./native-consultation-checkout-readiness-panel.tsx";
 import NativeSpecialistFinanceHistoryPanel from "./native-specialist-finance-history-panel.tsx";
 import NativeBookingNotices from "./native-booking-notices.tsx";
+import NativeConsultationPurchaseHistory from "./native-consultation-purchase-history.tsx";
+import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
 import {
@@ -26,6 +28,8 @@ import {
 export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
   const [resumeHold,setResumeHold]=useState<Hold|null>(null);
   const [selectedBooking,setSelectedBooking]=useState<string|null>(null);
+  const [selectedPurchaseBooking,setSelectedPurchaseBooking]=useState<string|null>(null);
+  const selectPurchaseBooking=useCallback((id:string|null)=>{if(id)setSelectedBooking(null);setSelectedPurchaseBooking(id);},[]);
   const [view,setView]=useState<ClientPersonalView|null>(null);
   const [status,setStatus]=useState<"loading"|"ready"|"auth"|"error">("loading");
   const [message,setMessage]=useState("");
@@ -41,7 +45,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     pagingInFlight.current=false;
     mutationInFlight.current=false;
     setPaging(false);setBusy(false);
-    setStatus("loading");setResumeHold(null);setSelectedBooking(null);setView(null);setEditing(null);setMessage("");
+    setStatus("loading");setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal",{},()=>generation===epoch.current);
       if(generation!==epoch.current)return;
@@ -60,7 +64,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }
   },[baseURL,sessionCookie]);
   useLayoutEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
-  const revokeSession=useCallback(()=>{epoch.current++;setResumeHold(null);setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
+  const revokeSession=useCallback(()=>{epoch.current++;setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
   const revalidateBookingScope=async(bookingID:string)=>{
     const generation=epoch.current,identity=view?.identity_id;
     if(!identity)return;
@@ -68,7 +72,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     if(!read||read.epoch!==generation){
       read={epoch:generation,promise:readPersonalBookingScope({baseURL,sessionCookie},()=>generation===epoch.current)};scopeRead.current=read;
     }
-    const clear=(auth:boolean)=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus(auth?"auth":"error");if(!auth)setMessage("Не удалось подтвердить актуальный личный кабинет.");};
+    const clear=(auth:boolean)=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus(auth?"auth":"error");if(!auth)setMessage("Не удалось подтвердить актуальный личный кабинет.");};
     try{
       const fresh=await read.promise;
       if(generation!==epoch.current)return;
@@ -158,21 +162,21 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
         {personalConsultationMayOpen(x,false)?
-          <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)}
+          <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>{setSelectedPurchaseBooking(null);setSelectedBooking(x.booking_id);}}
             style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,false)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} parentReportAvailable onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
-        {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} labelContext={x.specialist_name} startsAt={x.starts_at} endsAt={x.ends_at} onChanged={appointment=>{if(appointment.state==="CONFIRMED")setView(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void load();}} onUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
+        {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} labelContext={x.specialist_name} startsAt={x.starts_at} endsAt={x.ends_at} onChanged={appointment=>{if(appointment.state==="CONFIRMED")setView(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void load();}} onUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
       <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{setResumeHold(null);if(r.booking_materialized)void load()}} onResume={r=>setResumeHold({id:r.hold_id,booking_id:r.booking_id,booking_state:r.state,expires_at:r.expires_at})}/>
       {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
-      <ClientWaitlistPanel key={`client-waitlist:${view.identity_id}`} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
+      <ClientWaitlistPanel key={`client-waitlist:${view.identity_id}`} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
         {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}</Text>:null}
-        {personalConsultationMayOpen(x,true)?<Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>setSelectedBooking(x.booking_id)} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Отклик о завершённой консультации</Text></Pressable>:null}
+        {personalConsultationMayOpen(x,true)?<Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>{setSelectedPurchaseBooking(null);setSelectedBooking(x.booking_id);}} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Отклик о завершённой консультации</Text></Pressable>:null}
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,true)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} parentReportAvailable reviewOnly onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
         {x.consultation_state==="COMPLETED"&&!x.client_progress?
           <View style={{gap:8,paddingVertical:8}}>
@@ -195,7 +199,14 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <NativeBookingNotices key={view.identity_id+":booking-notices"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeConsultationCheckoutReadinessPanel key={view.identity_id+":checkout-readiness"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
-      {(["subscriptions","ai-packages","live-event-purchases","free-live-event-registrations"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
+      <View accessibilityLabel="Мои покупки" style={{gap:10}}>
+       <Text accessibilityRole="header" style={{fontWeight:"700",fontSize:18}}>Мои покупки</Text>
+       <Text>Исходные заказы, подтверждённая оплата и доступ. Подготовленный заказ не означает списание.</Text>
+       <NativeConsultationPurchaseHistory key={view.identity_id+":consultation-purchases"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} consultationEnabled={consultationEnabled} selected={selectedPurchaseBooking} onSelect={selectPurchaseBooking} onSessionLost={revokeSession} onMediaObservation={onMediaObservation}/>
+      <NativeAcademyPersonalPurchases key={view.identity_id+":academy-purchases"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
+      {(["subscriptions","ai-packages","live-event-purchases"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
+      </View>
+      <NativePurchasedEntitlementsPanel key={view.identity_id+":free-live-event-registrations"} kind="free-live-event-registrations" baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <ClientDeletionRequest key={`client-deletion:${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
         maxLength={80} value={editing?.display_name??""}

@@ -1,7 +1,8 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {StoreSubscriptionHistory} from "../../../packages/contracts/src/generated/apgic-v1";
-import {subscriptionHistoryPath,subscriptionHistoryPage,subscriptionHistoryError,subscriptionHistoryRefreshMS,subscriptionStateLabels,subscriptionPurchaseLabel,subscriptionNoticeLabel} from "../../../packages/contracts/src/store-subscription-history";
+import {subscriptionHistoryPath,subscriptionHistoryPage,subscriptionHistoryError,subscriptionHistoryRefreshMS,subscriptionStateLabels,subscriptionPurchaseLabel,subscriptionNoticeLabel,subscriptionRecoveryLabel,subscriptionObservationLabel,requireSubscriptionManagementTarget} from "../../../packages/contracts/src/store-subscription-history";
+import {loadClientPersonal,PersonalAPIError} from "./client-personal-api";
 export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{expectedIdentity:string;onSessionLost:()=>void}){
  const [page,setPage]=useState<StoreSubscriptionHistory|null>(null);
  const [busy,setBusy]=useState(false);
@@ -12,22 +13,34 @@ export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{e
  const clear=useCallback(()=>{
   active.current?.abort();active.current=null;setPage(null);setBusy(false);
  },[]);
- const load=useCallback(async()=>{
+ const load=useCallback(async(open?:{entitlement:string;target:string})=>{
   clear();setError("");setBusy(true);
   const controller=new AbortController();active.current=controller;
   const current=()=>active.current===controller&&!controller.signal.aborted;
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
+   const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("SUBSCRIPTION_TIMEOUT")),8000);});
+   const verifyOwner=async()=>{
+    const personal=await loadClientPersonal("",controller.signal);
+    if(!current()||personal.identity_id!==expectedIdentity)throw new Error("SUBSCRIPTION_SESSION_CHANGED");
+   };
+   if(open)await Promise.race([verifyOwner(),timeout]);
    const response=await Promise.race([
     (async()=>{const res=await fetch(subscriptionHistoryPath(path.current.at(-1)),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});return {status:res.status,ok:res.ok,value:res.ok?await res.json():null};})(),
-    new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("SUBSCRIPTION_TIMEOUT")),5000);}),
+    timeout,
    ]);
    if(!current())return;
    const result=subscriptionHistoryPage(response,expectedIdentity);
+   if(open){
+    await Promise.race([verifyOwner(),timeout]);
+    const target=requireSubscriptionManagementTarget(result,open.entitlement,open.target);
+    if(current()&&document.visibilityState==="visible")window.location.assign(target);
+    return;
+   }
    if(current())setPage(result);
   }catch(cause){
    if(!current())return;
-   if(cause instanceof Error&&cause.message==="SUBSCRIPTION_SESSION_CHANGED"){opened.current=false;clear();onSessionLost();return;}
+   if((cause instanceof Error&&cause.message==="SUBSCRIPTION_SESSION_CHANGED")||(cause instanceof PersonalAPIError&&cause.reason==="SESSION")){opened.current=false;clear();onSessionLost();return;}
    if(cause instanceof Error&&cause.message==="SUBSCRIPTION_CURSOR_NOT_FOUND")path.current=[""];
    setError(subscriptionHistoryError(cause));
   }finally{if(timer!==undefined)clearTimeout(timer);if(active.current===controller){controller.abort();active.current=null;setBusy(false);}}
@@ -54,7 +67,14 @@ export function StoreSubscriptionHistoryView({expectedIdentity,onSessionLost}:{e
     <p>{subscriptionPurchaseLabel(item.access_state)} {new Date(item.purchase_recorded_at).toLocaleString("ru-RU")}{item.provider_observed_at?"; последнее событие "+new Date(item.provider_observed_at).toLocaleString("ru-RU"):"; дальнейшее состояние магазина пока не подтверждено"}.</p>
     <p>Срок окончания: неизвестен.</p>
     {subscriptionNoticeLabel(item)&&<p role="status">{subscriptionNoticeLabel(item)}</p>}
-    {item.management.action==="MANAGE_EXTERNALLY"?<a href={item.management.management_target} target="_blank" rel="noopener noreferrer">Управлять подпиской в магазине</a>:<p>Путь управления не подтверждён. Обратитесь в поддержку.</p>}
+    {subscriptionRecoveryLabel(item)&&<p>{subscriptionRecoveryLabel(item)}</p>}
+    {item.observation_history&&<div aria-label="История подтверждённых наблюдений подписки"><h4>История подтверждённых наблюдений</h4>
+     <p>Это изменения доступа, не подтверждение списания, продления или возврата.</p>
+     {item.observation_history.items.length===0?<p>Подтверждённых наблюдений магазина пока нет.</p>:<ol>{item.observation_history.items.map(event=><li key={event.event_id}>{subscriptionObservationLabel(event)}</li>)}</ol>}
+     {item.observation_history.truncated&&<p>Показаны последние 10 наблюдений. Более ранние доступны в полной истории.</p>}
+     <a href={"/personal/subscriptions/"+encodeURIComponent(item.entitlement_id)}>Открыть полную историю подписки</a>
+    </div>}
+    {item.management.action==="MANAGE_EXTERNALLY"?<button type="button" disabled={busy} onClick={()=>void load({entitlement:item.entitlement_id,target:item.management.management_target})}>Управлять подпиской в магазине</button>:<p>Путь управления не подтверждён. Обратитесь в поддержку.</p>}
    </li>)}</ul>}
    <nav aria-label="Страницы подписок">
     <button type="button" disabled={path.current.length<2||busy} onClick={()=>{path.current.pop();void load();}}>Предыдущая</button>

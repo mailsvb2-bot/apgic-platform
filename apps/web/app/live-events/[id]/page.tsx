@@ -1,6 +1,8 @@
 "use client";
 import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {parseClientPersonalView} from "../../../../../packages/contracts/src/client-personal";
+import {participantAttendanceLine,requireParticipantAttendance,type ParticipantAttendance} from "../../../../../packages/contracts/src/live-event-participant-attendance";
 import {LiveEventCalendarExportLink} from "../../../src/booking-calendar-export";
 import {liveCalendarAvailable} from "../../../../../packages/contracts/src/booking-calendar-export";
 import {openWebFreeLiveEvent} from "../../../src/free-live-entry";
@@ -10,7 +12,7 @@ import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLin
 
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
 
-type Registration={id:string;event_id:string;identity_id:string;state:string;registered_at:string;payment_verified?:boolean;event_state?:string;notices?:LiveEventNotice[]};
+type Registration={id:string;event_id:string;identity_id:string;state:string;registered_at:string;payment_verified?:boolean;event_state?:string;notices?:LiveEventNotice[];attendance?:ParticipantAttendance};
 function messageFromError(value:unknown){return value instanceof Error?value.message:"Не удалось выполнить операцию."}
 async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
  const r=await fetch(path,{method,credentials:"include",cache:"no-store",headers:method==="POST"?{"Content-Type":"application/json"}:{}});
@@ -51,6 +53,11 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     const current=await registrationResponse.json() as Registration;if(!active())return;
     if(!current||current.event_id!==id||typeof current.state!=="string"||(actor&&current.identity_id!==actor))throw new Error("Статус регистрации не подтверждён сервером.");
     current.notices=requireLiveEventNotices(current.notices);
+    if(requireParticipantAttendance(current.attendance)!==undefined){
+     const owner=parseClientPersonalView(await api<unknown>("/v1/client/personal"));
+     if(!active())return;
+     if(owner.identity_id!==current.identity_id)throw new Error("Сессия изменена. Повторите проверку.");
+    }
     if(current.event_state==="CANCELLED"&&e.state!=="CANCELLED")setEvent({...e,state:"CANCELLED"});
     if(current.notices.some(n=>(n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(e.state==="CANCELLED"||current.event_state==="CANCELLED"||current.state!=="REGISTERED")))throw new Error("Статус уведомлений не подтверждён.");
     setRegistration(current);
@@ -138,6 +145,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     {registrationState==="KNOWN"&&!!registration?.notices?.length&&<section aria-label="Уведомления о мероприятии">
       {registration.notices.map((n,i)=><p key={n.purpose+n.created_at+i}>{liveEventNoticeLine(n)}</p>)}
     </section>}
+    {registrationState==="KNOWN"&&registration&&<p role="status">{participantAttendanceLine(registration.attendance)}</p>}
     {event.state==="CANCELLED"&&event.price_minor===0&&<p role="status">Мероприятие отменено. Доступ к эфиру закрыт.</p>}
     <p>Запись трансляции: {event.recording_available?"Предусмотрена с отдельным согласием":"не ведётся"}</p>
     {registrationState==="UNAVAILABLE"&&<div role="alert"><p>Статус участия не подтверждён. Повторная регистрация и вход в эфир заблокированы до проверки.</p><button type="button" disabled={busy} onClick={()=>{setError("");void reload().catch(e=>setError(messageFromError(e)))}}>Повторить проверку регистрации</button></div>}

@@ -13,9 +13,11 @@ import (
 
 // Product/offer owners remain canonical. Preparation records do not create an
 // order, reserve a consultation slot, grant a service, charge or settle money.
-const consultationPackageTermColumns = `t.id::text,t.product_id::text,p.name,t.specialist_offer_id::text,service.name,
- t.revision,t.session_units,t.validity_days,t.amount_minor,t.currency,t.created_at,
- apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id),coalesce(t.planned_unit_amounts_minor::text,'null')`
+const consultationPackageEligibilityExpression = `apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id)`
+const consultationPackageTermPrefix = `t.id::text,t.product_id::text,p.name,t.specialist_offer_id::text,service.name,
+ t.revision,t.session_units,t.validity_days,t.amount_minor,t.currency,t.created_at,`
+const consultationPackageTermSuffix = `,coalesce(t.planned_unit_amounts_minor::text,'null')`
+const consultationPackageTermColumns = consultationPackageTermPrefix + consultationPackageEligibilityExpression + consultationPackageTermSuffix
 const consultationPackageTermJoin = ` JOIN products p ON p.id=t.product_id
  JOIN specialist_bookable_offers offer ON offer.id=t.specialist_offer_id
  JOIN products service ON service.id=offer.product_id `
@@ -160,10 +162,10 @@ func (c *Checker) ReadConsultationPackageConfiguration(ctx context.Context, acto
 	return out, tx.Commit()
 }
 
-const consultationPackagePrepColumns = `q.id::text,q.buyer_identity_id::text,
+const consultationPackagePrepStatePrefix = `q.id::text,q.buyer_identity_id::text,
  CASE WHEN q.state<>'PREPARED' THEN q.state WHEN q.expires_at<=clock_timestamp() THEN 'EXPIRED'
- WHEN EXISTS(SELECT 1 FROM consultation_package_terms n WHERE n.product_id=t.product_id AND n.revision>t.revision) THEN 'STALE_TERMS'
- WHEN NOT apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id) THEN 'BLOCKED' ELSE q.state END,q.expires_at,` + consultationPackageTermColumns
+ WHEN EXISTS(SELECT 1 FROM consultation_package_terms n WHERE n.product_id=t.product_id AND n.revision>t.revision) THEN 'STALE_TERMS'`
+const consultationPackagePrepColumns = consultationPackagePrepStatePrefix + ` WHEN NOT ` + consultationPackageEligibilityExpression + ` THEN 'BLOCKED' ELSE q.state END,q.expires_at,` + consultationPackageTermColumns
 const consultationPackagePrepJoin = ` FROM consultation_package_preparations q JOIN consultation_package_terms t ON t.id=q.terms_id ` + consultationPackageTermJoin
 
 func scanConsultationPackagePrep(row interface{ Scan(...any) error }) (commerce.ConsultationPackagePreparation, error) {
@@ -190,51 +192,7 @@ func consultationPackageBuyer(ctx context.Context, tx *sql.Tx, actor string) err
 	}
 	return nil
 }
-func (c *Checker) ReadConsultationPackages(ctx context.Context, actor string) (commerce.ConsultationPackageView, error) {
-	out := commerce.ConsultationPackageView{IdentityID: actor, CheckoutState: commerce.ConsultationPackageCheckoutBlocked, Offers: []commerce.ConsultationPackageTerms{}, Preparations: []commerce.ConsultationPackagePreparation{}}
-	tx, err := consultationPackageTx(ctx, c)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
-	if err = consultationPackageBuyer(ctx, tx, actor); err != nil {
-		return out, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+consultationPackageTermColumns+` FROM consultation_package_terms t `+consultationPackageTermJoin+` WHERE offer.specialist_identity_id<>$1::uuid AND NOT EXISTS(SELECT 1 FROM consultation_package_terms newer WHERE newer.product_id=t.product_id AND newer.revision>t.revision) AND apgic_consultation_package_offer_eligible(t.product_id,t.specialist_offer_id) ORDER BY t.created_at DESC,t.id LIMIT 50`, actor)
-	if err != nil {
-		return out, err
-	}
-	for rows.Next() {
-		v, e := scanConsultationPackageTerms(rows)
-		if e != nil {
-			rows.Close()
-			return out, e
-		}
-		out.Offers = append(out.Offers, v)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return out, err
-	}
-	rows, err = tx.QueryContext(ctx, `SELECT `+consultationPackagePrepColumns+consultationPackagePrepJoin+` WHERE q.buyer_identity_id=$1::uuid ORDER BY q.created_at DESC,q.id LIMIT 50`, actor)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		v, e := scanConsultationPackagePrep(rows)
-		if e != nil {
-			return out, e
-		}
-		out.Preparations = append(out.Preparations, v)
-	}
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
-	rows.Close()
-	return out, tx.Commit()
-}
+
 func (c *Checker) PrepareConsultationPackage(ctx context.Context, actor, product, terms, key string) (commerce.ConsultationPackagePreparation, error) {
 	empty := commerce.ConsultationPackagePreparation{}
 	if !financeUUIDPattern.MatchString(product) || !financeUUIDPattern.MatchString(terms) || !commerce.ValidConsultationPackageKey(key) {

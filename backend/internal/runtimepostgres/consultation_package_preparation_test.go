@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +68,32 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	if err = c.ReviewProfile(seller, true, "reviewer:package-ci"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = c.DeclareCapability(seller, "sleep"); err != nil {
+		t.Fatal(err)
+	}
+	sleepProfile, err := c.SubmitEvidence(seller, "sleep", "DIPLOMA", "synthetic/package-second-qualification")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sleepEvidence string
+	for _, e := range sleepProfile.Evidence {
+		if e.TopicID == "sleep" {
+			sleepEvidence = e.ID
+		}
+	}
+	if sleepEvidence == "" {
+		t.Fatal("second topic evidence missing")
+	}
+	if err = c.ReviewEvidence(sleepEvidence, true, "reviewer:package-ci"); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.ReviewProfile(seller, true, "reviewer:package-ci"); err != nil {
+		t.Fatal(err)
+	}
+	sleepPublication, err := c.Publish(seller, "sleep")
+	if err != nil || !sleepPublication.Allowed {
+		t.Fatalf("second topic publication %+v %v", sleepPublication, err)
+	}
 	pub, err := c.Publish(seller, "anxiety")
 	if err != nil || !pub.Allowed {
 		t.Fatalf("publication %+v %v", pub, err)
@@ -116,13 +144,16 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 		mac.Write([]byte(payload))
 		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
 	}
-	send := func(actor, method, path, idem, body string) (int, []byte, error) {
+	sendExpected := func(actor, expected, method, path, idem, body string) (int, []byte, error) {
 		req, e := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
 		if e != nil {
 			return 0, nil, e
 		}
 		if actor != "" {
 			req.AddCookie(cookie(actor))
+		}
+		if expected != "" {
+			req.Header.Set("X-Checkout-Identity", expected)
 		}
 		if method != "GET" {
 			req.Header.Set("X-APGIC-Request", "consultation-package-v1")
@@ -136,6 +167,9 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 		defer res.Body.Close()
 		raw, e := io.ReadAll(res.Body)
 		return res.StatusCode, raw, e
+	}
+	send := func(actor, method, path, idem, body string) (int, []byte, error) {
+		return sendExpected(actor, actor, method, path, idem, body)
 	}
 	call := func(actor, method, path, idem, body string, status int, out any) {
 		t.Helper()
@@ -356,11 +390,133 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 		t.Fatalf("classification result %d: %v", classified, e)
 	}
 
+	// The original active preparation remains recoverable through a fresh
+	// signed session even after 51 newer terminal preparations. A current
+	// preparation cannot be inferred from just a bounded historical page.
+	archive := draft("Archive preparation product")
+	var archiveTerms commerce.ConsultationPackageTerms
+	call(seller, "POST", "/v1/organizations/"+org.ID+"/products/"+archive.ID+"/consultation-package-terms", "archive-terms-key", input(0, 825000), 201, &archiveTerms)
+	archiveBody := fmt.Sprintf(`{"terms_id":%q}`, archiveTerms.ID)
+	for i := 0; i < 51; i++ {
+		var record commerce.ConsultationPackagePreparation
+		call(buyer, "POST", clientPath+"/"+archive.ID+"/preparation", fmt.Sprintf("archive-prep-%03d", i), archiveBody, 201, &record)
+		call(buyer, "DELETE", clientPath+"/preparations/"+record.ID, "", "", 200, &record)
+	}
+	call(buyer, "GET", clientPath, "", "", 200, &view)
+	if len(view.Preparations) != 50 || view.NextPreparationCursor == "" || len(view.CurrentPreparations) != 1 || view.CurrentPreparations[0].ID != prep.ID || view.CurrentPreparations[0].State != "STALE_TERMS" {
+		t.Fatalf("active quote lost behind history %+v", view)
+	}
+	for _, record := range view.Preparations {
+		if record.ID == prep.ID {
+			t.Fatal("fixture did not hide old active quote")
+		}
+	}
+	cursor := view.NextPreparationCursor
+	call(foreign, "GET", clientPath+"?preparation_cursor="+cursor, "", "", 404, nil)
+	call(buyer, "GET", clientPath+"?preparation_cursor="+cursor+"&preparation_cursor="+cursor, "", "", 400, nil)
+	call(buyer, "GET", clientPath+"?identity_id="+foreign, "", "", 400, nil)
+	older := commerce.ConsultationPackageView{}
+	call(buyer, "GET", clientPath+"?preparation_cursor="+cursor, "", "", 200, &older)
+	if len(older.Preparations) != 3 || older.NextPreparationCursor != "" || len(older.CurrentPreparations) != 1 {
+		t.Fatalf("history keyset %d %q %+v", len(older.Preparations), older.NextPreparationCursor, older.CurrentPreparations)
+	}
+	for _, trial := range []struct{ actor, expected, method, path, body string }{
+		{foreign, buyer, "POST", clientPath + "/" + archive.ID + "/preparation", archiveBody},
+		{buyer, foreign, "DELETE", clientPath + "/preparations/" + prep.ID, ""},
+		{seller, buyer, "POST", orgPath, input(3, 950000)},
+		{buyer, foreign, "GET", clientPath, ""},
+	} {
+		status, raw, e := sendExpected(trial.actor, trial.expected, trial.method, trial.path, "mismatched-session-key", trial.body)
+		if e != nil || status != 403 {
+			t.Fatalf("changed session %s %d %s %v", trial.method, status, raw, e)
+		}
+	}
+	var unexpected int
+	if e := c.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM consultation_package_preparations WHERE idempotency_key='mismatched-session-key')+(SELECT count(*) FROM consultation_package_terms WHERE idempotency_key='mismatched-session-key')`).Scan(&unexpected); e != nil || unexpected != 0 {
+		t.Fatalf("changed session wrote %d %v", unexpected, e)
+	}
+	// A different still-qualified offer older than the next raw catalog batch
+	// must not disappear when all newer terms lose their eligibility.
+	secondService, secondProduct := draft("Second distinct consultation service"), draft("Second distinct consultation package")
+	secondOffer, err := c.CreateBookableOffer(seller, secondService.ID, "sleep", 195000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondTerms commerce.ConsultationPackageTerms
+	call(seller, "POST", "/v1/organizations/"+org.ID+"/products/"+secondProduct.ID+"/consultation-package-terms", "second-distinct-offer-key", strings.Replace(input(0, 825000), offer.ID, secondOffer.ID, 1), 201, &secondTerms)
+	// More than fifty actual configured offerings: immutable cursor anchors and
+	// visible-offer current projection hold when pages are independently selected.
+	for i := 0; i < 51; i++ {
+		p := draft(fmt.Sprintf("Catalog package %03d", i))
+		call(seller, "POST", "/v1/organizations/"+org.ID+"/products/"+p.ID+"/consultation-package-terms", fmt.Sprintf("catalog-terms-%03d", i), input(0, 825000), 201, nil)
+	}
+	readStarted := time.Now()
+	call(buyer, "GET", clientPath, "", "", 200, &view)
+	t.Logf("signed 50-offer/50-history package page: %s", time.Since(readStarted))
+	if len(view.Offers) != 50 || view.NextOfferCursor == "" || len(view.CurrentPreparations) != 0 {
+		t.Fatalf("offer keyset first %d %q %+v", len(view.Offers), view.NextOfferCursor, view.CurrentPreparations)
+	}
+	firstOffers := map[string]bool{}
+	for _, o := range view.Offers {
+		firstOffers[o.ID] = true
+	}
+	offerCursor := view.NextOfferCursor
+	manual := commerce.ConsultationPackageView{}
+	call(buyer, "GET", clientPath+"?offer_cursor="+offerCursor+"&preparation_cursor="+cursor, "", "", 200, &manual)
+	if len(manual.Offers) < 3 || manual.NextOfferCursor != "" || len(manual.CurrentPreparations) != 1 || manual.CurrentPreparations[0].ID != prep.ID || len(manual.Preparations) != 3 {
+		t.Fatalf("older offer keyset %d %q %+v", len(manual.Offers), manual.NextOfferCursor, manual.CurrentPreparations)
+	}
+	for _, o := range manual.Offers {
+		if firstOffers[o.ID] {
+			t.Fatal("duplicate across offer pages")
+		}
+	}
+	call(buyer, "GET", clientPath+"?offer_cursor="+id(), "", "", 404, nil)
+	if os.Getenv("APGIC_RUN_PACKAGE_RECOVERY_BROWSER") == "1" {
+		browserServer := httptest.NewServer(api)
+		defer browserServer.Close()
+		credentials := func(actor string) map[string]string {
+			v := cookie(actor)
+			return map[string]string{"identity": actor, "cookie": v.Name + "=" + v.Value}
+		}
+		payload, e := json.Marshal(map[string]any{"buyer": credentials(buyer), "foreign": credentials(foreign), "active": prep.ID, "product": product.ID, "owner": credentials(seller), "organization_path": "/v1/organizations/" + org.ID + "/products/" + archive.ID + "/consultation-package-terms", "configuration": json.RawMessage(input(1, 950000))})
+		if e != nil {
+			t.Fatal(e)
+		}
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-package-recovery-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_PACKAGE_RECOVERY_ORIGIN="+browserServer.URL, "APGIC_PACKAGE_RECOVERY_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real package recovery %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	// Current owned cancellation remains possible without creating any order.
+	call(buyer, "DELETE", clientPath+"/preparations/"+prep.ID, "", "", 200, &cancelled)
+	if cancelled.State != "CANCELLED" {
+		t.Fatal("old active preparation not recovered")
+	}
+	if _, err = c.db.ExecContext(ctx, `INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)`, buyer, seller); err != nil {
+		t.Fatal(err)
+	}
+	call(buyer, "GET", clientPath+"?preparation_cursor="+cursor, "", "", 403, nil)
+	call(buyer, "POST", clientPath+"/"+archive.ID+"/preparation", "restricted-package-key", archiveBody, 403, nil)
+	call(buyer, "DELETE", clientPath+"/preparations/"+prep.ID, "", "", 403, nil)
+	if _, err = c.db.ExecContext(ctx, `UPDATE platform_account_restrictions SET restored_at=clock_timestamp() WHERE identity_id=$1::uuid`, buyer); err != nil {
+		t.Fatal(err)
+	}
+	call(buyer, "GET", clientPath+"?preparation_cursor="+cursor, "", "", 200, &older)
 	if _, err = c.PauseBookableOffer(seller, offer.ID); err != nil {
 		t.Fatal(err)
 	}
 	call(foreign, "GET", clientPath, "", "", 200, &view)
-	if len(view.Offers) != 0 || len(view.Preparations) != 1 || view.Preparations[0].State != "BLOCKED" || view.Preparations[0].OrderCreated || view.Preparations[0].ServiceAccess {
+	if len(view.Offers) != 1 || view.Offers[0].ID != secondTerms.ID || len(view.Preparations) != 1 || view.Preparations[0].State != "BLOCKED" || view.Preparations[0].OrderCreated || view.Preparations[0].ServiceAccess {
 		t.Fatalf("withdrawn service retained active preparation %+v", view)
 	}
 	call(foreign, "POST", prepPath, "paused-offer-key", fmt.Sprintf(`{"terms_id":%q}`, config.Terms.ID), 409, nil)

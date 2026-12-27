@@ -11,7 +11,7 @@ export function ConsultationPackageConfigurationPanel({organizationID,productID}
  const path=`/v1/organizations/${organizationID}/products/${productID}/consultation-package-terms`;
  useEffect(()=>{const clear=()=>{epoch.current++;active.current?.abort();active.current=null;identity.current=null;retry.current=null;setConfig(null);setBusy(false);setError("");};window.addEventListener("apgic:client-session-established",clear);return()=>{window.removeEventListener("apgic:client-session-established",clear);epoch.current++;active.current?.abort();active.current=null;};},[path]);
  const read=async(controller:AbortController)=>{
-  const r=await fetch(path,{credentials:"same-origin",cache:"no-store",signal:controller.signal});if(!r.ok)throw new Error("CONSULTATION_PACKAGE_CONFIGURATION_UNAVAILABLE");
+  const r=await fetch(path,{headers:identity.current?{"X-Checkout-Identity":identity.current}:{},credentials:"same-origin",cache:"no-store",signal:controller.signal});if(!r.ok)throw new Error("CONSULTATION_PACKAGE_CONFIGURATION_UNAVAILABLE");
   return requireConsultationPackageConfiguration(await r.json(),productID,identity.current??undefined);
  };
  async function load(input?:ConsultationPackageTermsInput){
@@ -20,7 +20,7 @@ export function ConsultationPackageConfigurationPanel({organizationID,productID}
   try{
    if(input){
     const fingerprint=JSON.stringify(input);if(retry.current?.fingerprint!==fingerprint)retry.current={fingerprint,key:crypto.randomUUID()};
-    const res=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-APGIC-Request":"consultation-package-v1","Idempotency-Key":retry.current.key},body:fingerprint,signal:controller.signal});
+    const res=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-APGIC-Request":"consultation-package-v1","X-Checkout-Identity":identity.current??"","Idempotency-Key":retry.current.key},body:fingerprint,signal:controller.signal});
     if(!res.ok)throw new Error("PACKAGE_SAVE_UNCONFIRMED");
     const confirmed=requireConsultationPackageTerms(await res.json());if(confirmed.product_id!==productID||confirmed.specialist_offer_id!==input.specialist_offer_id||confirmed.revision!==input.expected_revision+1||confirmed.amount_minor!==input.amount_minor||confirmed.session_units!==input.session_units||confirmed.validity_days!==input.validity_days||!samePlan(confirmed.planned_unit_amounts_minor,input.planned_unit_amounts_minor))throw new Error("PACKAGE_SAVE_UNCONFIRMED");
     const v=await read(controller);if(!current())return;if(v.terms?.id!==confirmed.id||!samePlan(v.terms?.planned_unit_amounts_minor,input.planned_unit_amounts_minor))throw new Error("PACKAGE_SAVE_UNCONFIRMED");setConfig(v);retry.current=null;

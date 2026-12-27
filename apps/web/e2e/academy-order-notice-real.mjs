@@ -7,21 +7,35 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
-import {readNativeCoursePurchases} from "../../mobile/src/mobile-academy-purchase.ts";
+import {readNativeCoursePurchases,readNativePersonalCoursePurchases,readNativePersonalCourseOrder} from "../../mobile/src/mobile-academy-purchase.ts";
 import {academyBankNoticeLabels,academyBankNoticeDeliveryLabel} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 const api=process.env.APGIC_ACADEMY_NOTICE_ORIGIN;
 const fixture=JSON.parse(process.env.APGIC_ACADEMY_NOTICE_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
+const refund=fixture.phase==="REFUNDED";assert.ok(refund||fixture.phase==="OPEN_COURSE");
+const noticeCount=refund?4:3;
+const expectedNotices=Object.entries(academyBankNoticeLabels).filter(([purpose])=>refund||purpose!=="ACADEMY_REFUND_CONFIRMED").map(([,label])=>label);
 const native=cookie=>readNativeCoursePurchases(async(path,method)=>{
  assert.equal(method,"GET");const res=await fetch(api+path,{method,headers:{Cookie:cookie},cache:"no-store"});
  assert.equal(res.status,200);return await res.json();
 });
 const first=await native(fixture.owner);
 assert.equal(first.identity_id,fixture.ownerID);assert.equal(first.orders.length,1);assert.equal(first.orders[0].order_id,fixture.order);
-assert.equal(first.orders[0].notices.length,4);assert.equal(first.orders[0].next_action,"REFUNDED");
+assert.equal(first.orders[0].notices.length,noticeCount);assert.equal(first.orders[0].next_action,fixture.phase);
 assert.ok(first.orders[0].notices.every(n=>n.delivery_state==="TRANSPORT_NOT_CONFIGURED"));
 assert.equal((await native(fixture.foreign)).orders.length,0);
+const personalSession={baseURL:api,sessionCookie:fixture.owner};
+const personal=await readNativePersonalCoursePurchases(personalSession,fixture.ownerID,"",()=>true);
+assert.equal(personal.orders[0].order_id,fixture.order);
+const exact=await readNativePersonalCourseOrder(personalSession,fixture.ownerID,fixture.order,()=>true);
+assert.equal(exact.next_action,fixture.phase);assert.equal(exact.refund_verified,refund);assert.equal(exact.entitlement_active,!refund);
+await assert.rejects(readNativePersonalCourseOrder({baseURL:api,sessionCookie:fixture.foreign},fixture.ownerID,fixture.order,()=>true),error=>error?.status===403);
+const foreignExact=await fetch(api+"/v1/academy/bank/orders/"+fixture.order,{headers:{Cookie:fixture.foreign,"X-Checkout-Identity":fixture.ownerID}});
+assert.equal(foreignExact.status,403);assert.equal(foreignExact.headers.get("Cache-Control"),"private, no-store");
+const foreignOwn=await fetch(api+"/v1/academy/bank/orders/"+fixture.order,{headers:{Cookie:fixture.foreign,"X-Checkout-Identity":fixture.foreignID}});
+assert.equal(foreignOwn.status,404);assert.equal(foreignOwn.headers.get("Cache-Control"),"private, no-store");
 console.log("REAL_SIGNED_NATIVE_ACADEMY_ORDER_NOTICE_OK");
+console.log("REAL_SIGNED_NATIVE_PERSONAL_ORDER_DETAIL_OK");
 const port=43395,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43396";
 const temp=mkdtempSync(join(tmpdir(),"apg-academy-notice-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
 execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
@@ -42,15 +56,48 @@ try{
    await page.goto(tlsBase+"/personal");
    const panel=page.getByRole("region",{name:"Мои покупки курсов"});
    await panel.getByText(fixture.courseTitle,{exact:true}).waitFor();
-   await panel.getByText("Уведомления по покупке (4)",{exact:true}).click();
-   for(const label of Object.values(academyBankNoticeLabels))await panel.getByText(label,{exact:true}).waitFor();
-   assert.equal(await panel.getByText(academyBankNoticeDeliveryLabel,{exact:true}).count(),4);
+   await panel.getByText("Уведомления по покупке ("+noticeCount+")",{exact:true}).click();
+   for(const label of expectedNotices)await panel.getByText(label,{exact:true}).waitFor();
+   assert.equal(await panel.getByText(academyBankNoticeDeliveryLabel,{exact:true}).count(),noticeCount);
    assert.equal(await panel.getByText("Уведомление доставлено",{exact:false}).count(),0);
+   await panel.getByRole("link",{name:"Детали исходной покупки"}).click();
+   const detail=page.getByRole("region",{name:"Детали покупки курса"});
+   await detail.getByText(fixture.courseTitle,{exact:true}).waitFor();
+   if(refund)await detail.getByText("Возврат подтверждён сервером.",{exact:true}).waitFor();
+   await detail.getByText("Доступ к курсу: "+(refund?"не подтверждён":"подтверждён"),{exact:true}).waitFor();
+   await detail.getByText(/Фискальный чек не подтверждён/).waitFor();
+   assert.equal(await detail.getByRole("link",{name:"Продолжить оплату"}).count(),0);
+   if(refund)assert.equal(await detail.getByRole("link",{name:"Перейти к курсу"}).count(),0);
+   else{
+    const open=detail.getByRole("link",{name:"Перейти к курсу"});
+    assert.equal(await open.getAttribute("href"),"/academy?tab=catalog&course-order="+fixture.order+"#course-"+fixture.courseID);
+    await open.click();
+    const card=page.locator("#course-"+fixture.courseID);
+    await card.getByRole("button",{name:"Начать обучение"}).waitFor();
+    // Learning is a synthetic fixture only; exact signed enroll is covered
+    // by the already existing Academy route and its entitlement boundary.
+    const responsePromise=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+fixture.courseID+"/enroll");
+    await card.getByRole("button",{name:"Начать обучение"}).click();
+    const enrollment=await responsePromise;
+    assert.equal(enrollment.request().headers()["x-checkout-identity"],fixture.ownerID);
+    assert.ok(enrollment.ok());
+    await page.goto(tlsBase+"/personal?course-order="+fixture.order+"#course-purchase-detail");
+    await page.getByRole("region",{name:"Детали покупки курса"}).getByText(fixture.courseTitle,{exact:true}).waitFor();
+   }
    await context.clearCookies();await setCookie(fixture.foreign);
    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
    await panel.getByText(fixture.courseTitle,{exact:true}).waitFor({state:"detached"});
    assert.equal(await page.getByText(academyBankNoticeDeliveryLabel,{exact:true}).count(),0);
+   // A same-document hash navigation can retain the intentionally revoked
+   // old surface. Test direct deep-link reopening as a genuinely fresh page.
+   const foreignPage=await context.newPage();
+   try{
+    await foreignPage.goto(tlsBase+"/personal?course-order="+fixture.order+"#course-purchase-detail");
+    await foreignPage.getByRole("region",{name:"Детали покупки курса"}).getByRole("alert").waitFor();
+    assert.equal(await foreignPage.getByText(fixture.courseTitle,{exact:true}).count(),0);
+   }finally{await foreignPage.close();}
    console.log("REAL_SIGNED_WEB_ACADEMY_ORDER_NOTICE_OK",viewport.width);
+   console.log("REAL_SIGNED_WEB_EXACT_ORDER_DETAIL_OK",fixture.phase,viewport.width);
   }finally{await context.close()}
  }
  }finally{await browser.close()}

@@ -1,3 +1,4 @@
+import {participantAttendanceLine} from "../../../packages/contracts/src/live-event-participant-attendance.ts";
 import React, {useCallback, useEffect, useState, useRef} from "react";
 import {ActivityIndicator, AppState, Linking, Pressable, StyleSheet, Text, View} from "react-native";
 import type {LiveEvent,LiveRegistration} from "../../../packages/contracts/src/r9-live-events.ts";
@@ -106,7 +107,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
    <Text style={styles.strong}>{item.title}</Text>
    <Text>{new Date(item.starts_at).toLocaleString("ru-RU")} · {item.registered}/{item.capacity}</Text>
   </Pressable>)}
-  {!event&&visibleRegistration?.event_state==="CANCELLED"&&visibleState==="KNOWN"&&<View style={styles.detail}><Text>Мероприятие отменено. Доступ закрыт.</Text>{visibleRegistration.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}</View>}
+  {!event&&visibleRegistration?.event_state==="CANCELLED"&&visibleState==="KNOWN"&&<View style={styles.detail}><Text>Мероприятие отменено. Доступ закрыт.</Text><Text>{participantAttendanceLine(visibleRegistration.attendance)}</Text>{visibleRegistration.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}</View>}
   {event&&<View style={styles.detail}><Text style={styles.strong}>{event.title}</Text><Text>{event.description}</Text>
     <Text>Участие: {event.price_minor===0?"Бесплатно":(event.price_minor/100).toLocaleString("ru-RU")+" "+event.currency}</Text>
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>setReadRevision(n=>n+1)}><Text>Обновить регистрацию и уведомления</Text></Pressable>
@@ -117,6 +118,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
      {event.price_minor===0&&["PUBLISHED","LIVE"].includes(visibleRegistration.event_state??"")?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Получить защищённый вход в эфир</Text></Pressable>:event.price_minor>0?<Text>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</Text>:null}
      {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
     </>:event.price_minor>0?<NativeLiveSeatPanel key={event.id} baseURL={baseURL} sessionCookie={sessionCookie} eventID={event.id} canReserve={event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"}/>:<Pressable accessibilityRole="button" disabled={busy||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
+   {visibleState==="KNOWN"&&visibleRegistration&&<Text>{participantAttendanceLine(visibleRegistration.attendance)}</Text>}
    {visibleState==="KNOWN"&&visibleRegistration?.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}
    {message!==""&&<Text accessibilityRole="summary">{message}</Text>}
   </View>}

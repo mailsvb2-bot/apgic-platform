@@ -161,14 +161,17 @@ test("exact payout readback remains available after disappearing from the queue 
 });
 
 test("operator sees blocked refund notification transport separately and loses record on revoked access",async({page})=>{
- let revoked=false;
- await page.route("**/v1/admin/overview",r=>r.fulfill({json:{users:2}}));
+ let revoked=false,mismatch=false;
+ const adminIdentity="123e4567-e89b-42d3-a456-426614174032";
+ const foreignIdentity="123e4567-e89b-42d3-a456-426614174033";
+ await page.route("**/v1/admin/overview",r=>r.fulfill({headers:{"X-APGIC-Admin-Identity":adminIdentity},json:{users:2}}));
  await page.route("**/v1/admin/operations**",r=>r.fulfill({json:{database:"RESPONDING",observed_at:"2026-12-01T10:00:00Z",workers:[],counts:{refund_notices_transport_blocked:1,notification_unconfirmed:0}}}));
  await page.route("**/v1/admin/records/**",r=>{
   const kind=new URL(r.request().url()).pathname.split("/").pop();
   if(kind!=="notifications")return r.fulfill({json:{items:[],next_cursor:""}});
+  expect(r.request().headers()["x-apgic-admin-identity"]).toBe(adminIdentity);
   if(revoked)return r.fulfill({status:403,json:{}});
-  return r.fulfill({json:{items:[{id:"123e4567-e89b-42d3-a456-426614174030",status:"TRANSPORT_NOT_CONFIGURED",action:"BOOKING_REFUND_CONFIRMED",resource_ref:"refund:123e4567-e89b-42d3-a456-426614174031",created_at:"2026-12-01T10:00:00Z"}],next_cursor:""}});
+  return r.fulfill({headers:{"X-APGIC-Admin-Identity":mismatch?foreignIdentity:adminIdentity},json:{items:[{id:"123e4567-e89b-42d3-a456-426614174030",status:"TRANSPORT_NOT_CONFIGURED",action:"BOOKING_REFUND_CONFIRMED",resource_ref:"refund:123e4567-e89b-42d3-a456-426614174031",created_at:"2026-12-01T10:00:00Z"}],next_cursor:""}});
  });
  await page.goto("/admin");
  await page.getByRole("button",{name:"Мониторинг",exact:true}).click();
@@ -179,6 +182,13 @@ test("operator sees blocked refund notification transport separately and loses r
  await expect(registry.getByText("Уведомление зарегистрировано; доставка не подключена")).toBeVisible();
  await expect(registry.getByText(/BOOKING_REFUND_CONFIRMED/)).toBeVisible();
  await expect(registry.getByRole("button",{name:"Приоритетный повтор"})).toHaveCount(0);
+ mismatch=true;
+ await registry.getByRole("button",{name:"Обновить",exact:true}).click();
+ await expect(registry.getByText("Сессия администратора изменена.")).toBeVisible();
+ await expect(registry.getByText(/BOOKING_REFUND_CONFIRMED/)).toHaveCount(0);
+ mismatch=false;
+ await registry.getByRole("button",{name:"Обновить",exact:true}).click();
+ await expect(registry.getByText("Уведомление зарегистрировано; доставка не подключена")).toBeVisible();
  revoked=true;
  await registry.getByRole("button",{name:"Обновить",exact:true}).click();
  await expect(registry.getByText("Нет полномочий администратора платформы.")).toBeVisible();

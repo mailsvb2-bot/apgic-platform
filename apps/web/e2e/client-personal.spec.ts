@@ -563,3 +563,47 @@ test("verified refund displays durable notice and explicitly blocks external del
  await expect(page.getByText(/Уведомление о возврате зарегистрировано, внешняя доставка не подключена/)).toBeVisible();
  await expect(page.getByText(/Уведомление доставлено/)).toHaveCount(0);
 });
+
+test("purchase history deep link reads exact historical order and withdraws access after owner changes",async({page})=>{
+ const order="123e4567-e89b-42d3-a456-426614174015",course="123e4567-e89b-42d3-a456-426614174016";
+ const foreign="123e4567-e89b-42d3-a456-426614174017",other="123e4567-e89b-42d3-a456-426614174018";
+ const base={order_id:order,course_id:course,course_title:"Историческая покупка",ordered_at:"2026-10-01T10:00:00Z",amount_minor:129900,currency:"RUB",
+  payment_state:"SUCCEEDED",provider_reference_recorded:true,entitlement_active:true,entitlement_id:other,requires_reconciliation:false,next_action:"OPEN_COURSE"};
+ const refund={...base,entitlement_active:false,refund_state:"SUCCEEDED",refund_id:other,refund_verified:true,next_action:"REFUNDED"};
+ let account=identity,refunded=false,exactReads=0;
+ await page.route("**/v1/client/personal",route=>route.fulfill({json:{...makeView(),identity_id:account,upcoming:[],requests:[]}}));
+ await page.route("**/v1/client/waitlist",route=>route.fulfill({json:{identity_id:account,entries:[]}}));
+ await page.route("**/v1/academy/bank/orders**",route=>{
+  expect(route.request().method()).toBe("GET");
+  const path=new URL(route.request().url()).pathname;
+  const expected=route.request().headers()["x-checkout-identity"];
+  if(expected&&expected!==account)return route.fulfill({status:403,json:{}});
+  if(path.endsWith("/"+order)){
+   exactReads++;
+   expect(expected).toBe(account);
+   // Exact detail response may have raced a confirmed refund. The final signed
+   // owner history must preempt the now-stale action.
+   return account===identity?route.fulfill({json:base}):route.fulfill({status:404,json:{}});
+  }
+  expect(path).toBe("/v1/academy/bank/orders");
+  return route.fulfill({json:{identity_id:account,orders:account===identity?[refunded?refund:base]:[]}});
+ });
+ await page.goto("/personal");
+ const history=page.getByRole("region",{name:"Мои покупки курсов"});
+ await history.getByRole("link",{name:"Детали исходной покупки"}).click();
+ const detail=page.getByRole("region",{name:"Детали покупки курса"});
+ await expect(detail.getByText("Доступ к курсу: подтверждён",{exact:true})).toBeVisible();
+ await expect(detail.getByRole("link",{name:"Перейти к курсу"})).toHaveAttribute("href",`/academy?tab=catalog&course-order=${order}#course-${course}`);
+ refunded=true;
+ await detail.getByRole("button",{name:"Проверить исходный заказ"}).click();
+ await expect(detail.getByText("Возврат подтверждён сервером.",{exact:true})).toBeVisible();
+ await expect(detail.getByRole("link",{name:"Перейти к курсу"})).toHaveCount(0);
+ await expect(detail.getByText(/Фискальный чек не подтверждён/)).toBeVisible();
+ expect(exactReads).toBeGreaterThanOrEqual(2);
+ account=foreign;
+ await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+ await expect(page.getByText("Историческая покупка",{exact:true})).toHaveCount(0);
+ await page.goto("/personal?course-order="+order);
+ await expect(page.getByRole("region",{name:"Детали покупки курса"}).getByRole("alert")).toBeVisible();
+ await expect(page.getByText("Историческая покупка",{exact:true})).toHaveCount(0);
+});

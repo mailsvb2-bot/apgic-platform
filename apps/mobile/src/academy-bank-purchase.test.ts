@@ -63,3 +63,69 @@ test("commercial notices are exact immutable history and never an external deliv
  assert.throws(()=>requireBankStatus({...sent,notices:[notice,notice]}));
  assert.equal(requireBankStatus({...sent,notices:[{...notice,purpose:"ACADEMY_ACCESS_GRANTED"}]}).entitlement_active,false);
 });
+
+test("selected historical order is exact and cannot silently fall back to course checkout",async()=>{
+ const calls:string[]=[];
+ const {readNativeCourseOrder}=await import("./mobile-academy-purchase.ts");
+ const request=async(path:string,method:"GET"|"POST",_body?:unknown,headers?:Record<string,string>)=>{
+  calls.push(method+" "+path);
+  if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[paid]};
+  assert.equal(path,"/v1/academy/bank/orders/"+order);assert.equal(headers?.["X-Checkout-Identity"],buyer);return paid;
+ };
+ assert.equal((await readNativeCourseOrder(request,order,buyer,()=>true,course))?.order_id,order);
+ assert.equal((await nativeCoursePurchase(request,course,false,()=>true,buyer,order))?.status?.next_action,"OPEN_COURSE");
+ assert.ok(calls.every(call=>call.startsWith("GET ")));
+ let writes=0;
+ const unavailable=async(path:string,method:"GET"|"POST")=>{
+  if(method==="POST")writes++;
+  if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[]};
+  throw new AcademyAccessError(404,"not found");
+ };
+ await assert.rejects(nativeCoursePurchase(unavailable,course,false,()=>true,buyer,order),AcademyAccessError);
+ assert.equal(writes,0);
+});
+test("native personal history and detail use existing signed read boundary, deny stale owner and no write",async()=>{
+ const {readNativePersonalCoursePurchases,readNativePersonalCourseOrder}=await import("./mobile-academy-purchase.ts");
+ const {bankOrderDetailLink,bankOrderCatalogLink,bankOrderDetails}=await import("../../../packages/contracts/src/academy-bank-purchase.ts");
+ const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-owner"};
+ const refund={...paid,entitlement_active:false,refund_state:"SUCCEEDED",refund_id:"00000000-0000-0000-0000-000000000005",refund_verified:true,next_action:"REFUNDED"};
+ const send:typeof fetch=async(url,init)=>{
+  assert.equal(init?.method,"GET");assert.equal(init?.body,undefined);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+  if(String(url).endsWith("/orders"))return new Response(JSON.stringify({identity_id:buyer,orders:[refund]}));
+  assert.equal(url,session.baseURL+"/v1/academy/bank/orders/"+order);
+  assert.equal(new Headers(init?.headers).get("X-Checkout-Identity"),buyer);
+  return new Response(JSON.stringify(refund));
+ };
+ assert.equal((await readNativePersonalCoursePurchases(session,buyer,"",()=>true,send))?.orders[0].order_id,order);
+ const exact=await readNativePersonalCourseOrder(session,buyer,order,()=>true,send);
+ assert.equal(exact?.next_action,"REFUNDED");assert.ok(bankOrderDetails(exact!).includes("Возврат подтверждён сервером."));
+ assert.equal(bankOrderCatalogLink(exact!),null);assert.match(bankOrderDetailLink(order),new RegExp(order));
+ await assert.rejects(readNativePersonalCourseOrder(session,course,order,()=>true,send),AcademyAccessError);
+ let current=true,release!:(r:Response)=>void;
+ const pending=readNativePersonalCourseOrder(session,buyer,order,()=>current,async()=>new Promise<Response>(r=>release=r));
+ current=false;release(new Response(JSON.stringify({identity_id:buyer,orders:[refund]})));await assert.rejects(pending,/PERSONAL_SESSION_CHANGED/);
+});
+
+test("owner history changed after selected exact detail: refund preempts stale access status",async()=>{
+ const refund={...paid,entitlement_active:false,refund_state:"SUCCEEDED",refund_id:"00000000-0000-0000-0000-000000000005",refund_verified:true,next_action:"REFUNDED"};
+ let histories=0;
+ const result=await nativeCoursePurchase(async(path,method)=>{
+  assert.equal(method,"GET");
+  if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[++histories===4?refund:paid]};
+  assert.equal(path,"/v1/academy/bank/orders/"+order);return paid;
+ },course,true,()=>true,buyer,order);
+ assert.equal(result?.history.orders[0].next_action,"REFUNDED");
+ assert.equal(result?.status?.next_action,"REFUNDED");
+ assert.equal(result?.status?.entitlement_active,false);
+ assert.equal(result?.redirect,undefined);
+});
+
+
+test("original capture and access recovery evidence distinguish missing, active and revoked without new checkout",()=>{
+ const evidence={attempt_id:"00000000-0000-0000-0000-000000000005",payment_verified:true,capture_confirmed_at:"2026-01-01T00:01:00Z"};
+ const missing={...paid,...evidence,entitlement_active:false,entitlement_id:undefined,access_recovery_state:"RESTORE_ELIGIBLE",next_action:"WAIT_ACCESS"};
+ assert.equal(requireBankStatus(missing).access_recovery_state,"RESTORE_ELIGIBLE");
+ const revoked={...paid,...evidence,entitlement_active:false,access_recovery_state:"ACCESS_REVOKED",next_action:"WAIT_ACCESS"};assert.equal(requireBankStatus(revoked).access_recovery_state,"ACCESS_REVOKED");
+ for(const row of [{...missing,payment_verified:false},{...missing,entitlement_id:paid.entitlement_id},{...missing,refund_state:"REQUESTED",refund_id:order,next_action:"WAIT_REFUND"},{...revoked,entitlement_id:undefined},{...paid,...evidence,access_recovery_state:"RESTORE_ELIGIBLE"}])assert.throws(()=>requireBankStatus(row));
+ assert.equal(requireBankStatus({...paid,...evidence,access_recovery_state:"ACCESS_ACTIVE"}).access_recovery_state,"ACCESS_ACTIVE");
+});

@@ -10,6 +10,16 @@ TARGET_SHA="${1:?target SHA is required}"
 shift
 new_migrations=("$@")
 
+# The canonical updater normally verifies this before building. Recheck at
+# the actual migration owner so a stale caller cannot skip the transition
+# check and apply schema 204 directly. No environment marker is sufficient.
+for migration in "${new_migrations[@]}"; do
+  if [[ "$migration" == backend/migrations/000204_booking_participant_technical_report.sql ]]; then
+    report_meta="$(curl -fsS --max-time 5 http://127.0.0.1:43111/v1/meta)"
+    bash "$REPO_ROOT/deploy/staging/check-booking-report-bridge.sh" "$REPO_ROOT" "$CURRENT_SHA" "$TARGET_SHA" "$report_meta"
+  fi
+done
+
 sql_file="$(mktemp)"
 trap 'rm -f "$sql_file"' EXIT
 

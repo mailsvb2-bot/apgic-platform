@@ -23,6 +23,7 @@ var (
 	ErrUnavailable         = errors.New("PERSONA_NOT_CONFIGURED")
 	ErrConflict            = errors.New("PERSONA_STATE_CONFLICT")
 	ErrIdempotency         = errors.New("PERSONA_IDEMPOTENCY_CONFLICT")
+	ErrStartInProgress     = errors.New("PERSONA_OTHER_START_PENDING")
 	ErrBudgetExceeded      = errors.New("PERSONA_BUDGET_EXHAUSTED")
 	ErrPackageUnavailable  = errors.New("verified AI session package unavailable")
 	ErrConcurrencyExceeded = errors.New("PERSONA_CONCURRENT_LIMIT")
@@ -69,7 +70,17 @@ type CatalogItem struct {
 	SupportsVoice bool   `json:"supports_voice"`
 	SupportsText  bool   `json:"supports_text"`
 }
+
+// Admission is advisory; the durable reservation remains the authority.
+type Admission struct {
+	PackageRequired bool   `json:"package_required"`
+	IdentityID      string `json:"identity_id,omitempty"`
+	PolicyVersion   string `json:"policy_version"`
+	AvailableUnits  int64  `json:"available_units"`
+}
+
 type Session struct {
+	ReplayedStart       bool       `json:"-"`
 	ID                  string     `json:"session_id"`
 	UserID              string     `json:"-"`
 	PersonaID           string     `json:"persona_id"`

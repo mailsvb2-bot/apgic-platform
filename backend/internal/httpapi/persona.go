@@ -14,6 +14,7 @@ import (
 
 type PersonaStore interface {
 	ListPersonas(context.Context, string, string) ([]persona.CatalogItem, error)
+	ReadPersonaAdmission(context.Context, string, string, string) (persona.Admission, error)
 	BeginAvatar(context.Context, string, string, string, string, persona.Start) (persona.Session, error)
 	ActivateAvatar(context.Context, string, string, string, string) error
 	FailAvatar(context.Context, string, string) error
@@ -78,7 +79,31 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 			}
 			items = filtered
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"available": len(items) > 0, "disclosure": "AI_AVATAR_NOT_HUMAN_SPECIALIST",
+		owner := ""
+		if sessions != nil && sessionConfigErr == nil {
+			owner, _ = sessions.identityFromRequest(r)
+		}
+		admission, err := store.ReadPersonaAdmission(r.Context(), cfg.ProviderInstanceID, cfg.PolicyVersion, owner)
+		if errors.Is(err, persona.ErrUnavailable) {
+			writeJSON(w, 200, map[string]any{"available": false, "personas": []persona.CatalogItem{}})
+			return
+		}
+		if err != nil {
+			writePersonaError(w, r, err)
+			return
+		}
+		if admission.PackageRequired {
+			filtered := make([]persona.CatalogItem, 0, len(items))
+			for _, item := range items {
+				if item.SupportsText {
+					item.SupportsVideo = false
+					item.SupportsVoice = false
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"admission": admission, "available": len(items) > 0, "disclosure": "AI_AVATAR_NOT_HUMAN_SPECIALIST",
 			"privacy_mode": persona.PrivateEphemeral, "personas": items})
 	})
 	mux.HandleFunc("POST /v1/avatar-sessions", func(w http.ResponseWriter, r *http.Request) {
@@ -109,10 +134,67 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 			writeDemandError(w, r, 401, "CLIENT_SESSION_INVALID", "Сессия клиента недействительна.", false, nil)
 			return
 		}
+		admission, err := store.ReadPersonaAdmission(r.Context(), cfg.ProviderInstanceID, cfg.PolicyVersion, identity)
+		if err != nil {
+			writePersonaError(w, r, err)
+			return
+		}
+		expectedOwner := r.Header.Get("X-Persona-Package-Identity")
+		if admission.PackageRequired {
+			if cookie != nil || identity != expectedOwner || r.Header.Get("X-Persona-Package-Policy") != admission.PolicyVersion ||
+				r.Header.Get("X-Persona-Package-Consent") != "consume-one" || body.Mode != "TEXT" {
+				writeDemandError(w, r, 403, "PERSONA_PACKAGE_CONTEXT_CHANGED", "Подтвердите текущий аккаунт и использование одной ИИ-сессии.", false, nil)
+				return
+			}
+		} else if expectedOwner != "" || r.Header.Get("X-Persona-Package-Policy") != "" || r.Header.Get("X-Persona-Package-Consent") != "" {
+			writeDemandError(w, r, 403, "PERSONA_PACKAGE_CONTEXT_CHANGED", "Условия ИИ-сессии изменились. Обновите каталог.", false, nil)
+			return
+		}
 		session, err := store.BeginAvatar(r.Context(), identity, cfg.ProviderInstanceID, idem, cfg.PolicyVersion, body)
 		if err != nil {
 			writePersonaError(w, r, err)
 			return
+		}
+		if session.ReplayedStart {
+			switch session.State {
+			case persona.StatePending:
+				writeDemandError(w, r, 409, "PERSONA_START_PENDING", "Начальный запрос ещё выполняется. Повторите подтверждение той же сессии.", true, nil)
+				return
+			case persona.StateActive:
+				if !session.PackageBound || session.Mode != "TEXT" || store.AuthorizeAvatarTurn(r.Context(), session.ID, identity) != nil {
+					writeDemandError(w, r, 409, "PERSONA_START_CLOSED", "Предыдущая сессия больше недоступна.", false, nil)
+					return
+				}
+				verifier, ok := provider.(interface {
+					Active(context.Context, string) (bool, error)
+				})
+				if !ok {
+					writePersonaError(w, r, persona.ErrUnavailable)
+					return
+				}
+				alive, err := verifier.Active(r.Context(), session.ProviderSessionRef)
+				if err != nil {
+					writePersonaError(w, r, persona.ErrUnavailable)
+					return
+				}
+				if !alive {
+					if err = store.EndAvatar(r.Context(), session.ID, identity); err != nil {
+						writePersonaError(w, r, err)
+						return
+					}
+					writeDemandError(w, r, 409, "PERSONA_START_CLOSED", "Предыдущая сессия завершена.", false, nil)
+					return
+				}
+				if err = store.AuthorizeAvatarTurn(r.Context(), session.ID, identity); err != nil {
+					writePersonaError(w, r, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"session": session, "replayed": true, "transport": map[string]any{"launch_url": "", "expires_at": "", "mode": "TEXT"}})
+				return
+			default:
+				writeDemandError(w, r, 409, "PERSONA_START_CLOSED", "Предыдущая сессия завершена.", false, nil)
+				return
+			}
 		}
 		if cookie != nil {
 			http.SetCookie(w, cookie)
@@ -123,7 +205,9 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 			VoiceProfile: session.VoiceProfile, VisualProfile: session.VisualProfile, PolicyVersion: cfg.PolicyVersion,
 		})
 		if err != nil {
-			_ = store.FailAvatar(r.Context(), session.ID, identity)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			_ = store.FailAvatar(cleanup, session.ID, identity)
 			writeDemandError(w, r, 503, persona.ReasonProviderUnavailable,
 				"Сейчас аватар недоступен. Можно перейти к живому специалисту или попробовать позже.", true, nil)
 			return
@@ -140,7 +224,14 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 		}
 
 		if err := store.ActivateAvatar(r.Context(), session.ID, identity, result.SessionRef, result.Mode); err != nil {
-			_ = provider.Close(r.Context(), result.SessionRef)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			// Do not close an accepted conversation merely because its commit ACK was lost.
+			durable, readErr := store.ReadAvatar(cleanup, session.ID, identity)
+			if readErr == nil && durable.State == persona.StatePending {
+				_ = provider.Close(cleanup, result.SessionRef)
+				_ = store.FailAvatar(cleanup, session.ID, identity)
+			}
 			writePersonaError(w, r, err)
 			return
 		}
@@ -217,6 +308,10 @@ func registerPersona(mux *http.ServeMux, store PersonaStore, provider connector.
 		}
 		owner, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Persona-Package-Identity"); expected != "" && expected != owner {
+			writeDemandError(w, r, 403, "PERSONA_PACKAGE_CONTEXT_CHANGED", "Аккаунт изменился.", false, nil)
 			return
 		}
 		current, err := store.ReadActiveAvatar(r.Context(), owner, cfg.ProviderInstanceID, cfg.PolicyVersion)
@@ -388,7 +483,9 @@ func writePersonaError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, persona.ErrNotFound):
 		writeDemandError(w, r, 404, "PERSONA_NOT_FOUND", "Аватар или сессия не найдены.", false, nil)
 	case errors.Is(err, persona.ErrIdempotency):
-		writeDemandError(w, r, 409, "PERSONA_IDEMPOTENCY_CONFLICT", "Повторный запрос уже обработан; создайте новый ключ для новой сессии.", false, nil)
+		writeDemandError(w, r, 409, "PERSONA_IDEMPOTENCY_CONFLICT", "Ключ уже связан с другим запросом. Проверьте прежнюю сессию перед началом нового разговора.", false, nil)
+	case errors.Is(err, persona.ErrStartInProgress):
+		writeDemandError(w, r, 409, "PERSONA_OTHER_START_PENDING", "Другой запуск ещё не завершён. Восстановите текущий разговор; новую сессию пока не расходуем.", true, nil)
 	case errors.Is(err, persona.ErrPackageUnavailable):
 		writeDemandError(w, r, 409, "PERSONA_PACKAGE_UNAVAILABLE", "Нет подтверждённого доступного пакета ИИ-сессий. Подбор живого специалиста остаётся доступен.", false, nil)
 

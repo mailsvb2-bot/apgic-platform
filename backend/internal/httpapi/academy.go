@@ -217,6 +217,10 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Checkout-Identity"); expected != "" && expected != identity {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		enrollment, err := store.AcademyEnroll(identity, r.PathValue("courseID"))
 		if err != nil {
 			academyHTTPError(w, r, err)
@@ -376,6 +380,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		writeJSON(w, 200, outline)
 	})
 	mux.HandleFunc("GET /v1/academy/my-enrollments", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
@@ -384,12 +389,42 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q := r.URL.Query()
+		after, selected := q.Get("after"), q.Get("selected")
+		for key, values := range q {
+			if (key != "after" && key != "selected") || len(values) != 1 || values[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if (after != "" && !academyUUID(after)) || (selected != "" && !academyUUID(selected)) || (after != "" && selected != "") {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if owner, supported := store.(interface {
+			AcademyEnrollmentPage(string, string, string, int) (academy.EnrollmentPage, error)
+		}); supported {
+			page, err := owner.AcademyEnrollmentPage(actor, after, selected, 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, 200, page)
+			return
+		}
+		if after != "" || selected != "" {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
 		enrollments, err := store.AcademyMyEnrollments(actor)
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, 200, map[string]any{"enrollments": enrollments})
 	})
 

@@ -1,3 +1,4 @@
+import {requireParticipantAttendance} from "../../../packages/contracts/src/live-event-participant-attendance.ts";
 import {readPersonalBookingScope,type PersonalSession} from "./client-personal-session.ts";
 import {validLiveSeatID} from "../../../packages/contracts/src/live-event-seat.ts";
 import {requireLiveEventNotices} from "../../../packages/contracts/src/live-event-notices.ts";
@@ -28,6 +29,7 @@ export async function readNativeLiveRegistration(session:PersonalSession,eventID
   if(!value||value.event_id!==eventID||value.identity_id!==identity||!validLiveSeatID(value.id)||!["REGISTERED","CANCELLED"].includes(value.state)
     ||!["PUBLISHED","LIVE","COMPLETED","CANCELLED"].includes(value.event_state??"")||!Number.isFinite(Date.parse(value.registered_at)))throw new Error("LIVE_REGISTRATION_INVALID");
   value.notices=requireLiveEventNotices(value.notices);
+  requireParticipantAttendance(value.attendance);
   if(value.notices.some(n=>(n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(value.event_state==="CANCELLED"||value.state!=="REGISTERED")))throw new Error("LIVE_REGISTRATION_INVALID");
   if(await owner()!==identity||!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
   if(mutation==="registrations"&&value.state!=="REGISTERED"||mutation==="unregister"&&value.state!=="CANCELLED")throw new Error("LIVE_REGISTRATION_UNAVAILABLE");

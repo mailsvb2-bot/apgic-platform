@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/audit"
@@ -510,7 +511,22 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 	})
 	mux.HandleFunc("GET /v1/admin/records/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		expected := ""
+		if r.PathValue("kind") == "notifications" {
+			expected = r.Header.Get("X-APGIC-Admin-Identity")
+			values, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil {
+				writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Неверный фильтр.")
+				return
+			}
+			for name, item := range values {
+				if (name != "after" && name != "field" && name != "value") || len(item) != 1 {
+					writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Неверный фильтр.")
+					return
+				}
+			}
+		}
+		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, expected)
 		if !ok {
 			return
 		}
@@ -543,6 +559,13 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 		if err != nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Реестр недоступен.")
 			return
+		}
+		if r.PathValue("kind") == "notifications" {
+			current, ok := trustedClientIdentity(w, r, sessions, sessionErr, actor)
+			if !ok || current != actor {
+				return
+			}
+			w.Header().Set("X-APGIC-Admin-Identity", actor)
 		}
 		writeJSON(w, http.StatusOK, records)
 	})
@@ -698,6 +721,7 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Сводка недоступна.")
 			return
 		}
+		w.Header().Set("X-APGIC-Admin-Identity", actor)
 		writeJSON(w, http.StatusOK, overview)
 	})
 	mux.HandleFunc("GET /v1/admin/specialists/pending", func(w http.ResponseWriter, r *http.Request) {
