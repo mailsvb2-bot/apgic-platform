@@ -1,6 +1,8 @@
 "use client";
 
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "react";
+import AcademyLearningNotifications from "../../src/academy-learning-notifications";
+import AcademyHistoryDownload from "../../src/academy-history-download";
 import AcademyAppealReview from "./academy-appeal-review";
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
@@ -11,7 +13,6 @@ import "./academy-workspace.css";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
-type AcademyNotifications = {enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
 type CommercialPublication={course_id:string;product_id:string;version_id?:string;version_no?:number;offer_revision:number;price_minor:number;currency:"RUB";product_state:"DRAFT"|"PUBLISHED";seller_approved:boolean;can_publish:boolean;blocking_reason?:string};
@@ -64,22 +65,6 @@ function draftWriteWasRejected(error:unknown):boolean{
  return status===400||status===401||status===403||status===404||status===409||status===422;
 }
 
-async function downloadAcademyHistory():Promise<void>{
- const response=await fetch("/v1/academy/me/history/export",{
-  method:"GET",credentials:"same-origin",cache:"no-store",headers:{"Accept":"application/json"}
- });
- if(!response.ok){
-  const problem=await response.json().catch(()=>({}));
-  throw new Error(problem.message_safe||problem.code||"Экспорт недоступен");
- }
- const blob=await response.blob();
- const url=URL.createObjectURL(blob);
- try{
-  const link=document.createElement("a");
-  link.href=url;link.download="apgic-academy-history.json";
-  document.body.appendChild(link);link.click();link.remove();
- }finally{URL.revokeObjectURL(url)}
-}
 
 export default function AcademyPage(){
  const [view,setView]=useState<"home"|"courses"|"learning"|"catalog"|"reports"|"reviews">("home");
@@ -122,7 +107,6 @@ export default function AcademyPage(){
  // A lost HTTP response must not lead to a second, non-idempotent draft POST.
  const [pendingDraft,setPendingDraft]=useState<{title:string;description:string;requestID:string}|null>(null);
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
- const [notifications,setNotifications]=useState<AcademyNotifications|null>(null);
  const [title,setTitle]=useState("");
  const [description,setDescription]=useState("");
  const [moduleTitle,setModuleTitle]=useState("");
@@ -185,7 +169,7 @@ export default function AcademyPage(){
  const invalidateIdentityViews=useCallback(()=>{
   identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
   setMine([]);setEnrollments([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
-  setVerifiedCourseIDs([]);setCertificates([]);setCertificatesUnavailable(true);setNotifications(null);
+  setVerifiedCourseIDs([]);setCertificates([]);setCertificatesUnavailable(true);
   setCheckoutProblem({});setCheckoutBusy({});setPurchaseStatuses({});purchaseStatusRef.current={};setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
   setView(current=>current==="home"?"catalog":current);
@@ -824,21 +808,9 @@ export default function AcademyPage(){
      <p>Доступ предоставляется только по подтверждённому entitlement. Если покупки нет, платформа не создаёт фиктивную оплату.</p>
     </section>}
     {view==="learning"&&<section className="panel"><h2>Мои обучения</h2>
-     <button disabled={busy} onClick={()=>void act(()=>downloadAcademyHistory(),async()=>{setNotice("История обучения выгружена.")})}>Скачать историю обучения (JSON)</button>
-     <section aria-label="Уведомления об обучении">
-      <h3>Уведомления</h3>
-      <button disabled={busy} onClick={()=>void act(
-       ()=>api<AcademyNotifications>("/v1/academy/me/notifications"),setNotifications)}>Настроить уведомления</button>
-      {notifications&&<form onSubmit={event=>{event.preventDefault();void act(
-       ()=>api<AcademyNotifications>("/v1/academy/me/notifications",notifications),
-       setNotifications)}}>
-       {(["enabled","learning_updates","assessment_results","certificate_updates"] as const).map(field=>
-        <label key={field}><input type="checkbox" checked={notifications[field]}
-         onChange={event=>setNotifications(prev=>prev?{...prev,[field]:event.target.checked}:prev)}/>
-         {{enabled:"Разрешить уведомления",learning_updates:"Новые уроки",assessment_results:"Оценки",certificate_updates:"Сертификаты"}[field]}</label>)}
-       <button disabled={busy}>Сохранить согласия</button>
-      </form>}
-     </section>
+     <AcademyHistoryDownload/>
+     <AcademyLearningNotifications key={identityEpoch.current}/>
+
      <section aria-label="Мои сертификаты">
       <h3>Мои сертификаты</h3>
       {certificatesUnavailable?<p role="alert">История сертификатов временно недоступна.</p>:

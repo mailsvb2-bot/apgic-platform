@@ -1,3 +1,5 @@
+import NativeAcademyLearningNotifications from "./native-academy-learning-notifications.tsx";
+import {openNativeAcademyHistoryExport} from "./native-academy-history-export.ts";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
@@ -78,7 +80,6 @@ export function AcademySurface(){
  const [cohorts,setCohorts]=useState<NativeAcademyCohort[]>([]);
  const [appealReasons,setAppealReasons]=useState<Record<string,string>>({});
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
- const [notifications,setNotifications]=useState<NativeAcademyNotifications|null>(null);
  const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
  const [reviewQueue,setReviewQueue]=useState<AcademyReviewAttempt[]|null>(null);
  const [reviewDraft,setReviewDraft]=useState<AcademyReviewAttempt|null>(null);
@@ -100,7 +101,7 @@ export function AcademySurface(){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
     projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);setEnrollments([]);
-    setVerifiedCourseIDs([]);setCertificates([]);setPurchases(null);setNotifications(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
+    setVerifiedCourseIDs([]);setCertificates([]);setPurchases(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
   return ()=>subscription.remove();
@@ -108,7 +109,7 @@ export function AcademySurface(){
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
   setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
-  clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);setCertificates([]);setNotifications(null);
+  clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);setCertificates([]);
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview]);
  // The same bounded authority lifecycle protects both author and learner views.
@@ -348,26 +349,10 @@ export function AcademySurface(){
   accessibilityLabel="APGIC Academy">
   <Text style={{fontSize:22,fontWeight:"700"}}>Курсы и обучение</Text>
   <Text>Один учебный профиль на iOS, Android и Web. Сертификат не равен квалификации.</Text>
-  <NativeAcademyAppealReview key={appealReviewGeneration} request={appealReviewRequest}/>
+  <NativeAcademyAppealReview key={`appeal-review:${appealReviewGeneration}`} request={appealReviewRequest}/>
   <Text accessibilityRole="alert">{status}</Text>
-  <Pressable accessibilityRole="button" disabled={busy}
-   onPress={()=>void act(async current=>{
-    const value=await academyRequest<NativeAcademyNotifications>("/v1/academy/me/notifications");
-    if(current())setNotifications(value);
-   })}><Text>Настройки учебных уведомлений</Text></Pressable>
-  {notifications&&<View style={{gap:8}}>
-   {(["enabled","learning_updates","assessment_results","certificate_updates"] as const).map(field=>
-    <Pressable key={field} accessibilityRole="checkbox" accessibilityState={{checked:notifications[field]}}
-     onPress={()=>setNotifications(prev=>prev?{...prev,[field]:!prev[field]}:prev)}>
-     <Text>{notifications[field]?"☑":"☐"} {{enabled:"Разрешить уведомления",learning_updates:"Новые уроки",assessment_results:"Оценки",certificate_updates:"Сертификаты"}[field]}</Text>
-    </Pressable>)}
-   <Pressable accessibilityRole="button" disabled={busy}
-    onPress={()=>void act(async current=>{
-     const saved=await academyRequest<NativeAcademyNotifications>(
-      "/v1/academy/me/notifications","POST",fetch,canonicalAPGICOrigin,notifications);
-     if(current()){setNotifications(saved);setStatus("Настройки уведомлений сохранены.");}
-    })}><Text>Сохранить согласия</Text></Pressable>
-  </View>}
+  <NativeAcademyLearningNotifications key={`learning-notices:${appealReviewGeneration}`} baseURL={canonicalAPGICOrigin}/>
+
   <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null}
    onPress={()=>void act(loadReviewQueue)}><Text>Проверка работ преподавателем</Text></Pressable>
   {(reviewQueue!==null||reviewPending!==null)&&<View accessibilityLabel="Проверка работ" style={{gap:10}}>
@@ -466,6 +451,9 @@ export function AcademySurface(){
    })} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
    <Text>Мои обучения</Text>
   </Pressable>
+  <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(async current=>{
+   await openNativeAcademyHistoryExport({baseURL:canonicalAPGICOrigin},current,uri=>Linking.openURL(uri));
+  })} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}><Text>Экспорт истории обучения в браузере (может потребоваться вход)</Text></Pressable>
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async current=>{
     try{

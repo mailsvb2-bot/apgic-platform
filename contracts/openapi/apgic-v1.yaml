@@ -4,6 +4,46 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/me/learning-notices:
+    get:
+      operationId: readAcademyLearningNotices
+      summary: Read current owner's opted-in canonical in-app learning notices (external transport not configured)
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Academy-Notification-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 50 } }
+      responses:
+        '200':
+          description: A signed bounded page of owner-only opted-in learning intent receipts; no raw answers, grades, evidence or external deliveries
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyLearningNoticePage' }
+        '400': { description: Invalid query }
+        '401': { description: Signed session required }
+        '403': { description: Owner mismatch or restricted account }
+        '404': { description: Unknown or inaccessible cursor }
+        '503': { description: Canonical owner unavailable }
+  /v1/academy/me/history/export:
+    get:
+      operationId: exportAcademyLearningHistory
+      summary: Download complete signed learner history in a consistent canonical snapshot
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Academy-History-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: A complete private export with canonical learning enrollment and attempt outcomes (no raw responses or evaluator evidence)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcademyLearningHistoryExport'
+        '401': { description: Signed session required }
+        '403': { description: Signed owner mismatch or restricted account }
+        '413': { description: Full export exceeds row or byte resource bounds; no partial file }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/courses/{courseID}/commercial-publication:
     parameters:
       - name: courseID
@@ -3142,6 +3182,81 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    AcademyLearningNoticePage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, observed_at, enabled, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        enabled: { type: boolean }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AcademyLearningNotice' }
+        next_cursor: { type: string, format: uuid }
+    AcademyLearningNotice:
+      type: object
+      additionalProperties: false
+      required: [id, purpose, enrollment_id, course_title, created_at, state]
+      properties:
+        id: { type: string, format: uuid }
+        purpose: { type: string, enum: [ACADEMY_LEARNER_ENROLLED, ACADEMY_LESSON_COMPLETED, ACADEMY_LEARNING_COMPLETED, ACADEMY_ASSESSMENT_REVIEWED, ACADEMY_CERTIFICATE_ISSUED, ACADEMY_CERTIFICATE_REVOKED] }
+        enrollment_id: { type: string, format: uuid }
+        course_title: { type: string }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+    AcademyLearningHistoryExport:
+      type: object
+      additionalProperties: false
+      required: [schema_version, identity_id, generated_at, complete, enrollments]
+      properties:
+        schema_version: { type: string, enum: [academy-learning-export-v1] }
+        identity_id: { type: string, format: uuid }
+        generated_at: { type: string, format: date-time }
+        complete: { type: boolean }
+        enrollments:
+          type: array
+          maxItems: 1000
+          items: { $ref: '#/components/schemas/AcademyLearningHistoryRecord' }
+    AcademyLearningHistoryRecord:
+      type: object
+      additionalProperties: false
+      required: [enrollment, attempts]
+      properties:
+        enrollment: { $ref: '#/components/schemas/AcademyLearningHistoryEnrollment' }
+        attempts:
+          type: array
+          maxItems: 20000
+          items: { $ref: '#/components/schemas/AcademyLearningHistoryAttempt' }
+    AcademyLearningHistoryEnrollment:
+      type: object
+      additionalProperties: false
+      required: [id, course_id, course_title, version_no, version_id, access_state, state, enrolled_at]
+      properties:
+        id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        course_title: { type: string }
+        version_no: { type: integer, minimum: 1 }
+        version_id: { type: string, format: uuid }
+        access_state: { type: string, enum: [ACTIVE, REVOKED] }
+        state: { type: string, enum: [ACTIVE, COMPLETED, REVOKED] }
+        enrolled_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+    AcademyLearningHistoryAttempt:
+      type: object
+      additionalProperties: false
+      required: [id, enrollment_id, lesson_id, attempt_no, result, rubric_version, submitted_at]
+      properties:
+        id: { type: string, format: uuid }
+        enrollment_id: { type: string, format: uuid }
+        lesson_id: { type: string, format: uuid }
+        attempt_no: { type: integer, minimum: 1 }
+        result: { type: string, enum: [PENDING, PASSED, FAILED] }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        rubric_version: { type: string }
+        submitted_at: { type: string, format: date-time }
+        evaluated_at: { type: string, format: date-time }
     AcademyCommercialPublication:
       type: object
       required: [course_id, product_id, offer_revision, price_minor, currency, product_state, seller_approved, can_publish]

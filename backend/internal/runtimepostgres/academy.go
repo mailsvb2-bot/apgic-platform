@@ -1114,14 +1114,15 @@ func (c *Checker) AcademyOutline(actor, courseID, versionID string) (map[string]
 // the historical captured purchase. A terminal enrollment never reopens via
 // an otherwise active Entitlement. Keep this predicate aligned with
 // AcademyLearning and the learner certificate projection.
-const academyMyEnrollmentsSQL = `SELECT e.id::text,e.version_id::text,e.state,e.enrolled_at,e.completed_at,
+const academyEnrollmentProjectionSQL = `SELECT e.id::text,e.version_id::text,e.state,e.enrolled_at,e.completed_at,
  CASE WHEN e.state IN ('ACTIVE','COMPLETED') AND academy_entitlement_is_active(e.entitlement_id)
    THEN 'ACTIVE' ELSE 'REVOKED' END,
  c.id::text,COALESCE(v.title_snapshot,c.title),v.version_no
  FROM academy_enrollments e
  JOIN academy_course_versions v ON v.id=e.version_id
  JOIN academy_courses c ON c.id=v.course_id
- WHERE e.identity_id=$1::uuid ORDER BY e.enrolled_at DESC LIMIT 100`
+ WHERE e.identity_id=$1::uuid`
+const academyMyEnrollmentsSQL = academyEnrollmentProjectionSQL + ` ORDER BY e.enrolled_at DESC,e.id DESC LIMIT 100`
 
 func (c *Checker) AcademyMyEnrollments(actor string) ([]academy.Enrollment, error) {
 	if c == nil || c.db == nil {
