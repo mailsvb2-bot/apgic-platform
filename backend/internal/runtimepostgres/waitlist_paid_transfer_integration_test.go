@@ -833,10 +833,59 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	if original.BookingState != "CONFIRMED" || original.PaymentState != "CAPTURED" || original.OrderID != orderID {
 		t.Fatalf("order before transfer: %+v", original)
 	}
-	w := call("POST", "/v1/client/waitlist", fmt.Sprintf(`{"mode":"EARLIER","booking_id":%q}`, booked.ID), cookie)
+	if os.Getenv("APGIC_RUN_WAITLIST_RECOVERY_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		signed := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
+		payload, _ := json.Marshal(map[string]string{"owner": signed(cookie), "foreign": signed(foreignCookie), "ownerID": intent.ClientIdentityID, "foreignID": foreignIntent.ClientIdentityID, "booking": booked.ID, "intent": intent.ID, "specialist": profile.ID, "starts": source.StartsAt.Format(time.RFC3339Nano)})
+		harness, e := filepath.Abs("../../../apps/web/e2e/waitlist-recovery-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		defer stop()
+		cmd := execCommand.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_WAITLIST_RECOVERY_ORIGIN="+server.URL, "APGIC_WAITLIST_RECOVERY_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real waitlist preference journey %v %s", e, output)
+		}
+		t.Logf("%s", output)
+		if final := decodeOrder(); *final != *original {
+			t.Fatal("preference mutation changed the original purchase")
+		}
+	}
+	// A stale device cannot rearm a preference for a different booking
+	// incarnation. The exact observed start is equivalent across offsets.
+	waitBody := func(before time.Time) string {
+		return fmt.Sprintf(`{"mode":"EARLIER","booking_id":%q,"before":%q}`, booked.ID, before.Format(time.RFC3339Nano))
+	}
+	if stale := call("POST", "/v1/client/waitlist", waitBody(source.StartsAt.Add(time.Minute)), cookie); stale.Code != 400 {
+		t.Fatalf("stale preference accepted %d %.300s", stale.Code, stale.Body.String())
+	}
+	w := call("POST", "/v1/client/waitlist", waitBody(source.StartsAt.In(time.FixedZone("UTC+3", 3*60*60))), cookie)
 	var wait demand.WaitRequest
-	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &wait) != nil {
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &wait) != nil || !wait.Before.Equal(source.StartsAt) {
 		t.Fatalf("create waitlist %d %.300s", w.Code, w.Body.String())
+	}
+	if _, e := store.QueueWaitlistAvailability(ctx, 10); e != nil {
+		t.Fatalf("canonical availability episode: %v", e)
+	}
+	var noticeAt time.Time
+	if e := store.db.QueryRowContext(ctx, `SELECT availability_notified_at FROM client_waitlist WHERE id=$1::uuid`, wait.ID).Scan(&noticeAt); e != nil {
+		t.Fatalf("canonical availability episode absent: %v", e)
+	}
+	if stale := call("POST", "/v1/client/waitlist", waitBody(source.StartsAt.Add(-time.Minute)), cookie); stale.Code != 400 {
+		t.Fatalf("stale existing preference accepted %d %.300s", stale.Code, stale.Body.String())
+	}
+	var checked bool
+	if e := store.db.QueryRowContext(ctx, `SELECT availability_checked_at IS NOT NULL AND before_at=$2 AND availability_notified_at=$3 FROM client_waitlist WHERE id=$1::uuid`, wait.ID, source.StartsAt, noticeAt).Scan(&checked); e != nil || !checked {
+		t.Fatalf("stale request changed canonical preference: %v %v", checked, e)
+	}
+	legacy := call("POST", "/v1/client/waitlist", fmt.Sprintf(`{"mode":"EARLIER","booking_id":%q}`, booked.ID), cookie)
+	var replay demand.WaitRequest
+	if legacy.Code != 201 || json.Unmarshal(legacy.Body.Bytes(), &replay) != nil || replay.ID != wait.ID || !replay.Before.Equal(wait.Before) {
+		t.Fatalf("legacy exact preference replay %d %.300s", legacy.Code, legacy.Body.String())
 	}
 	w = call("GET", "/v1/client/waitlist", "", cookie)
 	var listed struct {

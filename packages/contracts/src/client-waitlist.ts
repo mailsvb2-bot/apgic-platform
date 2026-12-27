@@ -11,7 +11,7 @@ export const waitlistNoticeLabels={
 } as const;
 export type WaitlistNoticeEvidence={notice_id:string;episode_at:string;state:keyof typeof waitlistNoticeLabels};
 export type Entry = {
-  request:{id:string;mode:"SPECIFIC"|"EARLIER";before:string;booking_id?:string;rescheduled?:boolean;availability_notified_at?:string;availability_notice?:WaitlistNoticeEvidence};
+  request:{id:string;mode:"SPECIFIC"|"EARLIER";before:string;help_intent_id?:string;specialist_id?:string;booking_id?:string;rescheduled?:boolean;availability_notified_at?:string;availability_notice?:WaitlistNoticeEvidence};
   status?:WaitlistStatus;
   specialist_name?:string;
   candidates:{slot:{id:string;starts_at:string};price_minor:number;currency:string;display_name:string}[];
@@ -81,10 +81,78 @@ export function confirmedSpecificWaitlistPreference(value:unknown,expected:Retur
   const receipt=value as Record<string,unknown>;
   return typeof receipt.id==="string"&&!!receipt.id&&receipt.mode===expected.mode&&
     receipt.specialist_id===expected.specialist_id&&receipt.help_intent_id===expected.help_intent_id&&
-    typeof receipt.before==="string"&&Date.parse(receipt.before)===Date.parse(expected.before);
+    typeof receipt.before==="string"&&exactWaitlistInstant(receipt.before,expected.before);
 }
 
 type WaitlistRequest = (path:string,method?:string,body?:unknown)=>Promise<unknown>;
+
+export type WaitlistPreference = ReturnType<typeof specificWaitlistPreference> |
+ {mode:"EARLIER";booking_id:string;before:string};
+export function earlierWaitlistPreference(bookingID:string,startsAt:string):WaitlistPreference{
+ if(!bookingID||!Number.isFinite(Date.parse(startsAt)))throw new Error("WAITLIST_INVALID");
+ return {mode:"EARLIER",booking_id:bookingID,before:startsAt};
+}
+// Retain the canonical timestamp's sub-millisecond digits as well as its
+// timezone-adjusted epoch: Date.parse alone silently rounds those digits.
+function exactWaitlistInstant(a:string,b:string):boolean{
+ const frac=(v:string)=>((v.match(/\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/i)?.[1]??"")+"000000000").slice(3,9);
+ return Number.isFinite(Date.parse(a))&&Date.parse(a)===Date.parse(b)&&frac(a)===frac(b);
+}
+function preferenceMatches(value:unknown,expected:WaitlistPreference):boolean{
+ if(expected.mode==="SPECIFIC")return confirmedSpecificWaitlistPreference(value,expected);
+ if(!value||typeof value!=="object")return false;
+ const r=value as Record<string,unknown>;
+ return typeof r.id==="string"&&!!r.id&&r.mode==="EARLIER"&&r.booking_id===expected.booking_id&&
+    typeof r.before==="string"&&exactWaitlistInstant(r.before,expected.before)&&r.rescheduled!==true;
+}
+function assertWaitlistContext(current:()=>boolean,identity:string){
+ if(!current()||!identity)throw new Error("WAITLIST_CONTEXT_CHANGED");
+}
+function uncertainWaitlistFailure(error:unknown):boolean{
+ const status=(error as {status?:unknown}|null)?.status;
+ return typeof status!=="number"||status>=500;
+}
+async function exactWaitlistRead(request:WaitlistRequest,current:()=>boolean,identity:string){
+ assertWaitlistContext(current,identity);
+ const result=await request("/v1/client/waitlist");
+ assertWaitlistContext(current,identity);
+ if(!validEntries(result,identity))throw new Error("WAITLIST_READBACK_INVALID");
+ return result.entries;
+}
+// A mutation is attempted once per explicit command. A lost acknowledgement
+// may prove only the current signed preference; it may never trigger a POST.
+export async function saveWaitlistPreference(request:WaitlistRequest,expected:WaitlistPreference,current:()=>boolean,identity:string,write=true){
+ assertWaitlistContext(current,identity);
+ let receiptID:string|undefined;
+ if(write){
+  let receipt:unknown;
+  let received=false;
+  try{
+   receipt=await request("/v1/client/waitlist","POST",expected);
+   received=true;
+  }catch(error){assertWaitlistContext(current,identity);if(!uncertainWaitlistFailure(error))throw error;}
+  assertWaitlistContext(current,identity);
+  if(received){
+   if(!preferenceMatches(receipt,expected))throw new Error("WAITLIST_RECEIPT_INVALID");
+   receiptID=(receipt as {id:string}).id;
+  }
+ }
+ const entries=await exactWaitlistRead(request,current,identity);
+ const matches=entries.filter(e=>preferenceMatches(e.request,expected));
+ if(matches.length!==1||(receiptID!==undefined&&matches[0].request.id!==receiptID))throw new Error("WAITLIST_PREFERENCE_UNCONFIRMED");
+ return {entry:matches[0],entries};
+}
+// A missing record is a valid current result, including after a lost DELETE.
+// The canonical booking/hold is never changed by withdrawing a preference.
+export async function withdrawWaitlistPreference(request:WaitlistRequest,id:string,current:()=>boolean,identity:string){
+ assertWaitlistContext(current,identity);
+ if(!id)throw new Error("WAITLIST_INVALID");
+ try{await request("/v1/client/waitlist/"+encodeURIComponent(id),"DELETE");}
+ catch(error){assertWaitlistContext(current,identity);if(!uncertainWaitlistFailure(error)&&(error as {status?:number})?.status!==404)throw error;}
+ const entries=await exactWaitlistRead(request,current,identity);
+ if(entries.some(entry=>entry.request.id===id))throw new Error("WAITLIST_WITHDRAWAL_UNCONFIRMED");
+ return entries;
+}
 
 function specificReceipt(value:unknown, slotID:string):value is Hold&{slot_id:string}{
   return validHold(value)&&value.slot_id===slotID;

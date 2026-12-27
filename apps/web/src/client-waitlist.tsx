@@ -1,10 +1,10 @@
 "use client";
 
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useAsyncControlFocus} from "./use-async-control-focus";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal";
 
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,specificWaitlistDays,specificWaitlistPreference,confirmedSpecificWaitlistPreference,type SpecificWaitlistDays,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,specificWaitlistDays,specificWaitlistPreference,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,type SpecificWaitlistDays,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
 import {confirmWaitlistTransfer,readOwnedBookingStatus} from "../../../packages/contracts/src/booking-status-client";
 import {createConsultationViewAuthority,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access";
 class WaitlistError extends Error {
@@ -18,24 +18,36 @@ async function request(path:string,method="GET",body?:unknown,identity?:string){
   }
   return res.status===204?null:res.json();
 }
-export function JoinSpecificWaitlist({intentID,specialistID}:{intentID:string;specialistID:string}){
+export function JoinSpecificWaitlist({intentID,specialistID,identity}:{intentID:string;specialistID:string;identity:string}){
   const lock=useRef(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const [days,setDays]=useState<SpecificWaitlistDays>(14);
+  const authority=useRef(createConsultationViewAuthority()).current;
+  const command=useRef<ReturnType<typeof specificWaitlistPreference>|null>(null);
+  const [attempted,setAttempted]=useState(false);
+  useLayoutEffect(()=>{
+    const invalidate=()=>{authority.invalidate();lock.current=false;setBusy(false);setMessage("");};
+    command.current=null;setAttempted(false);invalidate();
+    document.addEventListener("visibilitychange",invalidate);
+    window.addEventListener("apgic:client-session-established",invalidate);
+    return ()=>{authority.invalidate();document.removeEventListener("visibilitychange",invalidate);window.removeEventListener("apgic:client-session-established",invalidate);};
+  },[authority,intentID,specialistID,identity]);
   async function join(){
-    if(lock.current)return;
+    if(lock.current||!identity||document.visibilityState!=="visible")return;
+    const current=authority.capture();
     lock.current=true;setBusy(true);setMessage("");
+    const write=command.current===null;
     try{
-      const preference=specificWaitlistPreference(intentID,specialistID,days);
-      const saved=await request("/v1/client/waitlist","POST",preference);
-      if(!confirmedSpecificWaitlistPreference(saved,preference))throw new Error("Сохранение не подтверждено.");
-      setMessage("Запрос сохранён. Подходящее время появится в личном кабинете.");
-    }catch(e){setMessage(e instanceof Error?e.message:"Не удалось сохранить запрос.");}
-    finally{lock.current=false;setBusy(false);}
+      const preference=command.current??specificWaitlistPreference(intentID,specialistID,days);
+      command.current=preference;setAttempted(true);
+      await saveWaitlistPreference((path,method,body)=>request(path,method,body,identity),preference,current,identity,write);
+      if(current())setMessage("Текущий запрос подтверждён. Подходящее время появится в личном кабинете.");
+    }catch{if(current())setMessage("Сохранение не подтверждено. Проверьте текущий запрос, не отправляя его повторно.");}
+    finally{if(current()){lock.current=false;setBusy(false);}}
   }
-  return <div><label>Ожидать до <select disabled={busy} value={days} onChange={e=>{const value=Number(e.target.value) as SpecificWaitlistDays;if(specificWaitlistDays.includes(value))setDays(value);}}>{specificWaitlistDays.map(value=><option key={value} value={value}>{value} дней</option>)}</select></label>
-    <button type="button" disabled={busy} onClick={()=>void join()}>В лист ожидания</button>
+  return <div><label>Ожидать до <select disabled={busy} value={days} onChange={e=>{const value=Number(e.target.value) as SpecificWaitlistDays;if(specificWaitlistDays.includes(value)&&value!==days){command.current=null;setAttempted(false);setMessage("");setDays(value);}}}>{specificWaitlistDays.map(value=><option key={value} value={value}>{value} дней</option>)}</select></label>
+    <button type="button" disabled={busy} onClick={()=>void join()}>{attempted?"Проверить запрос":"В лист ожидания"}</button>
     {message?<p role="status">{message} <a href="/personal">Личный кабинет</a></p>:null}</div>;
 }
 
@@ -97,10 +109,8 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
     {bookings.filter(b=>b.state==="CONFIRMED"&&Date.parse(b.starts_at)>Date.now()).map(b=><div key={b.booking_id}>
       <span>{b.specialist_name} · {format(b.starts_at)}</span>
       <button type="button" aria-label={"Найти более раннюю консультацию: "+b.specialist_name+" · "+format(b.starts_at)} disabled={busy} onClick={()=>void run(async current=>{
-        const saved=await scopedRequest("/v1/client/waitlist","POST",{mode:"EARLIER",booking_id:b.booking_id});
-        if(!current())return;
-        if(saved?.mode!=="EARLIER"||saved.booking_id!==b.booking_id||!validConsultationBookingID(saved.id))throw new Error("Ожидание не подтверждено.");
-        await reload(current);
+        const result=await saveWaitlistPreference(scopedRequest,earlierWaitlistPreference(b.booking_id,b.starts_at),current,identity);
+        if(current())setEntries(result.entries);
       })}>Найти более раннюю консультацию</button>
     </div>)}
     {busy?<p role="status">Проверяем лист ожидания…</p>:null}
@@ -126,7 +136,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
           if(current()){setEntries(verified.entries);await resume(verified.hold,current);}
         })}>{e.request.mode==="EARLIER"?"Перенести запись":"Принять время"}</button>
       </li>)}</ul>}
-      <button type="button" aria-label={entryLabel(e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание",e)} disabled={busy} onClick={()=>void run(async current=>{await scopedRequest("/v1/client/waitlist/"+encodeURIComponent(e.request.id),"DELETE");if(current())await reload(current);})}>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</button>
+      <button type="button" aria-label={entryLabel(e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание",e)} disabled={busy} onClick={()=>void run(async current=>{const fresh=await withdrawWaitlistPreference(scopedRequest,e.request.id,current,identity);if(current())setEntries(fresh);})}>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</button>
     </article>)}
     {error?<p role="alert">{error}</p>:null}
   </section>;

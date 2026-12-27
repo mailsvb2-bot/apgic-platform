@@ -13,6 +13,7 @@ import {bankPaymentURL,bankUUID,requireBankStatus,type BankRedirect} from "../..
 import "./academy-workspace.css";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
@@ -44,7 +45,7 @@ type Lesson = {id:string;module_id:string;title:string;kind:"READING"|"VIDEO"|"A
 type AuthorOutline = {state:string;version_id:string;modules:Module[];lessons:Lesson[]};
 type Enrollment = {id:string;identity_id?:string;version_id:string;course_id?:string;course_title?:string;version_no?:number;state:string;access_state?:"ACTIVE"|"REVOKED"};
 
-type Cohort = {id:string;version_id:string;label:string;capacity:number;members:number;is_member?:boolean;starts_at?:string;enrollment_closes_at?:string};
+type Cohort = {id:string;version_id:string;label:string;capacity:number;members:number;is_member?:boolean;can_join?:boolean;starts_at?:string;enrollment_closes_at?:string};
 type LearnerAppeal = {id:string;attempt_id:string;state:string;reason:string;submitted_at:string};
 type LearnerAttempt = {id:string;lesson_id:string;attempt_no:number;result:"PENDING"|"PASSED"|"FAILED";score?:number;submitted_at:string;evaluated_at?:string};
 type ReviewAttempt=AcademyReviewAttempt;
@@ -103,6 +104,8 @@ export default function AcademyPage(){
  const completionLock=useRef(false);
  const [cohorts,setCohorts]=useState<Cohort[]>([]);
  const [cohortError,setCohortError]=useState(false);
+ const [cohortNext,setCohortNext]=useState(""),[cohortPrevious,setCohortPrevious]=useState<string[]>([]),[cohortPending,setCohortPending]=useState<string[]>([]);
+ const cohortCursor=useRef("");
  const [appealError,setAppealError]=useState(false);
  const [authorCohorts,setAuthorCohorts]=useState<Cohort[]>([]);
  const [cohortTitle,setCohortTitle]=useState("");
@@ -174,7 +177,7 @@ export default function AcademyPage(){
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;
   setCourse(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
-  setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
+  setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
@@ -460,7 +463,7 @@ export default function AcademyPage(){
   setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
-  setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);
+  setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";
   const d=await api<AuthorOutline>(
    `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/outline`).catch(error=>{
     if(epoch!==projectionEpoch.current)return null;
@@ -543,9 +546,9 @@ export default function AcademyPage(){
  }
  async function readLearningProjection(item:Enrollment){
   const current=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath("",item.id),undefined,enrollmentOwner.current?{"X-Academy-Identity":enrollmentOwner.current}:undefined),enrollmentOwner.current,item.id);
-  const enrolled=requireAcademyCurrentEnrollment(current,item);
+  const enrolled=requireAcademyCurrentEnrollment(current,item),cohortOwner=current.identity_id;
   const data=await readAcademyLearning<Lesson,LearnerAttempt,LearnerAppeal,Cohort>(enrolled.id,
-   <T,>(path:string)=>api<T>(path));
+   <T,>(path:string)=>api<T>(path,undefined,path.endsWith("/cohorts")&&cohortOwner?{"X-Academy-Identity":cohortOwner}:undefined).then(value=>{if(path.endsWith("/cohorts")&&cohortOwner&&(value as {identity_id?:string})?.identity_id!==undefined)requireAcademyCohortPage(value,{owner:cohortOwner,enrollment:enrolled.id,version:enrolled.version_id});return value;}));
   const latest=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath("",enrolled.id),undefined,current.identity_id?{"X-Academy-Identity":current.identity_id}:undefined),current.identity_id,enrolled.id);
   const verified=requireAcademyCurrentEnrollment(latest,enrolled);
   return {...data,enrolled:verified,enrollments:latest.enrollments,progress:latest.progress??null,owner:latest.identity_id};
@@ -556,9 +559,26 @@ export default function AcademyPage(){
   if(result.owner)enrollmentOwner.current=result.owner;setEnrollments(existing=>academyMergeExactEnrollment(existing,current));setEnrollmentProgress(result.progress);setView("learning");setActiveEnrollment(enrolled);setCourse(null);setCertificate(null);
   setLessons(data);setLearnerAttempts(historyResult.items);setAttemptHistoryError(!historyResult.ok);
   setLearnerAppeals(appealList.items);setModules([]);
-  setCohorts(cohortResult.items);setCohortError(!cohortResult.ok);setAppealError(!appealList.ok);
+  setCohorts(cohortResult.items);setCohortNext(cohortResult.nextCursor??"");setCohortPrevious([]);cohortCursor.current="";setCohortError(!cohortResult.ok);setAppealError(!appealList.ok);
  }
  const assessmentRequest=(path:string,body:unknown|undefined,owner:string)=>api<unknown>(path,body,{"X-Academy-Identity":owner},AbortSignal.timeout(15000));
+ async function changeCohortPage(item:Enrollment,after:string,previous:string[]){
+  const owner=enrollmentOwner.current,epoch=projectionEpoch.current;if(!owner||assessmentLock.current)return;
+  assessmentLock.current=true;setBusy(true);
+  try{const page=await readAcademyCohortPage(assessmentRequest,{owner,enrollment:item.id,version:item.version_id},after);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current){setCohorts(page.cohorts);setCohortNext(page.next_cursor??"");setCohortPrevious(previous);cohortCursor.current=after;setCohortError(false);}
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setCohortError(true);}}
+  finally{assessmentLock.current=false;setBusy(false);}
+ }
+ async function joinExactCohort(item:Enrollment,id:string){
+  const owner=enrollmentOwner.current,epoch=projectionEpoch.current;if(!owner||assessmentLock.current)return;
+  const readOnly=cohortPending.includes(id);assessmentLock.current=true;setBusy(true);
+  setCohortPending(old=>old.includes(id)?old:[...old,id]);
+  try{const row=await confirmAcademyCohortJoin(assessmentRequest,{owner,enrollment:item.id,version:item.version_id},id,readOnly);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current){setCohorts(old=>old.map(h=>h.id===id?row:h));setCohortPending(old=>old.filter(x=>x!==id));setNotice(row.is_member?"Зачисление в поток подтверждено.":"Запись в поток не подтверждена сервером.");}
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setNotice("Запись в поток ещё не подтверждена. Проверьте её без повторной записи.");}}
+  finally{assessmentLock.current=false;setBusy(false);}
+ }
  function mergeAssessment(snapshot:AssessmentSnapshot){
   setAssessmentExact(previous=>({...previous,[snapshot.lesson_id]:snapshot}));
   setLearnerAttempts(previous=>[...previous.filter(a=>a.lesson_id!==snapshot.lesson_id),...snapshot.attempts]);
@@ -616,7 +636,7 @@ export default function AcademyPage(){
   const epoch=++projectionEpoch.current,identity=identityEpoch.current;
   projection.current={kind:"learner",id:item.id,version:item.version_id};
   const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current;
-  setActiveEnrollment(null);setLessons([]);setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
+  setActiveEnrollment(null);setLessons([]);setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";
   const result=await readLearningProjection(item).catch(error=>{
    if(!current())return null;
    closeChangedLearning(error);
@@ -1314,10 +1334,10 @@ export default function AcademyPage(){
    <h3>Доступные учебные потоки</h3>
    {cohortError?<p role="alert">Список потоков временно недоступен; обучение продолжается.</p>:cohorts.length===0?<p>Потоки для этой версии курса ещё не объявлены.</p>:cohorts.map(h=><article className="panel" key={h.id}>
     <strong>{h.label}</strong><p>Мест: {h.members} из {h.capacity}; начало: {h.starts_at?new Date(h.starts_at).toLocaleString("ru-RU"):"не задано"}</p>
-    <button disabled={busy||h.is_member||h.members>=h.capacity} onClick={()=>void act(
-     ()=>api(`/v1/academy/cohorts/${h.id}/join`,{enrollment_id:activeEnrollment.id}),
-     async()=>{setNotice("Зачисление в поток подтверждено.");await loadLearning(activeEnrollment)})}>{h.is_member?"Вы уже записаны":"Записаться в поток"}</button>
+    <button disabled={busy||h.is_member||!cohortPending.includes(h.id)&&!academyCohortCanJoin(h)} onClick={()=>void joinExactCohort(activeEnrollment,h.id)}>{h.is_member?"Вы уже записаны":cohortPending.includes(h.id)?"Проверить запись в поток":"Записаться в поток"}</button>
    </article>)}
+   {cohortPrevious.length>0&&<button disabled={busy} onClick={()=>void changeCohortPage(activeEnrollment,cohortPrevious.at(-1)??"",cohortPrevious.slice(0,-1))}>Предыдущие потоки</button>}
+   {cohortNext&&<button disabled={busy} onClick={()=>void changeCohortPage(activeEnrollment,cohortNext,[...cohortPrevious,cohortCursor.current])}>Следующие потоки</button>}
 
    <p>Материал доступен только владельцу активного права обучения.</p>
    <div className="how-grid">

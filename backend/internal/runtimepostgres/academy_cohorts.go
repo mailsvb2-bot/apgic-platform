@@ -122,6 +122,7 @@ func (c *Checker) AcademyJoinCohort(actor, cohortID, enrollmentID string) error 
  FROM academy_cohorts h
  JOIN academy_enrollments e ON e.version_id=h.version_id
  WHERE h.id=$1::uuid AND e.id=$2::uuid AND e.identity_id=$3::uuid
+ AND NOT apgic_account_restricted(e.identity_id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED')
  FOR UPDATE OF h,e`, cohortID, enrollmentID, actor).Scan(
 		&state, &entitlementActive, &capacity, &startsAt, &closesAt,
 		&members, &memberAlready, &otherMembership, &prerequisitesComplete)

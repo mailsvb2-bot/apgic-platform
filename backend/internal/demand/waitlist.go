@@ -161,6 +161,11 @@ func (s *Service) JoinWaitlist(ctx context.Context, owner string, r WaitRequest)
 		if hold == nil || hold.IntentID != r.IntentID {
 			return WaitRequest{}, ErrWaitlistInvalid
 		}
+		// New clients bind the preference to the exact observed booking
+		// incarnation. The durable owner rechecks this same instant at write.
+		if !r.Before.IsZero() && !r.Before.Equal(b.StartsAt) {
+			return WaitRequest{}, ErrWaitlistInvalid
+		}
 		r.Before = b.StartsAt
 	default:
 		return WaitRequest{}, ErrWaitlistInvalid
