@@ -9,6 +9,7 @@ import (
 // No private client identity or evidence appears in this projection.
 type WorkspaceEntry struct {
 	SlotID            string    `json:"slot_id"`
+	OfferID           string    `json:"offer_id,omitempty"`
 	Editable          bool      `json:"editable"`
 	Bookable          bool      `json:"bookable"`
 	Priority          bool      `json:"priority"`

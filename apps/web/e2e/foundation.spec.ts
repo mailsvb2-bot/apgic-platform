@@ -456,22 +456,24 @@ test("specialist registration reports unreachable API without losing the form", 
 
 
 test("specialist calendar handles locally grouped entries and refresh races", async ({ page }) => {
+  const owner="123e4567-e89b-42d3-a456-426614174010";
+  await page.route("**/v1/specialist/schedule-policy", route => route.fulfill({ json: { identity_id:owner, policy:null } }));
   let calls = 0;
   await page.route("**/v1/specialist/workspace?**", async route => {
     calls += 1;
     const call = calls;
     if (call === 1) {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,[])) });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,[],owner)) });
       return;
     }
     if (call === 2) await new Promise(resolve => setTimeout(resolve, 250));
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,call === 2 ? [] : [{
-        slot_id: "slot-new", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
+        slot_id: "123e4567-e89b-42d3-a456-426614174012", offer_id:"123e4567-e89b-42d3-a456-426614174011", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
         topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE"
       }, {
-        slot_id: "slot-locked", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
+        slot_id: "123e4567-e89b-42d3-a456-426614174013", offer_id:"123e4567-e89b-42d3-a456-426614174011", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
         topic_id: "anxiety", editable: false, bookable: false, availability: "RESERVED"
-      }])) });
+      }],owner)) });
   });
   await page.goto("/specialist");
   await page.getByRole("navigation", { name: "Навигация кабинета специалиста" })
@@ -492,17 +494,19 @@ test("specialist calendar handles locally grouped entries and refresh races", as
 
 
 test("specialist calendar creates a slot through the canonical offer and reads it back", async ({ page }) => {
+  const owner="123e4567-e89b-42d3-a456-426614174010";
+  await page.route("**/v1/specialist/schedule-policy", route => route.fulfill({ json: { identity_id:owner, policy:null } }));
   const starts = new Date(Date.now() + 86400000);
   starts.setSeconds(0, 0);
   const ends = new Date(starts.getTime() + 3600000);
   let entries: Array<Record<string, unknown>> = [];
   let writes = 0;
-  await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: specialistWorkspaceFixture(route,entries) }));
+  await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: specialistWorkspaceFixture(route,entries,owner) }));
   await page.route("**/v1/specialist/offers", route => route.fulfill({ json: { offers: [
-    { id: "paused-offer", topic_id: "sleep", state: "PAUSED" },
-    { id: "active-offer", topic_id: "anxiety", state: "ACTIVE" }
+    { id: "123e4567-e89b-42d3-a456-426614174014", topic_id: "sleep", state: "PAUSED" },
+    { id: "123e4567-e89b-42d3-a456-426614174011", topic_id: "anxiety", state: "ACTIVE" }
   ] } }));
-  await page.route("**/v1/specialist/offers/active-offer/slots", async route => {
+  await page.route("**/v1/specialist/offers/123e4567-e89b-42d3-a456-426614174011/slots", async route => {
     expect(route.request().method()).toBe("POST");
     const body = route.request().postDataJSON();
     expect(body).toEqual({ starts_at: starts.toISOString(), ends_at: ends.toISOString() });
@@ -511,16 +515,16 @@ test("specialist calendar creates a slot through the canonical offer and reads i
       await route.fulfill({ status: 409, json: { code: "SPECIALIST_SLOT_CONFLICT" } });
       return;
     }
-    entries = [{ slot_id: "saved-slot", ...body, topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE" }];
-    await route.fulfill({ status: 201, json: { id: "saved-slot" } });
+    entries = [{ slot_id: "123e4567-e89b-42d3-a456-426614174012", offer_id:"123e4567-e89b-42d3-a456-426614174011", ...body, topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE" }];
+    await route.fulfill({ status: 201, json: { id: "123e4567-e89b-42d3-a456-426614174012" } });
   });
   await page.goto("/specialist");
   await page.getByRole("navigation", { name: "Навигация кабинета специалиста" }).getByRole("button", { name: "Расписание" }).click();
   const section = page.getByRole("region", { name: "Календарь и записи специалиста" });
   await section.getByRole("button", { name: "Добавить свободное время" }).click();
-  await expect(section.getByLabel("Услуга")).toHaveValue("active-offer");
+  await expect(section.getByLabel("Услуга")).toHaveValue("123e4567-e89b-42d3-a456-426614174011");
   await expect(section.getByLabel("Услуга").locator("option")).toHaveCount(1);
-  const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+  const local = (d: Date) => d.toISOString().slice(0,16);
   await section.getByLabel("Начало").fill(local(starts));
   await section.getByLabel("Окончание").fill(local(ends));
   await section.getByRole("button", { name: "Создать", exact: true }).click();

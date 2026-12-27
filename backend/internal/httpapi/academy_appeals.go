@@ -70,6 +70,10 @@ func registerAcademyAppeals(mux *http.ServeMux, store academyStore, sessions *cl
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		attemptID := r.PathValue("attemptID")
 		if !academyUUID(attemptID) {
 			academyHTTPError(w, r, academy.ErrInvalid)

@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {calendarLocalISO,calendarLocalDateTime,calendarMonthRange,exactCurrentSlot,parseSchedulePolicy,parseCalendarWorkspace,initialSchedulePolicy,schedulePolicyValid,parseScheduleMinute} from "../../../packages/contracts/src/specialist-calendar.ts";
+import {nativeScheduleRequest,nativeReadSchedulePolicy} from "./native-specialist-availability-client.ts";
+const owner="123e4567-e89b-42d3-a456-426614174001",foreign="123e4567-e89b-42d3-a456-426614174002",slot="123e4567-e89b-42d3-a456-426614174003",offer="123e4567-e89b-42d3-a456-426614174004";
+test("saved clinician timezone is explicit, never device timezone",()=>{
+ assert.equal(calendarLocalISO("2027-01-03T10:42","Europe/Moscow"),"2027-01-03T07:42:00.000Z");
+ assert.equal(calendarLocalDateTime("2027-01-03T07:42:00Z","Europe/Moscow"),"2027-01-03T10:42:00");
+ assert.deepEqual(calendarMonthRange("2027-03","Europe/Berlin"),{from:"2027-02-28T23:00:00.000Z",until:"2027-03-31T22:00:00.000Z"});
+ assert.throws(()=>calendarLocalISO("2027-03-28T02:30","Europe/Berlin"),/не существует/);
+ assert.throws(()=>calendarLocalISO("2027-10-31T02:30","Europe/Berlin"),/неоднозначно/);
+ assert.throws(()=>calendarLocalISO("2027-02-30T12:00","Europe/Moscow"),/Некорректная дата/);
+ assert.throws(()=>calendarLocalISO("2027-01-03T10:42","Not/Requested"),/./);
+});
+test("exact slot readback cannot be conflated across offer, time or owner",()=>{
+ const start="2027-01-03T07:42:00Z",end="2027-01-03T08:42:00Z";
+ const e={slot_id:slot,offer_id:offer,starts_at:start,ends_at:end,editable:true,availability:"BOOKABLE",bookable:true,priority:false};
+ const range={from:"2027-01-03T07:41:59Z",until:"2027-01-03T07:42:01Z"};
+ const view=parseCalendarWorkspace({identity_id:owner,...range,entries:[e]},range,owner)!;
+ assert.equal(exactCurrentSlot(view.entries,offer,start,end)?.slot_id,slot);
+ assert.equal(exactCurrentSlot(view.entries,foreign,start,end),null);
+ assert.equal(exactCurrentSlot(view.entries,offer,start,"2027-01-03T08:43:00Z"),null);
+ assert.equal(exactCurrentSlot([e,{...e,slot_id:foreign}],offer,start,end),null);
+ assert.equal(parseCalendarWorkspace({identity_id:foreign,...range,entries:[e]},range,owner),null);
+ assert.equal(parseCalendarWorkspace({identity_id:owner,...range,until:end,entries:[e]},range,owner),null);
+ const safe=parseCalendarWorkspace({identity_id:owner,...range,entries:[{...e,private_evidence:"never retain"}]},range,owner)!;
+ assert.equal("private_evidence" in safe.entries[0],false);
+});
+test("signed native calendar owner header and canonical origin remain scoped",async()=>{
+ const p=initialSchedulePolicy("Europe/Moscow");p.end_minute=1440;
+ assert.equal(schedulePolicyValid(p),true);assert.equal(parseScheduleMinute("24:00"),1440);
+ assert.equal(parseScheduleMinute("24:01"),null);assert.equal(parseSchedulePolicy({identity_id:foreign,policy:p},owner),null);
+ const seen:Array<{url:string;headers:Headers}>=[];
+ const send:typeof fetch=async(url,init)=>{seen.push({url:String(url),headers:new Headers(init?.headers)});return new Response(JSON.stringify({identity_id:owner,policy:p}),{status:200});};
+ const session={baseURL:"http://127.0.0.1:8089",sessionCookie:"__Host-apgic_session=synthetic"};
+ assert.deepEqual(await nativeReadSchedulePolicy(session,owner,()=>true,send),p);
+ assert.equal(seen[0].headers.get("X-Specialist-Schedule-Identity"),owner);
+ assert.equal(seen[0].headers.get("Cookie"),session.sessionCookie);
+ await assert.rejects(nativeScheduleRequest(session,"/v1/client/personal",owner,()=>true,{},send));
+ await assert.rejects(nativeScheduleRequest({...session,baseURL:"https://example.test"},"/v1/specialist/schedule-policy",owner,()=>true,{},send));
+ await assert.rejects(nativeScheduleRequest(session,"/v1/specialist/schedule-policy",owner,()=>false,{},send));
+ assert.equal(seen.length,1);
+});

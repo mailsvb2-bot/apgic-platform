@@ -36,7 +36,8 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		}
 		return v
 	}
-	var waitingReview, waitingRelease academy.Enrollment
+	var waitingReview, waitingRelease, recoveryEnrollment, browserEnrollment academy.Enrollment
+	var recoveryLesson, browserLesson string
 	for i := 0; i < 101; i++ {
 		product := id()
 		owner := "identity/" + author
@@ -53,7 +54,7 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 			t.Fatal(e)
 		}
 		l := academy.Lesson{Title: "Newer lesson", Kind: academy.Reading, Ordinal: 1, Body: "Synthetic reading"}
-		if i == 0 {
+		if i == 0 || i == 2 || i == 3 {
 			l.Kind = academy.Assessment
 			l.Body = ""
 			l.PassingScore = 70
@@ -62,6 +63,16 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		lesson, e := store.AcademyAddLesson(author, c.ID, c.VersionID, m.ID, l)
 		if e != nil {
 			t.Fatal(e)
+		}
+		if i == 2 || i == 3 {
+			if e = store.AcademySetAssessmentLimits(author, lesson.ID, 3, nil); e != nil {
+				t.Fatal(e)
+			}
+			if i == 2 {
+				recoveryLesson = lesson.ID
+			} else {
+				browserLesson = lesson.ID
+			}
 		}
 		if i == 1 {
 			release := time.Now().UTC().Add(time.Hour)
@@ -90,6 +101,12 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		}
 		if i == 1 {
 			waitingRelease = en
+		}
+		if i == 2 {
+			recoveryEnrollment = en
+		}
+		if i == 3 {
+			browserEnrollment = en
 		}
 	}
 	api := New(Options{Academy: store, ClientPersonal: store, Specialists: store, ClientSessionKey: key})
@@ -146,6 +163,34 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 	}
 	if p := read("?selected="+waitingRelease.ID, buyer, ownerCookie, 200).Progress; p == nil || p.Action != "WAIT_RELEASE" || p.NextLessonID != "" {
 		t.Fatalf("future release %+v", p)
+	}
+	if os.Getenv("APGIC_RUN_ACADEMY_ASSESSMENT_RECOVERY") == "1" {
+		proveAssessmentRecovery(t, store, db, api, author, buyer, foreign, recoveryEnrollment.ID, recoveryLesson, ownerCookie, foreignCookie)
+	}
+	if os.Getenv("APGIC_RUN_ACADEMY_ASSESSMENT_BROWSER") == "1" {
+		manager, e := newClientSessionManager(key, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		authorCookie, e := manager.issue(author)
+		if e != nil {
+			t.Fatal(e)
+		}
+		signed := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
+		fixture, _ := json.Marshal(map[string]string{"owner": signed(ownerCookie), "author": signed(authorCookie), "foreign": signed(foreignCookie), "buyer": buyer, "foreignID": foreign, "enrollment": browserEnrollment.ID, "lesson": browserLesson, "courseTitle": "Resume synthetic newer 003"})
+		harness, e := filepath.Abs("../../../apps/web/e2e/academy-assessment-recovery-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_ACADEMY_RESUME_ORIGIN="+server.URL, "APGIC_ACADEMY_RESUME_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("actual assessment recovery %v %s", e, output)
+		}
+		t.Logf("%s", output)
 	}
 	if os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_BROWSER") == "1" {
 		signed := func(c *http.Cookie) string { return c.Name + "=" + c.Value }

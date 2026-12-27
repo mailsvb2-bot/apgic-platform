@@ -21,3 +21,9 @@ export function consultationPackageProxyMutation(method:string,path:string[]):bo
  if(path[0]!=="client"||path[1]!=="personal"||path[2]!=="consultation-packages")return false;
  return method==="POST"&&packageUUID.test(path[3])&&path[4]==="preparation"||method==="DELETE"&&path[3]==="preparations"&&packageUUID.test(path[4]);
 }
+
+// Only the existing canonical unused-specialist-slot editor is exposed via
+// PATCH on the public Next proxy; native/product PATCH owners stay separate.
+export function specialistSlotProxyPatch(method:string,path:string[]):boolean{
+ return method==="PATCH"&&path.length===3&&path[0]==="specialist"&&path[1]==="slots"&&packageUUID.test(path[2]);
+}

@@ -847,6 +847,20 @@ func (c *Checker) AcademyVerify(token string) (map[string]any, error) {
 }
 
 func (c *Checker) AcademySubmitAttempt(actor, enrollmentID, lessonID, response string) (academy.Attempt, error) {
+	return c.academySubmitAttempt(actor, enrollmentID, lessonID, response, 0)
+}
+
+// AcademySubmitAttemptExpected uses the canonical attempt ordinal as the
+// request's immutable replay boundary. A failed review cannot turn a lost
+// acknowledgement of attempt n into a new submission n+1.
+func (c *Checker) AcademySubmitAttemptExpected(actor, enrollmentID, lessonID, response string, expected int) (academy.Attempt, error) {
+	if expected < 1 || expected > 100 {
+		return academy.Attempt{}, academy.ErrInvalid
+	}
+	return c.academySubmitAttempt(actor, enrollmentID, lessonID, response, expected)
+}
+
+func (c *Checker) academySubmitAttempt(actor, enrollmentID, lessonID, response string, expected int) (academy.Attempt, error) {
 	response = strings.TrimSpace(response)
 	if len(response) < 1 || len(response) > 30000 {
 		return academy.Attempt{}, academy.ErrInvalid
@@ -869,6 +883,8 @@ func (c *Checker) AcademySubmitAttempt(actor, enrollmentID, lessonID, response s
  LEFT JOIN academy_lesson_schedules sc ON sc.lesson_id=l.id
  LEFT JOIN academy_assessment_limits limits ON limits.lesson_id=l.id
  WHERE e.id=$1::uuid AND e.identity_id=$2::uuid AND l.id=$3::uuid
+ AND NOT apgic_account_restricted(e.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED')
  FOR UPDATE OF e`, enrollmentID, actor, lessonID).Scan(&rubric, &state, &entitlementState, &maxAttempts, &submissionOpen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.Attempt{}, academy.ErrNotFound
@@ -878,6 +894,27 @@ func (c *Checker) AcademySubmitAttempt(actor, enrollmentID, lessonID, response s
 	}
 	if entitlementState != "ACTIVE" {
 		return academy.Attempt{}, academy.ErrEntitlement
+	}
+	if expected > 0 {
+		// Read only the exact attempt and compare the normalized original body
+		// on the server. Never include assessment content in the receipt.
+		prior, readErr := scanAcademyLearnerAttempt(tx.QueryRowContext(ctx, academyAttemptProjectionSQL+
+			` WHERE a.enrollment_id=$1::uuid AND a.lesson_id=$2::uuid AND a.attempt_no=$3 AND a.response_text=$4`,
+			enrollmentID, lessonID, expected, response))
+		if readErr == nil {
+			return prior, nil
+		}
+		if !errors.Is(readErr, sql.ErrNoRows) {
+			return academy.Attempt{}, readErr
+		}
+		var exists bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_attempts
+		 WHERE enrollment_id=$1::uuid AND lesson_id=$2::uuid AND attempt_no=$3)`, enrollmentID, lessonID, expected).Scan(&exists); err != nil {
+			return academy.Attempt{}, err
+		}
+		if exists {
+			return academy.Attempt{}, academy.ErrConflict
+		}
 	}
 	if state != "ACTIVE" || !submissionOpen {
 		return academy.Attempt{}, academy.ErrState
@@ -892,6 +929,9 @@ func (c *Checker) AcademySubmitAttempt(actor, enrollmentID, lessonID, response s
  WHERE enrollment_id=$1::uuid AND lesson_id=$2::uuid`, enrollmentID, lessonID).Scan(&attemptCount, &blockingAttempt)
 	if err != nil {
 		return academy.Attempt{}, err
+	}
+	if expected > 0 && expected != attemptCount+1 {
+		return academy.Attempt{}, academy.ErrConflict
 	}
 	if attemptCount >= maxAttempts {
 		return academy.Attempt{}, academy.ErrState
