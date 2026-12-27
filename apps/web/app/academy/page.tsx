@@ -4,6 +4,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "reac
 import AcademyLearningNotifications from "../../src/academy-learning-notifications";
 import AcademyHistoryDownload from "../../src/academy-history-download";
 import AcademyAppealReview from "./academy-appeal-review";
+import AcademyEducationalOutcomes from "./academy-educational-outcomes";
 import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import {AcademySellerBankHistoryView} from "../../src/academy-seller-bank-history";
@@ -12,6 +13,7 @@ import {bankPaymentURL,bankUUID,requireBankStatus,type BankRedirect} from "../..
 import "./academy-workspace.css";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -121,6 +123,10 @@ export default function AcademyPage(){
  const [lessonKind,setLessonKind]=useState<Lesson["kind"]>("VIDEO");
  const [moduleID,setModuleID]=useState("");
  const [passingScore,setPassingScore]=useState(80);
+ const [assessmentExact,setAssessmentExact]=useState<Record<string,AssessmentSnapshot>>({});
+ const [assessmentPending,setAssessmentPending]=useState<Record<string,AssessmentIntent>>({});
+ const [assessmentConflicts,setAssessmentConflicts]=useState<Record<string,boolean>>({});
+ const assessmentLock=useRef(false);
  const [attemptResponse,setAttemptResponse]=useState<Record<string,string>>({});
  const [learnerAttempts,setLearnerAttempts]=useState<LearnerAttempt[]>([]);
  const [attemptHistoryError,setAttemptHistoryError]=useState(false);
@@ -168,7 +174,7 @@ export default function AcademyPage(){
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;
   setCourse(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
-  setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
+  setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
@@ -551,6 +557,59 @@ export default function AcademyPage(){
   setLessons(data);setLearnerAttempts(historyResult.items);setAttemptHistoryError(!historyResult.ok);
   setLearnerAppeals(appealList.items);setModules([]);
   setCohorts(cohortResult.items);setCohortError(!cohortResult.ok);setAppealError(!appealList.ok);
+ }
+ const assessmentRequest=(path:string,body:unknown|undefined,owner:string)=>api<unknown>(path,body,{"X-Academy-Identity":owner},AbortSignal.timeout(15000));
+ function mergeAssessment(snapshot:AssessmentSnapshot){
+  setAssessmentExact(previous=>({...previous,[snapshot.lesson_id]:snapshot}));
+  setLearnerAttempts(previous=>[...previous.filter(a=>a.lesson_id!==snapshot.lesson_id),...snapshot.attempts]);
+  const ids=new Set(snapshot.attempts.map(a=>a.id));setLearnerAppeals(previous=>[...previous.filter(a=>!ids.has(a.attempt_id)),...snapshot.appeals]);
+ }
+ function exactAssessment(item:Enrollment,lesson:string){
+  const value=assessmentExact[lesson];return value&&value.identity_id===enrollmentOwner.current&&value.enrollment_id===item.id?value:undefined;
+ }
+ async function refreshAssessment(item:Enrollment,lesson:string){
+  const epoch=projectionEpoch.current,owner=enrollmentOwner.current;if(!owner||assessmentLock.current)return;
+  assessmentLock.current=true;setBusy(true);try{
+   const snapshot=await readAssessment(assessmentRequest,owner,item.id,lesson);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current)mergeAssessment(snapshot);
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setNotice("Не удалось подтвердить историю задания.");}}
+  finally{assessmentLock.current=false;setBusy(false);}
+ }
+ async function submitExactAssessment(item:Enrollment,lesson:string){
+  if(assessmentLock.current)return;const snapshot=exactAssessment(item,lesson),owner=enrollmentOwner.current;
+  if(!snapshot||!owner)return;
+  const epoch=projectionEpoch.current,current=()=>epoch===projectionEpoch.current&&owner===enrollmentOwner.current;
+  let intent=assessmentPending[lesson];
+  try{if(!intent||intent.owner!==owner||intent.enrollment!==item.id)intent=createAssessmentIntent(snapshot,attemptResponse[lesson]||"");}
+  catch(error){setNotice(error instanceof Error?error.message:"Новая попытка недоступна.");return;}
+  setAssessmentPending(previous=>({...previous,[lesson]:intent}));setAssessmentConflicts(previous=>({...previous,[lesson]:false}));assessmentLock.current=true;setBusy(true);
+  try{
+   const result=await confirmAssessment(assessmentRequest,intent);if(!current())return;mergeAssessment(result.snapshot);
+   setAssessmentPending(previous=>{const next={...previous};delete next[lesson];return next;});setAttemptResponse(previous=>({...previous,[lesson]:""}));
+   setNotice(result.confirmed.result==="PENDING"?"Работа отправлена на проверку.":result.confirmed.result==="FAILED"?"Предыдущая попытка найдена. Она уже проверена и не зачтена.":"Предыдущая попытка найдена и зачтена.");
+  }catch(error){if(!current())return;if(academyAuthorityRejected(error,true))closeChangedLearning(error);else if((error as {status?:number})?.status===409){setAssessmentConflicts(previous=>({...previous,[lesson]:true}));setNotice("Сервер отклонил повтор. Проверьте конфликт и точный номер попытки, прежде чем начинать новую.");}else setNotice("Отправка не подтверждена. Повторите подтверждение той же попытки, не создавая новую.");}
+  finally{assessmentLock.current=false;setBusy(false);}
+ }
+ async function resolveAssessmentConflict(item:Enrollment,lesson:string){
+  const owner=enrollmentOwner.current,intent=assessmentPending[lesson];
+  if(!owner||!intent||intent.owner!==owner||intent.enrollment!==item.id||!assessmentConflicts[lesson]||assessmentLock.current)return;
+  const epoch=projectionEpoch.current,current=()=>epoch===projectionEpoch.current&&owner===enrollmentOwner.current;
+  assessmentLock.current=true;setBusy(true);
+  try{const result=await reconcileAssessmentConflict(assessmentRequest,intent);if(!current())return;mergeAssessment(result.snapshot);
+   if(!result.occupied){setNotice("Эта попытка пока не найдена. Повторная отправка не выполнялась.");return;}
+   setAssessmentPending(previous=>{const next={...previous};delete next[lesson];return next;});
+   setAssessmentConflicts(previous=>({...previous,[lesson]:false}));setAttemptResponse(previous=>({...previous,[lesson]:""}));
+   setNotice("Номер попытки уже занят. Ваш повтор не подтверждён как та же работа; новая попытка не создана. Проверьте результат перед отдельной новой отправкой.");
+  }catch(error){if(current()){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setNotice("Конфликт не подтверждён. Новая попытка не создана.");}}
+  finally{assessmentLock.current=false;setBusy(false);}
+ }
+ async function submitExactAppeal(item:Enrollment,lesson:string,attempt:string,reason:string){
+  const snapshot=exactAssessment(item,lesson),owner=enrollmentOwner.current,epoch=projectionEpoch.current;
+  if(!snapshot||!owner||assessmentLock.current)return;assessmentLock.current=true;setBusy(true);
+  try{const result=await confirmAssessmentAppeal(assessmentRequest,snapshot,attempt,reason);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current){mergeAssessment(result.snapshot);setNotice("Апелляция подана.");}
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setNotice("Апелляция ещё не подтверждена. Проверьте историю задания.");}}
+  finally{assessmentLock.current=false;setBusy(false);}
  }
  async function loadLearning(item:Enrollment){
   if(!academyEnrollmentIsActive(item)){invalidateProjection();throw new Error("Доступ к обучению не подтверждён.");}
@@ -1275,16 +1334,20 @@ export default function AcademyPage(){
        Подтвердить изучение видео
       </button>
      </div>}
-     {l.available!==false&&l.kind==="ASSESSMENT"&&<section aria-label={`Результаты: ${l.title}`}>
-      {learnerAttempts.filter(a=>a.lesson_id===l.id).map(a=>
+     {l.kind==="ASSESSMENT"&&(l.available!==false||enrollmentOwner.current)&&<section aria-label={`Результаты: ${l.title}`}>
+      {enrollmentOwner.current&&<button type="button" disabled={busy} onClick={()=>void refreshAssessment(activeEnrollment,l.id)}>Проверить историю задания</button>}
+      {enrollmentOwner.current&&!exactAssessment(activeEnrollment,l.id)&&<p>Перед отправкой проверьте точную историю задания.</p>}
+      {(!enrollmentOwner.current||exactAssessment(activeEnrollment,l.id))&&<>
+      {(exactAssessment(activeEnrollment,l.id)?.attempts??learnerAttempts).filter(a=>a.lesson_id===l.id).map(a=>
        <p key={a.id}>Попытка {a.attempt_no}: {a.result==="PENDING"?"Ожидает проверки":a.result==="PASSED"?"Зачтено":"Не зачтено"}
         {a.score!==undefined?` · ${a.score}/100`:""}</p>)}
-      {learnerAttempts.filter(a=>a.lesson_id===l.id&&(a.result==="FAILED"||a.result==="PASSED")).map(a=>
+      {(exactAssessment(activeEnrollment,l.id)?.attempts??learnerAttempts).filter(a=>a.lesson_id===l.id&&(a.result==="FAILED"||a.result==="PASSED")).map(a=>
        <div key={`appeal-${a.id}`}>
-        {learnerAppeals.some(x=>x.attempt_id===a.id)?
-         <p>Апелляция: {academyAppealStateLabel(learnerAppeals.find(x=>x.attempt_id===a.id)?.state)}</p>:appealError?
+        {(exactAssessment(activeEnrollment,l.id)?.appeals??learnerAppeals).some(x=>x.attempt_id===a.id)?
+         <p>Апелляция: {academyAppealStateLabel((exactAssessment(activeEnrollment,l.id)?.appeals??learnerAppeals).find(x=>x.attempt_id===a.id)?.state)}</p>:(!enrollmentOwner.current&&appealError)?
          <p role="alert">История апелляций временно недоступна. Повторная подача заблокирована до проверки.</p>:
          <form onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);
+          if(enrollmentOwner.current){void submitExactAppeal(activeEnrollment,l.id,a.id,String(form.get("reason")||""));return;}
           void act(()=>api<LearnerAppeal>(`/v1/academy/attempts/${a.id}/appeals`,{
            reason:String(form.get("reason")||"")
           }),async()=>{if(await loadLearning(activeEnrollment))setNotice("Апелляция подана.")})}}>
@@ -1292,9 +1355,10 @@ export default function AcademyPage(){
           <button disabled={busy}>Оспорить оценку</button>
          </form>}
        </div>)}
-      {learnerAttempts.some(a=>a.lesson_id===l.id&&(a.result==="PENDING"||a.result==="PASSED"))
-       ?<p>Новая попытка недоступна до завершения проверки или после зачёта.</p>
-       :<form onSubmit={e=>{e.preventDefault();void act(
+      {assessmentPending[l.id]?.enrollment===activeEnrollment.id?<>{assessmentConflicts[l.id]?<button disabled={busy} onClick={()=>void resolveAssessmentConflict(activeEnrollment,l.id)}>Проверить конфликт попытки</button>:<button disabled={busy} onClick={()=>void submitExactAssessment(activeEnrollment,l.id)}>Повторить подтверждение той же попытки</button>}</>:
+       (exactAssessment(activeEnrollment,l.id)?.attempts??learnerAttempts).some(a=>a.lesson_id===l.id&&(a.result==="PENDING"||a.result==="PASSED"))||Boolean(exactAssessment(activeEnrollment,l.id)&&!exactAssessment(activeEnrollment,l.id)?.can_submit)
+       ?<p>Новая попытка сейчас недоступна: проверьте срок, лимит попыток и результат проверки.</p>
+       :<form onSubmit={e=>{e.preventDefault();if(enrollmentOwner.current){void submitExactAssessment(activeEnrollment,l.id);return;}void act(
         ()=>api<{id:string}>(`/v1/academy/enrollments/${activeEnrollment.id}/assessments/${l.id}/attempts`,
         {response:attemptResponse[l.id]||""}),async a=>{
          setAttemptResponse(previous=>({...previous,[l.id]:""}));
@@ -1304,8 +1368,9 @@ export default function AcademyPage(){
         <label htmlFor={`attempt-${l.id}`}>Ответ</label>
         <textarea id={`attempt-${l.id}`} value={attemptResponse[l.id]||""}
          onChange={e=>setAttemptResponse(previous=>({...previous,[l.id]:e.target.value}))} required/>
-        <button disabled={busy}>Отправить на проверку</button>
+        <button disabled={busy||activeEnrollment.state!=="ACTIVE"||l.available===false}>Отправить на проверку</button>
        </form>}
+      </>}
      </section>}
      {l.available!==false&&l.kind==="READING"&&<button disabled={busy||l.completed} onClick={()=>void act(
       ()=>api(`/v1/academy/enrollments/${activeEnrollment.id}/lessons/${l.id}/complete`,{}),
@@ -1330,6 +1395,8 @@ export default function AcademyPage(){
   </section>}
   {view==="reports"&&<AcademySellerBankHistoryView onSessionLost={invalidateIdentityViews}/>}
   {view==="reviews"&&<AcademyAppealReview key={appealReviewGeneration}/>}
+  {view==="reviews"&&<AcademyEducationalOutcomes key={`grades:${appealReviewGeneration}`} kind="GRADE"/>}
+  {view==="reviews"&&<AcademyEducationalOutcomes key={`appeals:${appealReviewGeneration}`} kind="APPEAL"/>}
   {view==="reviews"&&<section id="academy-reviews" className="how-section"><h2>Проверка заданий преподавателем</h2>
    {reviewError&&<p role="alert">Очередь проверки работ недоступна: {reviewError}. Проверка новых оценок заблокирована до подтверждения прав.</p>}
    <div className="how-grid">{pendingReviews.map(item=><article className="panel" key={item.attempt_id}>

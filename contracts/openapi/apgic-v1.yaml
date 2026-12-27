@@ -212,6 +212,63 @@ paths:
         '403': { description: Owner unavailable }
         '404': { description: Enrollment or cursor not found }
         '503': { description: Canonical owner unavailable }
+  /v1/academy/enrollments/{enrollmentID}/assessments/{lessonID}/attempts:
+    parameters:
+      - {name: enrollmentID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: lessonID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+    get:
+      operationId: readAcademyAssessmentReadback
+      responses:
+        '200':
+          description: Exact signed learner assessment history and appeals, without submitted answers or reviewer evidence.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAssessmentReadback'}
+        '401': {description: Signed session required}
+        '403': {description: Identity mismatch}
+        '404': {description: Exact lesson history unavailable to caller}
+    post:
+      operationId: submitAcademyAssessmentAttempt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response]
+              properties:
+                response: {type: string, minLength: 1, maxLength: 30000}
+                expected_attempt_no: {type: integer, minimum: 1, maximum: 100, description: Immutable expected ordinal; same body replays existing attempt, changed body conflicts. Omission preserves legacy behavior.}
+      responses:
+        '201':
+          description: Canonical attempt or exact prior receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyLearningHistoryAttempt'}
+        '400': {description: Invalid submission}
+        '401': {description: Signed session required}
+        '403': {description: Identity mismatch or access revoked}
+        '404': {description: Enrollment or lesson not found}
+        '409': {description: Ordinal conflict or current assessment state does not allow submission}
+  /v1/academy/review/history:
+    get:
+      operationId: readAcademyEducationalOutcomes
+      parameters:
+        - {name: kind, in: query, required: true, schema: {type: string, enum: [GRADE, APPEAL]}}
+        - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: selected, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Owner-bound immutable completed grade or terminal appeal history; exact selection includes the original decision evidence reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyEducationalOutcomePage'}
+        '400': {description: Invalid cursor or selection}
+        '401': {description: Signed session required}
+        '403': {description: Current authority denied}
+        '404': {description: Foreign or missing cursor or decision}
   /v1/academy/bank/orders:
     get:
       operationId: getAcademyBankOrderHistory
@@ -1414,11 +1471,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/specialist/schedule-policy:
+    get:
+      operationId: readMySpecialistSchedulePolicy
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current owner and optional canonical IANA working-time policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistSchedulePolicyView' }
+        '401': { description: Signed session required }
+        '403': { description: Current specialist identity mismatch }
+    put:
+      operationId: saveMySpecialistSchedulePolicy
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistSchedulePolicy' }
+      responses:
+        '204': { description: Policy saved without rewriting booked history }
+        '400': { description: Invalid schedule policy }
+        '401': { description: Signed session required }
+        '403': { description: Current specialist identity mismatch }
+  /v1/specialist/slots/{id}:
+    patch:
+      operationId: changeMyUnusedSpecialistSlot
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistBookableSlotCreateRequest' }
+      responses:
+        '204': { description: Unused slot replaced through canonical slot owner }
+        '403': { description: Current owner denied }
+        '409': { description: History, reservation, availability conflict }
+    delete:
+      operationId: removeMyUnusedSpecialistSlot
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Unused slot removed; historical slots never rewritten }
+        '403': { description: Current owner denied }
+        '409': { description: History or reservation conflict }
   /v1/specialist/offers:
     get:
       operationId: listMySpecialistBookableOffers
       security:
         - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Owner-only immutable price versions (including paused history)
@@ -1498,6 +1616,7 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - { name: X-Specialist-Schedule-Identity, in: header, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
@@ -3567,6 +3686,7 @@ components:
       required: [slot_id, editable, bookable, priority, availability, starts_at, ends_at]
       properties:
         slot_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid }
         editable: { type: boolean }
         bookable: { type: boolean }
         priority: { type: boolean }
@@ -3623,6 +3743,58 @@ components:
         course_title: { type: string }
         created_at: { type: string, format: date-time }
         state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+    AcademyEducationalOutcomePage:
+      type: object
+      required: [identity_id, kind, items]
+      properties:
+        identity_id: {type: string, format: uuid}
+        kind: {type: string, enum: [GRADE, APPEAL]}
+        next_cursor: {type: string, format: uuid}
+        items:
+          type: array
+          maxItems: 10
+          items: {$ref: '#/components/schemas/AcademyEducationalOutcome'}
+    AcademyEducationalOutcome:
+      type: object
+      required: [id, attempt_id, course_title, lesson_title, attempt_no, rubric_version, original_result, original_score, decision, decided_at]
+      properties:
+        id: {type: string, format: uuid}
+        attempt_id: {type: string, format: uuid}
+        course_title: {type: string}
+        lesson_title: {type: string}
+        attempt_no: {type: integer, minimum: 1}
+        rubric_version: {type: string}
+        original_result: {type: string, enum: [FAILED, PASSED]}
+        original_score: {type: integer, minimum: 0, maximum: 100}
+        decision: {type: string, enum: [FAILED, PASSED, UPHELD, REJECTED]}
+        decided_at: {type: string, format: date-time}
+        evidence_ref: {type: string, description: Own persisted decision evidence reference; exact selection only.}
+    AcademyAssessmentReadback:
+      type: object
+      required: [identity_id, enrollment_id, lesson_id, can_submit, attempts, appeals]
+      properties:
+        identity_id: {type: string, format: uuid}
+        enrollment_id: {type: string, format: uuid}
+        lesson_id: {type: string, format: uuid}
+        can_submit: {type: boolean}
+        next_attempt_no: {type: integer, minimum: 1, maximum: 100}
+        attempts:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/AcademyLearningHistoryAttempt'}
+        appeals:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, attempt_id, state, reason, submitted_at]
+            properties:
+              id: {type: string, format: uuid}
+              attempt_id: {type: string, format: uuid}
+              state: {type: string}
+              reason: {type: string}
+              submitted_at: {type: string, format: date-time}
+              resolved_at: {type: string, format: date-time}
     AcademyLearningHistoryExport:
       type: object
       additionalProperties: false
@@ -4522,6 +4694,30 @@ components:
         product_id: { type: string }
         topic_id: { type: string }
         price_minor: { type: integer, minimum: 1 }
+    SpecialistSchedulePolicyView:
+      type: object
+      required: [identity_id, policy]
+      properties:
+        identity_id: { type: string, format: uuid }
+        policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+    SpecialistSchedulePolicy:
+      type: object
+      required: [timezone, working_days, start_minute, end_minute, break_start, break_end, max_meetings, duty_start, duty_end, priority_start, priority_end]
+      properties:
+        timezone: { type: string }
+        working_days: { type: integer, minimum: 1, maximum: 127 }
+        start_minute: { type: integer, minimum: 0, maximum: 1439 }
+        end_minute: { type: integer, minimum: 1, maximum: 1440 }
+        break_start: { type: integer, minimum: 0, maximum: 1439 }
+        break_end: { type: integer, minimum: 0, maximum: 1440 }
+        max_meetings: { type: integer, minimum: 1, maximum: 100 }
+        duty_start: { type: integer, minimum: 0, maximum: 1439 }
+        duty_end: { type: integer, minimum: 0, maximum: 1440 }
+        priority_start: { type: integer, minimum: 0, maximum: 1439 }
+        priority_end: { type: integer, minimum: 0, maximum: 1440 }
     SpecialistBookableSlot:
       type: object
       additionalProperties: false

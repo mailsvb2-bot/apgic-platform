@@ -8,6 +8,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await page.setViewportSize({width:390,height:844});
  const date=new Date();date.setDate(15);date.setHours(12,0,0,0);
  const end=new Date(date.getTime()+3600000);
+ await page.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:"123e4567-e89b-42d3-a456-426614174000",policy:null}}));
  await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{
   slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:date.toISOString(),ends_at:end.toISOString()
  }])}));
@@ -124,6 +125,7 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
 
  test("operational overview distinguishes unavailable data from an empty practice",async({page})=>{
  let unavailable=true;
+ await page.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:"123e4567-e89b-42d3-a456-426614174000",policy:null}}));
  await page.route("**/v1/specialist/workspace?*",r=>unavailable?r.fulfill({status:503,json:{}}):r.fulfill({json:specialistWorkspaceFixture(r,[])}));
  await page.goto("/specialist");
  await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Обзор практики"}).click();
@@ -200,6 +202,7 @@ test("calendar rejects damaged provider rows and recovers without hiding valid p
  const end=new Date(start.getTime()+3600000);
  const valid={slot_id:"slot",booking_id:booking,order_id:order,booking_state:"COMPLETED",consultation_state:"COMPLETED",starts_at:start.toISOString(),ends_at:end.toISOString()};
  let entry:unknown={...valid,starts_at:"not a timestamp"};
+ await page.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:"123e4567-e89b-42d3-a456-426614174000",policy:null}}));
  await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[entry])}));
  await page.route("**/v1/finance/orders/"+order+"/status",r=>r.fulfill({json:{
   order_id:order,execution_owner:"EXTERNAL_PROVIDER",currency:"RUB",total_amount_minor:500000,
@@ -319,6 +322,7 @@ test("specialist calendar discards prior account slot-offer response on session 
  const first="123e4567-e89b-42d3-a456-426614174000",second="123e4567-e89b-42d3-a456-426614174003";
  let owner=first,started=false,release:()=>void=()=>{};
  const delayed=new Promise<void>(resolve=>{release=resolve;});
+ await page.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:owner,policy:null}}));
  await page.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[],owner)}));
  await page.route("**/v1/specialist/offers",async r=>{started=true;await delayed;await r.fulfill({json:{offers:[{id:"old-owner-offer",topic_id:"anxiety",state:"ACTIVE"}]}});});
  await page.goto("/specialist");

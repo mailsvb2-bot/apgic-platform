@@ -46,6 +46,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	registerAcademyHistoryExport(mux, store, sessions, sessionConfigErr)
 	registerAcademyNotificationPreferences(mux, store, sessions, sessionConfigErr)
 	registerAcademyAppeals(mux, store, sessions, sessionConfigErr)
+	registerAcademyEducationalOutcomes(mux, store, sessions, sessionConfigErr)
 	registerAcademySchedules(mux, store, sessions, sessionConfigErr)
 	registerAcademyLearnerAttempts(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/academy/courses", func(w http.ResponseWriter, r *http.Request) {
@@ -303,12 +304,30 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			return
 		}
 		var input struct {
-			Response string `json:"response"`
+			Response          string `json:"response"`
+			ExpectedAttemptNo *int   `json:"expected_attempt_no,omitempty"`
 		}
 		if !academyRead(w, r, &input) {
 			return
 		}
-		attempt, err := store.AcademySubmitAttempt(identity, r.PathValue("enrollmentID"), r.PathValue("lessonID"), input.Response)
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != identity {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		var attempt academy.Attempt
+		var err error
+		if input.ExpectedAttemptNo == nil {
+			attempt, err = store.AcademySubmitAttempt(identity, r.PathValue("enrollmentID"), r.PathValue("lessonID"), input.Response)
+		} else {
+			submitter, available := store.(interface {
+				AcademySubmitAttemptExpected(string, string, string, string, int) (academy.Attempt, error)
+			})
+			if !available {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			attempt, err = submitter.AcademySubmitAttemptExpected(identity, r.PathValue("enrollmentID"), r.PathValue("lessonID"), input.Response, *input.ExpectedAttemptNo)
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return

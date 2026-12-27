@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import {liveEventProxyOrigin,consultationPackageProxyMutation} from "../../../src/live-event-proxy-origin";
+import {liveEventProxyOrigin,consultationPackageProxyMutation,specialistSlotProxyPatch} from "../../../src/live-event-proxy-origin";
 
 const origin = process.env.APGIC_API_ORIGIN ?? "http://127.0.0.1:43111";
 
@@ -14,16 +14,17 @@ async function proxy(
   headers.delete("host");
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const packageMutation=consultationPackageProxyMutation(request.method,path);
+  const specialistSlotPatch=specialistSlotProxyPatch(request.method,path);
   const captureObservation=request.method==="POST"&&path.length===5&&path[0]==="finance"&&path[1]==="operations"&&path[2]==="capture-attempts"&&path[4]==="observation";
-  if(hasBody&&(path[0]==="live-events"||packageMutation||captureObservation)){
+  if(hasBody&&(path[0]==="live-events"||packageMutation||captureObservation||specialistSlotPatch)){
     try{
       // Origin-less native signed calls remain supported. An actual browser
       // mutation advertising Fetch Metadata must carry its same-origin Origin.
-      if((packageMutation||captureObservation)&&headers.has("sec-fetch-site")&&!headers.get("origin"))throw new Error("PACKAGE_ORIGIN_REQUIRED");
+      if((packageMutation||captureObservation||specialistSlotPatch)&&headers.has("sec-fetch-site")&&!headers.get("origin"))throw new Error("PACKAGE_ORIGIN_REQUIRED");
       const normalized=liveEventProxyOrigin(headers.get("origin"),request.headers.get("host"),target);
       if(normalized!==null)headers.set("Origin",normalized);
     }catch{
-      return Response.json({code:captureObservation?"AUTH_PERMISSION_DENIED":packageMutation?"CONSULTATION_PACKAGE_DENIED":"LIVE_EVENT_FORBIDDEN",message_safe:"Недостаточно прав."},{status:403,headers:{"Cache-Control":"no-store"}});
+      return Response.json({code:captureObservation?"AUTH_PERMISSION_DENIED":packageMutation?"CONSULTATION_PACKAGE_DENIED":specialistSlotPatch?"SPECIALIST_SCHEDULE_DENIED":"LIVE_EVENT_FORBIDDEN",message_safe:"Недостаточно прав."},{status:403,headers:{"Cache-Control":"no-store"}});
     }
   }
   const response = await fetch(target, {
@@ -44,3 +45,10 @@ export const GET = proxy;
 export const POST = proxy;
 export const PUT = proxy;
 export const DELETE = proxy;
+
+// Do not widen unrelated PATCH routes through the public Next catch-all.
+export async function PATCH(request:NextRequest,context:{params:Promise<{path:string[]}>}){
+  const {path}=await context.params;
+  if(!specialistSlotProxyPatch(request.method,path))return Response.json({code:"METHOD_NOT_ALLOWED",message_safe:"Метод недоступен."},{status:405,headers:{"Cache-Control":"no-store"}});
+  return proxy(request,context);
+}

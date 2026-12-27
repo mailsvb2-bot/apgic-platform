@@ -14,7 +14,8 @@ test("client and specialist agree on exact minute without changing order or comm
    return r.fulfill({json:{identity_id:identity,orders:[]}});
   });
   await p.route("**/v1/client/personal",r=>r.fulfill({json:{identity_id:identity,as_of:new Date().toISOString(),preferences:{display_name:"Тест",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),specialist_name:"Ирина",specialist_profession:"PSYCHOLOGIST"}],history:[],requests:[]}}));
-  await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{slot_id:"live-slot",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}],identity)}));
+  await p.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:identity,policy:null}}));
+  await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{slot_id:"123e4567-e89b-42d3-a456-426614174004",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}],identity)}));
   const row=()=>({id:proposalID,booking_id:booking,original_start:original,original_end:ends(original),proposed_start:proposal,created_at:start.toISOString(),mine:role===proposer,state});
   await p.route("**/v1/bookings/"+booking+"/reschedule-requests",r=>{
    if(r.request().method()==="POST"){
@@ -64,6 +65,7 @@ test("client and specialist agree on exact minute without changing order or comm
  // Specialist initiator also converges, rather than reverting to the
  // historical accepted row for the first move.
  await specialist.clock.fastForward(61000);
- const label=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short"}).format(earlier);
+ await expect(section.getByText("UTC",{exact:true})).toBeVisible();
+ const label=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"}).format(earlier);
  await expect(section.getByText(label,{exact:false})).toBeVisible();
 });

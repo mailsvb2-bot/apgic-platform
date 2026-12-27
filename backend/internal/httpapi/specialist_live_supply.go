@@ -45,7 +45,7 @@ func registerSpecialistBookableOffers(
 		writeJSON(w, http.StatusCreated, offer)
 	})
 	mux.HandleFunc("GET /v1/specialist/offers", func(w http.ResponseWriter, r *http.Request) {
-		identityID, valid := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, valid := specialistScheduleIdentity(w, r, sessions, sessionConfigErr)
 		if !valid {
 			return
 		}
@@ -58,7 +58,7 @@ func registerSpecialistBookableOffers(
 		writeJSON(w, http.StatusOK, map[string]any{"offers": offers})
 	})
 	mux.HandleFunc("POST /v1/specialist/offers/{id}/slots", func(w http.ResponseWriter, r *http.Request) {
-		identityID, valid := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, valid := specialistScheduleIdentity(w, r, sessions, sessionConfigErr)
 		if !valid {
 			return
 		}

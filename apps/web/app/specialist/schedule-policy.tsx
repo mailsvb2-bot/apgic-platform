@@ -1,41 +1,47 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,initialSchedulePolicy,parseSchedulePolicy,schedulePolicyValid,sameSchedulePolicy,type SchedulePolicy as Policy} from "../../../../packages/contracts/src/specialist-calendar";
 
-type Policy={timezone:string;working_days:number;start_minute:number;end_minute:number;break_start:number;break_end:number;max_meetings:number;duty_start:number;duty_end:number;priority_start:number;priority_end:number};
 const days=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
-const initial=():Policy=>({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC",working_days:31,start_minute:540,end_minute:1080,break_start:0,break_end:0,max_meetings:6,duty_start:0,duty_end:0,priority_start:0,priority_end:0});
+const initial=()=>initialSchedulePolicy("UTC");
 function timeLabel(n:number){return String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");}
 function minutes(s:string){const [h,m]=s.split(":").map(Number);return h*60+m;}
-async function readPolicy(signal?:AbortSignal):Promise<Policy|null>{
- const res=await fetch("/v1/specialist/schedule-policy",{credentials:"include",cache:"no-store",signal});
+async function readPolicy(identity:string,signal?:AbortSignal):Promise<Policy|null>{
+ const res=await fetch("/v1/specialist/schedule-policy",{credentials:"include",cache:"no-store",headers:{[OWNER_HEADER]:identity},signal});
  if(!res.ok)throw Error("Не удалось получить политику расписания.");
- const body=await res.json();
- if(!("policy" in body))throw Error("Сервер не подтвердил политику расписания.");
+ const body=parseSchedulePolicy(await res.json(),identity);
+ if(!body)throw Error("Сервер не подтвердил владельца политики расписания.");
  return body.policy;
 }
-export function SchedulePolicyEditor({onSaved}:{onSaved:()=>void}){
+export function SchedulePolicyEditor({onSaved,expectedIdentity}:{onSaved:(policy:Policy)=>void;expectedIdentity:string}){
  const [open,setOpen]=useState(false),[p,setP]=useState<Policy|null>(null),[busy,setBusy]=useState(false);
  const [message,setMessage]=useState(""),[error,setError]=useState("");
- const lock=useRef(false);
+ const lock=useRef(false),epoch=useRef(0);
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();
   setBusy(true);setError("");setMessage("");setP(null);
-  void readPolicy(controller.signal).then(value=>{if(!controller.signal.aborted){setP(value??initial());setMessage(value?"":"Политика ещё не настроена. Ограничения начнут действовать после сохранения.");}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
-  return()=>controller.abort();
- },[open]);
+  void readPolicy(expectedIdentity,controller.signal).then(value=>{if(!controller.signal.aborted){setP(value??initial());setMessage(value?"":"Политика ещё не настроена. Ограничения начнут действовать после сохранения.");}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
+  return()=>{controller.abort();epoch.current++;};
+ },[open,expectedIdentity]);
  async function save(){
   if(!p||lock.current)return;
+  if(!schedulePolicyValid(p)){setError("Проверьте часовой пояс, рабочие дни, часы, перерыв и лимит.");return;}
+  const draft=p,generation=epoch.current,current=()=>epoch.current===generation;
   lock.current=true;setBusy(true);setError("");setMessage("");
   try{
-   const res=await fetch("/v1/specialist/schedule-policy",{method:"PUT",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});
-   if(!res.ok)throw Error("Политика не сохранена. Проверьте рабочие дни, часы, перерыв и лимит.");
-   const actual=await readPolicy();
-   if(!actual||Object.keys(p).some(key=>actual[key as keyof Policy]!==p[key as keyof Policy]))throw Error("Сохранение не подтверждено повторным чтением.");
-   setP(actual);setMessage("Политика сохранена и подтверждена сервером.");onSaved();
-  }catch(e){setError(e instanceof Error?e.message:"Не удалось сохранить политику.");}
-  finally{lock.current=false;setBusy(false);}
+   let acknowledgement=false;
+   try{
+    const res=await fetch("/v1/specialist/schedule-policy",{method:"PUT",credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:expectedIdentity},body:JSON.stringify(draft)});
+    if(res.status===401||res.status===403)throw Error("Сессия специалиста изменилась.");
+    acknowledgement=res.ok;
+   }catch(cause){if(cause instanceof Error&&cause.message==="Сессия специалиста изменилась.")throw cause;}
+   const actual=await readPolicy(expectedIdentity);
+   if(!actual||!sameSchedulePolicy(actual,draft))throw Error("Сохранение не подтверждено повторным чтением.");
+   if(current()){setP(actual);setMessage(acknowledgement?"Политика сохранена и подтверждена сервером.":"Точная политика уже действует; исходный ответ не подтверждён.");onSaved(actual);}
+  }catch(e){if(current())setError(e instanceof Error?e.message:"Не удалось сохранить политику.");}
+  finally{if(current()){lock.current=false;setBusy(false);}}
  }
  return <section aria-label="Политика рабочего времени">
   <button type="button" disabled={busy} onClick={()=>setOpen(!open)} aria-expanded={open}>Настройки рабочего времени</button>
@@ -47,13 +53,13 @@ export function SchedulePolicyEditor({onSaved}:{onSaved:()=>void}){
    <label>Часовой пояс <input required value={p.timezone} onChange={e=>setP({...p,timezone:e.target.value})}/></label>
    <div>{days.map((day,i)=><label key={day}><input type="checkbox" checked={Boolean(p.working_days&(1<<i))} onChange={e=>setP({...p,working_days:e.target.checked?p.working_days|(1<<i):p.working_days&~(1<<i)})}/>{day} </label>)}</div>
    <label>Начало рабочего дня <input required type="time" value={timeLabel(p.start_minute)} onChange={e=>setP({...p,start_minute:minutes(e.target.value)})}/></label>
-   <label>Конец рабочего дня <input required type="time" value={timeLabel(Math.min(p.end_minute,1439))} onChange={e=>setP({...p,end_minute:minutes(e.target.value)})}/></label>
+   <label>Конец рабочего дня <input required type="time" value={timeLabel(Math.min(p.end_minute,1439))} onChange={e=>setP({...p,end_minute:minutes(e.target.value)})}/>{p.end_minute===1440?" · 24:00":null}<button type="button" onClick={()=>setP({...p,end_minute:1440})}>До полуночи</button></label>
    <label><input type="checkbox" checked={p.break_end>p.break_start} onChange={e=>setP({...p,break_start:e.target.checked?720:0,break_end:e.target.checked?780:0})}/> Перерыв</label>
-   {p.break_end>p.break_start&&<><label>Начало перерыва <input required type="time" value={timeLabel(p.break_start)} onChange={e=>setP({...p,break_start:minutes(e.target.value)})}/></label><label>Конец перерыва <input required type="time" value={timeLabel(Math.min(p.break_end,1439))} onChange={e=>setP({...p,break_end:minutes(e.target.value)})}/></label></>}
+   {p.break_end>p.break_start&&<><label>Начало перерыва <input required type="time" value={timeLabel(p.break_start)} onChange={e=>setP({...p,break_start:minutes(e.target.value)})}/></label><label>Конец перерыва <input required type="time" value={timeLabel(Math.min(p.break_end,1439))} onChange={e=>setP({...p,break_end:minutes(e.target.value)})}/>{p.break_end===1440?" · 24:00":null}<button type="button" onClick={()=>setP({...p,break_end:1440})}>До полуночи</button></label></>}
    <label><input type="checkbox" checked={p.duty_end>p.duty_start} onChange={e=>setP({...p,duty_start:e.target.checked?p.start_minute:0,duty_end:e.target.checked?p.end_minute:0})}/> Отдельные часы дежурства</label>
-   {p.duty_end>p.duty_start&&<><label>Начало дежурства <input required type="time" value={timeLabel(p.duty_start)} onChange={e=>setP({...p,duty_start:minutes(e.target.value)})}/></label><label>Конец дежурства <input required type="time" value={timeLabel(Math.min(p.duty_end,1439))} onChange={e=>setP({...p,duty_end:minutes(e.target.value)})}/></label></>}
+   {p.duty_end>p.duty_start&&<><label>Начало дежурства <input required type="time" value={timeLabel(p.duty_start)} onChange={e=>setP({...p,duty_start:minutes(e.target.value)})}/></label><label>Конец дежурства <input required type="time" value={timeLabel(Math.min(p.duty_end,1439))} onChange={e=>setP({...p,duty_end:minutes(e.target.value)})}/>{p.duty_end===1440?" · 24:00":null}<button type="button" onClick={()=>setP({...p,duty_end:1440})}>До полуночи</button></label></>}
    <label><input type="checkbox" checked={p.priority_end>p.priority_start} onChange={e=>setP({...p,priority_start:e.target.checked?p.start_minute:0,priority_end:e.target.checked?p.end_minute:0})}/> Предпочтительные часы записи</label>
-   {p.priority_end>p.priority_start&&<><label>Начало предпочтительного интервала <input required type="time" value={timeLabel(p.priority_start)} onChange={e=>setP({...p,priority_start:minutes(e.target.value)})}/></label><label>Конец предпочтительного интервала <input required type="time" value={timeLabel(Math.min(p.priority_end,1439))} onChange={e=>setP({...p,priority_end:minutes(e.target.value)})}/></label></>}
+   {p.priority_end>p.priority_start&&<><label>Начало предпочтительного интервала <input required type="time" value={timeLabel(p.priority_start)} onChange={e=>setP({...p,priority_start:minutes(e.target.value)})}/></label><label>Конец предпочтительного интервала <input required type="time" value={timeLabel(Math.min(p.priority_end,1439))} onChange={e=>setP({...p,priority_end:minutes(e.target.value)})}/>{p.priority_end===1440?" · 24:00":null}<button type="button" onClick={()=>setP({...p,priority_end:1440})}>До полуночи</button></label></>}
    <label>Максимум встреч в день <input type="number" min={1} max={100} required value={p.max_meetings} onChange={e=>setP({...p,max_meetings:Number(e.target.value)})}/></label>
    <button type="submit">Сохранить политику</button>
    </fieldset>

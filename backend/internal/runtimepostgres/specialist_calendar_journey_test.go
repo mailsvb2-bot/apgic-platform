@@ -1,0 +1,277 @@
+package runtimepostgres
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+)
+
+// Existing live specialist owners and real signed API, never payment/provider.
+func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
+	if os.Getenv("APGIC_RUN_SPECIALIST_CALENDAR") != "1" {
+		t.Skip("explicit isolated specialist calendar fixture required")
+	}
+	databaseURL := os.Getenv("APGIC_SPECIALIST_TEST_DATABASE_URL")
+	dsn, err := url.Parse(databaseURL)
+	if err != nil || dsn.Hostname() != "127.0.0.1" || !(strings.Contains(dsn.Path, "test") || strings.Contains(dsn.Path, "proof")) {
+		t.Fatal("only isolated loopback test/proof PostgreSQL is permitted")
+	}
+	ctx := context.Background()
+	store, err := Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	newID := func() string {
+		id, e := persistentid.New()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return id
+	}
+	owner, client := newID(), newID()
+	created, err := store.UpsertProfile(owner, "Календарь проверенного специалиста", "PSYCHOLOGIST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.DeclareCapability(owner, "anxiety"); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := store.SubmitEvidence(owner, "anxiety", "DIPLOMA", "synthetic-calendar-proof")
+	if err != nil || len(profile.Evidence) == 0 {
+		t.Fatalf("evidence: %v", err)
+	}
+	if err = store.ReviewEvidence(profile.Evidence[0].ID, true, "reviewer:calendar-proof"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.ReviewProfile(owner, true, "reviewer:calendar-proof"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SavePublicDetails(ctx, owner, specialist.PublicDetails{Languages: []string{"ru"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.ReviewProfile(owner, true, "reviewer:calendar-proof"); err != nil {
+		t.Fatal(err)
+	}
+	if result, e := store.Publish(owner, "anxiety"); e != nil || !result.Allowed {
+		t.Fatalf("publication: %v", e)
+	}
+	org, err := store.CreateOrganization(owner, "Synthetic calendar organization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, err = store.CreateOrganizationDirection(owner, org.ID, "Consultations", "CONSULTATION")
+	if err != nil || len(org.Directions) == 0 {
+		t.Fatalf("direction: %v", err)
+	}
+	product, err := store.CreateOrganizationProduct(owner, org.ID, commerce.OrganizationProductDraft{
+		Name: "Calendar consultation", DirectionID: org.Directions[0].ID, CommercialOwnerRef: "organization/" + org.ID,
+		AuthorRefs: []string{"identity/" + owner}, RevenueBeneficiaryRef: "identity/" + owner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.PublishOrganizationProduct(owner, org.ID, product.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := store.CreateBookableOffer(owner, product.ID, "anxiety", 190000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := demand.NewLiveServiceWithStoresAndSpecialists(nil, store, store, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("isolated-specialist-calendar-journey-session-key-0001")
+	sign := func(actor string) *http.Cookie {
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, newID(), time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	ownerCookie, foreignCookie := sign(owner), sign(client)
+	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientPersonal: store, MobileWorkspaces: store, AccountDeletionIntake: store, ClientSessionKey: key})
+	call := func(method, path string, body any, cookie *http.Cookie, expected string) *httptest.ResponseRecorder {
+		t.Helper()
+		var encoded []byte
+		if body != nil {
+			encoded, err = json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		if expected != "" {
+			if strings.HasPrefix(path, "/v1/specialist/workspace?") {
+				r.Header.Set("X-Specialist-Workspace-Identity", expected)
+			} else {
+				r.Header.Set("X-Specialist-Schedule-Identity", expected)
+			}
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	moscow, err := time.LoadLocation("Europe/Moscow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().In(moscow).AddDate(0, 0, 2)
+	local := func(days, hour, minute int) time.Time {
+		d := base.AddDate(0, 0, days)
+		return time.Date(d.Year(), d.Month(), d.Day(), hour, minute, 0, 0, moscow).UTC()
+	}
+	policy := specialist.SchedulePolicy{Timezone: "Europe/Moscow", WorkingDays: 127, StartMinute: 540, EndMinute: 1080, MaxMeetings: 6}
+	if w := call("PUT", "/v1/specialist/schedule-policy", policy, ownerCookie, owner); w.Code != 204 {
+		t.Fatalf("save policy: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("PUT", "/v1/specialist/schedule-policy", policy, foreignCookie, owner); w.Code != 403 {
+		t.Fatalf("cross-session policy accepted: %d", w.Code)
+	}
+	readPolicy := call("GET", "/v1/specialist/schedule-policy", nil, ownerCookie, owner)
+	var p struct {
+		IdentityID string                     `json:"identity_id"`
+		Policy     *specialist.SchedulePolicy `json:"policy"`
+	}
+	if readPolicy.Code != 200 || json.Unmarshal(readPolicy.Body.Bytes(), &p) != nil || p.IdentityID != owner || p.Policy == nil || *p.Policy != policy {
+		t.Fatalf("owner policy readback: %d %s", readPolicy.Code, readPolicy.Body.String())
+	}
+	workspace := func(at time.Time) []specialist.WorkspaceEntry {
+		t.Helper()
+		query := url.Values{"from": {at.Add(-time.Second).Format(time.RFC3339)}, "until": {at.Add(time.Second).Format(time.RFC3339)}}.Encode()
+		w := call("GET", "/v1/specialist/workspace?"+query, nil, ownerCookie, owner)
+		var out struct {
+			IdentityID string                      `json:"identity_id"`
+			From       time.Time                   `json:"from"`
+			Until      time.Time                   `json:"until"`
+			Entries    []specialist.WorkspaceEntry `json:"entries"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.IdentityID != owner || !out.From.Equal(at.Add(-time.Second)) || !out.Until.Equal(at.Add(time.Second)) {
+			t.Fatalf("workspace owner: %d %s", w.Code, w.Body.String())
+		}
+		return out.Entries
+	}
+	bounds := func(at time.Time) map[string]string {
+		return map[string]string{"starts_at": at.Format(time.RFC3339), "ends_at": at.Add(40 * time.Minute).Format(time.RFC3339)}
+	}
+	createPath := "/v1/specialist/offers/" + offer.ID + "/slots"
+	at := local(0, 10, 42)
+	if w := call("POST", createPath, bounds(at), ownerCookie, owner); w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	rows := workspace(at)
+	if len(rows) != 1 || rows[0].OfferID != offer.ID || !rows[0].StartsAt.Equal(at) || !rows[0].Editable || !rows[0].Bookable {
+		t.Fatalf("canonical zoned slot %#v", rows)
+	}
+	old := rows[0].SlotID
+	wrongRange := url.Values{"from": {at.Add(-time.Second).Format(time.RFC3339)}, "until": {at.Add(time.Second).Format(time.RFC3339)}}.Encode()
+	if w := call("GET", "/v1/specialist/workspace?"+wrongRange, nil, foreignCookie, owner); w.Code != 403 {
+		t.Fatalf("foreign expected workspace %d", w.Code)
+	}
+	// A repeated exact create cannot create duplicate availability; exact
+	// owner-scoped readback recovers the existing slot without inventing ACK.
+	if w := call("POST", createPath, bounds(at), ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("duplicate unexpectedly accepted %d", w.Code)
+	}
+	if same := workspace(at); len(same) != 1 || same[0].SlotID != old {
+		t.Fatalf("duplicate slot %#v", same)
+	}
+	if public, e := store.PublicOffers(ctx, created.ID); e != nil || len(public) != 1 || len(public[0].Slots) != 1 || !public[0].Slots[0].StartsAt.Equal(at) {
+		t.Fatalf("public supply mismatch %#v %v", public, e)
+	}
+	if w := call("PATCH", "/v1/specialist/slots/"+old, bounds(local(0, 11, 12)), foreignCookie, owner); w.Code != 403 {
+		t.Fatalf("foreign view mutation %d", w.Code)
+	}
+	moved := local(0, 11, 12)
+	if w := call("PATCH", "/v1/specialist/slots/"+old, bounds(moved), ownerCookie, owner); w.Code != 204 {
+		t.Fatalf("move %d %s", w.Code, w.Body.String())
+	}
+	rows = workspace(moved)
+	if len(workspace(at)) != 0 || len(rows) != 1 || rows[0].SlotID == old || rows[0].OfferID != offer.ID {
+		t.Fatalf("move readback %#v", rows)
+	}
+	if public, e := store.PublicOffers(ctx, created.ID); e != nil || len(public) != 1 || len(public[0].Slots) != 1 || !public[0].Slots[0].StartsAt.Equal(moved) {
+		t.Fatalf("public moved slot %#v %v", public, e)
+	}
+	if w := call("DELETE", "/v1/specialist/slots/"+rows[0].SlotID, nil, ownerCookie, owner); w.Code != 204 || len(workspace(moved)) != 0 {
+		t.Fatalf("remove %d", w.Code)
+	}
+	if public, e := store.PublicOffers(ctx, created.ID); e != nil || len(public) != 0 {
+		t.Fatalf("removed slot public %#v %v", public, e)
+	}
+	// Hold only, no payment. Its immutable history must never be movable/deleted.
+	heldAt := local(0, 14, 0)
+	held, err := store.AddBookableSlot(owner, offer.ID, heldAt, heldAt.Add(40*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := service.CreateIntentForIdentity(client, "мне тревожно")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ConfirmIntent(intent.ID, []string{"anxiety"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.AcquireHold(intent.ID, held.ID, client); err != nil {
+		t.Fatal(err)
+	}
+	heldRows := workspace(heldAt)
+	if len(heldRows) != 1 || heldRows[0].Editable || heldRows[0].Bookable {
+		t.Fatalf("held workspace %#v", heldRows)
+	}
+	for _, method := range []string{"PATCH", "DELETE"} {
+		var body any
+		if method == "PATCH" {
+			body = bounds(local(0, 15, 0))
+		}
+		if w := call(method, "/v1/specialist/slots/"+heldRows[0].SlotID, body, ownerCookie, owner); w.Code != 409 {
+			t.Fatalf("held %s %d", method, w.Code)
+		}
+	}
+	if len(workspace(heldAt)) != 1 {
+		t.Fatal("held history removed")
+	}
+	if os.Getenv("APGIC_RUN_SPECIALIST_CALENDAR_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		cookieText := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
+		fixture, _ := json.Marshal(map[string]string{"owner": cookieText(ownerCookie), "foreign": cookieText(foreignCookie), "ownerID": owner, "foreignID": client, "offer": offer.ID, "profile": created.ID,
+			"nativeStart": local(1, 10, 0).Format(time.RFC3339), "webDesktopStart": local(2, 10, 0).In(moscow).Format("2006-01-02T15:04"), "webMobileStart": local(3, 10, 0).In(moscow).Format("2006-01-02T15:04")})
+		harness, e := filepath.Abs("../../../apps/web/e2e/specialist-calendar-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		browserCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(browserCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_SPECIALIST_CALENDAR_ORIGIN="+server.URL, "APGIC_SPECIALIST_CALENDAR_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real calendar client journey %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	t.Log("SPECIALIST_SCHEDULE_CANONICAL_OWNER_ZONE_OK")
+}
