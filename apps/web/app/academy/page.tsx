@@ -11,7 +11,7 @@ import {AcademyPurchaseHistory,bankOrderLabel,readBankHistory,readBankOrderDetai
 import {bankPaymentURL,bankUUID,requireBankStatus,type BankRedirect} from "../../../../packages/contracts/src/academy-bank-purchase.ts";
 import "./academy-workspace.css";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
-import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -179,6 +179,21 @@ export default function AcademyPage(){
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
   setView(current=>current==="home"?"catalog":current);
  },[invalidateProjection]);
+ const closeChangedLearning=useCallback((error:unknown,replacement?:Enrollment)=>{
+  navigationEpoch.current++;refreshEpoch.current++;
+  if(academyAuthorityRejected(error,true)){invalidateIdentityViews();setNotice(error instanceof Error?error.message:"Доступ к обучению не подтверждён.");return;}
+  const confirmed=replacement??academyChangedEnrollment<Enrollment>(error,enrollmentOwner.current);
+  invalidateProjection();
+  if(confirmed){
+   if(error instanceof AcademyEnrollmentChanged&&error.owner)enrollmentOwner.current=error.owner;
+   setEnrollments(existing=>academyMergeExactEnrollment(existing,[confirmed]));setLearningError("");
+  }else{
+   setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
+   setLearningError("Доступ к открытому курсу больше не подтверждён.");
+  }
+  setCertificates([]);setCertificatesUnavailable(true);setVerifiedCourseIDs([]);
+  setNotice("Доступ к открытому курсу больше не подтверждён. Откройте актуальное обучение повторно.");
+ },[invalidateIdentityViews,invalidateProjection]);
  const refresh=useCallback(async()=>{
   const epoch=++refreshEpoch.current,identity=identityEpoch.current;
   type Result<T>=PromiseSettledResult<T>;
@@ -256,12 +271,9 @@ export default function AcademyPage(){
    ()=>epoch===projectionEpoch.current&&projection.current?.kind==="learner",
    (current,data)=>{const page=requireAcademyEnrollmentPage<Enrollment>(data,enrollmentOwner.current,activeEnrollment.id);setEnrollmentProgress(page.progress??null);setEnrollments(existing=>academyMergeExactEnrollment(existing,current));},
    (error,current)=>{
-    navigationEpoch.current++;refreshEpoch.current++;
-    if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
-    invalidateProjection();setEnrollments(existing=>current?academyMergeExactEnrollment(existing,current):[]);if(!current){enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);}setCertificates([]);setCertificatesUnavailable(true);setVerifiedCourseIDs([]);
-    setLearningError("Доступ к открытому курсу больше не подтверждён. Обновите список обучений.");
+    closeChangedLearning(error,current?academyConfirmedEnrollmentReplacement(current,activeEnrollment):undefined);
    });
- },[activeEnrollment,view,invalidateIdentityViews,invalidateProjection]);
+ },[activeEnrollment,view,closeChangedLearning]);
  useEffect(()=>{
   const outline=authorOutline.current;
   if(view!=="courses"||editorStep!=="preview"||!course||!outline)return;
@@ -525,12 +537,11 @@ export default function AcademyPage(){
  }
  async function readLearningProjection(item:Enrollment){
   const current=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath("",item.id),undefined,enrollmentOwner.current?{"X-Academy-Identity":enrollmentOwner.current}:undefined),enrollmentOwner.current,item.id);
-  const enrolled=Array.isArray(current.enrollments)?current.enrollments.find(e=>e.id===item.id&&e.version_id===item.version_id):undefined;
-  if(!enrolled||!academyEnrollmentIsActive(enrolled))throw Object.assign(new Error("Доступ к открытому курсу больше не подтверждён."),{status:403});
+  const enrolled=requireAcademyCurrentEnrollment(current,item);
   const data=await readAcademyLearning<Lesson,LearnerAttempt,LearnerAppeal,Cohort>(enrolled.id,
    <T,>(path:string)=>api<T>(path));
   const latest=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath("",enrolled.id),undefined,current.identity_id?{"X-Academy-Identity":current.identity_id}:undefined),current.identity_id,enrolled.id);
-  const verified=latest.enrollments.find(e=>e.id===enrolled.id&&e.version_id===enrolled.version_id);if(!verified||!academyEnrollmentIsActive(verified))throw Object.assign(Error("Доступ к открытому курсу больше не подтверждён."),{status:403});
+  const verified=requireAcademyCurrentEnrollment(latest,enrolled);
   return {...data,enrolled:verified,enrollments:latest.enrollments,progress:latest.progress??null,owner:latest.identity_id};
  }
  type LearningProjection=Awaited<ReturnType<typeof readLearningProjection>>;
@@ -549,7 +560,7 @@ export default function AcademyPage(){
   setActiveEnrollment(null);setLessons([]);setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);
   const result=await readLearningProjection(item).catch(error=>{
    if(!current())return null;
-   if(academyAuthorityRejected(error))invalidateIdentityViews();else invalidateProjection();
+   closeChangedLearning(error);
    setAttemptHistoryError(false);setCohortError(false);setAppealError(false);
    throw error;
   });
@@ -597,9 +608,8 @@ export default function AcademyPage(){
    if(current())await refresh();
   }catch(error){
    if(!current())return;
-   if(academyAuthorityRejected(error))invalidateIdentityViews();
-   else if(academyAuthorityRejected(error,true)){invalidateProjection();setLearningError("Доступ к открытому курсу больше не подтверждён.");}
-   else setNotice("Не удалось подтвердить завершение курса. Повторите проверку сертификата или откройте курс снова.");
+   if(error instanceof AcademyEnrollmentChanged||academyAuthorityRejected(error,true))closeChangedLearning(error);
+   else {invalidateProjection();setNotice("Не удалось подтвердить завершение курса. Повторите проверку сертификата или откройте курс снова.");}
   }finally{completionLock.current=false;setBusy(false);}
  }
  type DraftAttempt={title:string;description:string;requestID:string};

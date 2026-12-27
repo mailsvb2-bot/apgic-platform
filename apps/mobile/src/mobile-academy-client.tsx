@@ -4,8 +4,8 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
-import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
+import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
 import {readNativeAcademyEnrollmentPage} from "./mobile-academy-resume.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
 import {academyCertificateHistory,academyCompletionCertificate,academyEnrollmentCertificatePath,academyFinishWithReadback,academyPublicCertificatePath,type AcademyLearnerCertificate} from "../../../packages/contracts/src/academy-completion.ts";
@@ -119,6 +119,17 @@ export function AcademySurface(){
   clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);setCertificates([]);
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview]);
+ const closeChangedLearning=useCallback((error:unknown,replacement?:NativeAcademyEnrollment)=>{
+  if(academyAuthorityRejected(error,true)){invalidateIdentity();if(!academySessionRejected(error))setStatus(error instanceof Error?error.message:"Доступ к обучению не подтверждён.");return;}
+  const confirmed=replacement??academyChangedEnrollment<NativeAcademyEnrollment>(error,enrollmentOwner.current);
+  projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);clearLearning();
+  if(confirmed){
+   if(error instanceof AcademyEnrollmentChanged&&error.owner)enrollmentOwner.current=error.owner;
+   setEnrollments(existing=>academyMergeExactEnrollment(existing,[confirmed]));
+  }else{setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);}
+  setCertificates([]);setVerifiedCourseIDs([]);
+  setStatus("Доступ к открытому курсу больше не подтверждён. Откройте актуальное обучение повторно.");
+ },[clearLearning,invalidateIdentity]);
  // The same bounded authority lifecycle protects both author and learner views.
  useEffect(()=>{
   if(!preview)return;
@@ -144,12 +155,9 @@ export function AcademySurface(){
    ()=>epoch===projectionEpoch.current&&AppState.currentState==="active",
    (current,data)=>{const page=requireAcademyEnrollmentPage<NativeAcademyEnrollment>(data,enrollmentOwner.current,selected.id);setEnrollmentProgress(page.progress??null);setEnrollments(existing=>academyMergeExactEnrollment(existing,current));},
    (error,current)=>{
-    if(academySessionRejected(error)){invalidateIdentity();return;}
-    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
-    clearLearning();setEnrollments(existing=>current?academyMergeExactEnrollment(existing,current):[]);if(!current){enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);}setCertificates([]);setVerifiedCourseIDs([]);
-    setStatus("Доступ к открытому курсу больше не подтверждён. Обновите список обучений.");
+    closeChangedLearning(error,current?academyConfirmedEnrollmentReplacement(current,selected):undefined);
    });
- },[selected,clearLearning,invalidateIdentity]);
+ },[selected,closeChangedLearning]);
  const act=useCallback(async(work:(current:()=>boolean)=>Promise<void>)=>{
   if(AppState.currentState!=="active"||actionRunning.current)return;
   actionRunning.current=true;
@@ -207,13 +215,10 @@ export function AcademySurface(){
   // The actual server enrollment must still be the same active version.
   // Never repopulate learning content from a stale enrollment object.
   const current=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"",e.id,enrollmentOwner.current,signal),15000);
-  if(!Array.isArray(current.enrollments)||!academyEnrollmentStillActive(e,current.enrollments)){
-   throw new Error("Доступ к открытому курсу больше не подтверждён.");
-  }
-  const enrolled=current.enrollments.find(item=>item.id===e.id&&item.version_id===e.version_id)!;
+  const enrolled=requireAcademyCurrentEnrollment(current,e);
   const data=await readAcademyLearning<NativeAcademyLesson,NativeAcademyAttempt,NativeAcademyAppeal,NativeAcademyCohort>(enrolled.id,read);
   const latest=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"",enrolled.id,current.identity_id,signal),10000);
-  const verified=latest.enrollments.find(item=>item.id===enrolled.id&&item.version_id===enrolled.version_id);if(!verified||!academyEnrollmentIsActive(verified))throw new AcademyAccessError(403,"Доступ к открытому курсу больше не подтверждён.");
+  const verified=requireAcademyCurrentEnrollment(latest,enrolled);
   return {...data,enrolled:verified,enrollments:latest.enrollments,progress:latest.progress??null,owner:latest.identity_id};
  },[]);
  const readExactCertificate=useCallback((enrollmentID:string)=>academyReadWithDeadline(
@@ -248,9 +253,9 @@ export function AcademySurface(){
    }
   }catch(error){
    if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
-   clearLearning();throw error;
+   closeChangedLearning(error);throw error;
   }
- },[clearLearning,readLearning,applyLearning,readExactCertificate]);
+ },[clearLearning,readLearning,applyLearning,readExactCertificate,closeChangedLearning]);
  const mutateLearning=async<T,>(
   enrolled:NativeAcademyEnrollment,write:(signal:AbortSignal)=>Promise<T>,
   onConfirmed:(value:T,projection:LearningProjection)=>void,
@@ -271,7 +276,7 @@ export function AcademySurface(){
    // An unverified readback must not leave the previous private lesson
    // projection visible. A business rejection with valid readback is handled
    // above without closing legitimate access.
-   clearLearning();throw error;
+   closeChangedLearning(error);throw error;
   }
  };
  const finishCourse=async(enrolled:NativeAcademyEnrollment,readOnly=false)=>{
@@ -303,8 +308,8 @@ export function AcademySurface(){
   }catch(error){
    if(!current())return;
    // An unverified enrollment readback cannot leave protected content visible.
-   if(academySessionRejected(error))throw error;
-   clearLearning();setStatus("Не удалось подтвердить завершение курса. Откройте курс снова; сертификаты доступны отдельно.");
+   if(error instanceof AcademyEnrollmentChanged||academyAuthorityRejected(error,true))closeChangedLearning(error);
+   else {clearLearning();setStatus("Не удалось подтвердить завершение курса. Откройте курс снова; сертификаты доступны отдельно.");}
   }
  };
  const reviewing=reviewQueue!==null&&!reviewPending;

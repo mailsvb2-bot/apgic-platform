@@ -30,32 +30,68 @@ test("a slow public catalog cannot block an independently confirmed private auth
  }finally{releaseCatalog();}
 });
 
-for(const change of ["REVOKED","WRONG_VERSION","MISSING_VERSION"] as const) test(`enrollment list ${change} removes previously read private lessons`,async({page})=>{
- let revoked=false;
+for(const change of ["REVOKED","WRONG_VERSION","MISSING_VERSION","FOREIGN_OWNER"] as const) test(`exact enrollment ${change} during lesson read never exposes old private lessons`,async({page})=>{
+ const owner="88888888-8888-4888-8888-888888888888",foreign="99999999-9999-4999-8999-999999999999";
+ const nextVersion="77777777-7777-4777-8777-777777777777",newLesson={...lesson,id:"77777777-7777-4777-8777-777777777778",body:"Новое подтверждённое содержание"};
+ let changed=false,selectedReads=0,learnReads=0;
  await page.route("**/v1/academy/**",async route=>{
-  const path=new URL(route.request().url()).pathname;
+  const url=new URL(route.request().url()),path=url.pathname;
   let data:unknown={};
   if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[]};
-  else if(path==="/v1/academy/my-enrollments")data={enrollments:[{...enrollment,access_state:revoked&&change==="REVOKED"?"REVOKED":"ACTIVE",version_id:revoked&&change==="WRONG_VERSION"?"55555555-5555-4555-8555-555555555555":revoked&&change==="MISSING_VERSION"?undefined:enrollment.version_id,version_no:revoked&&change==="WRONG_VERSION"?2:enrollment.version_no}]};
+  else if(path==="/v1/academy/my-enrollments"){
+   const selected=url.searchParams.get("selected");
+   if(selected){
+    expect(selected).toBe(enrollment.id);expect(route.request().headers()["x-academy-identity"]).toBe(owner);selectedReads++;
+   }
+   const observedOwner=changed&&change==="FOREIGN_OWNER"?foreign:owner;
+   const revoked=changed&&change==="REVOKED",updated=changed&&change==="WRONG_VERSION";
+   const row={...enrollment,identity_id:observedOwner,access_state:revoked?"REVOKED":"ACTIVE",version_id:updated?nextVersion:changed&&change==="MISSING_VERSION"?undefined:enrollment.version_id,version_no:updated?2:enrollment.version_no};
+   data={identity_id:observedOwner,enrollments:[row],...(selected?{progress:revoked?{action:"ACCESS_REVOKED",total:0,completed:0}:{action:"CONTINUE_LESSON",total:1,completed:0,next_lesson_id:updated?newLesson.id:lesson.id}}:{})};
+  }
   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
   else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
   else if(path==="/v1/academy/author/cohorts"||path.endsWith("/cohorts"))data={cohorts:[]};
-  else if(path==="/v1/academy/me/course-access")data={course_ids:revoked?[]:[draft.id]};
+  else if(path==="/v1/academy/me/course-access")data={course_ids:changed?[]:[draft.id]};
   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
-  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:"88888888-8888-4888-8888-888888888888",orders:[]};}
-  else if(path.endsWith("/learn")){data={lessons:[lesson]};revoked=true;}
+  else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:owner,orders:[]};}
+  else if(path.endsWith("/learn")){learnReads++;data={lessons:[learnReads===1?lesson:newLesson]};changed=true;}
   else if(path.endsWith("/attempts"))data={attempts:[]};
   else if(path.endsWith("/appeals"))data={appeals:[]};
   else throw Error("unmocked academy path: "+path);
   await route.fulfill({status:200,json:data});
  });
  await page.goto("/academy?tab=learning");
- await page.getByRole("button",{name:"Продолжить",exact:true}).click();
- if(change==="REVOKED")await expect(page.getByText("доступ REVOKED")).toBeVisible();
- else if(change==="WRONG_VERSION")await expect(page.getByText(/версия 2 · ACTIVE/)).toBeVisible();
- else await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toBeDisabled();
+ const open=page.getByRole("button",{name:"Продолжить",exact:true});
+ await expect(open).toBeEnabled();
+ // Observe even a short insertion, not merely the DOM after the read closes.
+ await page.evaluate(body=>{
+  const state={observed:false};Object.assign(window,{__oldAcademyBody:state});
+  const observer=new MutationObserver(records=>{for(const r of records){
+   if(Array.from(r.addedNodes).some(n=>(n.textContent??"").includes(body))||
+     r.type==="characterData"&&(r.target.textContent??"").includes(body))state.observed=true;
+  }});observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+ },lesson.body);
+ await open.click();
+ await expect.poll(()=>selectedReads).toBe(2);
+ if(change==="REVOKED"){
+  await expect(page.getByText("доступ REVOKED")).toBeVisible();
+  await expect(open).toBeDisabled();
+ }else if(change==="WRONG_VERSION"){
+  await expect(page.getByText(/версия 2 · ACTIVE/)).toBeVisible();
+  await expect(open).toBeEnabled();
+ }else await expect(open).toHaveCount(0);
  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
  await expect(page.getByRole("heading",{name:"Прохождение курса"})).toHaveCount(0);
+ expect(learnReads).toBe(1);
+ expect(await page.evaluate(()=>((window as unknown as {__oldAcademyBody:{observed:boolean}}).__oldAcademyBody).observed)).toBe(false);
+ if(change==="WRONG_VERSION"){
+  // A new version is opened only by explicit learner action, not by the
+  // post-read replacement status.
+  await open.click();
+  await expect(page.getByText(newLesson.body,{exact:true})).toBeVisible();
+  await expect(page.getByText(lesson.body,{exact:true})).toHaveCount(0);
+  expect(learnReads).toBe(2);
+ }
 });
 
 test("navigation away from a delayed learner read cannot reopen its private content",async({page})=>{
