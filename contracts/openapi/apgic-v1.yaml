@@ -3641,6 +3641,7 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Surface' }
         commit_sha: { type: string }
+        booking_report_compatibility: { type: string, enum: [participant-receipts-v1] }
         time: { type: string, format: date-time }
     ClientCompatibilityDecision:
       type: object

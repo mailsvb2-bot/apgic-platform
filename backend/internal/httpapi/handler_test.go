@@ -77,6 +77,9 @@ func TestPublicProviderEventCannotSelfAttestPayment(t *testing.T) {
 	}
 	meta := httptest.NewRecorder()
 	handler.ServeHTTP(meta, httptest.NewRequest(http.MethodGet, "/v1/meta", nil))
+	if !contains(meta.Body.String(), "\"booking_report_compatibility\":\"participant-receipts-v1\"") {
+		t.Fatalf("compiled report bridge capability is missing: %s", meta.Body.String())
+	}
 	if contains(meta.Body.String(), "\"conformance_provider_events\":true") {
 		t.Fatalf("default runtime must not advertise synthetic captures: %s", meta.Body.String())
 	}

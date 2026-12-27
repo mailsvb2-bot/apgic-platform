@@ -82,12 +82,13 @@ type Options struct {
 }
 
 type metaResponse struct {
-	Service                   string   `json:"service"`
-	ReleaseTrack              string   `json:"release_track"`
-	Surfaces                  []string `json:"surfaces"`
-	CommitSHA                 string   `json:"commit_sha,omitempty"`
-	ConformanceProviderEvents bool     `json:"conformance_provider_events"`
-	Time                      string   `json:"time"`
+	Service                    string   `json:"service"`
+	ReleaseTrack               string   `json:"release_track"`
+	Surfaces                   []string `json:"surfaces"`
+	CommitSHA                  string   `json:"commit_sha,omitempty"`
+	ConformanceProviderEvents  bool     `json:"conformance_provider_events"`
+	BookingReportCompatibility string   `json:"booking_report_compatibility"`
+	Time                       string   `json:"time"`
 }
 
 type statusResponse struct {
@@ -162,12 +163,13 @@ func New(options Options) http.Handler {
 
 	mux.HandleFunc("GET /v1/meta", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, metaResponse{
-			Service:                   "apgic-api",
-			ReleaseTrack:              options.ReleaseTrack,
-			Surfaces:                  options.Surfaces,
-			CommitSHA:                 options.CommitSHA,
-			ConformanceProviderEvents: options.ConformanceProviderEvents,
-			Time:                      options.Now().UTC().Format(time.RFC3339),
+			Service:                    "apgic-api",
+			ReleaseTrack:               options.ReleaseTrack,
+			Surfaces:                   options.Surfaces,
+			CommitSHA:                  options.CommitSHA,
+			ConformanceProviderEvents:  options.ConformanceProviderEvents,
+			BookingReportCompatibility: "participant-receipts-v1",
+			Time:                       options.Now().UTC().Format(time.RFC3339),
 		})
 	})
 
