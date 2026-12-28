@@ -25,9 +25,11 @@ const makeView=(more=false)=>({
 });
 test("personal workspace loads owner snapshot, saves preferences and advances history",async({page})=>{
   let saved=false;
-  await page.route("**/v1/client/personal/preferences",route=>{
+  await page.route("**/v1/client/personal/preferences/confirmed-owner",route=>{
     saved=true;
-    return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({display_name:"Аня",locale:"ru",time_zone:"Europe/Moscow"})});
+    expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);
+    expect(route.request().postDataJSON()).toEqual({expected:{display_name:"Анна",locale:"ru",time_zone:"Europe/Moscow"},preferences:{display_name:"Аня",locale:"ru",time_zone:"Europe/Moscow"}});
+    return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({display_name:"Аня",locale:"ru",time_zone:"Europe/Moscow",updated_at:"2026-10-12T10:00:01.000001Z"})});
   });
   await page.route("**/v1/client/personal**",route=>{
     if(new URL(route.request().url()).pathname!=="/v1/client/personal")return route.fallback();
@@ -103,7 +105,7 @@ test("expired signed session during history paging clears private records and re
 });
 
 test("expired signed session during personal preferences write clears old identity",async({page})=>{
-  await page.route("**/v1/client/personal/preferences",r=>r.fulfill({
+  await page.route("**/v1/client/personal/preferences/confirmed-owner",r=>r.fulfill({
     status:403,contentType:"application/json",body:'{"code":"CLIENT_SESSION_EXPIRED"}',
   }));
   await page.route("**/v1/client/personal",r=>r.fulfill({
@@ -119,7 +121,7 @@ test("expired signed session during personal preferences write clears old identi
 });
 
 test("expired signed session during a check-in also erases the old client history",async({page})=>{
-  await page.route("**/v1/client/personal/check-ins",r=>r.fulfill({
+  await page.route("**/v1/client/personal/check-ins/confirmed-owner",r=>r.fulfill({
     status:401,contentType:"application/json",body:'{"code":"CLIENT_SESSION_EXPIRED"}',
   }));
   await page.route("**/v1/client/personal**",r=>{
@@ -330,7 +332,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
       expect(route.request().method()).toBe("POST");expect(route.request().postDataJSON()).toEqual({slot_id:slot});
       reads.push("transfer");posted++;return route.fulfill(json(changed));
     });
-    await page.route("**/v1/client/personal/preferences",r=>r.fulfill(json({},401)));
+    await page.route("**/v1/client/personal/preferences/confirmed-owner",r=>r.fulfill(json({},401)));
     // Any new checkout would violate the paid transfer contract.
     let checkout=0;await page.route("**/v1/**/checkout*",r=>{checkout++;return r.fulfill(json({},500));});
     if(outcome==="confirmed")await page.clock.install();
@@ -469,7 +471,7 @@ for(const outcome of ["different-account","session-revoked","authority-unavailab
    return r.fulfill({json:{...original,identity_id:"123e4567-e89b-42d3-a456-426614174099",preferences:{...original.preferences,display_name:"Чужой аккаунт"},upcoming:[]}});
   });
   await page.route(`**/v1/bookings/${booking}/reschedule-requests`,r=>r.fulfill(denied?{status:404,json:{}}:{json:{booking:{booking_id:booking,state:"CONFIRMED",starts_at:starts,ends_at:ends},requests:[]}}));
-  await page.route("**/v1/client/personal/preferences",r=>r.fulfill({status:401,json:{}}));
+  await page.route("**/v1/client/personal/preferences/confirmed-owner",r=>r.fulfill({status:401,json:{}}));
   await page.goto("/personal");await expect(page.getByText("Ирина Тестовая").first()).toBeVisible();
   await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
   await expect(page.getByRole("button",{name:"Предложить перенос"})).toBeEnabled();
@@ -636,3 +638,27 @@ test("earlier preference and withdrawal reconcile lost acknowledgements without 
  await expect(page.getByText("Нет запросов ожидания.")).toBeVisible();
  expect(deletes).toBe(1);expect(posts).toBe(1);
 });
+
+for(const status of [404,409,307] as const){
+ test(`personal preference stale or mixed-rollout denial never replays to legacy route: ${status}`,async({page})=>{
+  let puts=0,legacy=0,recoveryReads=0;
+  const read=()=>({...makeView(),preferences:{...makeView().preferences,updated_at:"2026-10-12T10:00:00.000001Z"}});
+  await page.route("**/v1/client/personal",r=>{
+   if(r.request().headers()["x-client-personal-identity"]===identity) recoveryReads++;
+   return r.fulfill({json:read()});
+  });
+  await page.route("**/v1/client/personal/preferences",r=>{legacy++;return r.fulfill({status:500});});
+  await page.route("**/v1/client/personal/preferences/confirmed-owner",r=>{
+   puts++;expect(r.request().headers()["x-client-personal-identity"]).toBe(identity);
+   expect(r.request().postDataJSON().expected.updated_at).toBe("2026-10-12T10:00:00.000001Z");
+   if(status===307)return r.fulfill({status,headers:{location:"/v1/client/personal/preferences"}});
+   return r.fulfill({status,json:{}});
+  });
+  await page.goto("/personal");
+  await page.getByRole("textbox",{name:"Как к вам обращаться"}).fill("Черновик");
+  await page.getByRole("button",{name:"Сохранить настройки"}).click();
+  await expect(page.getByRole("alert").filter({hasText:status===409?"Данные уже изменились":"Не удалось подтвердить сохранение"})).toBeVisible();
+  expect(puts).toBe(1);expect(legacy).toBe(0);expect(recoveryReads).toBe(status===307?1:0);
+  await expect(page.getByText("Добро пожаловать, Черновик.",{exact:true})).toHaveCount(0);
+ });
+}

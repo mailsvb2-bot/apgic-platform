@@ -53,7 +53,7 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid)`, identityID).Scan(&exists); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid AND NOT apgic_account_restricted(id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=identities.id AND d.state<>'REQUESTED'))`, identityID).Scan(&exists); err != nil {
 		return view, fmt.Errorf("identity lookup: %w", err)
 	}
 	if !exists {
@@ -192,6 +192,39 @@ func scanPersonalBookings(rows *sql.Rows) ([]clientpersonal.Booking, error) {
 }
 
 func (c *Checker) UpdateClientPersonalPreferences(ctx context.Context, identityID string, p clientpersonal.Preferences) (clientpersonal.Preferences, error) {
+	return c.updateClientPersonalPreferences(ctx, identityID, nil, p)
+}
+
+func (c *Checker) UpdateClientPersonalPreferencesExpected(ctx context.Context, identityID string, expected, p clientpersonal.Preferences) (clientpersonal.Preferences, error) {
+	if err := clientpersonal.ValidatePreferences(expected); err != nil {
+		return p, err
+	}
+	return c.updateClientPersonalPreferences(ctx, identityID, &expected, p)
+}
+
+// The identity row serializes all legacy and conditional preference writes,
+// including the first write when the preference row does not yet exist.
+func lockClientPersonalOwner(ctx context.Context, tx *sql.Tx, owner string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM identities WHERE id=$1::uuid FOR UPDATE`, owner).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return clientpersonal.ErrIdentityNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, owner).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return clientpersonal.ErrIdentityNotFound
+	}
+	return nil
+}
+
+func (c *Checker) updateClientPersonalPreferences(ctx context.Context, identityID string, expected *clientpersonal.Preferences, p clientpersonal.Preferences) (clientpersonal.Preferences, error) {
 	if c == nil || c.db == nil {
 		return p, errors.New("postgres unavailable")
 	}
@@ -200,15 +233,44 @@ func (c *Checker) UpdateClientPersonalPreferences(ctx context.Context, identityI
 	}
 	ctx, cancel := context.WithTimeout(ctx, clientPersonalTimeout)
 	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+	if err = lockClientPersonalOwner(ctx, tx, identityID); err != nil {
+		return p, err
+	}
+	actual := clientpersonal.DefaultPreferences()
+	var prior sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT display_name,locale,time_zone,updated_at FROM client_personal_preferences WHERE identity_id=$1::uuid`, identityID).Scan(&actual.DisplayName, &actual.Locale, &actual.TimeZone, &prior)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return p, err
+	}
+	if prior.Valid {
+		actual.UpdatedAt = &prior.Time
+	}
+	if expected != nil && (actual.DisplayName != expected.DisplayName || actual.Locale != expected.Locale || actual.TimeZone != expected.TimeZone ||
+		(actual.UpdatedAt == nil) != (expected.UpdatedAt == nil) || actual.UpdatedAt != nil && !actual.UpdatedAt.Equal(*expected.UpdatedAt)) {
+		return p, clientpersonal.ErrPersonalChanged
+	}
 	p.DisplayName = strings.TrimSpace(p.DisplayName)
 	var updated time.Time
-	err := c.db.QueryRowContext(ctx, `INSERT INTO client_personal_preferences(identity_id,display_name,locale,time_zone)
-        VALUES($1::uuid,$2,$3,$4)
-        ON CONFLICT(identity_id) DO UPDATE SET display_name=EXCLUDED.display_name,
-        locale=EXCLUDED.locale,time_zone=EXCLUDED.time_zone,updated_at=now()
-        RETURNING updated_at`, identityID, p.DisplayName, p.Locale, p.TimeZone).Scan(&updated)
+	err = tx.QueryRowContext(ctx, `INSERT INTO client_personal_preferences(identity_id,display_name,locale,time_zone,updated_at)
+	SELECT $1::uuid,$2,$3,$4,clock_timestamp() WHERE NOT apgic_account_restricted($1::uuid)
+	AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')
+	ON CONFLICT(identity_id) DO UPDATE SET display_name=EXCLUDED.display_name,
+	locale=EXCLUDED.locale,time_zone=EXCLUDED.time_zone,
+	updated_at=GREATEST(clock_timestamp(),client_personal_preferences.updated_at+interval '1 microsecond')
+	RETURNING updated_at`, identityID, p.DisplayName, p.Locale, p.TimeZone).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, clientpersonal.ErrIdentityNotFound
+	}
 	if err != nil {
 		return p, fmt.Errorf("save personal preferences: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return p, err
 	}
 	p.UpdatedAt = &updated
 	return p, nil

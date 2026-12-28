@@ -24,7 +24,7 @@ function formatDate(iso:string,zone:string) {
   try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
   catch{return new Date(iso).toLocaleString("ru-RU");}
 }
-function PersonalCheckIn({booking,onSaved,onSessionLost}:{booking:ClientPersonalBooking,onSaved:()=>void,onSessionLost:()=>void}){
+function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:string,booking:ClientPersonalBooking,onSaved:()=>void,onSessionLost:()=>void}){
   const [progress,setProgress]=useState<ClientPersonalCheckInInput["progress_code"]>("UNSURE");
   const [rating,setRating]=useState("");
   const [busy,setBusy]=useState(false);
@@ -39,7 +39,7 @@ function PersonalCheckIn({booking,onSaved,onSessionLost}:{booking:ClientPersonal
     if(busy)return;
     setBusy(true);setError("");
     try{
-      await recordPersonalCheckIn({booking_id:booking.booking_id,progress_code:progress,
+      await recordPersonalCheckIn(identity,{booking_id:booking.booking_id,progress_code:progress,
         ...(rating?{match_satisfaction:Number(rating)}:{})});
       onSaved();
     }catch(cause){
@@ -68,7 +68,7 @@ function PersonalCheckIn({booking,onSaved,onSessionLost}:{booking:ClientPersonal
     {error?<p role="alert">{error}</p>:null}
   </form>;
 }
-function BookingList({items,zone,onSaved,onSessionLost,onRescheduled,onRescheduleUnavailable}:{items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:(appointment:RescheduleAppointment)=>void;onRescheduleUnavailable?:(bookingID:string)=>void}){
+function BookingList({identity,items,zone,onSaved,onSessionLost,onRescheduled,onRescheduleUnavailable}:{identity:string,items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:(appointment:RescheduleAppointment)=>void;onRescheduleUnavailable?:(bookingID:string)=>void}){
   if(!items.length)return <p className="personal-muted">Здесь пока нет записей.</p>;
   return <ul className="personal-booking-list">{items.map(item=>
     <li className="personal-booking" key={item.booking_id}>
@@ -82,7 +82,7 @@ function BookingList({items,zone,onSaved,onSessionLost,onRescheduled,onReschedul
       {item.consultation_purchase?<div aria-label="Оплата консультации">{consultationPurchaseSummary(item.consultation_purchase).map(line=><p key={line}>{line}</p>)}</div>:null}
       <a href={`/bookings/${encodeURIComponent(item.booking_id)}`}>Детали записи</a>
       {onRescheduled&&item.state==="CONFIRMED"&&Date.parse(item.starts_at)>Date.now()?<BookingReschedulePanel bookingID={item.booking_id} labelContext={item.specialist_name} startsAt={item.starts_at} endsAt={item.ends_at} onChanged={onRescheduled} onSessionLost={onSessionLost} onUnavailable={onRescheduleUnavailable}/>:null}
-      {onSaved?<PersonalCheckIn booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
+      {onSaved?<PersonalCheckIn key={identity+":"+item.booking_id} identity={identity} booking={item} onSaved={onSaved} onSessionLost={onSessionLost??(()=>{})}/>:null}
     </li>)}</ul>;
 }
 export default function ClientPersonalView(){
@@ -173,7 +173,7 @@ export default function ClientPersonalView(){
     const current=epoch.current;
     setSaving(true);setError("");
     try{
-      const actual=await saveClientPersonalPreferences(draft);
+      const actual=await saveClientPersonalPreferences(data.identity_id,data.preferences,draft);
       if(current!==epoch.current)return;
       setData(previous=>previous?.identity_id===data.identity_id?
         {...previous,preferences:actual}:previous);
@@ -183,6 +183,7 @@ export default function ClientPersonalView(){
         if(e instanceof PersonalAPIError&&e.reason==="SESSION"){
           epoch.current++;setData(null);setDraft(null);setStatus("unauthorized");
         }
+        if(e instanceof PersonalAPIError&&e.reason==="STALE"){await reload();setError(e.message);return;}
         setError(e instanceof Error?e.message:"Не удалось сохранить настройки.");
       }
     }
@@ -207,7 +208,7 @@ export default function ClientPersonalView(){
       <div className="personal-grid">
         <section className="personal-section" aria-labelledby="personal-upcoming">
           <h2 id="personal-upcoming">Предстоящие записи</h2>
-          <BookingList items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={appointment=>{if(appointment.state==="CONFIRMED")setData(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void reload();}} onRescheduleUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={revokeSession}/>
+          <BookingList identity={data.identity_id} items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={appointment=>{if(appointment.state==="CONFIRMED")setData(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void reload();}} onRescheduleUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={revokeSession}/>
           <a href="/#start">Найти специалиста</a>
         </section>
         <section className="personal-section" aria-labelledby="personal-requests">
@@ -239,7 +240,7 @@ export default function ClientPersonalView(){
       <ClientWaitlist key={data.identity_id} identity={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
         <h2 id="personal-history">История встреч</h2>
-        <BookingList items={data.history} zone={data.preferences.time_zone} onSaved={()=>void reload()} onSessionLost={revokeSession}/>
+        <BookingList identity={data.identity_id} items={data.history} zone={data.preferences.time_zone} onSaved={()=>void reload()} onSessionLost={revokeSession}/>
         {data.next_history_cursor?<button type="button" disabled={loadingMore} onClick={()=>void loadMore()}>
           {loadingMore?"Загружаем…":"Показать более ранние записи"}
         </button>:null}

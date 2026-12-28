@@ -18,6 +18,7 @@ import NativeConsultationPurchaseHistory from "./native-consultation-purchase-hi
 import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
 import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
+import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
   parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,
   type ClientPersonalCheckInInput,
@@ -122,15 +123,13 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     const generation=epoch.current;
     setBusy(true);setMessage("");
     try{
-      const res=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal/preferences",{
-        method:"PUT",headers:{"content-type":"application/json"},
-        body:JSON.stringify({display_name:editing.display_name,locale:editing.locale,time_zone:editing.time_zone}),
-      },()=>generation===epoch.current);
+      await saveConfirmedPersonalPreferences((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),view.identity_id,view.preferences,editing);
       if(generation!==epoch.current)return;
-      if(res.status===401||res.status===403){await load();return;}
-      if(!res.ok)throw new Error();
       await load();
-    }catch{if(generation===epoch.current)setMessage("Изменения не сохранены. Повторите попытку.");}
+    }catch(cause){if(generation===epoch.current){
+      if(cause instanceof PersonalMutationError&&(cause.reason==="SESSION"||cause.reason==="STALE")){await load();setMessage("Аккаунт или настройки изменились. Проверьте актуальные данные.");}
+      else setMessage("Не удалось подтвердить сохранение. Обновите кабинет перед повтором.");
+    }}
     finally{if(generation===epoch.current){mutationInFlight.current=false;setBusy(false);}}
   };
   const checkIn=async(bookingID:string,progress:ClientPersonalCheckInInput["progress_code"])=>{
@@ -139,15 +138,13 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     const generation=epoch.current;
     setBusy(true);setMessage("");
     try{
-      const res=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal/check-ins",{
-        method:"POST",headers:{"content-type":"application/json"},
-        body:JSON.stringify({booking_id:bookingID,progress_code:progress}),
-      },()=>generation===epoch.current);
+      await recordConfirmedPersonalCheckIn((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),view.identity_id,{booking_id:bookingID,progress_code:progress});
       if(generation!==epoch.current)return;
-      if(res.status===401||res.status===403){await load();return;}
-      if(!res.ok)throw new Error("CHECK_IN_NOT_SAVED");
       await load();
-    }catch{if(generation===epoch.current)setMessage("Ответ не сохранён. Проверьте статус консультации.");}
+    }catch(cause){if(generation===epoch.current){
+      if(cause instanceof PersonalMutationError&&(cause.reason==="SESSION"||cause.reason==="STALE")){await load();setMessage("Данные изменились. Проверьте актуальный ответ.");}
+      else setMessage("Не удалось подтвердить сохранение. Обновите кабинет перед повтором.");
+    }}
     finally{if(generation===epoch.current){mutationInFlight.current=false;setBusy(false);}}
   };
   return <View style={{gap:10,padding:14,borderWidth:1,borderColor:"#cbd5cf",borderRadius:14}} accessibilityLabel="Личный кабинет клиента">

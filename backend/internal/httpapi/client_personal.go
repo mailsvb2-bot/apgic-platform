@@ -21,6 +21,7 @@ type clientPersonalStore interface {
 
 func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error, now func() time.Time) {
 	registerClientPersonalCheckIn(mux, store, sessions, sessionConfigErr)
+	registerConfirmedClientPersonal(mux, store, sessions, sessionConfigErr)
 	registerBookingNoticeHistory(mux, store, sessions, sessionConfigErr)
 	registerClientConsultationPurchases(mux, store, sessions, sessionConfigErr)
 	registerConsultationPackagePreparation(mux, store, sessions, sessionConfigErr)
@@ -28,6 +29,10 @@ func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessi
 		w.Header().Set("Cache-Control", "private, no-store")
 		identity, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Client-Personal-Identity"); expected != "" && expected != identity {
+			writeDemandError(w, r, 403, "PERSONAL_SESSION_CHANGED", "Аккаунт изменился. Обновите кабинет.", false, nil)
 			return
 		}
 		if store == nil {
@@ -101,7 +106,11 @@ func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessi
 
 // A client-reported signal is not an attestation of provider session completion.
 func registerClientPersonalCheckIn(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error) {
-	mux.HandleFunc("POST /v1/client/personal/check-ins", func(w http.ResponseWriter, r *http.Request) {
+	registerClientPersonalCheckInRoute(mux, "POST /v1/client/personal/check-ins", false, store, sessions, sessionConfigErr)
+}
+
+func registerClientPersonalCheckInRoute(mux *http.ServeMux, route string, strict bool, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error) {
+	mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		identity, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
@@ -109,6 +118,10 @@ func registerClientPersonalCheckIn(mux *http.ServeMux, store clientPersonalStore
 		}
 		if store == nil {
 			writeClientPersonalUnavailable(w, r)
+			return
+		}
+		if strict && r.Header.Get("X-Client-Personal-Identity") != identity {
+			writeDemandError(w, r, 403, "PERSONAL_SESSION_CHANGED", "Аккаунт изменился. Обновите кабинет.", false, nil)
 			return
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
@@ -129,6 +142,9 @@ func registerClientPersonalCheckIn(mux *http.ServeMux, store clientPersonalStore
 		}
 		record, err := store.CreateClientCheckIn(r.Context(), identity, v)
 		switch {
+		case errors.Is(err, clientpersonal.ErrIdentityNotFound):
+			writeDemandError(w, r, 403, "PERSONAL_SESSION_CHANGED", "Аккаунт недоступен.", false, nil)
+			return
 		case errors.Is(err, clientpersonal.ErrCheckInNotEligible):
 			writeDemandError(w, r, 404, "CHECK_IN_NOT_AVAILABLE", "Завершённая консультация не найдена.", false, nil)
 			return

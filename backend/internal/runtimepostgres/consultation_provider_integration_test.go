@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -507,7 +509,7 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopened canonical journey after API restart: %v", err)
 	}
-	secondAPI := httpapi.New(httpapi.Options{Demand: restartedDemand, ConsultationProvider: restarted, ConsultationJourney: restarted, ClientSessionKey: sessionKey})
+	secondAPI := httpapi.New(httpapi.Options{Demand: restartedDemand, ConsultationProvider: restarted, ConsultationJourney: restarted, ClientPersonal: restarted, ClientSessionKey: sessionKey})
 	// The authenticated owner must recover the exact captured financial truth
 	// after creating a *new* API instance, rather than trusting a booking flag.
 	persistedOrder, err := restartedDemand.ReadOrderForBooking(hold.BookingID, intent.ClientIdentityID)
@@ -563,6 +565,75 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	}
 	if apiResult.State != "COMPLETED" || apiResult.ProviderInstanceID != fallbackID || apiResult.CompletionEvidenceRef != "provider-evidence/ENDED/SYSTEM" {
 		t.Fatalf("wrong HTTP restart result: %#v", apiResult)
+	}
+	// A genuine provider-completed consultation permits one immutable owner
+	// self-report. Lost responses are recoverable from exact GET, even after
+	// another API instance, without another consultation/payment transition.
+	checkinPath := "/v1/client/personal/check-ins/confirmed-owner"
+	readPath := "/v1/client/personal/check-ins/" + hold.BookingID + "/confirmed-owner"
+	checkinBody := `{"booking_id":"` + hold.BookingID + `","progress_code":"UNSURE","match_satisfaction":4}`
+	report := func(method, path, payload, expected string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(payload))
+		r.AddCookie(sessionCookie)
+		if expected != "" {
+			r.Header.Set("X-Client-Personal-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		secondAPI.ServeHTTP(w, r)
+		return w
+	}
+	if w := report("POST", checkinPath, checkinBody, stranger); w.Code != 403 {
+		t.Fatalf("foreign expected check-in %d", w.Code)
+	}
+	firstCheckInStatus := http.StatusCreated
+	if os.Getenv("APGIC_RUN_PERSONAL_CONFIRMATION_BROWSER") == "1" {
+		foreignEntry := httptest.NewRecorder()
+		secondAPI.ServeHTTP(foreignEntry, httptest.NewRequest(http.MethodPost, "/v1/help-intents", strings.NewReader(`{"free_text":"synthetic separate owner"}`)))
+		if foreignEntry.Code != http.StatusCreated {
+			t.Fatalf("foreign fixture entry %d", foreignEntry.Code)
+		}
+		var foreignCookie *http.Cookie
+		for _, cookie := range foreignEntry.Result().Cookies() {
+			if cookie.Name == "__Host-apgic_session" {
+				foreignCookie = cookie
+			}
+		}
+		if foreignCookie == nil {
+			t.Fatal("foreign signed cookie missing")
+		}
+		server := httptest.NewServer(secondAPI)
+		defer server.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": intent.ClientIdentityID, "ownerCookie": sessionCookie.Name + "=" + sessionCookie.Value, "foreignCookie": foreignCookie.Name + "=" + foreignCookie.Value, "booking": hold.BookingID})
+		harness, e := filepath.Abs("../../../apps/web/e2e/client-personal-confirmation-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		browserCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(browserCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_PERSONAL_CONFIRMATION_ORIGIN="+server.URL, "APGIC_PERSONAL_CONFIRMATION_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real personal confirmation %v %s", e, output)
+		}
+		t.Logf("%s", output)
+		firstCheckInStatus = http.StatusOK // the browser already committed one signed report; this is its idempotent replay
+	}
+	if w := report("POST", checkinPath, checkinBody, intent.ClientIdentityID); w.Code != firstCheckInStatus {
+		t.Fatalf("signed provider-completed check-in %d %s", w.Code, w.Body.String())
+	}
+	if w := report("GET", readPath, "", intent.ClientIdentityID); w.Code != 200 || !strings.Contains(w.Body.String(), `"match_satisfaction":4`) {
+		t.Fatalf("exact check-in readback %d %s", w.Code, w.Body.String())
+	}
+	if w := report("POST", checkinPath, checkinBody, intent.ClientIdentityID); w.Code != 200 {
+		t.Fatalf("identical check-in replay %d", w.Code)
+	}
+	if w := report("POST", checkinPath, strings.Replace(checkinBody, `"match_satisfaction":4`, `"match_satisfaction":5`, 1), intent.ClientIdentityID); w.Code != 409 {
+		t.Fatalf("conflicting check-in %d", w.Code)
+	}
+	var reports int
+	if err = restarted.db.QueryRowContext(ctx, "SELECT count(*) FROM client_personal_check_ins WHERE booking_id=$1::uuid", hold.BookingID).Scan(&reports); err != nil || reports != 1 {
+		t.Fatalf("immutable check-in count %d %v", reports, err)
 	}
 	outsiderRead := httptest.NewRecorder()
 	secondAPI.ServeHTTP(outsiderRead, httptest.NewRequest(http.MethodGet, "/v1/consultations/"+hold.BookingID+"/result", nil))

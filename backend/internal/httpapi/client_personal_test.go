@@ -88,6 +88,20 @@ func TestPersonalAPISignedIdentityAndFailClosedAccess(t *testing.T) {
 	if !strings.Contains(valid.Header().Get("Cache-Control"), "no-store") || strings.Contains(valid.Body.String(), foreign) {
 		t.Fatal("private response may leak or be cached")
 	}
+	for _, expected := range []string{foreign, owner} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/client/personal", nil)
+		r.AddCookie(cookie)
+		r.Header.Set("X-Client-Personal-Identity", expected)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if expected == foreign {
+			if w.Code != 403 || st.readCalls != 1 || strings.Contains(w.Body.String(), owner) {
+				t.Fatalf("mismatched recovery owner reached data: %d %s", w.Code, w.Body.String())
+			}
+		} else if w.Code != 200 || st.readCalls != 2 || st.readOwner != owner {
+			t.Fatalf("current recovery owner not admitted: %d %s", w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestPersonalPreferencesStrictWriteWithoutIdentityOverride(t *testing.T) {
@@ -205,5 +219,40 @@ func TestPersistentAccountDeletionRejectsSyntheticErasureBeforeStoreMutation(t *
 			strings.Contains(w.Body.String(), "profile_erased") {
 			t.Fatalf("persistent deletion must fail closed: status=%d body=%s", w.Code, w.Body.String())
 		}
+	}
+}
+func (s *personalStoreFixture) UpdateClientPersonalPreferencesExpected(ctx context.Context, identity string, expected, p clientpersonal.Preferences) (clientpersonal.Preferences, error) {
+	return s.UpdateClientPersonalPreferences(ctx, identity, p)
+}
+
+func TestConfirmedPersonalMutationRejectsStaleSession(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	const foreign = "22222222-2222-4222-8222-222222222222"
+	key := []byte(strings.Repeat("x", 48))
+	st := &personalStoreFixture{}
+	handler := New(Options{ClientPersonal: st, ClientSessionKey: key})
+	manager, _ := newClientSessionManager(key, nil)
+	cookie, _ := manager.issue(owner)
+	send := func(method, path, body, expected string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.AddCookie(cookie)
+		if expected != "" {
+			r.Header.Set("X-Client-Personal-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	prefs := `{"expected":{"display_name":"","locale":"ru","time_zone":"Europe/Moscow"},"preferences":{"display_name":"Имя","locale":"ru","time_zone":"UTC"}}`
+	checkin := `{"booking_id":"123e4567-e89b-42d3-a456-426614174001","progress_code":"UNSURE"}`
+	for _, id := range []string{"", foreign} {
+		if send("PUT", "/v1/client/personal/preferences/confirmed-owner", prefs, id) != 403 ||
+			send("POST", "/v1/client/personal/check-ins/confirmed-owner", checkin, id) != 403 || st.writeCalls != 0 {
+			t.Fatal("stale signed owner mutation reached store")
+		}
+	}
+	if send("PUT", "/v1/client/personal/preferences/confirmed-owner", prefs, owner) != 200 ||
+		send("POST", "/v1/client/personal/check-ins/confirmed-owner", checkin, owner) != 201 || st.writeCalls != 2 {
+		t.Fatal("current signed owner mutation not routed")
 	}
 }
