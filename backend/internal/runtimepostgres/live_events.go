@@ -360,6 +360,12 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	return c.LiveEvent(ctx, eventID, actor)
 }
 func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, now time.Time) (liveevents.Registration, error) {
+	return c.RegisterLiveEventExpected(ctx, actor, eventID, now, "", time.Time{})
+}
+
+// The event row serializes all registration incarnations. New clients bind
+// the displayed absence or cancelled episode; legacy clients omit the guard.
+func (c *Checker) RegisterLiveEventExpected(ctx context.Context, actor, eventID string, now time.Time, expectedID string, expectedAt time.Time) (liveevents.Registration, error) {
 	if c == nil || c.db == nil {
 		return liveevents.Registration{}, liveevents.ErrUnavailable
 	}
@@ -368,6 +374,9 @@ func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, 
 		return liveevents.Registration{}, err
 	}
 	defer tx.Rollback()
+	// PostgreSQL stores microsecond precision. All episode receipts and
+	// notifications must refer to the exact persisted instant.
+	now = now.UTC().Truncate(time.Microsecond)
 	var state liveevents.State
 	var start time.Time
 	var capacity int
@@ -380,6 +389,15 @@ func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, 
 	}
 	if err != nil {
 		return liveevents.Registration{}, err
+	}
+	if expectedID != "" {
+		var allowed bool
+		if err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed); err != nil {
+			return liveevents.Registration{}, err
+		}
+		if !allowed {
+			return liveevents.Registration{}, liveevents.ErrForbidden
+		}
 	}
 	if price > 0 {
 		if state == liveevents.Published {
@@ -395,6 +413,9 @@ func (c *Checker) RegisterLiveEvent(ctx context.Context, actor, eventID string, 
  FROM live_event_registrations WHERE event_id=$1::uuid AND identity_id=$2::uuid`, eventID, actor).
 		Scan(&out.ID, &out.EventID, &out.IdentityID, &out.State, &out.RegisteredAt)
 	if err == nil {
+		if expectedID != "" && (expectedID != out.ID || !expectedAt.Equal(out.RegisteredAt) || out.State != "CANCELLED" || !now.After(out.RegisteredAt)) {
+			return liveevents.Registration{}, liveevents.ErrConflict
+		}
 		if out.State == "REGISTERED" {
 			if err = tx.Commit(); err != nil {
 				return liveevents.Registration{}, err
@@ -431,6 +452,9 @@ SET state='REGISTERED',registered_at=$2,cancelled_at=NULL WHERE id=$1::uuid`, ou
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Registration{}, err
+	}
+	if expectedID != "" && expectedID != "ABSENT" {
+		return liveevents.Registration{}, liveevents.ErrConflict
 	}
 	if err = requireLiveRegistrationScope(ctx, tx, org); err != nil {
 		return liveevents.Registration{}, err
@@ -486,6 +510,10 @@ func (c *Checker) MyLiveRegistration(ctx context.Context, actor, eventID string)
 	return &out, nil
 }
 func (c *Checker) CancelLiveRegistration(ctx context.Context, actor, eventID string, now time.Time) (liveevents.Registration, error) {
+	return c.CancelLiveRegistrationExpected(ctx, actor, eventID, now, "", time.Time{})
+}
+
+func (c *Checker) CancelLiveRegistrationExpected(ctx context.Context, actor, eventID string, now time.Time, expectedID string, expectedAt time.Time) (liveevents.Registration, error) {
 	if c == nil || c.db == nil {
 		return liveevents.Registration{}, liveevents.ErrUnavailable
 	}
@@ -494,6 +522,21 @@ func (c *Checker) CancelLiveRegistration(ctx context.Context, actor, eventID str
 		return liveevents.Registration{}, err
 	}
 	defer tx.Rollback()
+	var eventLock string
+	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM live_events WHERE id=$1::uuid FOR UPDATE`, eventID).Scan(&eventLock); errors.Is(err, sql.ErrNoRows) {
+		return liveevents.Registration{}, liveevents.ErrNotFound
+	} else if err != nil {
+		return liveevents.Registration{}, err
+	}
+	if expectedID != "" {
+		var allowed bool
+		if err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed); err != nil {
+			return liveevents.Registration{}, err
+		}
+		if !allowed {
+			return liveevents.Registration{}, liveevents.ErrForbidden
+		}
+	}
 	var out liveevents.Registration
 	var org string
 	var price int64
@@ -506,6 +549,9 @@ func (c *Checker) CancelLiveRegistration(ctx context.Context, actor, eventID str
 	}
 	if err != nil {
 		return liveevents.Registration{}, err
+	}
+	if expectedID != "" && (expectedID != out.ID || !expectedAt.Equal(out.RegisteredAt) || out.State != "REGISTERED") {
+		return liveevents.Registration{}, liveevents.ErrConflict
 	}
 	if out.State == "CANCELLED" {
 		if err = tx.Commit(); err != nil {

@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
@@ -17,6 +19,53 @@ func registerAcademyLearnerCertificates(mux *http.ServeMux, store academyStore, 
 		}
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		expected := r.Header.Get("X-Academy-Identity")
+		if expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		for field, values := range q {
+			if (field != "after" && field != "limit") || len(values) != 1 || values[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		after, limit := q.Get("after"), 100
+		if value := q.Get("limit"); value != "" {
+			limit, err = strconv.Atoi(value)
+			if err != nil || limit < 1 || limit > 100 {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if after != "" && !academyUUID(after) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if after != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		if reader, ok := store.(interface {
+			AcademyMyCertificatePage(string, string, int) (academy.LearnerCertificatePage, error)
+		}); ok {
+			page, err := reader.AcademyMyCertificatePage(actor, after, limit)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		if len(q) > 0 {
+			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
 		reader, ok := store.(interface {
@@ -44,6 +93,10 @@ func registerAcademyLearnerCertificates(mux *http.ServeMux, store academyStore, 
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		reader, ok := store.(interface {
 			AcademyEnrollmentCertificate(string, string) (academy.LearnerCertificate, error)
 		})
@@ -56,6 +109,9 @@ func registerAcademyLearnerCertificates(mux *http.ServeMux, store academyStore, 
 			academyHTTPError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, certificate)
+		writeJSON(w, http.StatusOK, struct {
+			academy.LearnerCertificate
+			IdentityID string `json:"identity_id"`
+		}{LearnerCertificate: certificate, IdentityID: actor})
 	})
 }

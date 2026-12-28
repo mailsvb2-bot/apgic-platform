@@ -263,23 +263,35 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"state": "COMPLETED"})
 	})
-	mux.HandleFunc("POST /v1/academy/enrollments/{enrollmentID}/complete", func(w http.ResponseWriter, r *http.Request) {
-		if store == nil {
-			academyHTTPError(w, r, academy.ErrUnavailable)
-			return
+	completeEnrollment := func(requireExpected bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if store == nil {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+			if !ok {
+				return
+			}
+			expected := r.Header.Get("X-Academy-Identity")
+			if (requireExpected && expected != identity) || (expected != "" && expected != identity) {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			certificate, err := store.AcademyComplete(identity, r.PathValue("enrollmentID"))
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			writeJSON(w, http.StatusCreated, certificate)
 		}
-		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
-		if !ok {
-			return
-		}
-		certificate, err := store.AcademyComplete(identity, r.PathValue("enrollmentID"))
-		if err != nil {
-			academyHTTPError(w, r, err)
-			return
-		}
-		w.Header().Set("Cache-Control", "private, no-store")
-		writeJSON(w, http.StatusCreated, certificate)
-	})
+	}
+	// The strict route is intentionally distinct so a new client cannot POST
+	// to an older server that silently ignores the expected account header.
+	// Both routes use the same canonical completion owner.
+	mux.HandleFunc("POST /v1/academy/enrollments/{enrollmentID}/complete", completeEnrollment(false))
+	mux.HandleFunc("POST /v1/academy/enrollments/{enrollmentID}/complete/confirmed-owner", completeEnrollment(true))
 	mux.HandleFunc("GET /v1/academy/certificates/verify/{token}", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)

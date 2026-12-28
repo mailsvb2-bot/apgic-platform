@@ -748,7 +748,10 @@ func (c *Checker) AcademyComplete(actor, enrollmentID string) (academy.Certifica
 	var versionID, enrollmentState, entitlementState string
 	err = tx.QueryRowContext(ctx, `SELECT e.version_id::text,e.state,CASE WHEN academy_entitlement_is_active(t.id) THEN 'ACTIVE' ELSE 'REVOKED' END FROM academy_enrollments e
  JOIN store_entitlements t ON t.id=e.entitlement_id
- WHERE e.id=$1::uuid AND e.identity_id=$2::uuid FOR UPDATE OF e`, enrollmentID, actor).Scan(&versionID, &enrollmentState, &entitlementState)
+ WHERE e.id=$1::uuid AND e.identity_id=$2::uuid
+ AND NOT apgic_account_restricted(e.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED')
+ FOR UPDATE OF e`, enrollmentID, actor).Scan(&versionID, &enrollmentState, &entitlementState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.Certificate{}, academy.ErrNotFound
 	}

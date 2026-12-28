@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
  academyCertificateHistory,academyCertificateVerificationAPI,academyPublicCertificatePath,
- academyCompletionCertificate,academyFinishWithReadback,academyPublicCertificateValid,
+ academyCompletionCertificate,academyFinishWithReadback,academyPublicCertificateValid,requireAcademyCertificatePage,academyReadVerificationPath,academyCertificatePagePath,academyConfirmedCompletionPath,
 } from "../../../packages/contracts/src/academy-completion.ts";
 
 const selected={id:"owned-enrollment",version_id:"immutable-version"};
@@ -74,4 +74,51 @@ test("a lost completion response recovers by signed reads, never another write; 
  await assert.rejects(academyFinishWithReadback(selected,()=>true,async()=>{throw Object.assign(new Error("revoked session"),{status:401});},
   async()=>{privateReads++;return progress;},async()=>credential),/revoked session/);
  assert.equal(privateReads,0);
+});
+
+test("certificate pages require the signed owner and exact last-row continuation",()=>{
+ const owner="00000000-0000-0000-0000-00000000b003";
+ const rows=Array.from({length:20},(_,i)=>({...credential,id:"00000000-0000-0000-0000-"+String(i).padStart(12,"0"),enrollment_id:"enrollment-"+i}));
+ const page={identity_id:owner,certificates:rows,next_cursor:rows.at(-1)!.id};
+ assert.equal(requireAcademyCertificatePage(page,owner).next_cursor,page.next_cursor);
+ assert.match(academyCertificatePagePath(page.next_cursor),/after=/);
+ for(const bad of [{...page,identity_id:"foreign"},{...page,next_cursor:rows[0].id},{...page,certificates:rows.slice(0,19)},{certificates:rows}]){
+  assert.throws(()=>requireAcademyCertificatePage(bad,owner));
+ }
+ assert.throws(()=>requireAcademyCertificatePage(page,owner,rows[0].id));
+});
+test("private verification uses current exact owner read, not cached public token",async()=>{
+ const owner="00000000-0000-0000-0000-00000000b003";
+ let reads=0,current=true;
+ const historical={...credential,learning_access_state:"REVOKED",state:"REVOKED"} as const;
+ const result=await academyReadVerificationPath(credential,owner,()=>current,async(path,headers)=>{
+  reads++;assert.equal(path,"/v1/academy/enrollments/"+credential.enrollment_id+"/certificate");assert.equal(headers["X-Academy-Identity"],owner);
+  return {...historical,identity_id:owner};
+ });
+ assert.equal(reads,1);assert.equal(result?.certificate.learning_access_state,"REVOKED");assert.equal(result?.path,"/academy/certificates/"+token);
+ for(const exact of [credential,{...credential,identity_id:"other"},{...credential,identity_id:owner,id:"foreign"},{...credential,identity_id:owner,verification_url:"/v1/academy/certificates/verify/"+"B".repeat(43)}])
+  await assert.rejects(academyReadVerificationPath(credential,owner,()=>true,async()=>exact));
+ assert.equal(await academyReadVerificationPath(credential,owner,()=>current,async()=>{current=false;return {...credential,identity_id:owner};}),null);
+});
+
+test("strict completion old-node 404, surfaced redirects and definitive business/authority rejections never recover as success",async()=>{
+ assert.equal(academyConfirmedCompletionPath(selected.id),"/v1/academy/enrollments/owned-enrollment/complete/confirmed-owner");
+ assert.equal(academyConfirmedCompletionPath("one/two?x"),"/v1/academy/enrollments/one%2Ftwo%3Fx/complete/confirmed-owner");
+ for(const status of [404,402,403,400,409,422,307,308,401]){
+  let writes=0,reads=0;
+  const rejected=Object.assign(new Error("completion denied"),{status});
+  // Even if another device already completed the course, a known old-node
+  // 404/denial is not a lost acknowledgement of this attempt.
+  await assert.rejects(academyFinishWithReadback(selected,()=>true,
+   async()=>{writes++;throw rejected;},
+   async()=>{reads++;return progress;},async()=>{reads++;return credential;}),error=>error===rejected);
+  assert.equal(writes,1);assert.equal(reads,0);
+ }
+});
+test("an ambiguous server failure can still recover exact completion with one command and GET-only readback",async()=>{
+ let writes=0,reads=0;
+ const result=await academyFinishWithReadback(selected,()=>true,
+  async()=>{writes++;throw Object.assign(new Error("connection failed after commit"),{status:503});},
+  async()=>{reads++;return progress;},async()=>{reads++;return credential;});
+ assert.equal(result?.certificate?.id,receipt.id);assert.equal(result?.recovered,true);assert.equal(writes,1);assert.equal(reads,2);
 });

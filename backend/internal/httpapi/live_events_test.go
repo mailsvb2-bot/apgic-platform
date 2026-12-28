@@ -86,6 +86,109 @@ func TestLiveRegistrationRequiresSessionAndDoesNotTrustBody(t *testing.T) {
 		t.Fatalf("registrations %d actor=%q body=%s", w.Code, stub.actor, w.Body.String())
 	}
 }
+
+type conditionalLiveEventStub struct {
+	liveEventStub
+	mutations  int
+	expectedID string
+	expectedAt time.Time
+}
+
+func (s *conditionalLiveEventStub) MyLiveRegistration(_ context.Context, _, _ string) (*liveevents.Registration, error) {
+	return nil, nil
+}
+func (s *conditionalLiveEventStub) RegisterLiveEventExpected(_ context.Context, actor, event string, at time.Time, expectedID string, expectedAt time.Time) (liveevents.Registration, error) {
+	s.mutations++
+	s.expectedID, s.expectedAt = expectedID, expectedAt
+	return liveevents.Registration{ID: "reg-test", EventID: event, IdentityID: actor, State: "REGISTERED", RegisteredAt: at}, nil
+}
+func (s *conditionalLiveEventStub) CancelLiveRegistrationExpected(_ context.Context, actor, event string, _ time.Time, expectedID string, expectedAt time.Time) (liveevents.Registration, error) {
+	s.mutations++
+	s.expectedID, s.expectedAt = expectedID, expectedAt
+	return liveevents.Registration{ID: expectedID, EventID: event, IdentityID: actor, State: "CANCELLED", RegisteredAt: expectedAt}, nil
+}
+
+func TestConditionalLiveRegistrationVersionedMutationNeverFallsBack(t *testing.T) {
+	const actor = "11111111-1111-4111-8111-111111111111"
+	const event = "22222222-2222-4222-8222-222222222222"
+	const episode = "33333333-3333-4333-8333-333333333333"
+	const stamp = "2030-01-01T10:00:00.123456Z"
+	path := "/v1/live-events/" + event
+	stub := &conditionalLiveEventStub{}
+	h := New(Options{LiveEventsEnabled: true, LiveEvents: stub, ClientSessionKey: []byte(strings.Repeat("s", 40))})
+	request := func(method, suffix, expected, incarnation, registeredAt string) *http.Request {
+		req := httptest.NewRequest(method, path+suffix, nil)
+		req.AddCookie(issueLiveCookie(t, actor))
+		if expected != "" {
+			req.Header.Set("X-Live-Identity", expected)
+		}
+		if incarnation != "" {
+			req.Header.Set("X-Live-Registration", incarnation)
+		}
+		if registeredAt != "" {
+			req.Header.Set("X-Live-Registered-At", registeredAt)
+		}
+		return req
+	}
+	check := func(handler http.Handler, req *http.Request, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != code {
+			t.Fatalf("%s %s: %d != %d %s", req.Method, req.URL.Path, w.Code, code, w.Body.String())
+		}
+		return w
+	}
+	read := check(h, request("GET", "/registration", actor, "", ""), 404)
+	if read.Header().Get("X-Live-Registration-Conditional") != "v1" {
+		t.Fatal("supported signed absent read must advertise conditional capability")
+	}
+	// The old node can have the legacy routes but no versioned routes. An
+	// upgraded GET followed by a POST to this node cannot mutate anything.
+	legacy := http.NewServeMux()
+	legacyCalls := 0
+	legacy.HandleFunc("POST /v1/live-events/{eventID}/registrations", func(w http.ResponseWriter, _ *http.Request) {
+		legacyCalls++
+		w.WriteHeader(201)
+	})
+	legacy.HandleFunc("POST /v1/live-events/{eventID}/unregister", func(w http.ResponseWriter, _ *http.Request) {
+		legacyCalls++
+		w.WriteHeader(200)
+	})
+	check(legacy, request("POST", "/registrations/conditional-v1", actor, "ABSENT", ""), 404)
+	check(legacy, request("POST", "/unregister/conditional-v1", actor, episode, stamp), 404)
+	if legacyCalls != 0 {
+		t.Fatal("old node mutated a versioned request")
+	}
+	for _, suffix := range []string{"/registrations/conditional-v1", "/unregister/conditional-v1"} {
+		check(h, request("POST", suffix, "", "", ""), 400)
+		check(h, request("POST", suffix, "", episode, stamp), 403)
+	}
+	if stub.mutations != 0 || stub.registerCount != 0 {
+		t.Fatal("unguarded versioned requests reached a mutation owner")
+	}
+	check(h, request("POST", "/registrations/conditional-v1", actor, "ABSENT", ""), 201)
+	if stub.mutations != 1 || stub.expectedID != "ABSENT" || !stub.expectedAt.IsZero() {
+		t.Fatal("exact absence was not sent to conditional owner")
+	}
+	check(h, request("POST", "/unregister/conditional-v1", actor, episode, stamp), 200)
+	if stub.mutations != 2 || stub.expectedID != episode || stub.expectedAt.Format(time.RFC3339Nano) != stamp {
+		t.Fatal("exact incarnation was not sent to conditional owner")
+	}
+	// A new router over an unupgraded owner also refuses the new path.
+	oldStore := &liveEventStub{}
+	oldRouter := New(Options{LiveEventsEnabled: true, LiveEvents: oldStore, ClientSessionKey: []byte(strings.Repeat("s", 40))})
+	check(oldRouter, request("POST", "/registrations/conditional-v1", actor, "ABSENT", ""), 503)
+	if oldStore.registerCount != 0 {
+		t.Fatal("unupgraded owner silently fell back")
+	}
+	// The existing legacy client route remains operational.
+	check(h, request("POST", "/registrations", "", "", ""), 201)
+	if stub.registerCount != 1 || stub.mutations != 2 {
+		t.Fatal("legacy behavior changed")
+	}
+}
+
 func TestLiveAccessNeverFabricatesProviderTicket(t *testing.T) {
 	stub := &liveEventStub{}
 	h := New(Options{LiveEventsEnabled: true, LiveEvents: stub, ClientSessionKey: []byte(strings.Repeat("s", 40))})

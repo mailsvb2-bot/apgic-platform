@@ -1,40 +1,45 @@
-import {requireParticipantAttendance} from "../../../packages/contracts/src/live-event-participant-attendance.ts";
 import {readPersonalBookingScope,type PersonalSession} from "./client-personal-session.ts";
 import {validLiveSeatID} from "../../../packages/contracts/src/live-event-seat.ts";
-import {requireLiveEventNotices} from "../../../packages/contracts/src/live-event-notices.ts";
+import {changeFreeRegistration,freeRegistrationMutationPath,requireLiveRegistration,type FreeRegistrationScope,type FreeRegistrationOperation} from "../../../packages/contracts/src/free-live-registration.ts";
 import {requestVerifiedFreeLiveEntry} from "../../../packages/contracts/src/free-live-entry.ts";
 import type {LiveRegistration} from "../../../packages/contracts/src/r9-live-events.ts";
 /** Same signed registration owner as Web; never trust a public listing or a stale account. */
-export async function readNativeLiveRegistration(session:PersonalSession,eventID:string,current:()=>boolean,mutation?:"registrations"|"unregister",send:typeof fetch=fetch,timeoutMS=8000):Promise<LiveRegistration|null>{
+export async function readNativeRegistrationScope(session:PersonalSession,eventID:string,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000):Promise<FreeRegistrationScope>{
  if(!validLiveSeatID(eventID)||!current())throw new Error("LIVE_REGISTRATION_INVALID");
  const origin=new URL(session.baseURL);
  const local=origin.protocol==="http:"&&["localhost","127.0.0.1"].includes(origin.hostname);
  if((origin.protocol!=="https:"&&!local)||origin.username||origin.password||origin.search||origin.hash||origin.pathname!=="/")throw new Error("LIVE_REGISTRATION_INVALID");
  const owner=async()=>{if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");const scope=await readPersonalBookingScope(session,current,send,timeoutMS);if(!current()||!validLiveSeatID(scope.identity_id))throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");return scope.identity_id};
- const identity=await owner(),prefix="/v1/live-events/"+eventID+"/",controller=new AbortController();
+ const identity=await owner(),controller=new AbortController();
  let timer:ReturnType<typeof setTimeout>|undefined;
- const request=async(path:string,method:"POST"|"GET")=>{
-  if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
-  const headers=new Headers({Accept:"application/json","X-Live-Identity":identity});if(session.sessionCookie)headers.set("Cookie",session.sessionCookie);
-  const response=await send(new URL(prefix+path,origin).toString(),{method,headers,cache:"no-store",credentials:"include",redirect:"error",signal:controller.signal});
-  if(!current()||response.status===401||response.status===403)throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
-  return response;
- };
  try{return await Promise.race([(async()=>{
-  if(mutation){const response=await request(mutation,"POST");if(!response.ok)throw new Error("LIVE_REGISTRATION_UNAVAILABLE");}
-  const response=await request("registration","GET");
-  if(response.status===404){if(await owner()!==identity||!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");return null;}
-  if(!response.ok)throw new Error("LIVE_REGISTRATION_UNAVAILABLE");
-  const value=await response.json() as LiveRegistration;
-  if(!value||value.event_id!==eventID||value.identity_id!==identity||!validLiveSeatID(value.id)||!["REGISTERED","CANCELLED"].includes(value.state)
-    ||!["PUBLISHED","LIVE","COMPLETED","CANCELLED"].includes(value.event_state??"")||!Number.isFinite(Date.parse(value.registered_at)))throw new Error("LIVE_REGISTRATION_INVALID");
-  value.notices=requireLiveEventNotices(value.notices);
-  requireParticipantAttendance(value.attendance);
-  if(value.notices.some(n=>(n.purpose==="LIVE_EVENT_REGISTERED"||n.purpose==="LIVE_EVENT_REMINDER")&&(value.event_state==="CANCELLED"||value.state!=="REGISTERED")))throw new Error("LIVE_REGISTRATION_INVALID");
+  const headers=new Headers({Accept:"application/json","X-Live-Identity":identity});if(session.sessionCookie)headers.set("Cookie",session.sessionCookie);
+  const response=await send(new URL("/v1/live-events/"+eventID+"/registration",origin).toString(),{method:"GET",headers,cache:"no-store",credentials:"include",redirect:"error",signal:controller.signal});
+  if(!current()||response.status===401||response.status===403)throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+  let registration:LiveRegistration|null=null;
+  if(response.ok)registration=requireLiveRegistration(await response.json(),eventID,identity);
+  else if(response.status!==404)throw new Error("LIVE_REGISTRATION_UNAVAILABLE");
   if(await owner()!==identity||!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
-  if(mutation==="registrations"&&value.state!=="REGISTERED"||mutation==="unregister"&&value.state!=="CANCELLED")throw new Error("LIVE_REGISTRATION_UNAVAILABLE");
-  return value;
- })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("LIVE_REGISTRATION_TIMEOUT"));},timeoutMS)})]);}finally{if(timer!==undefined)clearTimeout(timer);}
+  return {identity,registration,conditional:response.headers.get("X-Live-Registration-Conditional")==="v1"};
+ })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("LIVE_REGISTRATION_TIMEOUT"));},timeoutMS)})]);}finally{if(timer!==undefined)clearTimeout(timer);controller.abort();}
+}
+// Existing read signature is preserved for the free-entry handoff.
+export async function readNativeLiveRegistration(session:PersonalSession,eventID:string,current:()=>boolean,mutation?:"registrations"|"unregister",send:typeof fetch=fetch,timeoutMS=8000):Promise<LiveRegistration|null>{
+ if(mutation)throw new Error("LIVE_REGISTRATION_EXPECTATION_REQUIRED");
+ return (await readNativeRegistrationScope(session,eventID,current,send,timeoutMS)).registration;
+}
+export async function changeNativeFreeRegistration(session:PersonalSession,eventID:string,selected:FreeRegistrationScope,method:FreeRegistrationOperation,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000):Promise<LiveRegistration>{
+ return changeFreeRegistration(eventID,selected,method,current,()=>readNativeRegistrationScope(session,eventID,current,send,timeoutMS),async expected=>{
+  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+  try{return await Promise.race([(async()=>{
+   if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+   const headers=new Headers({Accept:"application/json",...expected});if(session.sessionCookie)headers.set("Cookie",session.sessionCookie);
+   const response=await send(new URL(freeRegistrationMutationPath(eventID,method),session.baseURL).toString(),{method:"POST",headers,cache:"no-store",credentials:"include",redirect:"error",signal:controller.signal});
+   if(!response.ok)throw Object.assign(new Error("LIVE_REGISTRATION_UNAVAILABLE"),{status:response.status});
+   return await response.json();
+  })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("LIVE_REGISTRATION_TIMEOUT"));},timeoutMS)})]);}
+  finally{if(timer!==undefined)clearTimeout(timer);controller.abort();}
+ });
 }
 
 /** Actual attendee grant only after signed current free registration readback.

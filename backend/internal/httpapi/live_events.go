@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,33 @@ type LiveEventStore interface {
 	CancelLiveRegistration(context.Context, string, string, time.Time) (liveevents.Registration, error)
 	LiveEventAccess(context.Context, string, string, time.Time) (liveevents.Access, error)
 	ApplyLiveProviderWebhook(context.Context, connector.WebhookEnvelope, connector.WebhookPublicKeyResolver) (connector.DeliveryDecision, error)
+}
+
+// Optional conditional capability is implemented by the same SQL owner, not
+// a second registration store. Older servers/clients keep legacy calls.
+type liveRegistrationIncarnationStore interface {
+	RegisterLiveEventExpected(context.Context, string, string, time.Time, string, time.Time) (liveevents.Registration, error)
+	CancelLiveRegistrationExpected(context.Context, string, string, time.Time, string, time.Time) (liveevents.Registration, error)
+}
+
+var liveRegistrationUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func liveRegistrationExpectation(r *http.Request, register bool) (string, time.Time, error) {
+	id, stamp := r.Header.Get("X-Live-Registration"), r.Header.Get("X-Live-Registered-At")
+	if id == "" && stamp == "" {
+		return "", time.Time{}, nil
+	}
+	if !liveRegistrationUUID.MatchString(r.Header.Get("X-Live-Identity")) {
+		return "", time.Time{}, liveevents.ErrForbidden
+	}
+	if id == "ABSENT" && register && stamp == "" {
+		return id, time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if !liveRegistrationUUID.MatchString(id) || err != nil || at.IsZero() {
+		return "", time.Time{}, liveevents.ErrInvalid
+	}
+	return id, at, nil
 }
 
 func decodeLiveJSON(w http.ResponseWriter, r *http.Request, out any) error {
@@ -281,7 +309,10 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			writeJSON(w, 200, event)
 		})
 	}
-	mux.HandleFunc("POST /v1/live-events/{eventID}/registrations", func(w http.ResponseWriter, r *http.Request) {
+	// The separate versioned mutation routes are deliberate: a GET may hit an
+	// upgraded node while a POST hits an old one. Old nodes must reject the
+	// new path, not silently ignore the exact-incarnation expectation.
+	registerParticipation := func(w http.ResponseWriter, r *http.Request, requireExpectation bool) {
 		if !liveMutationAllowed(r) {
 			liveError(w, r, liveevents.ErrForbidden)
 			return
@@ -294,16 +325,43 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Не настроены защищённые сессии.", false, nil)
 			return
 		}
-		actor, cookie, err := sessions.identityForCreate(r)
-		if err != nil {
-			writeDemandError(w, r, 401, "CLIENT_SESSION_INVALID", "Недействительная сессия.", false, nil)
-			return
+		var actor string
+		var cookie *http.Cookie
+		var err error
+		if requireExpectation {
+			var ok bool
+			actor, ok = trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+			if !ok {
+				return
+			}
+		} else {
+			actor, cookie, err = sessions.identityForCreate(r)
+			if err != nil {
+				writeDemandError(w, r, 401, "CLIENT_SESSION_INVALID", "Недействительная сессия.", false, nil)
+				return
+			}
 		}
 		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
 			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
-		registered, err := store.RegisterLiveEvent(r.Context(), actor, r.PathValue("eventID"), now().UTC())
+		expectedID, expectedAt, err := liveRegistrationExpectation(r, true)
+		if err != nil {
+			liveError(w, r, err)
+			return
+		}
+		if requireExpectation && expectedID == "" {
+			liveError(w, r, liveevents.ErrInvalid)
+			return
+		}
+		var registered liveevents.Registration
+		if expectedID == "" {
+			registered, err = store.RegisterLiveEvent(r.Context(), actor, r.PathValue("eventID"), now().UTC())
+		} else if conditional, ok := store.(liveRegistrationIncarnationStore); ok {
+			registered, err = conditional.RegisterLiveEventExpected(r.Context(), actor, r.PathValue("eventID"), now().UTC(), expectedID, expectedAt)
+		} else {
+			err = liveevents.ErrUnavailable
+		}
 		if err != nil {
 			liveError(w, r, err)
 			return
@@ -313,6 +371,12 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 201, registered)
+	}
+	mux.HandleFunc("POST /v1/live-events/{eventID}/registrations", func(w http.ResponseWriter, r *http.Request) {
+		registerParticipation(w, r, false)
+	})
+	mux.HandleFunc("POST /v1/live-events/{eventID}/registrations/conditional-v1", func(w http.ResponseWriter, r *http.Request) {
+		registerParticipation(w, r, true)
 	})
 	mux.HandleFunc("GET /v1/live-events/{eventID}/registration", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -331,6 +395,9 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		if expected := r.Header.Get("X-Live-Identity"); expected != "" && expected != actor {
 			liveError(w, r, liveevents.ErrForbidden)
 			return
+		}
+		if _, supported := store.(liveRegistrationIncarnationStore); supported {
+			w.Header().Set("X-Live-Registration-Conditional", "v1")
 		}
 		registered, err := store.MyLiveRegistration(r.Context(), actor, r.PathValue("eventID"))
 		if err != nil {
@@ -351,7 +418,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		writeJSON(w, 200, registered)
 	})
-	mux.HandleFunc("POST /v1/live-events/{eventID}/unregister", func(w http.ResponseWriter, r *http.Request) {
+	cancelParticipation := func(w http.ResponseWriter, r *http.Request, requireExpectation bool) {
 		if !liveMutationAllowed(r) {
 			liveError(w, r, liveevents.ErrForbidden)
 			return
@@ -372,13 +439,35 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
-		result, err := store.CancelLiveRegistration(r.Context(), actor, r.PathValue("eventID"), now().UTC())
+		expectedID, expectedAt, err := liveRegistrationExpectation(r, false)
+		if err != nil {
+			liveError(w, r, err)
+			return
+		}
+		if requireExpectation && expectedID == "" {
+			liveError(w, r, liveevents.ErrInvalid)
+			return
+		}
+		var result liveevents.Registration
+		if expectedID == "" {
+			result, err = store.CancelLiveRegistration(r.Context(), actor, r.PathValue("eventID"), now().UTC())
+		} else if conditional, ok := store.(liveRegistrationIncarnationStore); ok {
+			result, err = conditional.CancelLiveRegistrationExpected(r.Context(), actor, r.PathValue("eventID"), now().UTC(), expectedID, expectedAt)
+		} else {
+			err = liveevents.ErrUnavailable
+		}
 		if err != nil {
 			liveError(w, r, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, result)
+	}
+	mux.HandleFunc("POST /v1/live-events/{eventID}/unregister", func(w http.ResponseWriter, r *http.Request) {
+		cancelParticipation(w, r, false)
+	})
+	mux.HandleFunc("POST /v1/live-events/{eventID}/unregister/conditional-v1", func(w http.ResponseWriter, r *http.Request) {
+		cancelParticipation(w, r, true)
 	})
 	mux.HandleFunc("GET /v1/live-events/{eventID}/calendar.ics", func(w http.ResponseWriter, r *http.Request) {
 		if sessions == nil || sessionConfigErr != nil {

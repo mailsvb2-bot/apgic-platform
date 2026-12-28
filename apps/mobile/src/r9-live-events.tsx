@@ -5,7 +5,7 @@ import type {LiveEvent,LiveRegistration} from "../../../packages/contracts/src/r
 
 import {openNativeLiveCalendar} from "./native-live-calendar.ts";
 import {liveCalendarAvailable} from "../../../packages/contracts/src/booking-calendar-export.ts";
-import {openNativeFreeEvent,readNativeLiveRegistration} from "./native-live-registration-client.ts";
+import {openNativeFreeEvent,readNativeRegistrationScope,changeNativeFreeRegistration} from "./native-live-registration-client.ts";
 import {liveEventNoticeLine} from "../../../packages/contracts/src/live-event-notices.ts";
 import NativeLiveSeatPanel from "./native-live-seat-panel.tsx";
 type Props={baseURL:string;sessionCookie?:string;enabled:boolean};
@@ -23,6 +23,8 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  const [selected,setSelected]=useState<string|null>(null);
  const [registered,setRegistered]=useState<LiveRegistration|null>(null);
  const [registeredScope,setRegisteredScope]=useState("");
+ const [registeredIdentity,setRegisteredIdentity]=useState("");
+ const [registrationConditional,setRegistrationConditional]=useState(false);
  const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
  const [readRevision,setReadRevision]=useState(0);
  const [loading,setLoading]=useState(false);
@@ -41,36 +43,38 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  },[baseURL,enabled]);
  useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
-  const invalidate=()=>{entryGeneration.current++;entryLock.current=false;setBusy(false);};
+  const invalidate=()=>{entryGeneration.current++;entryLock.current=false;setBusy(false);setMessage("");};
   invalidate();
   const sub=AppState.addEventListener("change",()=>{invalidate();setReadRevision(n=>n+1);});
   return()=>{entryGeneration.current++;entryLock.current=false;sub.remove();};
  },[requestScope,readRevision]);
  useEffect(()=>{
-  setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");
+  setRegistered(null);setRegisteredScope("");setRegisteredIdentity("");setRegistrationConditional(false);setRegistrationState("CHECKING");
   if(!selected||!enabled||AppState.currentState!=="active")return;
   let alive=true;
   const read=async()=>{
    try{
-    const result=await readNativeLiveRegistration({baseURL,sessionCookie},selected,()=>alive&&liveScope.current===requestScope);
+    const result=await readNativeRegistrationScope({baseURL,sessionCookie},selected,()=>alive&&liveScope.current===requestScope);
     if(!alive||liveScope.current!==requestScope)return;
-    setRegistered(result);setRegisteredScope(requestScope);setRegistrationState("KNOWN");
+    setRegistered(result.registration);setRegisteredIdentity(result.identity);setRegistrationConditional(result.conditional);setRegisteredScope(requestScope);setRegistrationState("KNOWN");
    }catch{if(alive){setRegistered(null);setRegistrationState("UNAVAILABLE")}}
   };
   void read();
   return ()=>{alive=false}
  },[baseURL,sessionCookie,selected,enabled,readRevision,requestScope]);
  async function change(method:"registrations"|"unregister"){
-  if(!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||events.find(event=>event.id===selected)?.price_minor!==0)return;
+  if(entryLock.current||AppState.currentState!=="active"||!selected||!registeredIdentity||!registrationConditional||registeredScope!==requestScope||registrationState!=="KNOWN"||events.find(event=>event.id===selected)?.price_minor!==0)return;
+  entryLock.current=true;const epoch=++entryGeneration.current,current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
   setBusy(true);setMessage("");setError("");
   try{
-   const record=await readNativeLiveRegistration({baseURL,sessionCookie},selected,()=>liveScope.current===requestScope,method);
-   if(liveScope.current!==requestScope)return;
-   setRegistered(record);setRegisteredScope(requestScope);
-   setMessage(method==="registrations"?"Регистрация подтверждена.":"Вы отменили регистрацию.");
-   await refresh();
-  }catch{setError("Действие недоступно. Проверьте запись и попробуйте ещё раз.")}
-  finally{setBusy(false)}
+   const record=await changeNativeFreeRegistration({baseURL,sessionCookie},selected,{identity:registeredIdentity,registration:registered,conditional:registrationConditional},method,current);
+   if(!current())return;
+   setRegistered(record);setRegisteredScope(requestScope);setRegistrationState("KNOWN");
+   setMessage(record.state==="REGISTERED"?"Текущая регистрация подтверждена.":"Текущая регистрация отменена.");
+   const result=await jsonRequest<ListResponse>(r9URL(baseURL,"/v1/live-events")).catch(()=>null);
+   if(current()&&result)setEvents(result.events??[]);
+  }catch{if(current()){setRegistered(null);setRegisteredScope("");setRegisteredIdentity("");setRegistrationConditional(false);setRegistrationState("UNAVAILABLE");setError("Действие не подтверждено. Повторите проверку регистрации.");}}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
  async function verifyAccess(){
   if(entryLock.current||AppState.currentState!=="active"||!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_id!==selected||registered.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registered.event_state??"")||events.find(event=>event.id===selected)?.price_minor!==0)return;
@@ -112,12 +116,13 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
     <Text>Участие: {event.price_minor===0?"Бесплатно":(event.price_minor/100).toLocaleString("ru-RU")+" "+event.currency}</Text>
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>setReadRevision(n=>n+1)}><Text>Обновить регистрацию и уведомления</Text></Pressable>
     <Text>Запись: {event.recording_available?"По согласованию":"не ведётся"}</Text>
+    {event.price_minor===0&&visibleState==="KNOWN"&&!registrationConditional&&<Text>Изменение регистрации временно недоступно. Обновите данные позднее.</Text>}
     {visibleState==="CHECKING"?<ActivityIndicator accessibilityLabel="Проверяем регистрацию"/>:visibleState==="UNAVAILABLE"?<View><Text accessibilityRole="alert">Статус участия не подтверждён.</Text><Pressable accessibilityRole="button" onPress={()=>setReadRevision(n=>n+1)}><Text>Повторить проверку регистрации</Text></Pressable></View>:visibleRegistration?.event_state==="CANCELLED"?<Text accessibilityRole="summary">Мероприятие отменено. Доступ закрыт.</Text>:visibleRegistration?.state==="REGISTERED"?<>
      <Text accessibilityRole="summary">{event.price_minor===0?"Вы зарегистрированы.":visibleRegistration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."}</Text>
      {liveCalendarAvailable(visibleRegistration.event_state??"",visibleRegistration.state,event.price_minor===0||visibleRegistration.payment_verified===true,event.ends_at)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void exportCalendar()}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
      {event.price_minor===0&&["PUBLISHED","LIVE"].includes(visibleRegistration.event_state??"")?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void verifyAccess()}><Text>Получить защищённый вход в эфир</Text></Pressable>:event.price_minor>0?<Text>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</Text>:null}
-     {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
-    </>:event.price_minor>0?<NativeLiveSeatPanel key={event.id} baseURL={baseURL} sessionCookie={sessionCookie} eventID={event.id} canReserve={event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"}/>:<Pressable accessibilityRole="button" disabled={busy||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
+     {event.price_minor===0?<Pressable accessibilityRole="button" disabled={busy||!registrationConditional} style={styles.action} onPress={()=>void change("unregister")}><Text>Отменить регистрацию</Text></Pressable>:<Text>Платная регистрация не отменяется без подтверждённого возврата.</Text>}
+    </>:event.price_minor>0?<NativeLiveSeatPanel key={event.id} baseURL={baseURL} sessionCookie={sessionCookie} eventID={event.id} canReserve={event.state==="PUBLISHED"&&event.commercial_status==="RESERVATION_ONLY"}/>:<Pressable accessibilityRole="button" disabled={busy||!registrationConditional||event.state!=="PUBLISHED"||event.registered>=event.capacity} style={styles.action} onPress={()=>void change("registrations")}><Text>Зарегистрироваться</Text></Pressable>}
    {visibleState==="KNOWN"&&visibleRegistration&&<Text>{participantAttendanceLine(visibleRegistration.attendance)}</Text>}
    {visibleState==="KNOWN"&&visibleRegistration?.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}
    {message!==""&&<Text accessibilityRole="summary">{message}</Text>}

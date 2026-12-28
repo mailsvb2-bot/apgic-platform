@@ -1,5 +1,10 @@
 import {expect, test} from "@playwright/test";
 
+const signedOwner="123e4567-e89b-42d3-a456-426614174000";
+test.beforeEach(async({page})=>{
+ await page.route("**/v1/client/personal",route=>route.fulfill({json:{identity_id:signedOwner,as_of:"2026-10-12T10:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[],history:[],requests:[]}}));
+});
+
 test("R9 public event route remains truthful when feature gate is closed", async ({page}) => {
   await page.goto("/live-events");
   await expect(page.getByRole("heading", {name: "Встречи, вебинары и мастер-классы"})).toBeVisible();
@@ -17,17 +22,17 @@ test("R9 organizer route is discoverable without inventing media readiness", asy
 
 test("R9 registration outage never disguises a registered visitor as unregistered",async({page})=>{
  let registrationStatus=503;
- await page.route("**/v1/live-events/event-1",async route=>{
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174021",async route=>{
   await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({
-   id:"event-1",title:"Практикум",description:"Групповое мероприятие",format:"WORKSHOP",
+   id:"123e4567-e89b-42d3-a456-426614174021",title:"Практикум",description:"Групповое мероприятие",format:"WORKSHOP",
    starts_at:"2026-12-01T12:00:00Z",ends_at:"2026-12-01T13:00:00Z",
    capacity:10,registered:2,state:"PUBLISHED",price_minor:0,recording_available:false
   })});
  });
- await page.route("**/v1/live-events/event-1/registration",async route=>{
-  await route.fulfill({status:registrationStatus,contentType:"application/json",body:JSON.stringify({code:"UNAVAILABLE"})});
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174021/registration",async route=>{
+  await route.fulfill({status:registrationStatus,headers:{"X-Live-Registration-Conditional":"v1"},contentType:"application/json",body:JSON.stringify({code:"UNAVAILABLE"})});
  });
- await page.goto("/live-events/event-1");
+ await page.goto("/live-events/123e4567-e89b-42d3-a456-426614174021");
  await expect(page.getByRole("heading",{name:"Практикум"})).toBeVisible();
  await expect(page.getByText("Статус участия не подтверждён.")).toBeVisible();
  await expect(page.getByRole("button",{name:"Зарегистрироваться бесплатно"})).toHaveCount(0);
@@ -39,36 +44,67 @@ test("R9 registration outage never disguises a registered visitor as unregistere
 });
 
 test("R9 unauthorized registration readback cannot enable event mutations",async({page})=>{
- await page.route("**/v1/live-events/event-2",async route=>route.fulfill({
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174022",async route=>route.fulfill({
   status:200,contentType:"application/json",body:JSON.stringify({
-   id:"event-2",title:"Вебинар",description:"Программа",format:"WEBINAR",
+   id:"123e4567-e89b-42d3-a456-426614174022",title:"Вебинар",description:"Программа",format:"WEBINAR",
    starts_at:"2026-12-01T12:00:00Z",ends_at:"2026-12-01T13:00:00Z",
    capacity:20,registered:1,state:"PUBLISHED",price_minor:0,recording_available:false
   })
  }));
- await page.route("**/v1/live-events/event-2/registration",async route=>route.fulfill({
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174022/registration",async route=>route.fulfill({
   status:401,contentType:"application/json",body:JSON.stringify({code:"SESSION_REQUIRED"})
  }));
- await page.goto("/live-events/event-2");
+ await page.goto("/live-events/123e4567-e89b-42d3-a456-426614174022");
  await expect(page.getByText("Для проверки регистрации требуется действующая сессия.")).toBeVisible();
  await expect(page.getByRole("button",{name:"Зарегистрироваться бесплатно"})).toHaveCount(0);
 });
 
 
 test("R9 cancelled registration can be rebooked only after canonical readback",async({page})=>{
- await page.route("**/v1/live-events/event-3",async route=>route.fulfill({
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174023",async route=>route.fulfill({
   status:200,contentType:"application/json",body:JSON.stringify({
-   id:"event-3",title:"Повторная запись",description:"Вебинар",format:"WEBINAR",
+   id:"123e4567-e89b-42d3-a456-426614174023",title:"Повторная запись",description:"Вебинар",format:"WEBINAR",
    starts_at:"2026-12-01T12:00:00Z",ends_at:"2026-12-01T13:00:00Z",
    capacity:20,registered:1,state:"PUBLISHED",price_minor:0,recording_available:false
   })
  }));
- await page.route("**/v1/live-events/event-3/registration",async route=>route.fulfill({
-  status:200,contentType:"application/json",body:JSON.stringify({
-   id:"registration-3",event_id:"event-3",state:"CANCELLED",registered_at:"2026-11-19T10:00:00Z"
+ await page.route("**/v1/live-events/123e4567-e89b-42d3-a456-426614174023/registration",async route=>route.fulfill({
+  status:200,headers:{"X-Live-Registration-Conditional":"v1"},contentType:"application/json",body:JSON.stringify({
+   id:"123e4567-e89b-42d3-a456-426614174033",event_id:"123e4567-e89b-42d3-a456-426614174023",identity_id:signedOwner,event_state:"PUBLISHED",state:"CANCELLED",registered_at:"2026-11-19T10:00:00Z"
   })
  }));
- await page.goto("/live-events/event-3");
+ await page.goto("/live-events/123e4567-e89b-42d3-a456-426614174023");
  await expect(page.getByRole("button",{name:"Зарегистрироваться бесплатно"})).toBeEnabled();
  await expect(page.getByRole("button",{name:"Получить защищённый вход в эфир"})).toHaveCount(0);
+});
+
+test("R9 upgraded registration read and old mutation node never fall back to legacy write",async({page})=>{
+ const event="123e4567-e89b-42d3-a456-426614174024";
+ const path="**/v1/live-events/"+event;
+ let legacyPosts=0,conditionalPosts=0,reads=0;
+ await page.route(path,route=>route.fulfill({json:{
+  id:event,title:"Смешанный выпуск",description:"Бесплатное участие",format:"GROUP",
+  starts_at:"2030-01-01T10:00:00Z",ends_at:"2030-01-01T11:00:00Z",
+  capacity:10,registered:0,state:"PUBLISHED",price_minor:0,recording_available:false
+ }}));
+ await page.route(path+"/registration",route=>{reads++;return route.fulfill({status:404,headers:{"X-Live-Registration-Conditional":"v1"},json:{code:"LIVE_EVENT_NOT_FOUND"}});});
+ await page.route(path+"/registrations",route=>{legacyPosts++;return route.fulfill({status:201,json:{id:"unused"}});});
+ await page.route(path+"/registrations/conditional-v1",route=>{
+  expect(route.request().method()).toBe("POST");
+  expect(route.request().headers()["x-live-identity"]).toBe(signedOwner);
+  expect(route.request().headers()["x-live-registration"]).toBe("ABSENT");
+  conditionalPosts++;
+  // POST reached an old server, despite both GETs reaching the new server.
+  return route.fulfill({status:404,body:"not found"});
+ });
+ await page.goto("/live-events/"+event);
+ const register=page.getByRole("button",{name:"Зарегистрироваться бесплатно"});
+ await expect(register).toBeEnabled();
+ await register.click();
+ await expect(page.getByText("Действие не подтверждено. Повторите проверку регистрации.")).toBeVisible();
+ await expect(register).toHaveCount(0);
+ await expect(page.getByText("Текущая регистрация подтверждена.",{exact:true})).toHaveCount(0);
+ expect(legacyPosts).toBe(0);
+ expect(conditionalPosts).toBe(1);
+ expect(reads).toBe(2); // displayed owner read and action preflight only
 });
