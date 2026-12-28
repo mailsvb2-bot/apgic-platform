@@ -1,6 +1,6 @@
 // Shared presentation of existing specialist/live calendar truth. A booking
 // mentioned by this read model is not a room grant or proof of payment.
-export type SpecialistWorkspaceEntry={slot_id:string;offer_id?:string;editable?:boolean;bookable?:boolean;priority?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;topic_id?:string};
+export type SpecialistWorkspaceEntry={slot_id:string;offer_id?:string;editable?:boolean;bookable?:boolean;priority?:boolean;availability?:string;booking_id?:string;order_id?:string;booking_state?:string;consultation_state?:string;starts_at:string;ends_at:string;slot_created_at?:string;topic_id?:string};
 export type SpecialistWorkspaceView={identity_id:string;from:string;until:string;entries:SpecialistWorkspaceEntry[]};
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const validSpecialistBookingID=(value:unknown):value is string=>typeof value==="string"&&uuid.test(value);
@@ -17,13 +17,14 @@ function parseEntry(value:unknown):SpecialistWorkspaceEntry{
  if(typeof e.slot_id!=="string"||!e.slot_id.trim()||e.slot_id.length>128||typeof e.starts_at!=="string"||typeof e.ends_at!=="string"
    ||!Number.isFinite(Date.parse(e.starts_at))||!Number.isFinite(Date.parse(e.ends_at))||Date.parse(e.ends_at)<=Date.parse(e.starts_at)
    ||![e.offer_id,e.booking_id,e.order_id,e.booking_state,e.consultation_state,e.topic_id,e.availability].every(x=>x===undefined||typeof x==="string")
+   ||(e.slot_created_at!==undefined&&(typeof e.slot_created_at!=="string"||!Number.isFinite(Date.parse(e.slot_created_at))))
    ||![e.editable,e.bookable,e.priority].every(x=>x===undefined||typeof x==="boolean")
    ||(e.booking_id!==undefined&&(!validSpecialistBookingID(e.booking_id)||!bookingStates.has(e.booking_state??"")))
    ||(e.booking_id===undefined&&e.booking_state!==undefined)
    ||(e.order_id!==undefined&&!uuid.test(e.order_id))
    ||(e.offer_id!==undefined&&!uuid.test(e.offer_id)))throw Error("WORKSPACE_ENTRY_INVALID");
  // Do not retain unknown fields (including private participant payload).
- return {slot_id:e.slot_id,offer_id:e.offer_id,starts_at:e.starts_at,ends_at:e.ends_at,editable:e.editable,bookable:e.bookable,priority:e.priority,availability:e.availability,booking_id:e.booking_id,order_id:e.order_id,booking_state:e.booking_state,consultation_state:e.consultation_state,topic_id:e.topic_id};
+ return {slot_id:e.slot_id,offer_id:e.offer_id,starts_at:e.starts_at,ends_at:e.ends_at,...(e.slot_created_at!==undefined?{slot_created_at:e.slot_created_at}:{}),editable:e.editable,bookable:e.bookable,priority:e.priority,availability:e.availability,booking_id:e.booking_id,order_id:e.order_id,booking_state:e.booking_state,consultation_state:e.consultation_state,topic_id:e.topic_id};
 }
 export function parseSpecialistWorkspace(value:unknown,range:{from:string;until:string},identity?:string):SpecialistWorkspaceView{
  if(!value||typeof value!=="object")throw Error("WORKSPACE_INVALID");

@@ -22,7 +22,7 @@ func (c *Checker) SpecialistWorkspace(ctx context.Context, identityID string, fr
 	defer cancel()
 	rows, err := c.db.QueryContext(ctx, `
 SELECT slot.id::text, COALESCE(offer.id::text,''), COALESCE(booking.id::text,''), COALESCE(booking.state,''), COALESCE(o.id::text,''),
-       COALESCE(session.state,''), slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,''),
+       COALESCE(session.state,''), slot.created_at, slot.starts_at, slot.ends_at, COALESCE(offer.topic_id,''),
        NOT slot.retired AND slot.starts_at > clock_timestamp()+interval '15 minutes'
        AND NOT EXISTS (SELECT 1 FROM booking_holds h WHERE h.slot_id=slot.id)
        AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=slot.id),
@@ -53,10 +53,12 @@ ORDER BY slot.starts_at ASC,slot.id ASC,booking.id ASC`, identityID, from.UTC(),
 	entries := make([]specialist.WorkspaceEntry, 0)
 	for rows.Next() {
 		var entry specialist.WorkspaceEntry
+		var createdAt time.Time
 		if err := rows.Scan(&entry.SlotID, &entry.OfferID, &entry.BookingID, &entry.BookingState, &entry.OrderID,
-			&entry.ConsultationState, &entry.StartsAt, &entry.EndsAt, &entry.TopicID, &entry.Editable, &entry.Availability, &entry.Priority); err != nil {
+			&entry.ConsultationState, &createdAt, &entry.StartsAt, &entry.EndsAt, &entry.TopicID, &entry.Editable, &entry.Availability, &entry.Priority); err != nil {
 			return nil, fmt.Errorf("scan specialist booking: %w", err)
 		}
+		entry.SlotCreatedAt = &createdAt
 		entry.Bookable = entry.Availability == "BOOKABLE"
 		entries = append(entries, entry)
 	}

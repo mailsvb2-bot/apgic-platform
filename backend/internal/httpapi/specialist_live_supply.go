@@ -103,6 +103,8 @@ func writeBookableSupplyFailure(w http.ResponseWriter, r *http.Request, err erro
 		writeSpecialistError(w, r, http.StatusConflict, "SPECIALIST_OFFER_NOT_ELIGIBLE", "Требуются проверенные компетенции, действующая публикация и активный продукт.")
 	case errors.Is(err, specialist.ErrSlotInvalid):
 		writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_SLOT_INVALID", "Укажите будущее свободное время и длительность до четырёх часов.")
+	case errors.Is(err, specialist.ErrScheduleChanged):
+		writeSpecialistError(w, r, http.StatusConflict, "SPECIALIST_SCHEDULE_STALE", "Расписание изменилось или время больше недоступно. Обновите календарь.")
 	case errors.Is(err, specialist.ErrSlotConflict):
 		writeSpecialistError(w, r, http.StatusConflict, "SPECIALIST_SLOT_CONFLICT", "Это время уже занято или пересекается с другим слотом.")
 	default:

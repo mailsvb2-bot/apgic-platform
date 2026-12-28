@@ -9,7 +9,7 @@ import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {nativeScheduleRequest,nativeReadSchedulePolicy,nativeReadCalendarEntries} from "../../mobile/src/native-specialist-availability-client.ts";
 import {readNativeSpecialistCalendarOwner,readNativeSpecialistCalendarWorkspace} from "../../mobile/src/native-specialist-workspace.ts";
-import {calendarLocalISO,calendarLocalDateTime,calendarDateLabel,calendarExactRange,exactCurrentSlot} from "../../../packages/contracts/src/specialist-calendar.ts";
+import {calendarLocalISO,calendarLocalDateTime,calendarDateLabel,calendarExactRange,exactCurrentSlot,conditionalSchedulePolicyRequest,conditionalScheduleSlotRequest} from "../../../packages/contracts/src/specialist-calendar.ts";
 const api=process.env.APGIC_SPECIALIST_CALENDAR_ORIGIN,fixture=JSON.parse(process.env.APGIC_SPECIALIST_CALENDAR_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
 const zone="Europe/Moscow",identity=fixture.ownerID,session={baseURL:api,sessionCookie:fixture.owner},current=()=>true;
@@ -26,21 +26,24 @@ const signedWorkspace=await readNativeSpecialistCalendarWorkspace(session,undefi
 assert.equal(signedWorkspace.identity_id,identity);assert.equal(signedWorkspace.calendar_timezone,zone);
 const initialPolicy=await nativeReadSchedulePolicy(session,identity,current);assert.equal(initialPolicy.timezone,zone);
 const nativePolicy={...initialPolicy,max_meetings:7};
-assert.equal((await nativeScheduleRequest(session,"/v1/specialist/schedule-policy",identity,current,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(nativePolicy)})).status,204);
+const sendMutation=(m,selected=session,send=fetch)=>nativeScheduleRequest(selected,m.path,identity,current,{method:m.method,headers:{"Content-Type":"application/json"},body:JSON.stringify(m.body)},send);
+assert.equal((await sendMutation(conditionalSchedulePolicyRequest(initialPolicy,nativePolicy))).status,204);
+assert.equal((await sendMutation(conditionalSchedulePolicyRequest(initialPolicy,{...nativePolicy,max_meetings:99}))).status,409);
 assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,7);
-const nativeStart=new Date(fixture.nativeStart).toISOString(),createPath="/v1/specialist/offers/"+fixture.offer+"/slots";
+const nativeStart=new Date(fixture.nativeStart).toISOString(),create=conditionalScheduleSlotRequest(nativePolicy,fixture.offer,nativeStart,endOf(nativeStart));
 let sent=0;
-await assert.rejects(nativeScheduleRequest(session,createPath,identity,current,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({starts_at:nativeStart,ends_at:endOf(nativeStart)})},async(url,init)=>{
+await assert.rejects(sendMutation(create,session,async(url,init)=>{
  const res=await fetch(url,init);assert.equal(res.status,201);sent++;throw Error("synthetic lost ACK");
 }),/synthetic lost ACK/);
 const slot=await exact(nativeStart);assert.ok(slot);assert.equal(sent,1);assert.equal(await publicAt(nativeStart),true);
-assert.equal((await nativeScheduleRequest(session,createPath,identity,current,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({starts_at:nativeStart,ends_at:endOf(nativeStart)})})).status,409);
+assert.equal((await sendMutation(create)).status,409);
 assert.equal((await exact(nativeStart)).slot_id,slot.slot_id);
 const moved=new Date(Date.parse(nativeStart)+90*60000).toISOString();
-assert.equal((await nativeScheduleRequest(session,"/v1/specialist/slots/"+slot.slot_id,identity,current,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({starts_at:moved,ends_at:endOf(moved)})})).status,204);
+assert.equal((await sendMutation(conditionalScheduleSlotRequest(nativePolicy,fixture.offer,moved,endOf(moved),slot))).status,204);
 assert.equal(await exact(nativeStart),null);const movedSlot=await exact(moved);assert.ok(movedSlot);assert.equal(await publicAt(moved),true);
-await assert.rejects(nativeScheduleRequest({...session,sessionCookie:fixture.foreign},"/v1/specialist/slots/"+movedSlot.slot_id,identity,current,{method:"DELETE"}),/Сессия специалиста изменилась/);
-assert.equal((await nativeScheduleRequest(session,"/v1/specialist/slots/"+movedSlot.slot_id,identity,current,{method:"DELETE"})).status,204);
+const removal=conditionalScheduleSlotRequest(nativePolicy,fixture.offer,moved,endOf(moved),movedSlot,true);
+await assert.rejects(sendMutation(removal,{...session,sessionCookie:fixture.foreign}),/Сессия специалиста изменилась/);
+assert.equal((await sendMutation(removal)).status,204);
 assert.equal(await exact(moved),null);assert.equal(await publicAt(moved),false);
 console.log("REAL_SIGNED_NATIVE_SPECIALIST_CALENDAR_OK");
 const port=43391,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43392";
@@ -67,6 +70,12 @@ try{
    await panel.getByRole("button",{name:"Настройки рабочего времени"}).click();
    const newLimit=viewport.width===1440?8:9;
    await panel.getByLabel("Максимум встреч в день").fill(String(newLimit));
+   const previousPolicy=await nativeReadSchedulePolicy(session,identity,current),remotePolicy={...previousPolicy,max_meetings:newLimit+10};
+   assert.equal((await sendMutation(conditionalSchedulePolicyRequest(previousPolicy,remotePolicy))).status,204);
+   await panel.getByRole("button",{name:"Сохранить политику"}).click();
+   await panel.getByText("Расписание изменилось или время больше недоступно. Обновите календарь.",{exact:true}).waitFor();
+   assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,newLimit+10);
+   await panel.getByLabel("Максимум встреч в день").fill(String(newLimit));
    await panel.getByRole("button",{name:"Сохранить политику"}).click();
    await panel.getByText("Политика сохранена и подтверждена сервером.",{exact:true}).waitFor();
    assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,newLimit);
@@ -76,7 +85,7 @@ try{
    await panel.getByLabel("Начало",{exact:true}).fill(local);
    await panel.getByLabel("Окончание",{exact:true}).fill(calendarLocalDateTime(until,zone).slice(0,16));
    let lost=0;
-   await page.route("**/v1/specialist/offers/"+fixture.offer+"/slots",async(route)=>{
+   await page.route("**/v1/specialist/offers/"+fixture.offer+"/slots/confirmed-owner",async(route)=>{
     if(route.request().method()==="POST"&&!lost){const response=await route.fetch();assert.equal(response.status(),201);lost++;await route.abort("failed");}else await route.continue();
    });
    await panel.getByRole("button",{name:"Создать",exact:true}).click();
@@ -84,10 +93,23 @@ try{
    assert.equal(lost,1);assert.ok(await exact(from));assert.equal(await publicAt(from),true);
    const item=panel.getByRole("listitem").filter({hasText:calendarDateLabel(from,zone)}).filter({has:page.getByRole("button",{name:"Изменить",exact:true})});
    await item.getByRole("button",{name:"Изменить",exact:true}).click();
+   const before=await exact(from),activePolicy=await nativeReadSchedulePolicy(session,identity,current),longer=new Date(Date.parse(from)+50*60000).toISOString();
+   assert.equal((await sendMutation(conditionalScheduleSlotRequest(activePolicy,fixture.offer,from,longer,before))).status,204);
+   const recreated=exactCurrentSlot(await nativeRead(from),fixture.offer,from,longer);
+   assert.ok(recreated);assert.equal(recreated.slot_id,before.slot_id);assert.notEqual(recreated.slot_created_at,before.slot_created_at);
+   const attempted=new Date(Date.parse(from)+60*60000).toISOString();
+   await panel.getByLabel("Начало",{exact:true}).fill(calendarLocalDateTime(attempted,zone).slice(0,16));
+   await panel.getByLabel("Окончание",{exact:true}).fill(calendarLocalDateTime(endOf(attempted),zone).slice(0,16));
+   await panel.getByRole("button",{name:"Сохранить",exact:true}).click();
+   await panel.getByText("Расписание изменилось или время больше недоступно. Обновите календарь.",{exact:true}).waitFor();
+   assert.equal((await nativeRead(from)).find(row=>row.slot_id===before.slot_id).slot_created_at,recreated.slot_created_at);
+   assert.equal(await exact(attempted),null);
+   await panel.getByRole("button",{name:"Обновить",exact:true}).click();
+   await item.getByRole("button",{name:"Изменить",exact:true}).click();
    const next=new Date(Date.parse(from)+90*60000).toISOString();
    await panel.getByLabel("Начало",{exact:true}).fill(calendarLocalDateTime(next,zone).slice(0,16));
    await panel.getByLabel("Окончание",{exact:true}).fill(calendarLocalDateTime(endOf(next),zone).slice(0,16));
-   const response=page.waitForResponse(r=>r.request().method()==="PATCH"&&r.url().includes("/v1/specialist/slots/"));
+   const response=page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/change-unused"));
    await panel.getByRole("button",{name:"Сохранить",exact:true}).click();
    assert.equal((await response).status(),204);
    await panel.getByText("Новое время сохранено и проверено",{exact:true}).waitFor();

@@ -1626,6 +1626,68 @@ paths:
         '400': { description: Invalid schedule policy }
         '401': { description: Signed session required }
         '403': { description: Current specialist identity mismatch }
+  /v1/specialist/schedule-policy/confirmed-owner:
+    put:
+      operationId: saveMySpecialistSchedulePolicyExpected
+      description: Atomic comparison with the full previously observed policy (null means no policy). Never rewrites existing paid bookings.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSchedulePolicyRequest' }
+      responses:
+        '204': { description: Current policy matched and new policy saved }
+        '400': { description: Missing or invalid expected policy }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Current policy differs from expectation }
+  /v1/specialist/offers/{id}/slots/confirmed-owner:
+    post:
+      operationId: createMySpecialistSlotExpectedPolicy
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSlotCreateRequest' }
+      responses:
+        '201':
+          description: Existing canonical owner created exact free time under the expected schedule policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistBookableSlot' }
+        '400': { description: Missing or invalid schedule expectation or time }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Stale policy, offer or overlapping slot }
+  /v1/specialist/slots/{id}/change-unused:
+    post:
+      operationId: changeMyUnusedSpecialistSlotExpected
+      description: Atomically compare the complete observed slot including exact creation time and full schedule policy. Replace or remove only unused current incarnation. No legacy fallback on old server.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSlotChangeRequest' }
+      responses:
+        '204': { description: Exact unused incarnation changed, no booked history modified }
+        '400': { description: Invalid expectation or change }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Stale incarnation, policy, hold or booking conflict }
   /v1/specialist/slots/{id}:
     patch:
       operationId: changeMyUnusedSpecialistSlot
@@ -3956,6 +4018,7 @@ components:
         order_id: { type: string, format: uuid }
         booking_state: { type: string }
         consultation_state: { type: string }
+        slot_created_at: { type: string, format: date-time, description: Exact canonical slot incarnation, preserve fractional seconds for conditional edits. }
         starts_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time }
         topic_id: { type: string }
@@ -5030,6 +5093,60 @@ components:
         duty_end: { type: integer, minimum: 0, maximum: 1440 }
         priority_start: { type: integer, minimum: 0, maximum: 1439 }
         priority_end: { type: integer, minimum: 0, maximum: 1440 }
+    SpecialistExpectedSchedulePolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_policy, policy]
+      properties:
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        policy: { $ref: '#/components/schemas/SpecialistSchedulePolicy' }
+    SpecialistExpectedSlotCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_policy, starts_at, ends_at]
+      properties:
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+    SpecialistSlotIncarnation:
+      type: object
+      additionalProperties: false
+      required: [offer_id, starts_at, ends_at, created_at]
+      properties:
+        offer_id: { type: string, format: uuid }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    SpecialistExpectedSlotChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expected_slot, expected_policy]
+      properties:
+        action: { type: string, enum: [REMOVE, REPLACE] }
+        expected_slot: { $ref: '#/components/schemas/SpecialistSlotIncarnation' }
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        starts_at: { type: string, format: date-time, description: Required only for REPLACE }
+        ends_at: { type: string, format: date-time, description: Required only for REPLACE }
+      allOf:
+        - if:
+            properties:
+              action: { const: REPLACE }
+          then:
+            required: [starts_at, ends_at]
+          else:
+            not:
+              anyOf:
+                - required: [starts_at]
+                - required: [ends_at]
     SpecialistBookableSlot:
       type: object
       additionalProperties: false

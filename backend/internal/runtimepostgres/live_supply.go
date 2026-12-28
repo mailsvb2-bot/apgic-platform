@@ -162,6 +162,14 @@ func (c *Checker) PauseBookableOffer(identityID, offerID string) (specialist.Boo
 }
 
 func (c *Checker) AddBookableSlot(identityID, offerID string, start, end time.Time) (specialist.BookableSlot, error) {
+	return c.addBookableSlot(identityID, offerID, false, nil, start, end)
+}
+
+func (c *Checker) AddBookableSlotExpected(identityID, offerID string, expected *specialist.SchedulePolicy, start, end time.Time) (specialist.BookableSlot, error) {
+	return c.addBookableSlot(identityID, offerID, true, expected, start, end)
+}
+
+func (c *Checker) addBookableSlot(identityID, offerID string, conditional bool, expected *specialist.SchedulePolicy, start, end time.Time) (specialist.BookableSlot, error) {
 	var empty specialist.BookableSlot
 	if c == nil || c.db == nil {
 		return empty, errors.New("PostgreSQL unavailable")
@@ -192,6 +200,13 @@ func (c *Checker) AddBookableSlot(identityID, offerID string, start, end time.Ti
 	if actualIdentity != identityID {
 		return empty, specialist.ErrOfferNotAuthorized
 	}
+	if err = requireScheduleOwner(ctx, tx, identityID); err != nil {
+		return empty, err
+	}
+	if conditional {
+		if expected != nil && !expected.Valid() { return empty, specialist.ErrSlotInvalid }
+		if err = requireExpectedSchedulePolicy(ctx, tx, identityID, expected); err != nil { return empty, err }
+	}
 	var valid bool
 	if err := tx.QueryRowContext(ctx, `SELECT apgic_live_offer_valid($1::uuid)`, offerID).Scan(&valid); err != nil {
 		return empty, err
@@ -206,8 +221,8 @@ func (c *Checker) AddBookableSlot(identityID, offerID string, start, end time.Ti
 	}
 	_, err = tx.ExecContext(ctx, `
         INSERT INTO booking_slots
-          (id,specialist_identity_id,tenant_scope,starts_at,ends_at,exclusive,specialist_offer_id)
-        VALUES ($1::uuid,$2::uuid,'specialist/live',$3,$4,true,$5::uuid)`,
+          (id,specialist_identity_id,tenant_scope,starts_at,ends_at,exclusive,specialist_offer_id,created_at)
+        VALUES ($1::uuid,$2::uuid,'specialist/live',$3,$4,true,$5::uuid,clock_timestamp())`,
 		slotID, identityID, start, end, offerID)
 	if err != nil {
 		if strings.Contains(err.Error(), "overlapping live specialist slot") ||
