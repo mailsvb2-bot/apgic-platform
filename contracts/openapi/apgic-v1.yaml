@@ -576,6 +576,27 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/client/booking-notices/history:
+    get:
+      operationId: getBookingNoticeHistory
+      description: Signed recipient-only keyset history filtered by participant role. WAITLIST is immutable historical notice, never current availability or read confirmation.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Booking-Notice-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: role, in: query, required: true, schema: { type: string, enum: [CLIENT, SPECIALIST] } }
+        - { name: after, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: At most 50 role-scoped notices. Optional next_cursor belongs to the exact same recipient and role. Private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingNoticeHistoryPage' }
+        '400': { description: Invalid role or cursor shape. }
+        '401': { description: Signed session required. }
+        '403': { description: Current owner denied. }
+        '404': { description: Cursor absent from current owner's requested role. }
+        '503': { description: History unavailable. }
   /v1/client/personal:
     get:
       operationId: getClientPersonal
@@ -6020,6 +6041,35 @@ components:
         execution_owner:
           type: string
           enum: [EXTERNAL_PROVIDER]
+    BookingNoticeHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, role, items]
+      properties:
+        identity_id: { type: string, format: uuid }
+        role: { type: string, enum: [CLIENT, SPECIALIST] }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/BookingNoticeHistoryItem' }
+        next_cursor: { type: string, format: uuid }
+    BookingNoticeHistoryItem:
+      type: object
+      additionalProperties: false
+      required: [notice_id, subject_kind, subject_id, purpose, recipient_role, created_at, deliveries]
+      properties:
+        notice_id: { type: string, format: uuid }
+        subject_kind: { type: string, enum: [BOOKING, WAITLIST] }
+        subject_id: { type: string, format: uuid }
+        purpose:
+          type: string
+          enum: [BOOKING_CONFIRMED, BOOKING_RESCHEDULED, BOOKING_RESCHEDULED_SPECIALIST, BOOKING_CANCELLED, BOOKING_CANCELLED_SPECIALIST, BOOKING_REFUND_CONFIRMED, WAITLIST_AVAILABLE]
+        recipient_role: { type: string, enum: [CLIENT, SPECIALIST] }
+        created_at: { type: string, format: date-time }
+        deliveries:
+          type: array
+          maxItems: 15
+          items: { $ref: '#/components/schemas/BookingNoticeDelivery' }
     BookingNoticePage:
       type: object
       required: [identity_id, items, truncated]
