@@ -66,7 +66,9 @@ func (c *Checker) AcademyAppealReviewQueue(actor string) ([]academy.AppealReview
 	if err = rows.Close(); err != nil {
 		return nil, err
 	}
-	if err=academyAppealReviewerGrant(ctx,tx,actor);err!=nil{return nil,err}
+	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -81,14 +83,16 @@ func (c *Checker) AcademyReviewAppeal(actor, appealID, decision, evidenceRef str
 }
 
 func (c *Checker) AcademyReviewAppealReceipt(actor, appealID, decision, evidenceRef string) (academy.AppealReviewReceipt, error) {
-	return c.academyReviewAppealReceipt(actor,appealID,"",decision,evidenceRef)
+	return c.academyReviewAppealReceipt(actor, appealID, "", decision, evidenceRef)
 }
 
 // The strict route binds the exact attempt displayed with the appeal. Both
 // entry points delegate to the same existing independent-review owner.
-func (c *Checker) AcademyReviewAppealReceiptExpected(actor,appealID,attemptID,decision,evidenceRef string)(academy.AppealReviewReceipt,error){
-	if !academyMediaUUID(attemptID){return academy.AppealReviewReceipt{},academy.ErrInvalid}
-	return c.academyReviewAppealReceipt(actor,appealID,attemptID,decision,evidenceRef)
+func (c *Checker) AcademyReviewAppealReceiptExpected(actor, appealID, attemptID, decision, evidenceRef string) (academy.AppealReviewReceipt, error) {
+	if !academyMediaUUID(attemptID) {
+		return academy.AppealReviewReceipt{}, academy.ErrInvalid
+	}
+	return c.academyReviewAppealReceipt(actor, appealID, attemptID, decision, evidenceRef)
 }
 func (c *Checker) academyReviewAppealReceipt(actor, appealID, expectedAttempt, decision, evidenceRef string) (academy.AppealReviewReceipt, error) {
 	var receipt academy.AppealReviewReceipt
@@ -130,14 +134,18 @@ func (c *Checker) academyReviewAppealReceipt(actor, appealID, expectedAttempt, d
 		return academy.AppealReviewReceipt{}, err
 	}
 	// Recheck current account/grant after waiting for the canonical appeal row.
-	if err=academyAppealReviewerGrant(ctx,tx,actor);err!=nil{return academy.AppealReviewReceipt{},err}
+	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
+		return academy.AppealReviewReceipt{}, err
+	}
 	if actor == learner || actor == author {
 		return academy.AppealReviewReceipt{}, academy.ErrDenied
 	}
 	if reviewer.Valid && reviewer.String != actor {
 		return academy.AppealReviewReceipt{}, academy.ErrNotFound
 	}
-	if expectedAttempt!=""&&receipt.AttemptID!=expectedAttempt{return academy.AppealReviewReceipt{},academy.ErrConflict}
+	if expectedAttempt != "" && receipt.AttemptID != expectedAttempt {
+		return academy.AppealReviewReceipt{}, academy.ErrConflict
+	}
 	// Recover only the exact persisted state and evidence after lost responses.
 	if reviewer.Valid && reviewer.String == actor && receipt.State == decision && receipt.EvidenceRef == evidenceRef {
 		if resolved.Valid {
@@ -169,7 +177,9 @@ func (c *Checker) academyReviewAppealReceipt(actor, appealID, expectedAttempt, d
 		"academy.assessment.appeal.reviewed", map[string]any{"decision": decision, "evidence_ref": evidenceRef}); err != nil {
 		return academy.AppealReviewReceipt{}, err
 	}
-	if err=academyAppealReviewerGrant(ctx,tx,actor);err!=nil{return academy.AppealReviewReceipt{},err}
+	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
+		return academy.AppealReviewReceipt{}, err
+	}
 	if err = tx.Commit(); err != nil {
 		return academy.AppealReviewReceipt{}, err
 	}
