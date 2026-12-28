@@ -4,6 +4,50 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/enrollments/{enrollmentID}/cohorts:
+    get:
+      operationId: readMyAcademyCohortPage
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: enrollmentID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 73 } }
+        - { name: selected, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Current owner and exact enrollment-bound upcoming or own historical groups; selected is exact same-version readback
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyLearnerCohortPage' }
+        '401': { description: Signed session required }
+        '402': { description: Entitlement inactive }
+        '403': { description: Current identity mismatch }
+        '404': { description: Enrollment or selected cohort not visible }
+  /v1/academy/cohorts/{cohortID}/join:
+    post:
+      operationId: joinMyAcademyCohort
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: cohortID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enrollment_id]
+              properties:
+                enrollment_id: { type: string, format: uuid }
+      responses:
+        '200': { description: Canonical membership accepted or same enrollment membership replay }
+        '401': { description: Signed session required }
+        '402': { description: Entitlement inactive }
+        '403': { description: Current identity mismatch }
+        '409': { description: Admission or existing separate membership conflict }
   /v1/specialist/workspace:
     get:
       operationId: readSpecialistWorkspace
@@ -3671,6 +3715,31 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    AcademyLearnerCohortPage:
+      type: object
+      required: [identity_id, enrollment_id, version_id, cohorts]
+      properties:
+        identity_id: { type: string, format: uuid }
+        enrollment_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        next_cursor: { type: string, maxLength: 73 }
+        cohorts:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/AcademyLearnerCohort' }
+    AcademyLearnerCohort:
+      type: object
+      required: [id, version_id, label, capacity, members]
+      properties:
+        id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        label: { type: string }
+        capacity: { type: integer, minimum: 0 }
+        members: { type: integer, minimum: 0 }
+        is_member: { type: boolean }
+        can_join: { type: boolean }
+        starts_at: { type: string, format: date-time }
+        enrollment_closes_at: { type: string, format: date-time }
     SpecialistWorkspaceView:
       type: object
       required: [identity_id, from, until, entries]

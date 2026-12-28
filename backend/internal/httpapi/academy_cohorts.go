@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
@@ -19,6 +21,53 @@ func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *cl
 	mux.HandleFunc("GET /v1/academy/enrollments/{enrollmentID}/cohorts", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		for field, values := range q {
+			if (field != "cursor" && field != "selected" && field != "limit") || len(values) != 1 || values[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		cursor, selected, limit := q.Get("cursor"), q.Get("selected"), 20
+		if value := q.Get("limit"); value != "" {
+			limit, err = strconv.Atoi(value)
+			if err != nil {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if !academyUUID(r.PathValue("enrollmentID")) || limit < 1 || limit > 100 || selected != "" && !academyUUID(selected) || len(cursor) > 73 || cursor != "" && selected != "" {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		if reader, ok := store.(interface {
+			AcademyLearnerCohortPage(string, string, string, string, int) (academy.LearnerCohortPage, error)
+		}); ok {
+			if len(q) > 0 && r.Header.Get("X-Academy-Identity") != actor {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			page, err := reader.AcademyLearnerCohortPage(actor, r.PathValue("enrollmentID"), cursor, selected, limit)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		if len(q) > 0 {
+			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
 		reader, ok := store.(interface {
@@ -45,6 +94,10 @@ func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *cl
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		cohorts, ok := store.(academyCohortStore)
 		if !ok {
 			academyHTTPError(w, r, academy.ErrUnavailable)
@@ -61,6 +114,10 @@ func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *cl
 	mux.HandleFunc("POST /v1/academy/versions/{versionID}/cohorts", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		cohorts, ok := store.(academyCohortStore)
@@ -88,6 +145,10 @@ func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *cl
 	mux.HandleFunc("POST /v1/academy/cohorts/{cohortID}/join", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		cohorts, ok := store.(academyCohortStore)

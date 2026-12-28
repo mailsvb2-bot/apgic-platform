@@ -104,7 +104,7 @@ export function academyAuthorityRejected(error:unknown,enrollmentBound=false):bo
 }
 
 type ReadAcademy = <T>(path:string,essential:boolean)=>Promise<T>;
-type OptionalList<T>={ok:boolean;items:T[]};
+type OptionalList<T>={ok:boolean;items:T[];nextCursor?:string};
 
 async function optionalList<T>(request:Promise<T[]>,enrollmentBound:boolean):Promise<OptionalList<T>> {
   try {
@@ -126,7 +126,7 @@ export async function readAcademyLearning<L,A,P,C>(enrollmentID:string,read:Read
     read<{lessons:L[]}>(base+"/learn",true),
     optionalList(read<{attempts:A[]}>(base+"/attempts",false).then(r=>r.attempts),true),
     optionalList(read<{appeals:P[]}>("/v1/academy/me/appeals",false).then(r=>r.appeals),false),
-    optionalList(read<{cohorts:C[]}>(base+"/cohorts",false).then(r=>r.cohorts),true),
+    read<{cohorts:C[];next_cursor?:string}>(base+"/cohorts",false).then(r=>{if(!Array.isArray(r.cohorts))throw new Error("ACADEMY_INVALID_METADATA");return {ok:true,items:r.cohorts,nextCursor:r.next_cursor};}).catch(error=>{if(academyAuthorityRejected(error,true))throw error;return {ok:false,items:[] as C[],nextCursor:undefined};}),
   ]);
   if(!Array.isArray(data.lessons))throw new Error("ACADEMY_INVALID_LESSONS");
   return {lessons:data.lessons,history,review,groups};

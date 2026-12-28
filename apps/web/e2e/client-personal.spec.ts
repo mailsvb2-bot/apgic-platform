@@ -301,7 +301,7 @@ for(const outcome of ["confirmed","stale-booking","changed-order","changed-amoun
     const entry={request:{id:wait,mode:"EARLIER",before:oldStart,booking_id:booking},candidates:[{slot:{id:slot,starts_at:newStart},price_minor:190000,currency:"RUB",display_name:"Ирина Тестовая"}]};
     await page.route("**/v1/client/waitlist",route=>{
       if(route.request().method()==="POST"){
-        expect(route.request().postDataJSON()).toEqual({mode:"EARLIER",booking_id:booking});joined=true;
+        expect(route.request().postDataJSON()).toEqual({mode:"EARLIER",booking_id:booking,before:oldStart});expect(route.request().headers()["x-waitlist-identity"]).toBe(identity);joined=true;
         return route.fulfill(json(entry.request,201));
       }
       return route.fulfill(json({identity_id:identity,entries:joined?[entry]:[]}));
@@ -606,4 +606,33 @@ test("purchase history deep link reads exact historical order and withdraws acce
  await page.goto("/personal?course-order="+order);
  await expect(page.getByRole("region",{name:"Детали покупки курса"}).getByRole("alert")).toBeVisible();
  await expect(page.getByText("Историческая покупка",{exact:true})).toHaveCount(0);
+});
+
+test("earlier preference and withdrawal reconcile lost acknowledgements without duplicate mutations",async({page})=>{
+ const start=new Date(Date.now()+72*3600000).toISOString(),end=new Date(Date.parse(start)+3600000).toISOString();
+ const wait="123e4567-e89b-42d3-a456-426614174015";
+ const entry={request:{id:wait,mode:"EARLIER",before:start,booking_id:booking},status:"WAITING",candidates:[]};
+ let exists=false,posts=0,deletes=0;
+ await page.route("**/v1/client/personal",route=>route.fulfill({json:{...makeView(),upcoming:[{...makeView().upcoming[0],starts_at:start,ends_at:end}]}}));
+ await page.route(`**/v1/bookings/${booking}/reschedule-requests`,route=>route.fulfill({json:{booking:{booking_id:booking,state:"CONFIRMED",starts_at:start,ends_at:end},requests:[]}}));
+ await page.route("**/v1/client/waitlist",async route=>{
+  expect(route.request().headers()["x-waitlist-identity"]).toBe(identity);
+  if(route.request().method()==="POST"){
+   expect(route.request().postDataJSON()).toEqual({mode:"EARLIER",booking_id:booking,before:start});
+   posts++;exists=true;return route.abort("failed");
+  }
+  return route.fulfill({json:{identity_id:identity,entries:exists?[entry]:[]}});
+ });
+ await page.route(`**/v1/client/waitlist/${wait}`,route=>{
+  expect(route.request().method()).toBe("DELETE");expect(route.request().headers()["x-waitlist-identity"]).toBe(identity);
+  deletes++;exists=false;return route.abort("failed");
+ });
+ await page.goto("/personal");
+ await page.getByRole("button",{name:/^Найти более раннюю консультацию/}).click();
+ await expect(page.getByRole("heading",{name:"Более ранняя консультация"})).toBeVisible();
+ expect(posts).toBe(1);
+ await page.getByRole("button",{name:/^Прекратить ожидание/}).click();
+ await expect(page.getByRole("heading",{name:"Более ранняя консультация"})).toHaveCount(0);
+ await expect(page.getByText("Нет запросов ожидания.")).toBeVisible();
+ expect(deletes).toBe(1);expect(posts).toBe(1);
 });

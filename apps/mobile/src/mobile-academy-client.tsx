@@ -6,6 +6,7 @@ import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../packages/contracts/src/academy-assessment-readback.ts";
 import {readNativeAcademyEnrollmentPage} from "./mobile-academy-resume.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
@@ -29,7 +30,7 @@ export type NativeAcademyLesson={
 export type NativeAcademyCertificate=AcademyLearnerCertificate;
 export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
-export type NativeAcademyCohort={id:string;label:string;capacity:number;members:number;starts_at?:string;is_member?:boolean};
+export type NativeAcademyCohort={id:string;version_id:string;label:string;capacity:number;members:number;starts_at?:string;enrollment_closes_at?:string;is_member?:boolean;can_join?:boolean};
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
 type NativeAuthorCourse=NativeAcademyCourse&{state:string};
 type NativeAuthorOutline={state:string;version_id:string;modules:{id:string;title:string;ordinal:number}[];lessons:(NativeAcademyLesson&{module_id:string;ordinal:number;passing_score?:number})[]};
@@ -89,6 +90,8 @@ export function AcademySurface(){
  const [appeals,setAppeals]=useState<NativeAcademyAppeal[]>([]);
  const [appealsUnavailable,setAppealsUnavailable]=useState(false);
  const [cohorts,setCohorts]=useState<NativeAcademyCohort[]>([]);
+ const [cohortNext,setCohortNext]=useState(""),[cohortPrevious,setCohortPrevious]=useState<string[]>([]),[cohortPending,setCohortPending]=useState<string[]>([]);
+ const cohortCursor=useRef("");
  const [appealReasons,setAppealReasons]=useState<Record<string,string>>({});
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
  const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
@@ -108,7 +111,7 @@ export function AcademySurface(){
  const [assessmentAnswers,setAssessmentAnswers]=useState<Record<string,string>>({});
  const clearLearning=useCallback(()=>{
   setSelected(null);setLessons([]);setEnrollmentProgress(null);setCertificate(null);setAttempts([]);setAttemptHistoryUnavailable(false);
-  setAppeals([]);setAppealsUnavailable(false);setCohorts([]);setAppealReasons({});setAssessmentAnswers({});setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});
+  setAppeals([]);setAppealsUnavailable(false);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAppealReasons({});setAssessmentAnswers({});setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});
  },[]);
  useEffect(()=>{
   const subscription=AppState.addEventListener("change",state=>{
@@ -223,8 +226,8 @@ export function AcademySurface(){
   // The actual server enrollment must still be the same active version.
   // Never repopulate learning content from a stale enrollment object.
   const current=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"",e.id,enrollmentOwner.current,signal),15000);
-  const enrolled=requireAcademyCurrentEnrollment(current,e);
-  const data=await readAcademyLearning<NativeAcademyLesson,NativeAcademyAttempt,NativeAcademyAppeal,NativeAcademyCohort>(enrolled.id,read);
+  const enrolled=requireAcademyCurrentEnrollment(current,e),cohortOwner=current.identity_id;
+  const data=await readAcademyLearning<NativeAcademyLesson,NativeAcademyAttempt,NativeAcademyAppeal,NativeAcademyCohort>(enrolled.id,<T,>(path:string,essential:boolean)=>path.endsWith("/cohorts")&&cohortOwner?academyReadWithDeadline(signal=>academyRequest<T>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal,{"X-Academy-Identity":cohortOwner}),5000).then(value=>{if((value as {identity_id?:string})?.identity_id!==undefined)requireAcademyCohortPage(value,{owner:cohortOwner,enrollment:enrolled.id,version:enrolled.version_id});return value;}):read<T>(path,essential));
   const latest=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"",enrolled.id,current.identity_id,signal),10000);
   const verified=requireAcademyCurrentEnrollment(latest,enrolled);
   return {...data,enrolled:verified,enrollments:latest.enrollments,progress:latest.progress??null,owner:latest.identity_id};
@@ -235,10 +238,26 @@ export function AcademySurface(){
  const applyLearning=useCallback((projection:LearningProjection)=>{
   const {enrolled,enrollments:current,lessons:data,history,review,groups}=projection;
   if(projection.owner)enrollmentOwner.current=projection.owner;setEnrollments(existing=>academyMergeExactEnrollment(existing,current));setEnrollmentProgress(projection.progress);setSelected(enrolled);setLessons(data);setAttempts(history.items);setAttemptHistoryUnavailable(!history.ok);
-  setAppeals(review.items);setAppealsUnavailable(!review.ok);setCohorts(groups.items);setCertificate(null);
+  setAppeals(review.items);setAppealsUnavailable(!review.ok);setCohorts(groups.items);setCohortNext(groups.nextCursor??"");setCohortPrevious([]);cohortCursor.current="";setCertificate(null);
   setStatus(history.ok&&review.ok&&groups.ok?"Ваш прогресс синхронизируется с APGIC.":"Уроки доступны. Дополнительные сведения временно недоступны.");
  },[]);
  const assessmentRequest=(path:string,body:unknown|undefined,owner:string)=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,body===undefined?"GET":"POST",fetch,canonicalAPGICOrigin,body,signal,{"X-Academy-Identity":owner}),15000);
+ async function changeCohortPage(item:NativeAcademyEnrollment,after:string,previous:string[]){
+  const owner=enrollmentOwner.current,epoch=projectionEpoch.current;if(!owner||assessmentLock.current)return;
+  assessmentLock.current=true;
+  try{const page=await readAcademyCohortPage(assessmentRequest,{owner,enrollment:item.id,version:item.version_id},after);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current&&AppState.currentState==="active"){setCohorts(page.cohorts);setCohortNext(page.next_cursor??"");setCohortPrevious(previous);cohortCursor.current=after;}
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setStatus("Не удалось подтвердить следующую страницу потоков.");}}
+  finally{assessmentLock.current=false;}
+ }
+ async function joinExactCohort(item:NativeAcademyEnrollment,id:string){
+  const owner=enrollmentOwner.current,epoch=projectionEpoch.current;if(!owner||assessmentLock.current)return;
+  const readOnly=cohortPending.includes(id);assessmentLock.current=true;setCohortPending(old=>old.includes(id)?old:[...old,id]);
+  try{const row=await confirmAcademyCohortJoin(assessmentRequest,{owner,enrollment:item.id,version:item.version_id},id,readOnly);
+   if(epoch===projectionEpoch.current&&owner===enrollmentOwner.current&&AppState.currentState==="active"){setCohorts(old=>old.map(h=>h.id===id?row:h));setCohortPending(old=>old.filter(x=>x!==id));setStatus(row.is_member?"Вы записаны в учебный поток.":"Запись в поток не подтверждена сервером.");}
+  }catch(error){if(epoch===projectionEpoch.current){if(academyAuthorityRejected(error,true))closeChangedLearning(error);else setStatus("Запись в поток ещё не подтверждена. Проверьте её без повторной записи.");}}
+  finally{assessmentLock.current=false;}
+ }
  function mergeAssessment(snapshot:AssessmentSnapshot){
   setAssessmentExact(previous=>({...previous,[snapshot.lesson_id]:snapshot}));
   setAttempts(previous=>[...previous.filter(a=>a.lesson_id!==snapshot.lesson_id),...snapshot.attempts]);
@@ -596,15 +615,11 @@ export function AcademySurface(){
    {cohorts.map(cohort=><View key={cohort.id} style={{gap:5}}>
     <Text>{cohort.label} · {cohort.members} из {cohort.capacity} мест</Text>
     {cohort.is_member?<Text>Вы уже записаны</Text>:<Pressable accessibilityRole="button"
-     disabled={busy||cohort.members>=cohort.capacity}
-     onPress={()=>void act(async()=>{
-      await mutateLearning(selected,signal=>academyRequest(`/v1/academy/cohorts/${encodeURIComponent(cohort.id)}/join`,
-       "POST",fetch,canonicalAPGICOrigin,{enrollment_id:selected.id},signal),(_,projection)=>{
-       setStatus(projection.groups.ok&&projection.groups.items.some(item=>item.id===cohort.id&&item.is_member)
-        ?"Вы записаны в учебный поток.":"Запись в поток ещё не подтверждена сервером.");
-      });
-     })}><Text>Записаться в поток</Text></Pressable>}
+     disabled={busy||!cohortPending.includes(cohort.id)&&!academyCohortCanJoin(cohort)}
+     onPress={()=>void act(async()=>joinExactCohort(selected,cohort.id))}><Text>{cohortPending.includes(cohort.id)?"Проверить запись в поток":"Записаться в поток"}</Text></Pressable>}
    </View>)}
+   {cohortPrevious.length>0&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(async()=>changeCohortPage(selected,cohortPrevious.at(-1)??"",cohortPrevious.slice(0,-1)))}><Text>Предыдущие потоки</Text></Pressable>}
+   {cohortNext&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(async()=>changeCohortPage(selected,cohortNext,[...cohortPrevious,cohortCursor.current]))}><Text>Следующие потоки</Text></Pressable>}
    {lessons.map(lesson=><View key={lesson.id} style={{gap:8}}>
     <Text style={{fontWeight:"700"}}>{lesson.title}{lesson.completed?" ✓":""}{enrollmentProgress?.next_lesson_id===lesson.id?" · следующий доступный урок":""}</Text>
     {lesson.available===false&&<Text>Урок пока не открыт или его срок завершился.</Text>}

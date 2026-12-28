@@ -82,3 +82,55 @@ test("owner and exact waitlist episode are verified, scheduling never asserts de
  assert.equal(validEntries({identity_id:actor,entries:[{...sent,request:{...sent.request,availability_notified_at:"2030-01-01T13:00:00Z"}}]},actor),false);
  assert.equal(validEntries({identity_id:actor,entries:[{...sent,request:{...sent.request,availability_notice:{...sent.request.availability_notice,endpoint_ref:"private"}}}]},actor),false);
 });
+
+import {saveWaitlistPreference,withdrawWaitlistPreference,earlierWaitlistPreference} from "../../../packages/contracts/src/client-waitlist.ts";
+const preferenceIdentity="123e4567-e89b-42d3-a456-426614174000";
+const preference=specificWaitlistPreference("intent","specialist",14,Date.UTC(2030,0,1));
+const preferenceEntry={request:{...preference,id:"saved"},status:"WAITING" as const,candidates:[]};
+test("preference current signed readback recovers lost acknowledgement once without resetting the deadline",async()=>{
+ const writes:unknown[]=[];
+ const response={identity_id:preferenceIdentity,entries:[preferenceEntry]};
+ const send=async(path:string,method?:string,body?:unknown)=>{
+  assert.equal(path,"/v1/client/waitlist");
+  if(method==="POST"){writes.push(body);throw new Error("transport lost after commit");}
+  return response;
+ };
+ assert.equal((await saveWaitlistPreference(send,preference,()=>true,preferenceIdentity)).entry.request.id,"saved");
+ assert.equal((await saveWaitlistPreference(send,preference,()=>true,preferenceIdentity,false)).entry.request.before,preference.before);
+ assert.deepEqual(writes,[preference]);
+});
+test("preference rejects missing, stale, duplicate, foreign, mismatched and revoked readbacks",async()=>{
+ for(const bad of [
+  {identity_id:preferenceIdentity,entries:[]},
+  {identity_id:preferenceIdentity,entries:[{...preferenceEntry,request:{...preferenceEntry.request,before:"2030-01-16T00:00:00Z"}}]},
+  {identity_id:preferenceIdentity,entries:[{...preferenceEntry,request:{...preferenceEntry.request,id:"other"}}]},
+  {identity_id:preferenceIdentity,entries:[preferenceEntry,{...preferenceEntry,request:{...preferenceEntry.request,id:"duplicate"}}]},
+  {identity_id:"foreign",entries:[preferenceEntry]},
+ ]){
+  let posts=0;
+  await assert.rejects(saveWaitlistPreference(async(_,method)=>{if(method==="POST"){posts++;return preferenceEntry.request;}return bad;},preference,()=>true,preferenceIdentity));
+  assert.equal(posts,1);
+ }
+ let reads=0;
+ await assert.rejects(saveWaitlistPreference(async(_,method)=>{if(method==="POST")throw Object.assign(new Error("denied"),{status:403});reads++;return {};},preference,()=>true,preferenceIdentity));
+ assert.equal(reads,0);
+ let current=true;
+ await assert.rejects(saveWaitlistPreference(async()=>{current=false;return preferenceEntry.request;},preference,()=>current,preferenceIdentity),/WAITLIST_CONTEXT_CHANGED/);
+});
+test("earlier preference proves exact original booking instant and rejects transferred or changed booking",async()=>{
+ const earlier=earlierWaitlistPreference("booking","2030-01-20T08:30:00+03:00");
+ const saved={...earlier,id:"earlier",before:"2030-01-20T05:30:00Z"};
+ const response={identity_id:preferenceIdentity,entries:[{request:saved,status:"WAITING",candidates:[]}]};
+ assert.equal((await saveWaitlistPreference(async(_,method)=>method==="POST"?saved:response,earlier,()=>true,preferenceIdentity)).entry.request.before,"2030-01-20T05:30:00Z");
+ for(const bad of [{...saved,booking_id:"other"},{...saved,rescheduled:true},{...saved,before:"2030-01-21T05:30:00Z"},{...saved,before:"2030-01-20T05:30:00.000001Z"}]){
+  await assert.rejects(saveWaitlistPreference(async()=>({identity_id:preferenceIdentity,entries:[{request:bad,status:"WAITING",candidates:[]}]}),earlier,()=>true,preferenceIdentity,false));
+ }
+});
+test("withdrawal verifies signed absence after lost DELETE, never removes booking or falsely succeeds",async()=>{
+ let deletes=0;
+ const send=async(_:string,method?:string)=>{if(method==="DELETE"){deletes++;throw new Error("lost ACK");}return {identity_id:preferenceIdentity,entries:[]};};
+ assert.deepEqual(await withdrawWaitlistPreference(send,"saved",()=>true,preferenceIdentity),[]);
+ assert.equal(deletes,1);
+ await assert.rejects(withdrawWaitlistPreference(async(_,method)=>method==="DELETE"?null:{identity_id:preferenceIdentity,entries:[preferenceEntry]},"saved",()=>true,preferenceIdentity),/WAITLIST_WITHDRAWAL_UNCONFIRMED/);
+ await assert.rejects(withdrawWaitlistPreference(async(_,method)=>method==="DELETE"?null:{identity_id:"foreign",entries:[]},"saved",()=>true,preferenceIdentity),/WAITLIST_READBACK_INVALID/);
+});

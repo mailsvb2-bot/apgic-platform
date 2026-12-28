@@ -11,6 +11,16 @@ type Cohort struct {
 	Capacity           int        `json:"capacity"`
 	Members            int        `json:"members"`
 	IsMember           bool       `json:"is_member,omitempty"`
+	CanJoin            *bool      `json:"can_join,omitempty"`
 	StartsAt           *time.Time `json:"starts_at,omitempty"`
 	EnrollmentClosesAt *time.Time `json:"enrollment_closes_at,omitempty"`
+}
+
+// LearnerCohortPage names the exact enrollment and current owner for bounded readback.
+type LearnerCohortPage struct {
+	IdentityID   string   `json:"identity_id"`
+	EnrollmentID string   `json:"enrollment_id"`
+	VersionID    string   `json:"version_id"`
+	Cohorts      []Cohort `json:"cohorts"`
+	NextCursor   string   `json:"next_cursor,omitempty"`
 }
