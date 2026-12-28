@@ -11,6 +11,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	execCommand "os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -226,6 +229,27 @@ func proveWaitlistNotificationRevocation(t *testing.T, store *Checker) {
 	if foreignPage := call("CLIENT", "", foreign, foreignCookie, 200); len(foreignPage.Items) != 0 {
 		t.Fatal("foreign history exposed")
 	}
+	if os.Getenv("APGIC_RUN_BOOKING_NOTICE_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		payload, _ := json.Marshal(map[string]string{"waitlist": "yes", "owner": ownCookie.Name + "=" + ownCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": owner, "foreignID": foreign})
+		harness, e := filepath.Abs("../../../apps/web/e2e/booking-notices-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		cmd := execCommand.CommandContext(ctx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_NOTICE_TEST_ORIGIN="+server.URL, "APGIC_NOTICE_TEST_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("waitlist notice browser %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	// Use the very same still-signed cookie, with canonical restriction now
+	// applied, to prove strict history authorization rather than bad signature.
+	exec("INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", owner, foreign)
+	call("CLIENT", "", owner, ownCookie, 403)
+	call("CLIENT", page.NextCursor, owner, ownCookie, 403)
 	if calls != 1 {
 		t.Fatal("history operation invoked transport")
 	}
