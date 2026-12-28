@@ -2,11 +2,11 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
-import {loadClientPersonal,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
+import {loadClientPersonal,loadClientUpcoming,loadClientUpcomingBooking,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
 import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
 import ReservationWithdrawalPanel from "./reservation-withdrawal";
@@ -89,14 +89,14 @@ export default function ClientPersonalView(){
   const [data,setData]=useState<ClientPersonalView|null>(null);
   const [status,setStatus]=useState<"loading"|"ready"|"unauthorized"|"error">("loading");
   const [error,setError]=useState("");
-  const [loadingMore,setLoadingMore]=useState(false);
+  const [loadingMore,setLoadingMore]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false);
   const [saving,setSaving]=useState(false);
   const [draft,setDraft]=useState<ClientPersonalPreferences|null>(null);
   const epoch=useRef(0);
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const reload=useCallback(async()=>{
     const current=++epoch.current;
-    setStatus("loading");setData(null);setError("");setDraft(null);setLoadingMore(false);setSaving(false);
+    setStatus("loading");setData(null);setError("");setDraft(null);setLoadingMore(false);setUpcomingChecked(false);setSaving(false);
     try{
       const value=await loadClientPersonal();
       if(current!==epoch.current)return;
@@ -132,8 +132,14 @@ export default function ClientPersonalView(){
     try{
       const fresh=await read.promise;
       if(current!==epoch.current)return;
-      const scope=personalBookingScope(fresh,identity,bookingID);
+      let scope=personalBookingScope(fresh,identity,bookingID);
       if(scope==="SESSION_CHANGED"){revokeSession();return;}
+      if(scope==="NEEDS_EXACT"){
+        const exact=await loadClientUpcomingBooking(identity,bookingID,AbortSignal.timeout(5000));
+        if(current!==epoch.current)return;
+        if(exact){setData(previous=>previous?.identity_id===identity?mergeUpcomingExact(previous,exact):previous);return;}
+        scope="BOOKING_REMOVED";
+      }
       if(scope==="BOOKING_REMOVED")setData(previous=>previous?.identity_id===identity?
         {...previous,upcoming:previous.upcoming.filter(x=>x.booking_id!==bookingID)}:previous);
     }catch(e){
@@ -141,6 +147,30 @@ export default function ClientPersonalView(){
       if(e instanceof PersonalAPIError&&e.reason==="SESSION")revokeSession();
       else{epoch.current++;setData(null);setDraft(null);setStatus("error");setError("Не удалось подтвердить актуальный личный кабинет.");}
     }finally{if(scopeRead.current===read)scopeRead.current=null;}
+  };
+  const loadMoreUpcoming=async()=>{
+    if(!data||loadingMore)return;
+    const cursor=data.next_upcoming_cursor??"",identity=data.identity_id,current=epoch.current;
+    setLoadingMore(true);setError("");
+    try{
+      const value=await loadClientUpcoming(identity,cursor,AbortSignal.timeout(8000));
+      if(current!==epoch.current)return;
+      setUpcomingChecked(true);
+      setData(previous=>previous?.identity_id===identity?mergeUpcomingPage(previous,value,cursor):previous);
+    }catch(e){
+      if(current!==epoch.current)return;
+      if(e instanceof PersonalAPIError&&e.reason==="SESSION"){revokeSession();return;}
+      if(e instanceof PersonalAPIError&&e.reason==="STALE"){
+        try{
+          const fresh=await loadClientUpcoming(identity,"",AbortSignal.timeout(8000));
+          if(current!==epoch.current)return;
+          setUpcomingChecked(true);setData(previous=>previous?.identity_id===identity?mergeUpcomingPage(previous,fresh,""):previous);
+          setError("Предстоящие записи изменились. Список обновлён с начала.");
+        }catch(cause){if(current===epoch.current){if(cause instanceof PersonalAPIError&&cause.reason==="SESSION")revokeSession();else setError("Не удалось обновить предстоящие записи.");}}
+        return;
+      }
+      setError("Не удалось подтвердить следующую страницу предстоящих записей.");
+    }finally{if(current===epoch.current)setLoadingMore(false);}
   };
   const loadMore=async()=>{
     if(!data?.next_history_cursor||loadingMore)return;
@@ -209,6 +239,7 @@ export default function ClientPersonalView(){
         <section className="personal-section" aria-labelledby="personal-upcoming">
           <h2 id="personal-upcoming">Предстоящие записи</h2>
           <BookingList identity={data.identity_id} items={data.upcoming} zone={data.preferences.time_zone} onRescheduled={appointment=>{if(appointment.state==="CONFIRMED")setData(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void reload();}} onRescheduleUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={revokeSession}/>
+          {(data.next_upcoming_cursor||(!upcomingChecked&&data.upcoming.length>=30))&&<button type="button" disabled={loadingMore} onClick={()=>void loadMoreUpcoming()}>{loadingMore?"Загружаем…":data.next_upcoming_cursor?"Показать следующие записи":"Проверить все предстоящие записи"}</button>}
           <a href="/#start">Найти специалиста</a>
         </section>
         <section className="personal-section" aria-labelledby="personal-requests">

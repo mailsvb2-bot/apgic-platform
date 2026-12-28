@@ -1,5 +1,5 @@
 import {bankUUID} from "../../../packages/contracts/src/academy-bank-purchase.ts";
-import {parseClientPersonalView,type ClientPersonalView} from "../../../packages/contracts/src/client-personal.ts";
+import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,mergeUpcomingExact,type ClientPersonalView,type ClientUpcomingPage} from "../../../packages/contracts/src/client-personal.ts";
 /** The existing signed client HTTP session, fenced to the current native
  * management view. No account IDs, codes or personal records are persisted. */
 export type PersonalSession = {baseURL:string;sessionCookie?:string};
@@ -52,4 +52,43 @@ export async function readPersonalBookingScope(session:PersonalSession,current:(
   if(expectedIdentity!==undefined&&view.identity_id!==expectedIdentity)throw new Error("PERSONAL_SCOPE_SESSION_LOST");
   return view;
  }finally{if(timer!==undefined)clearTimeout(timer);}
+}
+
+async function upcomingRead(session:PersonalSession,path:string,identity:string,current:()=>boolean,send:typeof fetch=fetch){
+ const c=new AbortController();
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const result=await Promise.race([
+   readPersonalSessionJSON(session,path,{signal:c.signal,headers:{"X-Client-Personal-Identity":identity},redirect:"error"},current,send),
+   new Promise<never>((_,reject)=>{timer=setTimeout(()=>{c.abort();reject(Error("PERSONAL_UPCOMING_TIMEOUT"));},8000);}),
+  ]);
+  if(!current())throw Error("PERSONAL_SESSION_CHANGED");
+  if(result.status===401||result.status===403)throw Object.assign(Error("PERSONAL_UPCOMING_SESSION_CHANGED"),{status:403});
+  if(result.status===409)throw Object.assign(Error("PERSONAL_UPCOMING_CHANGED"),{status:409});
+  if(!result.ok)throw Error("PERSONAL_UPCOMING_UNAVAILABLE");
+  return result.value;
+ }finally{if(timer!==undefined)clearTimeout(timer);}
+}
+export async function readPersonalUpcomingPage(session:PersonalSession,identity:string,after:string,current:()=>boolean,send:typeof fetch=fetch){
+ return requireUpcomingPage(await upcomingRead(session,upcomingPagePath(after),identity,current,send),identity,after);
+}
+export async function readPersonalUpcomingBooking(session:PersonalSession,identity:string,id:string,current:()=>boolean,send:typeof fetch=fetch){
+ return requireUpcomingBooking(await upcomingRead(session,upcomingBookingPath(id),identity,current,send),identity,id);
+}
+
+// Only an upcoming selection may be outside a refreshed upcoming page.
+ // Historical review selections belong to a different stream.
+export async function readPersonalUpcomingFirstPageSelection(session:PersonalSession,view:ClientPersonalView,page:ClientUpcomingPage,selected:string|null,current:()=>boolean,send:typeof fetch=fetch){
+ if(!current())throw Error("PERSONAL_SESSION_CHANGED");
+ if(!selected||!view.upcoming.some(x=>x.booking_id===selected)||page.items.some(x=>x.booking_id===selected))return null;
+ const item=await readPersonalUpcomingBooking(session,view.identity_id,selected,current,send);
+ return {bookingID:selected,item};
+}
+
+export async function resolvePersonalUpcomingFocus(session:PersonalSession,view:ClientPersonalView,id:string,current:()=>boolean,send:typeof fetch=fetch){
+ if(!current())throw Error("PERSONAL_SESSION_CHANGED");
+ const present=view.upcoming.find(x=>x.booking_id===id);
+ if(present)return {view,item:present};
+ const exact=await readPersonalUpcomingBooking(session,view.identity_id,id,current,send);
+ return {view:exact?mergeUpcomingExact(view,exact):view,item:exact};
 }

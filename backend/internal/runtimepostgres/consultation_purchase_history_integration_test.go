@@ -35,7 +35,7 @@ func readConsultationPurchaseHistoryProof(t *testing.T, api http.Handler, cookie
 	}
 	return page
 }
-func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Handler, cookie, foreign *http.Cookie, owner, foreignID, specialistID, originalOrder, secondOrder, bookingID string, originalCreated, targetStart time.Time) {
+func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Handler, cookie, foreign *http.Cookie, owner, foreignID, specialistID, originalOrder, secondOrder, bookingID string, originalCreated, originalStart, targetStart time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	id := func() string {
@@ -61,6 +61,9 @@ func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Han
 	for i := 0; i < 35; i++ {
 		slot, hold, booking := id(), id(), id()
 		at := now.Add(24*time.Hour + time.Duration(i)*30*time.Minute)
+		if i == 30 {
+			at = now.Add(24*time.Hour + 29*30*time.Minute)
+		} // equal timestamp across page boundary
 		execSQL("INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,starts_at,ends_at,exclusive) VALUES($1,$2,'tenant/ci-purchase-history',$3,$4,true)", slot, specialistID, at, at.Add(30*time.Minute))
 		var ok bool
 		var reason string
@@ -82,6 +85,88 @@ func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Han
 		if row.ID == bookingID || row.Purchase != nil {
 			t.Fatalf("paid booking was not outside capped list: %+v", row)
 		}
+	}
+	// Upcoming navigation reaches the later confirmed paid appointment without
+	// pretending the first 30 rows were the entire personal schedule.
+	if ordinary.NextUpcomingCursor == "" {
+		t.Fatal("missing upcoming cursor")
+	}
+	readUpcoming := func(path, expected string, cookie *http.Cookie, want int) []byte {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if expected != "" {
+			r.Header.Set("X-Client-Personal-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("upcoming %s: %d want %d %s", path, w.Code, want, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	pagePath := "/v1/client/personal/upcoming/confirmed-owner"
+	exactPath := func(id string) string { return "/v1/client/personal/upcoming/" + id + "/confirmed-owner" }
+	var firstUpcoming, nextUpcoming clientpersonal.UpcomingPage
+	if err = json.Unmarshal(readUpcoming(pagePath, owner, cookie, 200), &firstUpcoming); err != nil || len(firstUpcoming.Items) != 30 || firstUpcoming.NextCursor == "" {
+		t.Fatalf("first page %+v %v", firstUpcoming, err)
+	}
+	if err = json.Unmarshal(readUpcoming(pagePath+"?after="+firstUpcoming.NextCursor, owner, cookie, 200), &nextUpcoming); err != nil || len(nextUpcoming.Items) < 5 {
+		t.Fatalf("continuation %+v %v", nextUpcoming, err)
+	}
+	lastFirst, firstNext := firstUpcoming.Items[29], nextUpcoming.Items[0]
+	if !lastFirst.StartsAt.Equal(firstNext.StartsAt) || lastFirst.ID >= firstNext.ID {
+		t.Fatalf("tied rows not ordered across boundary: %+v %+v", lastFirst, firstNext)
+	}
+	seen := map[string]bool{}
+	for _, row := range append(firstUpcoming.Items, nextUpcoming.Items...) {
+		if seen[row.ID] {
+			t.Fatal("duplicate upcoming row")
+		}
+		seen[row.ID] = true
+	}
+	if !seen[bookingID] {
+		t.Fatal("later paid booking still hidden")
+	}
+	var exact clientpersonal.UpcomingBooking
+	if err = json.Unmarshal(readUpcoming(exactPath(bookingID), owner, cookie, 200), &exact); err != nil || exact.Item == nil || exact.Item.ID != bookingID || !exact.Item.StartsAt.Equal(targetStart) || exact.Item.Purchase == nil || !exact.Item.Purchase.PaymentVerified {
+		t.Fatalf("later exact booking %+v %v", exact, err)
+	}
+	if err = json.Unmarshal(readUpcoming(exactPath(bookingID), foreignID, foreign, 200), &exact); err != nil || exact.Item != nil {
+		t.Fatal("foreign exact booking exposed")
+	}
+	readUpcoming(pagePath, owner, foreign, 403)
+	readUpcoming(pagePath, "", cookie, 403)
+	readUpcoming(pagePath+"?after="+firstUpcoming.NextCursor, foreignID, foreign, 409)
+	readUpcoming(pagePath+"?after=invalid", owner, cookie, 400)
+	// The actual paid booking was transferred before this fixture. Its old
+	// start tuple must no longer anchor the new chronological stream.
+	if originalStart.Equal(targetStart) {
+		t.Fatal("invalid moved fixture")
+	}
+	readUpcoming(pagePath+"?after="+clientpersonal.EncodeCursor(originalStart, bookingID), owner, cookie, 409)
+	// Remove the exact non-purchase anchor through the existing canonical
+	// no-order cancellation owner, then reject the now-stale cursor.
+	cancelTx, e := store.db.BeginTx(ctx, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = cancelTx.ExecContext(ctx, "SELECT id FROM bookings WHERE id=$1::uuid FOR UPDATE", lastFirst.ID); e != nil {
+		cancelTx.Rollback()
+		t.Fatal(e)
+	}
+	if _, e = cancelUnfundedBookingTx(ctx, cancelTx, lastFirst.ID); e != nil {
+		cancelTx.Rollback()
+		t.Fatal(e)
+	}
+	if e = cancelTx.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	readUpcoming(pagePath+"?after="+firstUpcoming.NextCursor, owner, cookie, 409)
+	if err = json.Unmarshal(readUpcoming(exactPath(lastFirst.ID), owner, cookie, 200), &exact); err != nil || exact.Item != nil {
+		t.Fatal("cancelled anchor still active")
 	}
 	readConsultationPurchaseHistoryProof(t, api, nil, owner, "", 20, 401)
 	readConsultationPurchaseHistoryProof(t, api, foreign, owner, "", 20, 403)

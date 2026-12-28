@@ -960,7 +960,7 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 		if reason, e := store.CreateCheckout(demand.CheckoutPersistence{Booking: secondBooking, Instruction: &secondInstruction, LegalSnapshot: legalSnapshot, Order: secondOrder, ProviderConfigID: config, RoutingPolicyVersion: "ci-route-v1", DecidedAt: created}); e != nil || reason != "BOOK_CREATED" {
 			t.Fatalf("second uncharged order %s %v", reason, e)
 		}
-		proveConsultationPurchaseHistory(t, store, api, cookie, foreignCookie, intent.ClientIdentityID, foreignIntent.ClientIdentityID, specialistIdentityID, orderID, secondOrder.ID, booked.ID, purchaseCreation, target.StartsAt)
+		proveConsultationPurchaseHistory(t, store, api, cookie, foreignCookie, intent.ClientIdentityID, foreignIntent.ClientIdentityID, specialistIdentityID, orderID, secondOrder.ID, booked.ID, purchaseCreation, source.StartsAt, target.StartsAt)
 		return
 	}
 	// Same paid booking: both participants can initiate, only the other can

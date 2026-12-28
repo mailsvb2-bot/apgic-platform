@@ -9,7 +9,8 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readNativeConsultationPurchases} from "../../mobile/src/native-consultation-purchases.ts";
-import {consultationPurchaseMayOpen} from "../../../packages/contracts/src/client-personal.ts";
+import {consultationPurchaseMayOpen,parseClientPersonalView,mergeUpcomingPage} from "../../../packages/contracts/src/client-personal.ts";
+import {readPersonalSessionJSON,readPersonalUpcomingPage,resolvePersonalUpcomingFocus} from "../../mobile/src/client-personal-session.ts";
 const api=process.env.APGIC_PURCHASE_HISTORY_TEST_ORIGIN, buyers=JSON.parse(process.env.APGIC_PURCHASE_HISTORY_TEST_BUYERS||"[]"),order=process.env.APGIC_PURCHASE_HISTORY_TEST_ORDER,booking=process.env.APGIC_PURCHASE_HISTORY_TEST_BOOKING;
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(buyers.length,2);
 const port=43378,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43379";
@@ -30,6 +31,14 @@ try{
     assert.equal(native.items.length,2);const paid=native.items.find(row=>row.order_id===order);
     assert.ok(paid);assert.equal(paid.booking_id,booking);assert.equal(paid.consultation_purchase.payment_verified,true);assert.equal(consultationPurchaseMayOpen(paid),"ACTIVE");
     assert.equal(consultationPurchaseMayOpen(native.items[0]),null);
+    const session={baseURL:api,sessionCookie:buyer.cookie};
+    const snapshot=parseClientPersonalView((await readPersonalSessionJSON(session,"/v1/client/personal",{},()=>true)).value);
+    assert.equal(snapshot.upcoming.length,30);assert.ok(snapshot.next_upcoming_cursor);
+    assert.equal(snapshot.upcoming.some(x=>x.booking_id===booking),false);
+    const focused=await resolvePersonalUpcomingFocus(session,snapshot,booking,()=>true);
+    assert.equal(focused.item.booking_id,booking);assert.equal(focused.item.consultation_purchase.payment_verified,true);
+    const continued=await readPersonalUpcomingPage(session,buyer.identity,snapshot.next_upcoming_cursor,()=>true);
+    assert.ok(mergeUpcomingPage(snapshot,continued).upcoming.some(x=>x.booking_id===booking));
    }else assert.equal(native.items.length,0);
    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
     const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
@@ -42,6 +51,10 @@ try{
      const panel=hub.getByRole("region",{name:"Мои заказы консультаций"});
      await panel.getByRole("button",{name:"Проверить заказы консультаций"}).click();
      if(index===0){
+      const upcoming=page.getByRole("region",{name:"Предстоящие записи"}),later=upcoming.locator("a[href='/bookings/"+booking+"']");
+      assert.equal(await later.count(),0);
+      await upcoming.getByRole("button",{name:"Показать следующие записи"}).click();await later.waitFor();
+      await later.locator("xpath=..").getByText("Оплата подтверждена").waitFor();
       const target=panel.locator("a[href='/bookings/"+booking+"']");
       await target.waitFor();const paid=target.locator("xpath=..");
       await paid.getByText("Оплата подтверждена").waitFor();

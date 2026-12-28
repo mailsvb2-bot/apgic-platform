@@ -4,6 +4,45 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/client/personal/upcoming/confirmed-owner:
+    get:
+      operationId: readClientUpcomingPage
+      description: Signed exact-owner active upcoming consultation page, ascending by actual start and booking UUID. Moved or cancelled cursor conflicts rather than silently skipping entries.
+      security:
+        - ClientSession: []
+      parameters:
+        - {name: X-Client-Personal-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, maxLength: 200}}
+      responses:
+        '200':
+          description: Private upcoming page of at most 30 rows, optional continuation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientUpcomingPage'}
+        '400': {description: Malformed cursor.}
+        '401': {description: Signed session required.}
+        '403': {description: Expected owner denied.}
+        '409': {description: Cursor no longer anchors the current upcoming stream.}
+        '503': {description: Upcoming history unavailable.}
+  /v1/client/personal/upcoming/{bookingID}/confirmed-owner:
+    get:
+      operationId: readClientUpcomingBooking
+      description: Signed exact-owner active appointment read, independent of first page. Null means no current owned active appointment, never a transport or old-node failure.
+      security:
+        - ClientSession: []
+      parameters:
+        - {name: X-Client-Personal-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: bookingID, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current appointment or null in signed owner scope.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientUpcomingBooking'}
+        '400': {description: Invalid booking id.}
+        '401': {description: Signed session required.}
+        '403': {description: Expected owner denied.}
+        '503': {description: Upcoming history unavailable.}
   /v1/academy/review/appeals/confirmed-owner:
     get:
       operationId: readConfirmedAcademyAppealQueue
@@ -4749,6 +4788,27 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ClientPersonalRequest' }
         next_history_cursor: { type: string }
+        next_upcoming_cursor: { type: string, maxLength: 200 }
+    ClientUpcomingPage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, as_of, items]
+      properties:
+        identity_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        items:
+          type: array
+          maxItems: 30
+          items: {$ref: '#/components/schemas/ClientPersonalBooking'}
+        next_cursor: {type: string, maxLength: 200}
+    ClientUpcomingBooking:
+      type: object
+      additionalProperties: false
+      required: [identity_id, as_of, item]
+      properties:
+        identity_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        item: {$ref: '#/components/schemas/ClientPersonalBooking', nullable: true}
     PublicBookableSlot:
       type: object
       additionalProperties: false
