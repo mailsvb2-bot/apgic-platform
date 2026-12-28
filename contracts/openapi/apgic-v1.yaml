@@ -4,6 +4,74 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/review/appeals/confirmed-owner:
+    get:
+      operationId: readConfirmedAcademyAppealQueue
+      description: Bootstrap signed independent reviewer identity, or verify exact expected reviewer. Unclaimed appeal never exposes learner reason or submitted answer.
+      security:
+        - ClientSession: []
+      parameters:
+        - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Private current-grant actionable appeal queue.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfirmedAcademyAppealQueue'}
+        '401': {description: Signed session required.}
+        '403': {description: Expected reviewer or current grant denied.}
+        '503': {description: Queue unavailable.}
+  /v1/academy/review/appeals/{appealID}/confirmed-owner:
+    get:
+      operationId: readConfirmedAcademyAppealReceipt
+      description: Exact existing assigned reviewer receipt, including terminal outcome; read-only, no reassignment.
+      security:
+        - ClientSession: []
+      parameters:
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: appealID, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current-owner persisted appeal receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfirmedAcademyAppealReceipt'}
+        '401': {description: Signed session required.}
+        '403': {description: Expected reviewer or grant denied.}
+        '404': {description: No assigned reviewer receipt.}
+        '503': {description: Receipt unavailable.}
+    post:
+      operationId: submitConfirmedAcademyAppealReview
+      description: Claim or resolve an exact appeal/attempt as the signed expected independent reviewer. Never overwrites original evaluation.
+      security:
+        - ClientSession: []
+      parameters:
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: appealID, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt_id, decision, evidence_ref]
+              properties:
+                attempt_id: {type: string, format: uuid}
+                decision: {type: string, enum: [UNDER_REVIEW, UPHELD, REJECTED]}
+                evidence_ref: {type: string, maxLength: 2000}
+      responses:
+        '200':
+          description: Exact persisted reviewer receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfirmedAcademyAppealReceipt'}
+        '400': {description: Invalid appeal or attempt.}
+        '401': {description: Signed session required.}
+        '403': {description: Expected reviewer or grant denied.}
+        '404': {description: Appeal unavailable.}
+        '409': {description: Attempt or state conflict.}
+        '503': {description: Store unavailable.}
   /v1/academy/enrollments/{enrollmentID}/cohorts:
     get:
       operationId: readMyAcademyCohortPage
@@ -4112,6 +4180,46 @@ components:
       name: __Host-apgic_session
       description: Server-signed trusted client session. Caller-supplied identity fields are never an authorization source.
   schemas:
+    ConfirmedAcademyAppealQueue:
+      type: object
+      additionalProperties: false
+      required: [identity_id, appeals]
+      properties:
+        identity_id: {type: string, format: uuid}
+        appeals:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, attempt_id, state, course_title, lesson_title, original_result, original_score, rubric_version, submitted_at]
+            properties:
+              id: {type: string, format: uuid}
+              attempt_id: {type: string, format: uuid}
+              state: {type: string, enum: [SUBMITTED, UNDER_REVIEW]}
+              course_title: {type: string}
+              lesson_title: {type: string}
+              original_result: {type: string, enum: [PASSED, FAILED]}
+              original_score: {type: integer, minimum: 0, maximum: 100}
+              rubric_version: {type: string}
+              submitted_at: {type: string, format: date-time}
+              reason: {type: string}
+              response_text: {type: string}
+              original_evidence_ref: {type: string}
+    ConfirmedAcademyAppealReceipt:
+      type: object
+      additionalProperties: false
+      required: [identity_id, receipt]
+      properties:
+        identity_id: {type: string, format: uuid}
+        receipt:
+          type: object
+          required: [id, attempt_id, state]
+          properties:
+            id: {type: string, format: uuid}
+            attempt_id: {type: string, format: uuid}
+            state: {type: string, enum: [UNDER_REVIEW, UPHELD, REJECTED]}
+            evidence_ref: {type: string}
+            resolved_at: {type: string, format: date-time}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]

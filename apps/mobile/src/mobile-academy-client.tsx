@@ -58,7 +58,7 @@ export async function academyRequest<T>(
 }
 
 const educationalOutcomeRequest:OutcomeRequest=(path,owner,signal)=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal,owner?{"X-Academy-Identity":owner}:undefined);
-const appealReviewRequest=<T,>(path:string,method:"GET"|"POST",body:unknown,signal:AbortSignal)=>academyRequest<T>(path,method,fetch,canonicalAPGICOrigin,body,signal);
+const appealReviewRequest=<T,>(path:string,method:"GET"|"POST",body:unknown,signal:AbortSignal,owner?:string)=>academyRequest<T>(path,method,fetch,canonicalAPGICOrigin,body,signal,owner?{"X-Academy-Identity":owner}:undefined,"error");
 const purchaseRequest=(path:string,method:"GET"|"POST",body?:unknown,headers?:Record<string,string>,signal?:AbortSignal)=>academyRequest<unknown>(path,method,fetch,canonicalAPGICOrigin,body,signal,headers);
 const nativeResumeRead=(path:string,headers?:Record<string,string>,signal?:AbortSignal)=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal,headers);
 const nativeVideoManifest:FetchManifest=(path,signal)=>academyRequest(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal);

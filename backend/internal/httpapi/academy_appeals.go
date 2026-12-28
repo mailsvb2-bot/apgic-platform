@@ -17,6 +17,7 @@ type academyAppealReviewerStore interface {
 }
 
 func registerAcademyAppeals(mux *http.ServeMux, store academyStore, sessions *clientSessionManager, sessionConfigErr error) {
+	registerConfirmedAcademyAppealReview(mux,store,sessions,sessionConfigErr)
 	mux.HandleFunc("GET /v1/academy/review/appeals", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
