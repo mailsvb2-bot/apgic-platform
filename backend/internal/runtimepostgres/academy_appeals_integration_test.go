@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	execCommand "os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,18 +169,42 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 	if e = db.QueryRow("SELECT state,independent_reviewer_id::text FROM academy_assessment_appeals WHERE id=$1::uuid", appeal.ID).Scan(&state, &claimedBy); e != nil || state != "SUBMITTED" || claimedBy.Valid {
 		t.Fatalf("restricted claim changed canonical appeal: %s %v %v", state, claimedBy, e)
 	}
-	send("POST", path, claim, reviewer, ownerCookie, 200)
-	raw = send("GET", path, "", reviewer, ownerCookie, 200)
-	if !strings.Contains(raw, `"state":"UNDER_REVIEW"`) || !strings.Contains(raw, attemptID) {
-		t.Fatal("claim receipt missing")
+	const evidence = "academy/appeal/reviewed-evidence"
+	resolution := decision(attemptID, "REJECTED", evidence)
+	if os.Getenv("APGIC_RUN_ACADEMY_APPEAL_BROWSER") == "1" {
+		server := httptest.NewServer(api)
+		defer server.Close()
+		payload, _ := json.Marshal(map[string]string{"owner": ownerCookie.Name + "=" + ownerCookie.Value, "other": otherCookie.Name + "=" + otherCookie.Value, "ownerID": reviewer, "otherID": secondReviewer, "id": appeal.ID, "attemptID": attemptID, "reason": reason, "evidence": evidence})
+		harness, e := filepath.Abs("../../../apps/web/e2e/academy-appeal-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := execCommand.CommandContext(ctx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_APPEAL_TEST_ORIGIN="+server.URL, "APGIC_APPEAL_TEST_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("signed Academy appeal journey %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	} else {
+		send("POST", path, claim, reviewer, ownerCookie, 200)
+		raw = send("GET", path, "", reviewer, ownerCookie, 200)
+		if !strings.Contains(raw, `"state":"UNDER_REVIEW"`) || !strings.Contains(raw, attemptID) {
+			t.Fatal("claim receipt missing")
+		}
+		send("GET", path, "", secondReviewer, otherCookie, 404)
+		raw = send("GET", queuePath, "", reviewer, ownerCookie, 200)
+		if !strings.Contains(raw, reason) {
+			t.Fatal("assigned reviewer cannot read learner reason")
+		}
+		send("POST", path, resolution, reviewer, ownerCookie, 200)
 	}
-	send("GET", path, "", secondReviewer, otherCookie, 404)
-	raw = send("GET", queuePath, "", reviewer, ownerCookie, 200)
-	if !strings.Contains(raw, reason) {
-		t.Fatal("assigned reviewer cannot read learner reason")
+	var reviewedEvents int
+	if e = db.QueryRow("SELECT count(*) FROM outbox_events WHERE aggregate_ref=$1 AND event_type='academy.assessment.appeal.reviewed'", "academy/appeal/"+appeal.ID).Scan(&reviewedEvents); e != nil || reviewedEvents != 2 {
+		t.Fatalf("expected claim and one immutable decision, events=%d %v", reviewedEvents, e)
 	}
-	resolution := decision(attemptID, "REJECTED", "academy/appeal/reviewed-evidence")
-	send("POST", path, resolution, reviewer, ownerCookie, 200)
 	raw = send("GET", path, "", reviewer, ownerCookie, 200)
 	if !strings.Contains(raw, `"state":"REJECTED"`) || !strings.Contains(raw, "academy/appeal/reviewed-evidence") {
 		t.Fatal("terminal receipt missing")
