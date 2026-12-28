@@ -13,6 +13,7 @@ type bookingNoticeReader interface {
 }
 
 func registerBookingNoticeHistory(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error) {
+	registerBookingNoticePage(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/client/booking-notices", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		identity, ok := requiredClientSessionIdentity(w, r, sessions, sessionConfigErr)
