@@ -1,4 +1,4 @@
-import {parseClientPersonalView, type ClientPersonalPreferences, type ClientPersonalView} from "../../../packages/contracts/src/client-personal";
+import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking, type ClientPersonalPreferences, type ClientPersonalView} from "../../../packages/contracts/src/client-personal";
 
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn,type PersonalMutationTransport} from "../../../packages/contracts/src/client-personal-mutations";
 
@@ -38,4 +38,19 @@ export async function saveClientPersonalPreferences(identity:string,previous:Cli
 }
 export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<void>{
  try{await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
+}
+
+async function upcomingRead(path:string,identity:string,signal?:AbortSignal):Promise<unknown>{
+ const r=await fetch(path,{credentials:"include",cache:"no-store",redirect:"error",headers:{Accept:"application/json","X-Client-Personal-Identity":identity},signal});
+ if(r.status===409)throw new PersonalAPIError("STALE","Предстоящие записи изменились. Обновите список.");
+ await check(r);
+ return r.json();
+}
+export async function loadClientUpcoming(identity:string,after:string,signal?:AbortSignal){
+ try{return requireUpcomingPage(await upcomingRead(upcomingPagePath(after),identity,signal),identity,after);}
+ catch(e){if((e as {status?:number})?.status===403)throw new PersonalAPIError("SESSION","Нет подтверждённой сессии.");throw e;}
+}
+export async function loadClientUpcomingBooking(identity:string,id:string,signal?:AbortSignal){
+ try{return requireUpcomingBooking(await upcomingRead(upcomingBookingPath(id),identity,signal),identity,id);}
+ catch(e){if((e as {status?:number})?.status===403)throw new PersonalAPIError("SESSION","Нет подтверждённой сессии.");throw e;}
 }

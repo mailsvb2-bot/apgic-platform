@@ -17,12 +17,12 @@ import NativeBookingNotices from "./native-booking-notices.tsx";
 import NativeConsultationPurchaseHistory from "./native-consultation-purchase-history.tsx";
 import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
-import {readPersonalSessionJSON,readPersonalBookingScope} from "./client-personal-session.ts";
+import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,
+  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,
   type ClientPersonalCheckInInput,
-  type ClientPersonalView,type ClientPersonalPreferences,
+  type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
@@ -36,7 +36,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const [message,setMessage]=useState("");
   const [editing,setEditing]=useState<ClientPersonalPreferences|null>(null);
   const [busy,setBusy]=useState(false);
-  const [paging,setPaging]=useState(false);
+  const [paging,setPaging]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false);
   const epoch=useRef(0);
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const pagingInFlight=useRef(false);
@@ -45,7 +45,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     const generation=++epoch.current;
     pagingInFlight.current=false;
     mutationInFlight.current=false;
-    setPaging(false);setBusy(false);
+    setPaging(false);setUpcomingChecked(false);setBusy(false);
     setStatus("loading");setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal",{},()=>generation===epoch.current);
@@ -54,11 +54,21 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       if(!response.ok)throw new Error("Данные кабинета пока недоступны.");
       const value=parseClientPersonalView(response.value);
       if(generation!==epoch.current)return;
-      setView(value);setEditing(value.preferences);setStatus("ready");
+      let resolved=value;
       if(focusBooking){
-        if(value.upcoming.some(x=>x.booking_id===focusBooking&&personalConsultationMayOpen(x,false)))setSelectedBooking(focusBooking);
-        else setMessage("Запись не найдена среди подтверждённых предстоящих консультаций.");
+        try{
+          const focus=await resolvePersonalUpcomingFocus({baseURL,sessionCookie},value,focusBooking,()=>generation===epoch.current);
+          if(generation!==epoch.current)return;
+          resolved=focus.view;
+          if(focus.item&&personalConsultationMayOpen(focus.item,false))setSelectedBooking(focusBooking);
+          else setMessage("Запись не найдена среди подтверждённых предстоящих консультаций.");
+        }catch(e){
+          if(generation!==epoch.current)return;
+          if((e as {status?:number})?.status===403){setStatus("auth");return;}
+          setMessage("Не удалось подтвердить выбранную запись. Обновите список.");
+        }
       }
+      setView(resolved);setEditing(resolved.preferences);setStatus("ready");
     }catch{
       if(generation!==epoch.current)return;
       setMessage("Не получилось получить историю с сервера.");setStatus("error");
@@ -77,14 +87,57 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     try{
       const fresh=await read.promise;
       if(generation!==epoch.current)return;
-      const scope=personalBookingScope(fresh,identity,bookingID);
+      let scope=personalBookingScope(fresh,identity,bookingID);
       if(scope==="SESSION_CHANGED"){clear(true);return;}
+      if(scope==="NEEDS_EXACT"){
+        const exact=await readPersonalUpcomingBooking({baseURL,sessionCookie},identity,bookingID,()=>generation===epoch.current);
+        if(generation!==epoch.current)return;
+        if(exact){setView(previous=>previous?.identity_id===identity?mergeUpcomingExact(previous,exact):previous);return;}
+        scope="BOOKING_REMOVED";
+      }
       if(scope==="BOOKING_REMOVED"){
         setSelectedBooking(previous=>previous===bookingID?null:previous);
         setView(previous=>previous?.identity_id===identity?{...previous,upcoming:previous.upcoming.filter(x=>x.booking_id!==bookingID)}:previous);
       }
-    }catch(cause){if(generation===epoch.current)clear(cause instanceof Error&&cause.message==="PERSONAL_SCOPE_SESSION_LOST");}
+    }catch(cause){if(generation===epoch.current)clear((cause as {status?:number})?.status===403||cause instanceof Error&&cause.message==="PERSONAL_SCOPE_SESSION_LOST");}
     finally{if(scopeRead.current===read)scopeRead.current=null;}
+  };
+  const loadMoreUpcoming=async()=>{
+    if(status!=="ready"||busy||paging||pagingInFlight.current||!view)return;
+    const generation=epoch.current,identity=view.identity_id,cursor=view.next_upcoming_cursor??"";
+    const current=()=>generation===epoch.current;
+    pagingInFlight.current=true;setPaging(true);setMessage("");
+    const applyFirstPage=async(page:ClientUpcomingPage)=>{
+      const selection=await readPersonalUpcomingFirstPageSelection({baseURL,sessionCookie},view,page,selectedBooking,current);
+      if(!current())return;
+      if(selection&&!selection.item)setSelectedBooking(previous=>previous===selection.bookingID?null:previous);
+      setUpcomingChecked(true);
+      setView(previous=>{
+        if(previous?.identity_id!==identity)return previous;
+        const reset=mergeUpcomingPage(previous,page,"");
+        return selection?.item?mergeUpcomingExact(reset,selection.item):reset;
+      });
+    };
+    try{
+      const page=await readPersonalUpcomingPage({baseURL,sessionCookie},identity,cursor,current);
+      if(!current())return;
+      if(!cursor){await applyFirstPage(page);return;}
+      setUpcomingChecked(true);
+      setView(previous=>previous?.identity_id===identity?mergeUpcomingPage(previous,page,cursor):previous);
+    }catch(e){
+      if(!current())return;
+      if((e as {status?:number})?.status===403){revokeSession();return;}
+      if((e as {status?:number})?.status===409){
+        try{
+          const fresh=await readPersonalUpcomingPage({baseURL,sessionCookie},identity,"",current);
+          if(!current())return;
+          await applyFirstPage(fresh);
+          if(current())setMessage("Предстоящие записи изменились. Список обновлён с начала.");
+        }catch(cause){if(current()){if((cause as {status?:number})?.status===403)revokeSession();else setMessage("Не удалось обновить предстоящие записи.");}}
+        return;
+      }
+      setMessage("Не удалось подтвердить следующую страницу предстоящих записей.");
+    }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const loadMore=async()=>{
     if(status!=="ready"||busy||paging||pagingInFlight.current||!view?.next_history_cursor)return;
@@ -159,13 +212,14 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
         {personalConsultationMayOpen(x,false)?
-          <Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>{setSelectedPurchaseBooking(null);setSelectedBooking(x.booking_id);}}
+          <Pressable accessibilityRole="button" disabled={!consultationEnabled||paging} onPress={()=>{setSelectedPurchaseBooking(null);setSelectedBooking(x.booking_id);}}
             style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Открыть консультацию</Text></Pressable>:null}
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,false)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} parentReportAvailable onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
         {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} labelContext={x.specialist_name} startsAt={x.starts_at} endsAt={x.ends_at} onChanged={appointment=>{if(appointment.state==="CONFIRMED")setView(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void load();}} onUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
       <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{setResumeHold(null);if(r.booking_materialized)void load()}} onResume={r=>setResumeHold({id:r.hold_id,booking_id:r.booking_id,booking_state:r.state,expires_at:r.expires_at})}/>
       {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
+      {(view.next_upcoming_cursor||(!upcomingChecked&&view.upcoming.length>=30))?<Pressable accessibilityRole="button" disabled={busy||paging} onPress={()=>void loadMoreUpcoming()}><Text>{paging?"Загружаем…":view.next_upcoming_cursor?"Показать следующие записи":"Проверить все предстоящие записи"}</Text></Pressable>:null}
       <ClientWaitlistPanel key={`client-waitlist:${view.identity_id}`} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>

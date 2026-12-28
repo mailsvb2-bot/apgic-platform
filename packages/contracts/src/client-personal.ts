@@ -71,6 +71,7 @@ export type ClientPersonalView = {
   history: ClientPersonalBooking[];
   requests: ClientPersonalRequest[];
   next_history_cursor?: string;
+  next_upcoming_cursor?: string;
 };
 
 const progressStates = new Set(["IMPROVED","UNCHANGED","WORSE","UNSURE"]);
@@ -110,7 +111,8 @@ export function parseClientPersonalView(value: unknown): ClientPersonalView {
           Array.isArray(x.topics) && x.topics.every((t) => typeof t === "string") &&
           typeof x.created_at === "string" && Number.isFinite(Date.parse(x.created_at));
       }) ||
-      (v.next_history_cursor !== undefined && typeof v.next_history_cursor !== "string")) {
+      (v.next_history_cursor !== undefined && typeof v.next_history_cursor !== "string") ||
+      (v.next_upcoming_cursor !== undefined && (typeof v.next_upcoming_cursor !== "string" || v.next_upcoming_cursor.length<1 || v.next_upcoming_cursor.length>200))) {
     throw new Error("PERSONAL_RESPONSE_INVALID");
   }
   return v as ClientPersonalView;
@@ -125,15 +127,15 @@ export function reconcilePersonalAppointment(view:ClientPersonalView,appointment
   Date.parse(appointment.ends_at)<=Date.parse(appointment.starts_at))return view;
  const found=view.upcoming.find(x=>x.booking_id===appointment.booking_id&&x.state==="CONFIRMED");
  if(!found)return view;
- if(Date.parse(found.starts_at)===Date.parse(appointment.starts_at)&&Date.parse(found.ends_at)===Date.parse(appointment.ends_at))return view;
+ if(Date.parse(found.starts_at)===Date.parse(appointment.starts_at)&&micros(found.starts_at)===micros(appointment.starts_at)&&Date.parse(found.ends_at)===Date.parse(appointment.ends_at)&&micros(found.ends_at)===micros(appointment.ends_at))return view;
  return {...view,upcoming:view.upcoming.map(x=>x===found?{...x,starts_at:appointment.starts_at,ends_at:appointment.ends_at}:x)
-  .sort((a,b)=>Date.parse(a.starts_at)-Date.parse(b.starts_at))};
+  .sort(compareUpcoming)};
 }
 // A scoped 404 is ambiguous. Only a fresh signed personal projection can
 // distinguish unchanged ownership from an account switch or removed booking.
-export function personalBookingScope(fresh:ClientPersonalView,identity:string,bookingID:string):"OWNED"|"BOOKING_REMOVED"|"SESSION_CHANGED" {
+export function personalBookingScope(fresh:ClientPersonalView,identity:string,bookingID:string):"OWNED"|"BOOKING_REMOVED"|"SESSION_CHANGED"|"NEEDS_EXACT" {
  if(fresh.identity_id!==identity)return "SESSION_CHANGED";
- return fresh.upcoming.some(x=>x.booking_id===bookingID)?"OWNED":"BOOKING_REMOVED";
+ return fresh.upcoming.some(x=>x.booking_id===bookingID)?"OWNED":fresh.next_upcoming_cursor||fresh.upcoming.length>=30?"NEEDS_EXACT":"BOOKING_REMOVED";
 }
 export const personalBookingLabel: Record<ClientPersonalBooking["state"], string> = {
   HELD: "Время удерживается", PENDING_PAYMENT: "Ожидает оплаты",
@@ -198,4 +200,54 @@ export function consultationPurchaseMayOpen(row:ConsultationPurchaseEntry):"ACTI
  if(!p.payment_verified||p.requires_reconciliation)return null;
  if(personalConsultationMayOpen(row,true))return "REVIEW";
  return p.refund_state==="NOT_REQUESTED"&&personalConsultationMayOpen(row,false)?"ACTIVE":null;
+}
+
+export type ClientUpcomingPage={identity_id:string;as_of:string;items:ClientPersonalBooking[];next_cursor?:string};
+export type ClientUpcomingExact={identity_id:string;as_of:string;item:ClientPersonalBooking|null};
+export const upcomingPageEndpoint="/v1/client/personal/upcoming/confirmed-owner";
+export const upcomingPagePath=(after="")=>upcomingPageEndpoint+(after?"?after="+encodeURIComponent(after):"");
+export function upcomingBookingPath(id:string){
+ if(!validConsultationBookingID(id))throw Error("PERSONAL_UPCOMING_INVALID");
+ return "/v1/client/personal/upcoming/"+encodeURIComponent(id)+"/confirmed-owner";
+}
+function micros(value:string):string{return (value.match(/\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/)?.[1]??"").padEnd(9,"0").slice(3);}
+function compareUpcoming(a:ClientPersonalBooking,b:ClientPersonalBooking):number{
+ const d=Date.parse(a.starts_at)-Date.parse(b.starts_at);
+ if(d!==0)return d;
+ const x=micros(a.starts_at),y=micros(b.starts_at);
+ if(x!==y)return x<y?-1:1;
+ return a.booking_id===b.booking_id?0:a.booking_id<b.booking_id?-1:1;
+}
+function upcomingActive(value:unknown,at:string):value is ClientPersonalBooking{
+ return validBooking(value)&&validConsultationBookingID(value.booking_id)&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(value.state)&&
+ (Date.parse(value.starts_at)>Date.parse(at)||Date.parse(value.starts_at)===Date.parse(at)&&micros(value.starts_at)>=micros(at));
+}
+export function requireUpcomingPage(raw:unknown,identity:string,after=""):ClientUpcomingPage{
+ const v=record(raw);
+ if(v.identity_id!==identity||!validConsultationBookingID(identity))throw Object.assign(Error("PERSONAL_UPCOMING_SESSION_CHANGED"),{status:403});
+ const items=v.items;
+ if(typeof v.as_of!=="string"||!Number.isFinite(Date.parse(v.as_of))||!Array.isArray(items)||items.length>30||
+ !items.every(x=>upcomingActive(x,v.as_of as string))||new Set(items.map(x=>x.booking_id)).size!==items.length||
+ items.some((x,i)=>i>0&&compareUpcoming(items[i-1],x)>=0)||
+ (v.next_cursor!==undefined&&(typeof v.next_cursor!=="string"||v.next_cursor.length<1||v.next_cursor.length>200||v.next_cursor===after||items.length!==30)))throw Error("PERSONAL_UPCOMING_INVALID");
+ return v as unknown as ClientUpcomingPage;
+}
+export function requireUpcomingBooking(raw:unknown,identity:string,id:string):ClientPersonalBooking|null{
+ const v=record(raw);
+ if(v.identity_id!==identity||!validConsultationBookingID(identity))throw Object.assign(Error("PERSONAL_UPCOMING_SESSION_CHANGED"),{status:403});
+ if(typeof v.as_of!=="string"||!Number.isFinite(Date.parse(v.as_of))||!Object.hasOwn(v,"item")||
+ (v.item!==null&&(!upcomingActive(v.item,v.as_of)||v.item.booking_id!==id)))throw Error("PERSONAL_UPCOMING_INVALID");
+ return v.item as ClientPersonalBooking|null;
+}
+export function mergeUpcomingPage(view:ClientPersonalView,page:ClientUpcomingPage,after=view.next_upcoming_cursor??""):ClientPersonalView{
+ if(view.identity_id!==page.identity_id)throw Object.assign(Error("PERSONAL_UPCOMING_SESSION_CHANGED"),{status:403});
+ // An empty cursor is an authoritative fresh first page, including a legacy
+ // snapshot whose old server omitted the continuation. Never retain stale rows.
+ const byID=new Map((after?view.upcoming:[]).map(x=>[x.booking_id,x]));
+ for(const item of page.items)byID.set(item.booking_id,item);
+ return {...view,upcoming:[...byID.values()].sort(compareUpcoming),next_upcoming_cursor:page.next_cursor};
+}
+export function mergeUpcomingExact(view:ClientPersonalView,item:ClientPersonalBooking):ClientPersonalView{
+ const rows=view.upcoming.filter(x=>x.booking_id!==item.booking_id);
+ return {...view,upcoming:[...rows,item].sort(compareUpcoming)};
 }

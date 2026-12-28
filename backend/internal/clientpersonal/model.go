@@ -98,15 +98,31 @@ type Request struct {
 }
 
 type View struct {
-	IdentityID        string      `json:"identity_id"`
-	AsOf              time.Time   `json:"as_of"`
-	Preferences       Preferences `json:"preferences"`
-	Upcoming          []Booking   `json:"upcoming"`
-	History           []Booking   `json:"history"`
-	Requests          []Request   `json:"requests"`
-	NextHistoryCursor string      `json:"next_history_cursor,omitempty"`
+	IdentityID         string      `json:"identity_id"`
+	AsOf               time.Time   `json:"as_of"`
+	Preferences        Preferences `json:"preferences"`
+	Upcoming           []Booking   `json:"upcoming"`
+	History            []Booking   `json:"history"`
+	Requests           []Request   `json:"requests"`
+	NextHistoryCursor  string      `json:"next_history_cursor,omitempty"`
+	NextUpcomingCursor string      `json:"next_upcoming_cursor,omitempty"`
 }
 
+const UpcomingPageLimit = 30
+
+var ErrUpcomingChanged = errors.New("upcoming cursor changed")
+
+type UpcomingPage struct {
+	IdentityID string    `json:"identity_id"`
+	AsOf       time.Time `json:"as_of"`
+	Items      []Booking `json:"items"`
+	NextCursor string    `json:"next_cursor,omitempty"`
+}
+type UpcomingBooking struct {
+	IdentityID string    `json:"identity_id"`
+	AsOf       time.Time `json:"as_of"`
+	Item       *Booking  `json:"item"`
+}
 type HistoryCursor struct {
 	StartsAt  time.Time
 	BookingID string

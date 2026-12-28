@@ -21,6 +21,7 @@ type clientPersonalStore interface {
 
 func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionConfigErr error, now func() time.Time) {
 	registerClientPersonalCheckIn(mux, store, sessions, sessionConfigErr)
+	registerClientUpcoming(mux, store, sessions, sessionConfigErr, now)
 	registerConfirmedClientPersonal(mux, store, sessions, sessionConfigErr)
 	registerBookingNoticeHistory(mux, store, sessions, sessionConfigErr)
 	registerClientConsultationPurchases(mux, store, sessions, sessionConfigErr)

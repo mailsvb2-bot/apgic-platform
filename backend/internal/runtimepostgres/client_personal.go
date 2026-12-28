@@ -70,15 +70,12 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 		view.Preferences.UpdatedAt = &updated.Time
 	}
 
-	upcoming, err := tx.QueryContext(ctx, clientPersonalBookingColumns+` AND b.starts_at >= $2 AND b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
-        ORDER BY b.starts_at ASC,b.id ASC LIMIT 30`, identityID, now.UTC())
-	if err != nil {
-		return view, fmt.Errorf("read upcoming bookings: %w", err)
-	}
-	view.Upcoming, err = scanPersonalBookings(upcoming)
+	firstUpcoming, err := readClientUpcomingTx(ctx, tx, identityID, nil, now)
 	if err != nil {
 		return view, err
 	}
+	view.Upcoming = firstUpcoming.Items
+	view.NextUpcomingCursor = firstUpcoming.NextCursor
 	beforeAt := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 	beforeID := "ffffffff-ffff-ffff-ffff-ffffffffffff"
 	if cursor != nil {
