@@ -118,6 +118,7 @@ export function scheduleMutationAcknowledged(response:Response):boolean{
  if(response.status===401||response.status===403)throw Error("Сессия специалиста изменилась.");
  if(response.status===409)throw new ScheduleConflict();
  if(response.status===404)throw new ScheduleMutationRejected("Сервер пока не поддерживает безопасное изменение расписания. Обновите календарь позже.");
+ if(response.status>=300&&response.status<400)throw new ScheduleMutationRejected("Сервер отклонил безопасное изменение расписания: перенаправление недопустимо.");
  if(response.status>=400&&response.status<500)throw new ScheduleMutationRejected("Сервер отклонил изменение расписания.");
  return false; // an uncertain server/network outcome has readback only
 }

@@ -34,7 +34,7 @@ export function SchedulePolicyEditor({onSaved,expectedIdentity}:{onSaved:(policy
    let acknowledgement=false;
    try{
     const request=conditionalSchedulePolicyRequest(baseline,draft);
-    const res=await fetch(request.path,{method:request.method,credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:expectedIdentity},body:JSON.stringify(request.body)});
+    const res=await fetch(request.path,{method:request.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:expectedIdentity},body:JSON.stringify(request.body)});
     acknowledgement=scheduleMutationAcknowledged(res);
    }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    const actual=await readPolicy(expectedIdentity);

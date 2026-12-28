@@ -69,10 +69,13 @@ test("conditional route never retries legacy on definitive stale or old server",
  const p=initialSchedulePolicy(),m=conditionalSchedulePolicyRequest(null,p);
  const session={baseURL:"http://127.0.0.1:8089",sessionCookie:"__Host-apgic_session=synthetic"};
  const seen:string[]=[];
- const send:typeof fetch=async(url,init)=>{seen.push(String(url));assert.equal(new Headers(init?.headers).get("X-Specialist-Schedule-Identity"),owner);return new Response(null,{status:404});};
+ const send:typeof fetch=async(url,init)=>{seen.push(String(url));assert.equal(new Headers(init?.headers).get("X-Specialist-Schedule-Identity"),owner);assert.equal(init?.redirect,"error");return new Response(null,{status:404});};
  const result=await nativeScheduleRequest(session,m.path,owner,()=>true,{method:m.method,body:JSON.stringify(m.body)},send);
  assert.throws(()=>scheduleMutationAcknowledged(result),/не поддерживает/);assert.equal(seen.length,1);assert.ok(seen[0].endsWith("/confirmed-owner"));
  assert.throws(()=>scheduleMutationAcknowledged(new Response(null,{status:409})),ScheduleConflict);
+ for(const status of [301,302,303,307,308]){
+  assert.throws(()=>scheduleMutationAcknowledged(new Response(null,{status})),cause=>scheduleMutationDefinitive(cause));
+ }
  assert.equal(scheduleMutationAcknowledged(new Response(null,{status:503})),false);
  assert.equal(scheduleMutationAcknowledged(new Response(null,{status:204})),true);
  assert.equal(scheduleMutationDefinitive(new ScheduleConflict()),true);

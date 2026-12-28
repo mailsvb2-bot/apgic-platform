@@ -133,7 +133,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    let acknowledgement=false;
    const mutation=conditionalScheduleSlotRequest(policy,offerID,start,end);
    try{
-    const response=await fetch(mutation.path,{method:mutation.method,credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
+    const response=await fetch(mutation.path,{method:mutation.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
     acknowledgement=scheduleMutationAcknowledged(response);
    }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    if(!current())return;
@@ -162,7 +162,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    let acknowledgement=false;
    const mutation=conditionalScheduleSlotRequest(policy,entry.offer_id,start,end,entry,remove);
    try{
-    const res=await fetch(mutation.path,{method:mutation.method,credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
+    const res=await fetch(mutation.path,{method:mutation.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
     acknowledgement=scheduleMutationAcknowledged(res);
    }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    if(!current())return;
