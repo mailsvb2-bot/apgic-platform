@@ -85,3 +85,58 @@ func TestAcademyAppealsRequireSignedLearner(t *testing.T) {
 		t.Fatalf("signed appeal was not bound to learner")
 	}
 }
+
+type academyAppealPageStub struct {
+	academyAppealStub
+	after string
+}
+
+func (s *academyAppealPageStub) AcademyAppealReviewPage(actor, after string) ([]academy.AppealReviewWork, string, error) {
+	s.calls++
+	s.actor = actor
+	s.after = after
+	return []academy.AppealReviewWork{}, "", nil
+}
+func (s *academyAppealPageStub) AcademyReviewAppealReceiptExpected(actor, id, attempt, decision, evidence string) (academy.AppealReviewReceipt, error) {
+	return academy.AppealReviewReceipt{}, academy.ErrUnavailable
+}
+func (s *academyAppealPageStub) AcademyReadAppealReviewReceipt(actor, id string) (academy.AppealReviewReceipt, error) {
+	return academy.AppealReviewReceipt{}, academy.ErrUnavailable
+}
+func TestAcademyAppealContinuationUsesSignedQueue(t *testing.T) {
+	key := []byte(strings.Repeat("q", 48))
+	store := &academyAppealPageStub{}
+	handler := New(Options{Academy: store, ClientSessionKey: key})
+	sessions, err := newClientSessionManager(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := "00000000-0000-0000-0000-00000000b001"
+	cookie, err := sessions.issue(actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/academy/review/appeals/confirmed-owner"
+	after := "SUBMITTED:00000000-0000-0000-0000-000000000012"
+	for _, tc := range []struct {
+		query, expected string
+		status          int
+		calls           int
+	}{
+		{"", "", 200, 1}, {"?after=" + after, actor, 200, 2}, {"?after=" + after, "", 403, 2}, {"?after=" + after, "foreign", 403, 2}, {"?after=" + after + "&after=" + after, actor, 400, 2}, {"?ignored=value", actor, 400, 2},
+	} {
+		r := httptest.NewRequest("GET", path+tc.query, nil)
+		r.AddCookie(cookie)
+		if tc.expected != "" {
+			r.Header.Set("X-Academy-Identity", tc.expected)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status || store.calls != tc.calls {
+			t.Fatalf("%s status:%d calls:%d", tc.query, w.Code, store.calls)
+		}
+	}
+	if store.actor != actor || store.after != after {
+		t.Fatal("wrong queue continuation")
+	}
+}

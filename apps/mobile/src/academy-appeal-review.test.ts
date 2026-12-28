@@ -76,3 +76,21 @@ test("lost reviewer write acknowledgement checks exact GET only, no second mutat
  await assert.rejects(readConfirmedAcademyAppealReceipt(async()=>({...receipt,identity_id:work.id}),command));
  await assert.rejects(readConfirmedAcademyAppealReceipt(async()=>({...receipt,receipt:{...receipt.receipt,attempt_id:work.id}}),command));
 });
+
+test("reviewer queue continuation requires the current identity and last visible row",async()=>{
+ const {readConfirmedAcademyAppealQueue}=await import("../../../packages/contracts/src/academy-appeal-confirmed.ts");
+ const owner="33333333-3333-4333-8333-333333333333",attempt="22222222-2222-4222-8222-222222222222";
+ const items=Array.from({length:100},(_,i)=>({...submitted,id:`11111111-1111-4111-8111-${String(i).padStart(12,"0")}`,attempt_id:attempt}));
+ const cursor="SUBMITTED:"+items.at(-1)!.id;
+ const first=await readConfirmedAcademyAppealQueue(async()=>({identity_id:owner,appeals:items,next_cursor:cursor}));
+ assert.equal(first.nextCursor,cursor);
+ const later={...items[0],id:"22222222-2222-4222-8222-222222222223",lesson_title:"Later appeal"};
+ const second=await readConfirmedAcademyAppealQueue(async(path,body,expected)=>{
+  assert.equal(path,"/v1/academy/review/appeals/confirmed-owner?after="+encodeURIComponent(cursor));assert.equal(body,undefined);assert.equal(expected,owner);
+  return {identity_id:owner,appeals:[later]};
+ },owner,cursor);
+ assert.deepEqual(second.appeals,[later]);assert.equal(second.nextCursor,undefined);
+ for(const next_cursor of ["bad","UNDER_REVIEW:"+items.at(-1)!.id,"SUBMITTED:"+items[0].id])await assert.rejects(readConfirmedAcademyAppealQueue(async()=>({identity_id:owner,appeals:items,next_cursor})));
+ await assert.rejects(readConfirmedAcademyAppealQueue(async()=>({identity_id:owner,appeals:[later],next_cursor:cursor})));
+ await assert.rejects(readConfirmedAcademyAppealQueue(async()=>{assert.fail("must not send without current reviewer");},undefined,cursor));
+});

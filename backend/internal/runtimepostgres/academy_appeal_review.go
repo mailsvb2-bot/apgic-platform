@@ -57,20 +57,36 @@ func academyAppealReviewerGrant(ctx context.Context, tx *sql.Tx, actor string) e
 }
 
 func (c *Checker) AcademyAppealReviewQueue(actor string) ([]academy.AppealReviewWork, error) {
+	work, _, err := c.AcademyAppealReviewPage(actor, "")
+	return work, err
+}
+
+// The current queue owner returns only a bounded page. The cursor is an
+// already visible row and its state, not an offset into a changing queue.
+func (c *Checker) AcademyAppealReviewPage(actor, after string) ([]academy.AppealReviewWork, string, error) {
+	var anchorState, anchorID string
+	if after != "" {
+		state, id, ok := strings.Cut(after, ":")
+		if !ok || (state != "SUBMITTED" && state != "UNDER_REVIEW") || !academyMediaUUID(id) {
+			return nil, "", academy.ErrInvalid
+		}
+		anchorState, anchorID = state, id
+	}
 	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer tx.Rollback()
 	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,c.title,l.title,a.result,a.score,a.rubric_version,
+	rows, err := tx.QueryContext(ctx, `WITH eligible AS (SELECT ap.id,ap.attempt_id,ap.state,c.title AS course_title,l.title AS lesson_title,a.result,a.score,a.rubric_version,
  ap.submitted_at,
- CASE WHEN ap.independent_reviewer_id=$1::uuid THEN ap.reason ELSE '' END,
- CASE WHEN ap.independent_reviewer_id=$1::uuid THEN a.response_text ELSE '' END,
- CASE WHEN ap.independent_reviewer_id=$1::uuid THEN coalesce(a.evaluation_evidence_ref,'') ELSE '' END
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN ap.reason ELSE '' END AS reason,
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN a.response_text ELSE '' END AS response_text,
+ CASE WHEN ap.independent_reviewer_id=$1::uuid THEN coalesce(a.evaluation_evidence_ref,'') ELSE '' END AS evidence_ref,
+ CASE WHEN ap.state='UNDER_REVIEW' THEN 0 ELSE 1 END AS priority
  FROM academy_assessment_appeals ap
  JOIN academy_attempts a ON a.id=ap.attempt_id
  JOIN academy_enrollments e ON e.id=a.enrollment_id
@@ -80,32 +96,46 @@ func (c *Checker) AcademyAppealReviewQueue(actor string) ([]academy.AppealReview
  WHERE e.identity_id<>$1::uuid AND c.author_id<>$1::uuid
  AND (ap.state='SUBMITTED' AND ap.independent_reviewer_id IS NULL
  OR ap.state='UNDER_REVIEW' AND ap.independent_reviewer_id=$1::uuid)
- ORDER BY (ap.state='UNDER_REVIEW') DESC,ap.submitted_at,ap.id LIMIT 100`, actor)
+ ) SELECT q.id::text,q.attempt_id::text,q.state,q.course_title,q.lesson_title,q.result,q.score,q.rubric_version,
+ q.submitted_at,q.reason,q.response_text,q.evidence_ref FROM eligible q
+ WHERE $2='' OR EXISTS (SELECT 1 FROM eligible anchor
+ WHERE anchor.id=NULLIF($2,'')::uuid AND anchor.state=$3
+ AND (q.priority,q.submitted_at,q.id)>(anchor.priority,anchor.submitted_at,anchor.id))
+ ORDER BY q.priority,q.submitted_at,q.id LIMIT 101`, actor, anchorID, anchorState)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
 	result := []academy.AppealReviewWork{}
 	for rows.Next() {
 		var work academy.AppealReviewWork
 		if err = rows.Scan(&work.ID, &work.AttemptID, &work.State, &work.CourseTitle, &work.LessonTitle, &work.OriginalResult, &work.OriginalScore, &work.RubricVersion, &work.SubmittedAt, &work.Reason, &work.ResponseText, &work.OriginalEvidenceRef); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		result = append(result, work)
 	}
 	if err = rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err = rows.Close(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err = academyAppealReviewerGrant(ctx, tx, actor); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return result, nil
+	if after != "" && len(result) == 0 {
+		return nil, "", academy.ErrConflict
+	}
+	next := ""
+	if len(result) > 100 {
+		result = result[:100]
+		last := result[len(result)-1]
+		next = last.State + ":" + last.ID
+	}
+	return result, next, nil
 }
 
 // Preserve the existing store entry point while sharing the authoritative

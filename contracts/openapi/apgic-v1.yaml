@@ -46,17 +46,20 @@ paths:
   /v1/academy/review/appeals/confirmed-owner:
     get:
       operationId: readConfirmedAcademyAppealQueue
-      description: Bootstrap signed independent reviewer identity, or verify exact expected reviewer. Unclaimed appeal never exposes learner reason or submitted answer.
+      description: Bootstrap signed independent reviewer identity, or verify exact expected reviewer. Unclaimed appeal never exposes learner reason or submitted answer. Continuation uses a currently visible appeal and requires the exact signed reviewer.
       security:
         - ClientSession: []
       parameters:
         - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, maxLength: 49}}
       responses:
         '200':
-          description: Private current-grant actionable appeal queue.
+          description: Private current-grant actionable appeal page, optional continuation.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConfirmedAcademyAppealQueue'}
+        '400': {description: Malformed queue continuation.}
+        '409': {description: Queue changed; restart from first page.}
         '401': {description: Signed session required.}
         '403': {description: Expected reviewer or current grant denied.}
         '503': {description: Queue unavailable.}
@@ -4225,6 +4228,7 @@ components:
       required: [identity_id, appeals]
       properties:
         identity_id: {type: string, format: uuid}
+        next_cursor: {type: string, maxLength: 49}
         appeals:
           type: array
           maxItems: 100

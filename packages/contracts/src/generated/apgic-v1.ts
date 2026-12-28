@@ -618,6 +618,7 @@ export interface ConfirmHelpIntentRequest {
 export interface ConfirmedAcademyAppealQueue {
   appeals: Array<{ attempt_id: string; course_title: string; id: string; lesson_title: string; original_evidence_ref?: string; original_result: "PASSED" | "FAILED"; original_score: number; reason?: string; response_text?: string; rubric_version: string; state: "SUBMITTED" | "UNDER_REVIEW"; submitted_at: string }>;
   identity_id: string;
+  next_cursor?: string;
 }
 
 export interface ConfirmedAcademyAppealReceipt {
