@@ -9,7 +9,7 @@ import {openNativeFreeEvent,readNativeRegistrationScope,changeNativeFreeRegistra
 import {liveEventNoticeLine} from "../../../packages/contracts/src/live-event-notices.ts";
 import NativeLiveSeatPanel from "./native-live-seat-panel.tsx";
 type Props={baseURL:string;sessionCookie?:string;enabled:boolean};
-type ListResponse={events:LiveEvent[]};
+import {liveEventCatalogPath,readLiveEventCatalogPage} from "../../../packages/contracts/src/live-event-catalog.ts";
 function r9URL(base:string,path:string){return base.replace(/\/$/,"")+path}
 async function jsonRequest<T>(url:string,method:"GET"|"POST"="GET"):Promise<T>{
  const response=await fetch(url,{method,headers:{"Accept":"application/json",...(method==="POST"?{"Content-Type":"application/json"}:{})},credentials:"include"});
@@ -32,16 +32,24 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  const [error,setError]=useState("");
  const [message,setMessage]=useState("");
  const liveScope=useRef("");const entryGeneration=useRef(0);const entryLock=useRef(false);const requestScope=baseURL+"|"+(sessionCookie??"")+"|"+(selected??"")+"|"+String(enabled);liveScope.current=requestScope;
- const refresh=useCallback(async()=>{
-  if(!enabled)return;
+ const [next,setNext]=useState<string|undefined>();
+ const [catalogDataKey,setCatalogDataKey]=useState("");
+ const catalogGeneration=useRef(0);const catalogLock=useRef(false);const catalogScope=useRef("");
+ const catalogKey=baseURL+"|"+String(enabled);catalogScope.current=catalogKey;
+ const visibleEvents=catalogDataKey===catalogKey?events:[];
+ const refresh=useCallback(async(after?:string,previous:LiveEvent[] = [])=>{
+  if(!enabled||(after&&catalogLock.current))return;
+  catalogLock.current=true;const epoch=++catalogGeneration.current;
+  const current=()=>catalogGeneration.current===epoch&&catalogScope.current===catalogKey;
   setLoading(true);setError("");
+  if(!after){setEvents([]);setNext(undefined);setCatalogDataKey(catalogKey)}
   try{
-   const result=await jsonRequest<ListResponse>(r9URL(baseURL,"/v1/live-events"));
-   setEvents(result.events??[]);
-  }catch{setError("Мероприятия пока недоступны.")}
-  finally{setLoading(false)}
- },[baseURL,enabled]);
- useEffect(()=>{void refresh()},[refresh]);
+   const result=readLiveEventCatalogPage(await jsonRequest<unknown>(r9URL(baseURL,liveEventCatalogPath(after))),previous);
+   if(current()){setEvents(after?[...previous,...result.events]:result.events);setNext(result.next_cursor);setCatalogDataKey(catalogKey)}
+  }catch{if(current()){setError(after?"Список изменился или недоступен. Обновите мероприятия.":"Мероприятия пока недоступны.");if(after){setNext(undefined);setEvents([]);setSelected(null)}}}
+  finally{if(current()){catalogLock.current=false;setLoading(false)}}
+ },[baseURL,enabled,catalogKey]);
+ useEffect(()=>{setSelected(null);void refresh();return()=>{catalogGeneration.current++;catalogLock.current=false}},[refresh]);
  useEffect(()=>{
   const invalidate=()=>{entryGeneration.current++;entryLock.current=false;setBusy(false);setMessage("");};
   invalidate();
@@ -63,7 +71,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
   return ()=>{alive=false}
  },[baseURL,sessionCookie,selected,enabled,readRevision,requestScope]);
  async function change(method:"registrations"|"unregister"){
-  if(entryLock.current||AppState.currentState!=="active"||!selected||!registeredIdentity||!registrationConditional||registeredScope!==requestScope||registrationState!=="KNOWN"||events.find(event=>event.id===selected)?.price_minor!==0)return;
+  if(entryLock.current||AppState.currentState!=="active"||!selected||!registeredIdentity||!registrationConditional||registeredScope!==requestScope||registrationState!=="KNOWN"||visibleEvents.find(event=>event.id===selected)?.price_minor!==0)return;
   entryLock.current=true;const epoch=++entryGeneration.current,current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
   setBusy(true);setMessage("");setError("");
   try{
@@ -71,13 +79,13 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
    if(!current())return;
    setRegistered(record);setRegisteredScope(requestScope);setRegistrationState("KNOWN");
    setMessage(record.state==="REGISTERED"?"Текущая регистрация подтверждена.":"Текущая регистрация отменена.");
-   const result=await jsonRequest<ListResponse>(r9URL(baseURL,"/v1/live-events")).catch(()=>null);
-   if(current()&&result)setEvents(result.events??[]);
+   const result=await jsonRequest<LiveEvent>(r9URL(baseURL,"/v1/live-events/"+encodeURIComponent(selected))).catch(()=>null);
+   if(current()&&result?.id===selected)setEvents(old=>old.map(event=>event.id===selected?result:event));
   }catch{if(current()){setRegistered(null);setRegisteredScope("");setRegisteredIdentity("");setRegistrationConditional(false);setRegistrationState("UNAVAILABLE");setError("Действие не подтверждено. Повторите проверку регистрации.");}}
   finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
  async function verifyAccess(){
-  if(entryLock.current||AppState.currentState!=="active"||!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_id!==selected||registered.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registered.event_state??"")||events.find(event=>event.id===selected)?.price_minor!==0)return;
+  if(entryLock.current||AppState.currentState!=="active"||!selected||registeredScope!==requestScope||registrationState!=="KNOWN"||registered?.event_id!==selected||registered.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registered.event_state??"")||visibleEvents.find(event=>event.id===selected)?.price_minor!==0)return;
   const epoch=++entryGeneration.current;entryLock.current=true;setBusy(true);setError("");setMessage("");
   const current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
   try{
@@ -88,7 +96,7 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  }
 
  async function exportCalendar(){
-  const event=events.find(value=>value.id===selected);
+  const event=visibleEvents.find(value=>value.id===selected);
   if(entryLock.current||AppState.currentState!=="active"||!event||!registered||registeredScope!==requestScope||registrationState!=="KNOWN"||!liveCalendarAvailable(registered.event_state??"",registered.state,event.price_minor===0||registered.payment_verified===true,event.ends_at))return;
   const epoch=++entryGeneration.current;entryLock.current=true;setBusy(true);setError("");
   const current=()=>entryGeneration.current===epoch&&liveScope.current===requestScope&&AppState.currentState==="active";
@@ -98,19 +106,21 @@ export function LiveEventsPanel({baseURL,sessionCookie,enabled}:Props){
  }
 
  if(!enabled)return null;
- const event=events.find(x=>x.id===selected);
+ const event=visibleEvents.find(x=>x.id===selected);
  const visibleRegistration=registeredScope===requestScope?registered:null;const visibleState=registeredScope===requestScope?registrationState:registrationState==="UNAVAILABLE"?"UNAVAILABLE":"CHECKING";
  return <View style={styles.root} accessibilityLabel="native-r9-live-events">
   <Text style={styles.title} accessibilityRole="header">Группы и прямые эфиры</Text>
   <Text>Встречи бывают бесплатными и платными. Закрытая коммерческая операция не выдаёт доступ в эфир. Видеосервис подключается только после подтверждения готовности.</Text>
   {loading&&<ActivityIndicator accessibilityLabel="Загрузка мероприятий"/>}
   {error!==""&&<Text accessibilityRole="alert">{error}</Text>}
-  {!loading&&!error&&events.length===0&&<Text>Пока нет опубликованных мероприятий.</Text>}
-  {events.map(item=><Pressable key={item.id} accessibilityRole="button" style={styles.action}
+  {!loading&&!error&&visibleEvents.length===0&&<Text>Пока нет опубликованных мероприятий.</Text>}
+  {visibleEvents.map(item=><Pressable key={item.id} accessibilityRole="button" style={styles.action}
    accessibilityLabel={`Выбрать мероприятие ${item.title}`} disabled={busy} onPress={()=>{setSelected(item.id);setMessage("");setRegistered(null);setRegisteredScope("");setRegistrationState("CHECKING");setReadRevision(n=>n+1)}}>
    <Text style={styles.strong}>{item.title}</Text>
    <Text>{new Date(item.starts_at).toLocaleString("ru-RU")} · {item.registered}/{item.capacity}</Text>
   </Pressable>)}
+  {catalogDataKey===catalogKey&&next&&<Pressable accessibilityRole="button" disabled={loading||busy} onPress={()=>void refresh(next,visibleEvents)}><Text>Показать ещё</Text></Pressable>}
+  <Pressable accessibilityRole="button" disabled={loading||busy} onPress={()=>void refresh()}><Text>Обновить мероприятия</Text></Pressable>
   {!event&&visibleRegistration?.event_state==="CANCELLED"&&visibleState==="KNOWN"&&<View style={styles.detail}><Text>Мероприятие отменено. Доступ закрыт.</Text><Text>{participantAttendanceLine(visibleRegistration.attendance)}</Text>{visibleRegistration.notices?.map((notice,i)=><Text key={notice.purpose+notice.created_at+i}>{liveEventNoticeLine(notice)}</Text>)}</View>}
   {event&&<View style={styles.detail}><Text style={styles.strong}>{event.title}</Text><Text>{event.description}</Text>
     <Text>Участие: {event.price_minor===0?"Бесплатно":(event.price_minor/100).toLocaleString("ru-RU")+" "+event.currency}</Text>

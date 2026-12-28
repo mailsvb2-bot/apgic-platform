@@ -157,6 +157,33 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			liveError(w, r, liveevents.ErrUnavailable)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			liveError(w, r, liveevents.ErrInvalid)
+			return
+		}
+		for key, values := range q {
+			if key != "after" || len(values) != 1 || !liveevents.ValidCatalogCursor(values[0]) {
+				liveError(w, r, liveevents.ErrInvalid)
+				return
+			}
+		}
+		if owner, supported := store.(interface {
+			ListLiveEventsPage(context.Context, string, int) (liveevents.CatalogPage, error)
+		}); supported {
+			page, err := owner.ListLiveEventsPage(r.Context(), q.Get("after"), 100)
+			if err != nil {
+				liveError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		if q.Get("after") != "" {
+			liveError(w, r, liveevents.ErrUnavailable)
+			return
+		}
 		items, err := store.ListLiveEvents(r.Context())
 		if err != nil {
 			liveError(w, r, err)
