@@ -25,6 +25,7 @@ func specialistScheduleIdentity(w http.ResponseWriter, r *http.Request, sessions
 
 func registerSpecialistSchedule(mux *http.ServeMux, store specialist.Store, sessions *clientSessionManager, sessionConfigErr error) {
 	registerSpecialistSchedulePolicy(mux, store, sessions, sessionConfigErr)
+	registerConditionalSpecialistSchedule(mux, store, sessions, sessionConfigErr)
 	schedule, ok := store.(specialist.ScheduleStore)
 	if !ok {
 		return

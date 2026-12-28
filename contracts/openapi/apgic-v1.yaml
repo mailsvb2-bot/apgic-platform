@@ -228,6 +228,86 @@ paths:
         '403': { description: Account authorization denied }
         '404': { description: Cursor not within commercial owner scope }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/me/certificates:
+    get:
+      operationId: readMyAcademyCertificatePage
+      summary: Read the signed learner's complete bounded historical certificate pages
+      description: Cursor is the last returned certificate ID within the signed account. Continuations require the expected identity. Revoked lesson access is distinct from historical certificate state.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: after, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Private no-store historical credentials and owner-bound next cursor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyCertificatePage' }
+        '400': { description: Invalid query }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner changed or account restricted }
+        '404': { description: Cursor outside the current account }
+        '503': { description: Certificate owner unavailable }
+  /v1/academy/enrollments/{enrollmentID}/certificate:
+    get:
+      operationId: readMyAcademyEnrollmentCertificate
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: enrollmentID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current signed owner and exact durable historical credential, no material access
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyOwnedCertificate' }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner changed }
+        '404': { description: Credential absent or not visible to current account }
+        '503': { description: Certificate owner unavailable }
+  /v1/academy/enrollments/{enrollmentID}/complete:
+    post:
+      operationId: completeMyAcademyEnrollment
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: enrollmentID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: Canonical completion receipt or exact previous issued credential, never a new issue on replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyCompletionReceipt' }
+        '401': { description: Signed session required }
+        '402': { description: Entitlement inactive }
+        '403': { description: Expected owner changed }
+        '404': { description: Enrollment absent or not visible to current account }
+        '409': { description: Current completion requirements not satisfied }
+        '503': { description: Certificate owner unavailable }
+  /v1/academy/enrollments/{enrollmentID}/complete/confirmed-owner:
+    post:
+      operationId: completeMyAcademyEnrollmentConfirmedOwner
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: enrollmentID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: Canonical completion receipt or exact previous issued credential, never a new issue on replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyCompletionReceipt' }
+        '401': { description: Signed session required }
+        '402': { description: Entitlement inactive }
+        '403': { description: Expected owner absent or changed }
+        '404': { description: Enrollment absent or not visible to current account }
+        '409': { description: Current completion requirements not satisfied }
+        '503': { description: Certificate owner unavailable }
   /v1/academy/my-enrollments:
     get:
       operationId: readAcademyEnrollmentPage
@@ -1546,6 +1626,68 @@ paths:
         '400': { description: Invalid schedule policy }
         '401': { description: Signed session required }
         '403': { description: Current specialist identity mismatch }
+  /v1/specialist/schedule-policy/confirmed-owner:
+    put:
+      operationId: saveMySpecialistSchedulePolicyExpected
+      description: Atomic comparison with the full previously observed policy (null means no policy). Never rewrites existing paid bookings.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSchedulePolicyRequest' }
+      responses:
+        '204': { description: Current policy matched and new policy saved }
+        '400': { description: Missing or invalid expected policy }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Current policy differs from expectation }
+  /v1/specialist/offers/{id}/slots/confirmed-owner:
+    post:
+      operationId: createMySpecialistSlotExpectedPolicy
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSlotCreateRequest' }
+      responses:
+        '201':
+          description: Existing canonical owner created exact free time under the expected schedule policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistBookableSlot' }
+        '400': { description: Missing or invalid schedule expectation or time }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Stale policy, offer or overlapping slot }
+  /v1/specialist/slots/{id}/change-unused:
+    post:
+      operationId: changeMyUnusedSpecialistSlotExpected
+      description: Atomically compare the complete observed slot including exact creation time and full schedule policy. Replace or remove only unused current incarnation. No legacy fallback on old server.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Specialist-Schedule-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistExpectedSlotChangeRequest' }
+      responses:
+        '204': { description: Exact unused incarnation changed, no booked history modified }
+        '400': { description: Invalid expectation or change }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing, changed, or restricted }
+        '409': { description: Stale incarnation, policy, hold or booking conflict }
   /v1/specialist/slots/{id}:
     patch:
       operationId: changeMyUnusedSpecialistSlot
@@ -2866,6 +3008,118 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/live-events/{eventID}/registration:
+    get:
+      operationId: readMyLiveRegistration
+      description: Signed owner readback of current registration. A conditional-v1 capability header on a 200 or authoritative 404 enables the versioned mutation affordance, but never authorizes a legacy POST.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current owner registration and event state
+          headers:
+            X-Live-Registration-Conditional:
+              schema: { type: string, const: v1 }
+              description: Present only where the versioned conditional mutation owner is supported
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, event_id, identity_id, state, registered_at, event_state]
+                properties:
+                  id: { type: string, format: uuid }
+                  event_id: { type: string, format: uuid }
+                  identity_id: { type: string, format: uuid }
+                  state: { type: string, enum: [REGISTERED, CANCELLED] }
+                  registered_at: { type: string, format: date-time }
+                  event_state: { type: string, enum: [DRAFT, PUBLISHED, LIVE, COMPLETED, CANCELLED] }
+                  payment_verified: { type: boolean }
+                  notices: { type: array, items: { $ref: '#/components/schemas/LiveEventNotice' } }
+                  attendance: { type: string, enum: [MEDIA_CONFIRMED, TRANSPORT_ONLY, UNVERIFIED] }
+        '401': { description: Signed session required }
+        '403': { description: Signed identity mismatch }
+        '404':
+          description: No current visible owner registration
+          headers:
+            X-Live-Registration-Conditional:
+              schema: { type: string, const: v1 }
+              description: Present only where the versioned conditional mutation owner is supported
+        '503': { description: Canonical owner unavailable }
+  /v1/live-events/{eventID}/registrations/conditional-v1:
+    post:
+      operationId: registerFreeLiveEventConditionalV1
+      description: Signed owner registers a free event from exact absence or the exact cancelled episode. On mixed deployments an old node must reject this versioned path, never receive a legacy fallback. A lost acknowledgement permits only current GET reconciliation.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - name: X-Live-Registration
+          in: header
+          required: true
+          schema:
+            oneOf:
+              - { type: string, format: uuid }
+              - { type: string, const: ABSENT }
+        - name: X-Live-Registered-At
+          in: header
+          required: false
+          description: Required exact persisted timestamp when registration ID is supplied; omitted for ABSENT
+          schema: { type: string, format: date-time }
+      responses:
+        '201':
+          description: Canonical current registered episode receipt; validate via signed current readback
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, event_id, identity_id, state, registered_at]
+                properties:
+                  id: { type: string, format: uuid }
+                  event_id: { type: string, format: uuid }
+                  identity_id: { type: string, format: uuid }
+                  state: { type: string, const: REGISTERED }
+                  registered_at: { type: string, format: date-time }
+        '400': { description: Missing or malformed incarnation expectation }
+        '401': { description: Signed session required }
+        '403': { description: Owner mismatch or ineligible account }
+        '404': { description: Unavailable event or older server without this mutation path }
+        '409': { description: Stale incarnation, ineligible event state or full capacity }
+        '503': { description: Conditional owner or free registration unavailable }
+  /v1/live-events/{eventID}/unregister/conditional-v1:
+    post:
+      operationId: cancelFreeLiveRegistrationConditionalV1
+      description: Cancel only the exact displayed signed registration incarnation. Old nodes reject this versioned path, never receive a legacy fallback. A lost acknowledgement permits only current GET reconciliation.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Registration, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Registered-At, in: header, required: true, schema: { type: string, format: date-time } }
+      responses:
+        '200':
+          description: Exact cancelled episode receipt; validate via signed current readback
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, event_id, identity_id, state, registered_at]
+                properties:
+                  id: { type: string, format: uuid }
+                  event_id: { type: string, format: uuid }
+                  identity_id: { type: string, format: uuid }
+                  state: { type: string, const: CANCELLED }
+                  registered_at: { type: string, format: date-time }
+        '400': { description: Missing or malformed incarnation expectation }
+        '401': { description: Signed session required }
+        '403': { description: Owner mismatch or ineligible account }
+        '404': { description: No cancellable registration or older server without this mutation path }
+        '409': { description: Stale incarnation or event no longer permits cancellation }
+        '503': { description: Conditional owner or free cancellation unavailable }
   /v1/live-events/{eventID}/calendar.ics:
     get:
       operationId: exportLiveEventCalendar
@@ -3764,6 +4018,7 @@ components:
         order_id: { type: string, format: uuid }
         booking_state: { type: string }
         consultation_state: { type: string }
+        slot_created_at: { type: string, format: date-time, description: Exact canonical slot incarnation, preserve fractional seconds for conditional edits. }
         starts_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time }
         topic_id: { type: string }
@@ -3938,6 +4193,57 @@ components:
         purpose: { type: string, enum: [ACADEMY_ORDER_CREATED, ACADEMY_PAYMENT_CONFIRMED, ACADEMY_ACCESS_GRANTED, ACADEMY_REFUND_CONFIRMED] }
         created_at: { type: string, format: date-time }
         delivery_state: { type: string, enum: [TRANSPORT_NOT_CONFIGURED] }
+    AcademyCertificatePage:
+      type: object
+      required: [identity_id, certificates]
+      properties:
+        identity_id: { type: string, format: uuid }
+        certificates:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/AcademyLearnerCertificate' }
+        next_cursor: { type: string, format: uuid }
+    AcademyLearnerCertificate:
+      type: object
+      required: [id, enrollment_id, version_id, course_title, course_version, state, learning_access_state, verification_url, evidence_candidate_state, issued_at]
+      properties:
+        id: { type: string, format: uuid }
+        enrollment_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        course_title: { type: string }
+        course_version: { type: integer, minimum: 1 }
+        state: { type: string, enum: [ACTIVE, REVOKED] }
+        learning_access_state: { type: string, enum: [ACTIVE, REVOKED] }
+        verification_url: { type: string }
+        evidence_candidate_state: { type: string, enum: [PENDING_VERIFICATION] }
+        issued_at: { type: string, format: date-time }
+    AcademyOwnedCertificate:
+      type: object
+      required: [id, enrollment_id, version_id, course_title, course_version, state, learning_access_state, verification_url, evidence_candidate_state, issued_at, identity_id]
+      properties:
+        id: { type: string, format: uuid }
+        enrollment_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        course_title: { type: string }
+        course_version: { type: integer, minimum: 1 }
+        state: { type: string, enum: [ACTIVE, REVOKED] }
+        learning_access_state: { type: string, enum: [ACTIVE, REVOKED] }
+        verification_url: { type: string }
+        evidence_candidate_state: { type: string, enum: [PENDING_VERIFICATION] }
+        issued_at: { type: string, format: date-time }
+        identity_id: { type: string, format: uuid }
+    AcademyCompletionReceipt:
+      type: object
+      required: [id, enrollment_id, version_id, state, verification_url, evidence_candidate_state, issued_at]
+      properties:
+        id: { type: string, format: uuid }
+        enrollment_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        state: { type: string, enum: [ACTIVE, REVOKED] }
+        verification_token: { type: string }
+        verification_url: { type: string }
+        evidence_candidate_state: { type: string, enum: [PENDING_VERIFICATION] }
+        issued_at: { type: string, format: date-time }
     AcademyEnrollmentPage:
       type: object
       required: [identity_id, enrollments]
@@ -4787,6 +5093,60 @@ components:
         duty_end: { type: integer, minimum: 0, maximum: 1440 }
         priority_start: { type: integer, minimum: 0, maximum: 1439 }
         priority_end: { type: integer, minimum: 0, maximum: 1440 }
+    SpecialistExpectedSchedulePolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_policy, policy]
+      properties:
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        policy: { $ref: '#/components/schemas/SpecialistSchedulePolicy' }
+    SpecialistExpectedSlotCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_policy, starts_at, ends_at]
+      properties:
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+    SpecialistSlotIncarnation:
+      type: object
+      additionalProperties: false
+      required: [offer_id, starts_at, ends_at, created_at]
+      properties:
+        offer_id: { type: string, format: uuid }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    SpecialistExpectedSlotChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expected_slot, expected_policy]
+      properties:
+        action: { type: string, enum: [REMOVE, REPLACE] }
+        expected_slot: { $ref: '#/components/schemas/SpecialistSlotIncarnation' }
+        expected_policy:
+          oneOf:
+            - $ref: '#/components/schemas/SpecialistSchedulePolicy'
+            - type: 'null'
+        starts_at: { type: string, format: date-time, description: Required only for REPLACE }
+        ends_at: { type: string, format: date-time, description: Required only for REPLACE }
+      allOf:
+        - if:
+            properties:
+              action: { const: REPLACE }
+          then:
+            required: [starts_at, ends_at]
+          else:
+            not:
+              anyOf:
+                - required: [starts_at]
+                - required: [ends_at]
     SpecialistBookableSlot:
       type: object
       additionalProperties: false

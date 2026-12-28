@@ -469,7 +469,7 @@ test("specialist calendar handles locally grouped entries and refresh races", as
     if (call === 2) await new Promise(resolve => setTimeout(resolve, 250));
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(specialistWorkspaceFixture(route,call === 2 ? [] : [{
         slot_id: "123e4567-e89b-42d3-a456-426614174012", offer_id:"123e4567-e89b-42d3-a456-426614174011", starts_at: new Date(Date.now() + 3600000).toISOString(), ends_at: new Date(Date.now() + 7200000).toISOString(),
-        topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE"
+        topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE", slot_created_at: "2026-12-24T09:00:00.123456Z"
       }, {
         slot_id: "123e4567-e89b-42d3-a456-426614174013", offer_id:"123e4567-e89b-42d3-a456-426614174011", starts_at: new Date(Date.now() + 10800000).toISOString(), ends_at: new Date(Date.now() + 14400000).toISOString(),
         topic_id: "anxiety", editable: false, bookable: false, availability: "RESERVED"
@@ -480,9 +480,12 @@ test("specialist calendar handles locally grouped entries and refresh races", as
     .getByRole("button", { name: "Расписание" }).click();
   const section = page.getByRole("region", { name: "Календарь и записи специалиста" });
   await expect(section.getByText("Редактируемое время (0)")).toBeVisible();
+  const delayed = page.waitForResponse(response => response.url().includes("/v1/specialist/workspace?") && response.ok());
   await section.getByRole("button", { name: "Обновить" }).click();
-  // The loading UI disables the button; the next request occurs after completion.
+  // Ensure the delayed second response completes before the next refresh.
+  await delayed;
   await expect(section.getByText("Редактируемое время (0)")).toBeVisible();
+  await expect(section.getByRole("button", { name: "Обновить" })).toBeEnabled();
   await section.getByRole("button", { name: "Обновить" }).click();
   await expect(section.getByText("Редактируемое время (1)")).toBeVisible();
   await expect(section.getByRole("heading", { name: "Доступно для платной записи (1)" })).toBeVisible();
@@ -500,22 +503,31 @@ test("specialist calendar creates a slot through the canonical offer and reads i
   starts.setSeconds(0, 0);
   const ends = new Date(starts.getTime() + 3600000);
   let entries: Array<Record<string, unknown>> = [];
-  let writes = 0;
+  let writes = 0, legacyWrites = 0;
   await page.route("**/v1/specialist/workspace?**", route => route.fulfill({ json: specialistWorkspaceFixture(route,entries,owner) }));
   await page.route("**/v1/specialist/offers", route => route.fulfill({ json: { offers: [
     { id: "123e4567-e89b-42d3-a456-426614174014", topic_id: "sleep", state: "PAUSED" },
     { id: "123e4567-e89b-42d3-a456-426614174011", topic_id: "anxiety", state: "ACTIVE" }
   ] } }));
   await page.route("**/v1/specialist/offers/123e4567-e89b-42d3-a456-426614174011/slots", async route => {
+    if (route.request().method() === "POST") legacyWrites++;
+    await route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
+  });
+  await page.route("**/v1/specialist/offers/123e4567-e89b-42d3-a456-426614174011/slots/confirmed-owner", async route => {
     expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-specialist-schedule-identity"]).toBe(owner);
     const body = route.request().postDataJSON();
-    expect(body).toEqual({ starts_at: starts.toISOString(), ends_at: ends.toISOString() });
+    expect(body).toEqual({ expected_policy: null, starts_at: starts.toISOString(), ends_at: ends.toISOString() });
     writes++;
     if (writes === 1) {
       await route.fulfill({ status: 409, json: { code: "SPECIALIST_SLOT_CONFLICT" } });
       return;
     }
-    entries = [{ slot_id: "123e4567-e89b-42d3-a456-426614174012", offer_id:"123e4567-e89b-42d3-a456-426614174011", ...body, topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE" }];
+    if (writes === 3) {
+      await route.fulfill({ status: 409, json: { code: "SPECIALIST_SCHEDULE_STALE" } });
+      return;
+    }
+    entries = [{ slot_id: "123e4567-e89b-42d3-a456-426614174012", offer_id:"123e4567-e89b-42d3-a456-426614174011", starts_at: body.starts_at, ends_at: body.ends_at, slot_created_at: "2026-12-24T09:00:00.123456Z", topic_id: "anxiety", editable: true, bookable: true, availability: "BOOKABLE" }];
     await route.fulfill({ status: 201, json: { id: "123e4567-e89b-42d3-a456-426614174012" } });
   });
   await page.goto("/specialist");
@@ -533,6 +545,17 @@ test("specialist calendar creates a slot through the canonical offer and reads i
   await section.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(section.getByText("Редактируемое время (1)")).toBeVisible();
   expect(writes).toBe(2);
+  expect(legacyWrites).toBe(0);
+  // A stale policy is not an ordinary overlap: close the old form and require refresh.
+  await section.getByRole("button", { name: "Добавить свободное время" }).click();
+  await section.getByLabel("Начало").fill(local(starts));
+  await section.getByLabel("Окончание").fill(local(ends));
+  await section.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(section.getByRole("alert")).toContainText("Расписание изменилось");
+  await expect(section.getByRole("button", { name: "Создать", exact: true })).toHaveCount(0);
+  await expect(section.getByRole("button", { name: "Добавить свободное время" })).toBeDisabled();
+  expect(writes).toBe(3);
+  expect(legacyWrites).toBe(0);
 });
 
 test("specialist public editor proves saved state with canonical reload", async ({ page }) => {

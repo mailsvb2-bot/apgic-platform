@@ -1,7 +1,7 @@
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import type {RescheduleSession} from "./booking-reschedule-client.ts";
 import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,parseSchedulePolicy,parseCalendarWorkspace,validCalendarUUID} from "../../../packages/contracts/src/specialist-calendar.ts";
-const schedulePath=/^\/v1\/specialist\/(?:workspace|schedule-policy|offers(?:\/[0-9a-f-]+\/slots)?|slots\/[0-9a-f-]+)$/i;
+const schedulePath=/^\/v1\/specialist\/(?:workspace|schedule-policy(?:\/confirmed-owner)?|offers(?:\/[0-9a-f-]+\/slots(?:\/confirmed-owner)?)?|slots\/[0-9a-f-]+(?:\/change-unused)?)$/i;
 export async function nativeScheduleRequest(session:RescheduleSession,path:string,identity:string,current:()=>boolean,init:RequestInit={},send:typeof fetch=fetch){
  const base=new URL(session.baseURL);
  if(base.origin!==canonicalAPGICOrigin&&!/^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(base.origin))throw Error("Недопустимый адрес календаря.");

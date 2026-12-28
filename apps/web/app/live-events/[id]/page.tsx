@@ -2,17 +2,18 @@
 import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {parseClientPersonalView} from "../../../../../packages/contracts/src/client-personal";
-import {participantAttendanceLine,requireParticipantAttendance,type ParticipantAttendance} from "../../../../../packages/contracts/src/live-event-participant-attendance";
+import {participantAttendanceLine,requireParticipantAttendance} from "../../../../../packages/contracts/src/live-event-participant-attendance";
 import {LiveEventCalendarExportLink} from "../../../src/booking-calendar-export";
 import {liveCalendarAvailable} from "../../../../../packages/contracts/src/booking-calendar-export";
 import {openWebFreeLiveEvent} from "../../../src/free-live-entry";
 import {requireLiveEventNotices,liveEventNoticeLine} from "../../../../../packages/contracts/src/live-event-notices";
-import type {LiveEventNotice} from "../../../../../packages/contracts/src/generated/apgic-v1";
+import type {LiveRegistration} from "../../../../../packages/contracts/src/r9-live-events";
+import {changeFreeRegistration,freeRegistrationMutationPath,requireLiveRegistration,type FreeRegistrationScope} from "../../../../../packages/contracts/src/free-live-registration";
 import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLines,type LiveSeatHold} from "../../../../../packages/contracts/src/live-event-seat";
 
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
 
-type Registration={id:string;event_id:string;identity_id:string;state:string;registered_at:string;payment_verified?:boolean;event_state?:string;notices?:LiveEventNotice[];attendance?:ParticipantAttendance};
+type Registration=LiveRegistration;
 function messageFromError(value:unknown){return value instanceof Error?value.message:"Не удалось выполнить операцию."}
 async function api<T>(path:string,method:"GET"|"POST"="GET"):Promise<T>{
  const r=await fetch(path,{method,credentials:"include",cache:"no-store",headers:method==="POST"?{"Content-Type":"application/json"}:{}});
@@ -27,6 +28,8 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
  const [seatIdentity,setSeatIdentity]=useState("");
  const [seatKnown,setSeatKnown]=useState(false);
  const [registration,setRegistration]=useState<Registration|null>(null);
+ const [registrationIdentity,setRegistrationIdentity]=useState("");
+ const [registrationConditional,setRegistrationConditional]=useState(false);
  const [registrationState,setRegistrationState]=useState<"CHECKING"|"KNOWN"|"UNAVAILABLE">("CHECKING");
  const entryEpoch=useRef(0),entryLock=useRef(false),readEpoch=useRef(0);
  const [busy,setBusy]=useState(false);
@@ -34,12 +37,33 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
  const path=`/v1/live-events/${encodeURIComponent(id)}`;
+ const readFreeScope=useCallback(async(expected:string|undefined,current:()=>boolean):Promise<FreeRegistrationScope>=>{
+  const owner=async()=>{
+   try{return parseClientPersonalView(await api<unknown>("/v1/client/personal")).identity_id;}
+   catch{throw new Error("Для проверки регистрации требуется действующая сессия. Войдите в свой аккаунт.");}
+  };
+  if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+  const actor=await owner();
+  if(!current()||expected&&actor!==expected)throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+  const response=await fetch(path+"/registration",{credentials:"include",cache:"no-store",headers:{"X-Live-Identity":actor}});
+  if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+  let registration:Registration|null=null;
+  if(response.ok)registration=requireLiveRegistration(await response.json(),id,actor);
+  else if(response.status!==404)throw new Error(response.status===401||response.status===403?"Для проверки регистрации требуется действующая сессия. Войдите в свой аккаунт.":"Состояние регистрации временно недоступно. Повторите проверку перед регистрацией.");
+  if(!current()||await owner()!==actor||!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
+  return {identity:actor,registration,conditional:response.headers.get("X-Live-Registration-Conditional")==="v1"};
+ },[path,id]);
  const reload=useCallback(async (expectedIdentity?:string)=>{
   const epoch=++readEpoch.current,active=()=>epoch===readEpoch.current;
-  setRegistrationState("CHECKING");setRegistration(null);setSeat(null);setSeatIdentity("");setSeatKnown(false);
+  setRegistrationState("CHECKING");setRegistration(null);setRegistrationIdentity("");setRegistrationConditional(false);setSeat(null);setSeatIdentity("");setSeatKnown(false);
   try {
    const e=await api<LiveEvent>(path);if(!active())return;setEvent(e);
    let actor=expectedIdentity;
+   if(e.price_minor===0){
+    const scope=await readFreeScope(actor,active);if(!active())return;
+    if(scope.registration?.event_state==="CANCELLED"&&e.state!=="CANCELLED")setEvent({...e,state:"CANCELLED"});
+    setRegistration(scope.registration);setRegistrationIdentity(scope.identity);setRegistrationConditional(scope.conditional);setRegistrationState("KNOWN");return;
+   }
    if(e.price_minor>0){
     setRegistration(null);setSeatKnown(false);
     const response=await fetch(path+"/seat-hold",{credentials:"include",cache:"no-store",headers:expectedIdentity?{"X-Live-Identity":expectedIdentity}:{}});
@@ -75,10 +99,10 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
    if(!active())return;setRegistrationState("UNAVAILABLE");
    throw error;
   }
- },[path,id]);
+ },[path,id,readFreeScope]);
  useEffect(()=>{
   let active=true;
-  const reset=()=>{entryEpoch.current++;readEpoch.current++;if(entryLock.current)setBusy(false);entryLock.current=false;setRegistration(null);setRegistrationState("CHECKING");setSeat(null);setSeatIdentity("");setSeatKnown(false);setNotice("");};
+  const reset=()=>{entryEpoch.current++;readEpoch.current++;if(entryLock.current)setBusy(false);entryLock.current=false;setRegistration(null);setRegistrationIdentity("");setRegistrationConditional(false);setRegistrationState("CHECKING");setSeat(null);setSeatIdentity("");setSeatKnown(false);setNotice("");};
   const read=()=>{reset();reload().catch(e=>{if(active)setError(messageFromError(e))}).finally(()=>{if(active)setLoading(false)});};
   const visibility=()=>{reset();if(document.visibilityState==="visible")read();};
   read();
@@ -91,13 +115,23 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   return()=>clearTimeout(timer);
  },[seatKnown,seatIdentity,busy,seat,reload]);
  async function act(operation:"registrations"|"unregister"){
+  if(entryLock.current||document.visibilityState!=="visible"||!event||event.price_minor!==0||registrationState!=="KNOWN"||!registrationIdentity||!registrationConditional)return;
+  entryLock.current=true;const epoch=++entryEpoch.current,current=()=>epoch===entryEpoch.current&&document.visibilityState==="visible";
+  const expected=registrationIdentity;
   setBusy(true);setError("");setNotice("");
   try{
-   await api(path+"/"+operation,"POST");
-   await reload();
-
-   setNotice(operation==="registrations"?"Регистрация подтверждена.":"Регистрация отменена.");
-  }catch(e){setError(messageFromError(e))}finally{setBusy(false)}
+   const result=await changeFreeRegistration(id,{identity:expected,registration,conditional:registrationConditional},operation,current,()=>readFreeScope(expected,current),async headers=>{
+    const response=await fetch(freeRegistrationMutationPath(id,operation),{method:"POST",credentials:"include",cache:"no-store",redirect:"error",headers});
+    if(!response.ok)throw Object.assign(new Error("Действие недоступно."),{status:response.status});
+    return await response.json();
+   });
+   if(!current())return;
+   setRegistration(result);setRegistrationIdentity(expected);setRegistrationState("KNOWN");
+   setNotice(result.state==="REGISTERED"?"Текущая регистрация подтверждена.":"Текущая регистрация отменена.");
+   const fresh=await api<LiveEvent>(path).catch(()=>null);
+   if(current()&&fresh?.id===id)setEvent(fresh);
+  }catch{if(current()){setRegistration(null);setRegistrationIdentity("");setRegistrationConditional(false);setRegistrationState("UNAVAILABLE");setError("Действие не подтверждено. Повторите проверку регистрации.");}}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
  async function changeSeat(cancel:boolean){
   if(!seatKnown||!seatIdentity||(cancel?!liveSeatCanCancel(seat):!liveSeatCanReserve(seat)))return;
@@ -149,16 +183,17 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     {event.state==="CANCELLED"&&event.price_minor===0&&<p role="status">Мероприятие отменено. Доступ к эфиру закрыт.</p>}
     <p>Запись трансляции: {event.recording_available?"Предусмотрена с отдельным согласием":"не ведётся"}</p>
     {registrationState==="UNAVAILABLE"&&<div role="alert"><p>Статус участия не подтверждён. Повторная регистрация и вход в эфир заблокированы до проверки.</p><button type="button" disabled={busy} onClick={()=>{setError("");void reload().catch(e=>setError(messageFromError(e)))}}>Повторить проверку регистрации</button></div>}
+    {event.price_minor===0&&registrationState==="KNOWN"&&!registrationConditional&&<p role="status">Изменение регистрации временно недоступно. Обновите страницу позднее.</p>}
     {registrationState==="CHECKING"&&<p role="status">Проверяем вашу регистрацию…</p>}
     {event.state!=="CANCELLED"&&registrationState==="KNOWN"&&registration?.state==="REGISTERED"?<div>
      <p role="status">{event.price_minor>0?(registration.payment_verified?"Подтверждена оплата и регистрация.":"Регистрация сохранена, но право доступа не подтверждено."):"Вы зарегистрированы."}</p>
      <div className="live-action-row">
       {liveCalendarAvailable(registration.event_state??"",registration.state,event.price_minor===0||registration.payment_verified===true,event.ends_at)&&<LiveEventCalendarExportLink eventID={event.id}/>}
       {event.price_minor===0&&["PUBLISHED","LIVE"].includes(registration.event_state??"")?<button type="button" disabled={busy} onClick={()=>void requestMediaGrant()}>Получить защищённый вход в эфир</button>:event.price_minor>0?<p>Платный вход в эфир пока не настроен. Оплата и регистрация не являются медиадоступом.</p>:null}
-      {event.price_minor===0?<button type="button" disabled={busy} onClick={()=>void act("unregister")}>Отменить регистрацию</button>:<p>Отмена платной регистрации требует подтверждённого возврата. Автоматическая отмена пока недоступна.</p>}
+      {event.price_minor===0?<button type="button" disabled={busy||!registrationConditional} onClick={()=>void act("unregister")}>Отменить регистрацию</button>:<p>Отмена платной регистрации требует подтверждённого возврата. Автоматическая отмена пока недоступна.</p>}
      </div>
 
-    </div>:event.price_minor===0&&registrationState==="KNOWN"&&(!registration||registration.state==="CANCELLED")?<button type="button" disabled={busy||event.state!=="PUBLISHED"||event.capacity<=event.registered||event.price_minor!==0} onClick={()=>void act("registrations")}>Зарегистрироваться бесплатно</button>:null}
+    </div>:event.price_minor===0&&registrationState==="KNOWN"&&(!registration||registration.state==="CANCELLED")?<button type="button" disabled={busy||!registrationConditional||event.state!=="PUBLISHED"||event.capacity<=event.registered||event.price_minor!==0} onClick={()=>void act("registrations")}>Зарегистрироваться бесплатно</button>:null}
    </>}
    {notice&&<p role="status">{notice}</p>}
    {error&&<p role="alert">{error}</p>}

@@ -16,3 +16,9 @@ type LearnerCertificate struct {
 	EvidenceCandidateState string    `json:"evidence_candidate_state"`
 	IssuedAt               time.Time `json:"issued_at"`
 }
+
+type LearnerCertificatePage struct {
+	IdentityID   string               `json:"identity_id"`
+	Certificates []LearnerCertificate `json:"certificates"`
+	NextCursor   string               `json:"next_cursor,omitempty"`
+}

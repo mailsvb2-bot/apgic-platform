@@ -109,6 +109,68 @@ export function parseSchedulePolicy(value:unknown,identity?:string):{identity_id
 export function sameSchedulePolicy(a:SchedulePolicy,b:SchedulePolicy):boolean{
  return Object.keys(initialSchedulePolicy()).every(k=>a[k as keyof SchedulePolicy]===b[k as keyof SchedulePolicy]);
 }
+export class ScheduleConflict extends Error {
+ constructor(){super("Расписание изменилось или время больше недоступно. Обновите календарь.");}
+}
+export class ScheduleMutationRejected extends Error {}
+export function scheduleMutationAcknowledged(response:Response):boolean{
+ if(response.ok)return true;
+ if(response.status===401||response.status===403)throw Error("Сессия специалиста изменилась.");
+ if(response.status===409)throw new ScheduleConflict();
+ if(response.status===404)throw new ScheduleMutationRejected("Сервер пока не поддерживает безопасное изменение расписания. Обновите календарь позже.");
+ if(response.status>=300&&response.status<400)throw new ScheduleMutationRejected("Сервер отклонил безопасное изменение расписания: перенаправление недопустимо.");
+ if(response.status>=400&&response.status<500)throw new ScheduleMutationRejected("Сервер отклонил изменение расписания.");
+ return false; // an uncertain server/network outcome has readback only
+}
+// Only a new-slot create may preserve its draft after an explicit overlap.
+ // A stale policy/incarnation, unknown 409, or any change/remove is still
+ // a definitive conflict requiring current readback before another action.
+export async function scheduleCreateMutationAcknowledged(response:Response):Promise<boolean>{
+ if(response.status!==409)return scheduleMutationAcknowledged(response);
+ let timer:ReturnType<typeof setTimeout>|undefined,body:unknown;
+ try{
+  body=await Promise.race([response.json(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ScheduleConflict()),8000);})]);
+ }catch{throw new ScheduleConflict();}finally{if(timer!==undefined)clearTimeout(timer);}
+ if(body&&typeof body==="object"&&!Array.isArray(body)&&(body as {code?:unknown}).code==="SPECIALIST_SLOT_CONFLICT")
+  throw new ScheduleMutationRejected("Время пересекается с другим слотом или уже занято. Выберите другое время.");
+ throw new ScheduleConflict();
+}
+export function scheduleMutationDefinitive(cause:unknown):boolean{
+ return cause instanceof ScheduleConflict||cause instanceof ScheduleMutationRejected||
+  cause instanceof Error&&cause.message==="Сессия специалиста изменилась.";
+}
+export type ScheduleSlotIncarnation={offer_id:string;starts_at:string;ends_at:string;created_at:string};
+export function scheduleSlotIncarnation(entry:CalendarEntry):ScheduleSlotIncarnation{
+ // Keep the exact server timestamp. Rebuilding it with Date.toISOString()
+ // loses the PostgreSQL microseconds and can accidentally compare a different incarnation.
+ if(!entry.editable||entry.booking_id||!validCalendarUUID(entry.slot_id)||!validCalendarUUID(entry.offer_id)||
+   typeof entry.slot_created_at!=="string"||!Number.isFinite(Date.parse(entry.slot_created_at))||
+   !Number.isFinite(Date.parse(entry.starts_at))||!Number.isFinite(Date.parse(entry.ends_at))||Date.parse(entry.ends_at)<=Date.parse(entry.starts_at))
+  throw Error("Сервер не подтвердил точную версию свободного времени. Обновите календарь.");
+ return {offer_id:entry.offer_id,starts_at:entry.starts_at,ends_at:entry.ends_at,created_at:entry.slot_created_at};
+}
+export function schedulePolicySame(a:SchedulePolicy|null,b:SchedulePolicy|null):boolean{
+ return a===null||b===null?a===b:sameSchedulePolicy(a,b);
+}
+function requireExpectedPolicy(p:SchedulePolicy|null){
+ if(p!==null&&!schedulePolicyValid(p))throw Error("Сервер не подтвердил политику расписания.");
+ return p;
+}
+export function conditionalSchedulePolicyRequest(expected:SchedulePolicy|null,policy:SchedulePolicy){
+ if(!schedulePolicyValid(policy))throw Error("Проверьте политику расписания.");
+ return {path:"/v1/specialist/schedule-policy/confirmed-owner",method:"PUT",body:{expected_policy:requireExpectedPolicy(expected),policy}};
+}
+export function conditionalScheduleSlotRequest(expected:SchedulePolicy|null,offer:string,from:string,until:string,entry?:CalendarEntry,remove=false){
+ if(entry){
+  const old=scheduleSlotIncarnation(entry);
+  if(!remove&&offer!==old.offer_id)throw Error("Услуга свободного времени изменилась.");
+  return {path:"/v1/specialist/slots/"+encodeURIComponent(entry.slot_id)+"/change-unused",method:"POST",
+   body:{action:remove?"REMOVE":"REPLACE",expected_slot:old,expected_policy:requireExpectedPolicy(expected),...(remove?{}:{starts_at:from,ends_at:until})}};
+ }
+ if(remove||!validCalendarUUID(offer))throw Error("Выберите услугу.");
+ return {path:"/v1/specialist/offers/"+encodeURIComponent(offer)+"/slots/confirmed-owner",method:"POST",
+  body:{expected_policy:requireExpectedPolicy(expected),starts_at:from,ends_at:until}};
+}
 export function scheduleMinuteText(n:number){return pad(Math.floor(n/60))+":"+pad(n%60);}
 export function parseScheduleMinute(s:string):number|null{
  if(s==="24:00")return 1440;

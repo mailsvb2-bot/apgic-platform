@@ -48,8 +48,51 @@ export function academyCertificateHistory(value:unknown):AcademyLearnerCertifica
   throw new Error("ACADEMY_CERTIFICATE_HISTORY_INVALID");
  return list;
 }
+export type AcademyCertificatePage={identity_id:string;certificates:AcademyLearnerCertificate[];next_cursor?:string};
+const certificateUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function academyCertificatePagePath(after=""):string{
+ return "/v1/academy/me/certificates?limit=20"+(after?"&after="+encodeURIComponent(after):"");
+}
+export function requireAcademyCertificatePage(value:unknown,owner?:string,after=""):AcademyCertificatePage{
+ const page=value as Partial<AcademyCertificatePage>|null;
+ const rows=academyCertificateHistory(value);
+ if(!page||typeof page.identity_id!=="string"||!certificateUUID.test(page.identity_id))
+  throw Error("Сервер не подтвердил возможность просмотра истории сертификатов.");
+ if(owner!==undefined&&page.identity_id!==owner)
+  throw Object.assign(new Error("Владелец истории сертификатов изменился."),{status:403});
+ if(rows.length>20||rows.some(row=>!certificateUUID.test(row.id)||row.id===after)||
+   (page.next_cursor!==undefined&&(!certificateUUID.test(page.next_cursor)||rows.length!==20||page.next_cursor!==rows.at(-1)?.id)))
+  throw Error("Некорректная страница истории сертификатов.");
+ return {identity_id:page.identity_id,certificates:rows,next_cursor:page.next_cursor};
+}
+export function requireAcademyOwnedCertificate(value:unknown,owner:string,enrollmentID:string):AcademyLearnerCertificate{
+ const c=value as (Partial<AcademyLearnerCertificate>&{identity_id?:string})|null;
+ if(!owner||!c||c.identity_id!==owner||!academyLearnerCertificateValid(c)||c.enrollment_id!==enrollmentID)
+  throw Object.assign(new Error("Доступ к сертификату не подтверждён."),{status:403});
+ return c;
+}
+// Public verification is deliberately anonymous. Only a fresh exact private
+// owner read may obtain the public token from an authenticated history view.
+export async function academyReadVerificationPath(selected:AcademyLearnerCertificate,owner:string,current:()=>boolean,
+ read:(path:string,headers:Record<string,string>)=>Promise<unknown>):Promise<{path:string;certificate:AcademyLearnerCertificate}|null>{
+ if(!owner||!current())return null;
+ const value=await read(academyEnrollmentCertificatePath(selected.enrollment_id),{"X-Academy-Identity":owner});
+ if(!current())return null;
+ const credential=requireAcademyOwnedCertificate(value,owner,selected.enrollment_id);
+ if(credential.id!==selected.id||credential.version_id!==selected.version_id||credential.course_version!==selected.course_version||
+    credential.issued_at!==selected.issued_at||credential.verification_url!==selected.verification_url)
+  throw Object.assign(new Error("Сертификат изменился. Обновите историю."),{status:403});
+ const path=academyPublicCertificatePath(credential.verification_url);
+ if(!path)throw Error("Некорректная ссылка сертификата.");
+ return {path,certificate:credential};
+}
 export function academyEnrollmentCertificatePath(enrollmentID:string):string{
  return "/v1/academy/enrollments/"+encodeURIComponent(enrollmentID)+"/certificate";
+}
+// The strict route is unavailable on an old server instead of accepting a
+// completion request whose expected owner it cannot enforce.
+export function academyConfirmedCompletionPath(enrollmentID:string):string{
+ return "/v1/academy/enrollments/"+encodeURIComponent(enrollmentID)+"/complete/confirmed-owner";
 }
 
 type Enrollment={id:string;version_id:string;state:string;access_state?:string;version_no?:number};
@@ -90,7 +133,11 @@ export async function academyFinishWithReadback<P extends Progress>(
  let receipt:unknown,problem:unknown,failed=false;
  try{receipt=await write()}catch(error){failed=true;problem=error;}
  if(!current())return null;
- if(failed&&academyAuthorityRejected(problem))throw problem;
+ // An old-node 404 or a definitive business/authority rejection proves
+ // this attempt was not admitted. Only ambiguous failures allow recovery.
+ const status=(problem as {status?:unknown}|null)?.status;
+ if(failed&&(academyAuthorityRejected(problem,true)||status===400||status===409||status===422||
+   typeof status==="number"&&status>=300&&status<400))throw problem;
  const projection=await readProgress();
  if(!current())return null;
  if(!progressComplete(selected,projection))return {projection,certificate:null,recovered:false,problem};

@@ -5,7 +5,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import FinanceStatusView from "../../src/finance-status";
 import {SchedulePolicyEditor} from "./schedule-policy";
 import {specialistWorkspaceGroups,specialistWorkspaceEntryState as state,specialistConsultationMayInspect} from "../../../../packages/contracts/src/specialist-workspace";
-import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,validCalendarMonth,parseSchedulePolicy,parseCalendarWorkspace,parseCalendarOffers,exactCurrentSlot,type CalendarEntry as Entry,type CalendarOffer as Offer,type SchedulePolicy} from "../../../../packages/contracts/src/specialist-calendar";
+import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,validCalendarMonth,parseSchedulePolicy,parseCalendarWorkspace,parseCalendarOffers,exactCurrentSlot,conditionalScheduleSlotRequest,schedulePolicySame,scheduleMutationAcknowledged,scheduleCreateMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,type CalendarEntry as Entry,type CalendarOffer as Offer,type SchedulePolicy} from "../../../../packages/contracts/src/specialist-calendar";
 
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
 export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpenGrowth}:{overview?:boolean;onOpenCalendar?:()=>void;onOpenGrowth?:()=>void}={}){
@@ -15,6 +15,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const sessionEpoch=useRef(0),expectedOwner=useRef<string|null>(null),zoneMemory=useRef<string|null>(null),monthMemory=useRef(month);
  monthMemory.current=month;
  const [ownerRevision,setOwnerRevision]=useState(0);
+ const observedPolicy=useRef<SchedulePolicy|null|undefined>(undefined);
  const [items,setItems]=useState<Entry[]>([]);
  const [error,setError]=useState("");
  const [loading,setLoading]=useState(true);
@@ -42,7 +43,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  useEffect(()=>{
   let controller:AbortController|undefined;
   const invalidate=(forget=false)=>{
-   controller?.abort();requestRef.current++;sessionEpoch.current++;
+   controller?.abort();requestRef.current++;sessionEpoch.current++;observedPolicy.current=undefined;
    if(forget){expectedOwner.current=null;zoneMemory.current=null;}
    setIdentity(null);setZone(null);setItems([]);setOffers([]);setOfferID("");setCreating(false);setEditing(null);setNewStart("");setNewEnd("");setSaving(false);savingRef.current=false;setMutationError("");setMutationMessage("");setLoading(false);setError("");
   };
@@ -56,7 +57,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
      const response=await fetch("/v1/specialist/schedule-policy",{cache:"no-store",credentials:"include",headers:expected?{[OWNER_HEADER]:expected}:undefined,signal});
      if(!response.ok){if((response.status===401||response.status===403)&&generation===sessionEpoch.current)expectedOwner.current=null;throw Error("Не удалось подтвердить сессию и часовой пояс специалиста.");}
      const view=parseSchedulePolicy(await response.json(),expected);if(!view)throw Error("Сервер не подтвердил настройки специалиста.");
-     if(!signal.aborted&&generation===sessionEpoch.current){const nextZone=view.policy?.timezone??"UTC",target=zoneMemory.current===nextZone?monthMemory.current:calendarMonth(nextZone);expectedOwner.current=view.identity_id;zoneMemory.current=nextZone;monthMemory.current=target;setZone(nextZone);setIdentity(view.identity_id);setMonth(target);}
+     if(!signal.aborted&&generation===sessionEpoch.current){const nextZone=view.policy?.timezone??"UTC",target=zoneMemory.current===nextZone?monthMemory.current:calendarMonth(nextZone);expectedOwner.current=view.identity_id;observedPolicy.current=view.policy;zoneMemory.current=nextZone;monthMemory.current=target;setZone(nextZone);setIdentity(view.identity_id);setMonth(target);}
     }catch(cause){if(!signal.aborted&&generation===sessionEpoch.current){setError(cause instanceof Error?cause.message:"Ошибка загрузки.");setLoading(false);}}
    })();
   };
@@ -84,6 +85,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  },[month,zone,identity]);
  useEffect(()=>{const controller=new AbortController();void fetchEntries(controller.signal);return()=>{requestRef.current++;controller.abort();};},[fetchEntries]);
  const afterPolicy=(policy:SchedulePolicy)=>{
+  observedPolicy.current=policy;
   setCreating(false);setEditing(null);setMutationError("");setMutationMessage("");
   if(policy.timezone!==zone){zoneMemory.current=policy.timezone;const target=calendarMonth(policy.timezone);monthMemory.current=target;setZone(policy.timezone);setMonth(target);setItems([]);}else void fetchEntries();
  };
@@ -92,17 +94,20 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   if(res.status===401||res.status===403)throw Error("Сессия специалиста изменилась.");
   const confirmed=res.ok?parseSchedulePolicy(await res.json(),owner):null;
   if(!confirmed)throw Error("Сессия специалиста изменилась.");
-  if((confirmed.policy?.timezone??"UTC")!==expectedZone)throw Error("Часовой пояс изменился. Обновите календарь.");
+  const expected=observedPolicy.current;
+  if(expected===undefined||(confirmed.policy?.timezone??"UTC")!==expectedZone||!schedulePolicySame(confirmed.policy,expected))throw new ScheduleConflict();
+  return expected;
  }
  function mutationFailure(cause:unknown,fallback:string,current:()=>boolean){
   if(!current())return;
   if(cause instanceof Error&&cause.message==="Сессия специалиста изменилась."){
    sessionEpoch.current++;requestRef.current++;expectedOwner.current=null;zoneMemory.current=null;savingRef.current=false;setSaving(false);setIdentity(null);setZone(null);setItems([]);setOffers([]);setOfferID("");setCreating(false);setEditing(null);setNewStart("");setNewEnd("");setMutationError("");setMutationMessage("");setLoading(false);setError("Кабинет изменился. Обновите записи.");return;
   }
+  if(cause instanceof ScheduleConflict){observedPolicy.current=undefined;setItems([]);setCreating(false);setEditing(null);}
   setMutationError(cause instanceof Error?cause.message:fallback);
  }
  async function openCreate(){
-  if(savingRef.current||!identity||!zone)return;
+  if(savingRef.current||!identity||!zone||observedPolicy.current===undefined)return;
   const owner=identity,generation=sessionEpoch.current,current=()=>generation===sessionEpoch.current;
   savingRef.current=true;setSaving(true);setMutationError("");setMutationMessage("");
   try{
@@ -118,22 +123,23 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   finally{if(current()){savingRef.current=false;setSaving(false);}}
  }
  async function createSlot(){
-  if(savingRef.current||!identity||!zone)return;
+  if(savingRef.current||!identity||!zone||observedPolicy.current===undefined)return;
   const owner=identity,calendarZone=zone,generation=sessionEpoch.current,current=()=>generation===sessionEpoch.current;
   savingRef.current=true;setSaving(true);setMutationError("");setMutationMessage("");
   try{
    const start=calendarLocalISO(newStart,calendarZone),end=calendarLocalISO(newEnd,calendarZone);
    if(!offerID||Date.parse(end)<=Date.parse(start)||Date.parse(start)<=Date.now()+900000||Date.parse(end)-Date.parse(start)>14400000)throw Error("Выберите услугу, будущее время и длительность до четырёх часов.");
-   await confirmZone(owner,calendarZone);if(!current())return;
-   let acknowledgement=false,conflict=false;
+   const policy=await confirmZone(owner,calendarZone);if(!current())return;
+   let acknowledgement=false;
+   const mutation=conditionalScheduleSlotRequest(policy,offerID,start,end);
    try{
-    const response=await fetch("/v1/specialist/offers/"+encodeURIComponent(offerID)+"/slots",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify({starts_at:start,ends_at:end})});
-    if(response.status===401||response.status===403)throw Error("Сессия специалиста изменилась.");
-    acknowledgement=response.ok;conflict=response.status===409;
-   }catch(cause){if(cause instanceof Error&&cause.message==="Сессия специалиста изменилась.")throw cause;}
+    const response=await fetch(mutation.path,{method:mutation.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
+    acknowledgement=await scheduleCreateMutationAcknowledged(response);
+   }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    if(!current())return;
    const snapshot=await readEntries(calendarExactRange(start),owner),actual=exactCurrentSlot(snapshot,offerID,start,end);
-   if(!actual)throw Error(conflict?"Время пересекается с существующим слотом или услуга недоступна.":"Создание не подтверждено повторным чтением. Проверьте расписание перед повтором.");
+   if(!actual?.slot_created_at)throw Error("Создание не подтверждено повторным чтением. Проверьте расписание перед повтором.");
+   await confirmZone(owner,calendarZone);
    if(!current())return;
    setMutationMessage(acknowledgement?"Точное свободное время сохранено и проверено.":"Точный слот уже существует в текущем расписании; исходный ответ не подтверждён.");
    setCreating(false);
@@ -143,7 +149,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   finally{if(current()){savingRef.current=false;setSaving(false);}}
  }
  async function changeSlot(entry:Entry,remove:boolean){
-  if(savingRef.current||!identity||!zone||!entry.editable||!entry.offer_id)return;
+  if(savingRef.current||!identity||!zone||observedPolicy.current===undefined||!entry.editable||!entry.offer_id||!entry.slot_created_at)return;
   if(remove&&!window.confirm("Удалить свободное время?"))return;
   const owner=identity,calendarZone=zone,generation=sessionEpoch.current,current=()=>generation===sessionEpoch.current;
   savingRef.current=true;setSaving(true);setMutationError("");setMutationMessage("");
@@ -152,13 +158,13 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    const end=remove?entry.ends_at:calendarLocalISO(newEnd,calendarZone);
    if(!remove&&(!(Date.parse(end)>Date.parse(start))||Date.parse(start)<=Date.now()+900000||Date.parse(end)-Date.parse(start)>14400000))throw Error("Укажите будущее время и длительность до четырёх часов.");
    if(!remove&&Date.parse(start)===Date.parse(entry.starts_at)&&Date.parse(end)===Date.parse(entry.ends_at)){setEditing(null);return;}
-   await confirmZone(owner,calendarZone);if(!current())return;
+   const policy=await confirmZone(owner,calendarZone);if(!current())return;
    let acknowledgement=false;
+   const mutation=conditionalScheduleSlotRequest(policy,entry.offer_id,start,end,entry,remove);
    try{
-    const res=await fetch("/v1/specialist/slots/"+encodeURIComponent(entry.slot_id),{method:remove?"DELETE":"PATCH",credentials:"include",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:remove?undefined:JSON.stringify({starts_at:start,ends_at:end})});
-    if(res.status===401||res.status===403)throw Error("Сессия специалиста изменилась.");
-    acknowledgement=res.ok;
-   }catch(cause){if(cause instanceof Error&&cause.message==="Сессия специалиста изменилась.")throw cause;}
+    const res=await fetch(mutation.path,{method:mutation.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
+    acknowledgement=scheduleMutationAcknowledged(res);
+   }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    if(!current())return;
    const before=await readEntries(calendarExactRange(entry.starts_at),owner);
    const old=before.find(e=>e.slot_id===entry.slot_id);
@@ -167,9 +173,9 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    }else{
     const after=Date.parse(start)===Date.parse(entry.starts_at)?before:await readEntries(calendarExactRange(start),owner);
     const actual=exactCurrentSlot(after,entry.offer_id,start,end);
-    if(!actual||(old&&old.slot_id!==actual.slot_id))throw Error("Изменение не подтверждено; слот занят, имеет историю или время пересекается.");
+    if(!actual?.slot_created_at||actual.slot_created_at===entry.slot_created_at||(old&&old.slot_id!==actual.slot_id))throw Error("Изменение не подтверждено; слот занят, имеет историю или время пересекается.");
    }
-   if(!current())return;
+   await confirmZone(owner,calendarZone);if(!current())return;
    setMutationMessage(acknowledgement?(remove?"Удаление проверено":"Новое время сохранено и проверено"):(remove?"Слот отсутствует в текущем расписании; исходный ответ не подтверждён.":"Точное новое время существует в расписании; исходный ответ не подтверждён."));
    setEditing(null);
    const target=calendarDay(start,calendarZone).slice(0,7);
@@ -193,7 +199,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}
   <input type="month" id="specialist-calendar-month" value={month} disabled={saving} onChange={e=>{setEditing(null);setCreating(false);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>
-  {" "}<button type="button" disabled={loading||saving} onClick={()=>identity?void fetchEntries():setOwnerRevision(v=>v+1)}>Обновить</button>
+  {" "}<button type="button" disabled={loading||saving} onClick={()=>setOwnerRevision(v=>v+1)}>Обновить</button>
   {loading?<p role="status">Загрузка расписания…</p>:null}
   {error?<p role="alert">{error}</p>:null}
   {!loading&&!error?<div>
@@ -222,12 +228,12 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    {history.length>0?<ul>{history.map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {state(e)} · {specialistConsultationMayInspect(e)&&<a href={`/specialist/consultations/${encodeURIComponent(e.booking_id!)}`}>Проверить состояние</a>}{e.order_id&&<FinanceStatusView orderID={e.order_id}/>}</li>)}</ul>:<p>Нет.</p>}
    {!overview&&<>
    <h3>Доступно для платной записи ({availabilityKnown?available.length:"нет данных"})</h3>{availabilityKnown&&available.length>0&&<ul>{available.map(e=><li key={e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id}{e.priority&&" · Предпочтительное время"}</li>)}</ul>}
-   <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable&&e.offer_id).length})</h3>
-   <button type="button" disabled={saving||creating||!zone||!identity} onClick={()=>void openCreate()}>Добавить свободное время</button>
+   <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable&&e.offer_id&&e.slot_created_at).length})</h3>
+   <button type="button" disabled={saving||creating||!zone||!identity||observedPolicy.current===undefined} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Создать</button><button disabled={saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}
    {mutationError?<p role="alert">{mutationError}</p>:null}{mutationMessage?<p role="status">{mutationMessage}</p>:null}
-   <ul>{items.filter(e=>!e.booking_id&&e.editable&&e.offer_id).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
-   {items.some(e=>!e.booking_id&&(!e.editable||!e.offer_id))?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&(!e.editable||!e.offer_id)).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
+   <ul>{items.filter(e=>!e.booking_id&&e.editable&&e.offer_id&&e.slot_created_at).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
+   {items.some(e=>!e.booking_id&&(!e.editable||!e.offer_id||!e.slot_created_at))?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&(!e.editable||!e.offer_id||!e.slot_created_at)).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
    {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required step={1} type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required step={1} type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={saving} type="submit">Сохранить</button><button disabled={saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
    </>}
   </div>:null}

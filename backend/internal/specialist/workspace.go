@@ -2,25 +2,27 @@ package specialist
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
 // WorkspaceEntry contains only owner-scoped booking and consultation state.
 // No private client identity or evidence appears in this projection.
 type WorkspaceEntry struct {
-	SlotID            string    `json:"slot_id"`
-	OfferID           string    `json:"offer_id,omitempty"`
-	Editable          bool      `json:"editable"`
-	Bookable          bool      `json:"bookable"`
-	Priority          bool      `json:"priority"`
-	Availability      string    `json:"availability"`
-	BookingID         string    `json:"booking_id,omitempty"`
-	OrderID           string    `json:"order_id,omitempty"`
-	BookingState      string    `json:"booking_state,omitempty"`
-	ConsultationState string    `json:"consultation_state,omitempty"`
-	StartsAt          time.Time `json:"starts_at"`
-	EndsAt            time.Time `json:"ends_at"`
-	TopicID           string    `json:"topic_id,omitempty"`
+	SlotID            string     `json:"slot_id"`
+	OfferID           string     `json:"offer_id,omitempty"`
+	Editable          bool       `json:"editable"`
+	Bookable          bool       `json:"bookable"`
+	Priority          bool       `json:"priority"`
+	Availability      string     `json:"availability"`
+	BookingID         string     `json:"booking_id,omitempty"`
+	OrderID           string     `json:"order_id,omitempty"`
+	BookingState      string     `json:"booking_state,omitempty"`
+	ConsultationState string     `json:"consultation_state,omitempty"`
+	SlotCreatedAt     *time.Time `json:"slot_created_at,omitempty"`
+	StartsAt          time.Time  `json:"starts_at"`
+	EndsAt            time.Time  `json:"ends_at"`
+	TopicID           string     `json:"topic_id,omitempty"`
 }
 
 type WorkspaceStore interface {
@@ -31,6 +33,23 @@ type WorkspaceStore interface {
 // history is never removed or rewritten.
 type ScheduleStore interface {
 	ChangeUnusedSlot(context.Context, string, string, *time.Time, *time.Time) error
+}
+
+// The current slot is not identified by its deterministic start-based UUID
+// alone. Normal remove/recreate can reuse that UUID with a different record.
+type ScheduleSlotIncarnation struct {
+	OfferID   string    `json:"offer_id"`
+	StartsAt  time.Time `json:"starts_at"`
+	EndsAt    time.Time `json:"ends_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+var ErrScheduleChanged = errors.New("specialist availability changed since it was read")
+
+type ConditionalScheduleStore interface {
+	ChangeUnusedSlotExpected(context.Context, string, string, ScheduleSlotIncarnation, *SchedulePolicy, *time.Time, *time.Time) error
+	SaveSchedulePolicyExpected(context.Context, string, *SchedulePolicy, SchedulePolicy) error
+	AddBookableSlotExpected(string, string, *SchedulePolicy, time.Time, time.Time) (BookableSlot, error)
 }
 
 // SchedulePolicy is the specialist's local-time weekly availability boundary.
