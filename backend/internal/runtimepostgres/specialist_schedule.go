@@ -66,25 +66,35 @@ func changeUnusedSlotCheckedTx(ctx context.Context, tx *sql.Tx, identityID, slot
 	if start != nil && (!start.After(time.Now().UTC().Add(15*time.Minute)) || !end.After(*start) || end.Sub(*start) > 4*time.Hour) {
 		return specialist.ErrSlotInvalid
 	}
-	// Lock the offer before the slot, matching the existing creation owner.
+	// A Hold first locks booking_slots, then its live-eligibility trigger
+	// takes a shared offer lock (migration 000035), then its schedule guard
+	// takes the specialist's policy lock (migration 000146). Follow that
+	// order here. In particular do not hold the offer while waiting for the
+	// slot: an in-flight Hold would need that offer to finish.
 	var offerID, profileID string
+	var oldStart, oldEnd, oldCreated time.Time
+	var retired bool
 	err := tx.QueryRowContext(ctx, `
-SELECT offer.id::text, offer.specialist_id::text
-FROM specialist_bookable_offers offer JOIN booking_slots slot ON slot.specialist_offer_id=offer.id
-WHERE slot.id::text=$1 AND slot.specialist_identity_id::text=$2 AND slot.tenant_scope='specialist/live'
-FOR UPDATE OF offer`, slotID, identityID).Scan(&offerID, &profileID)
+SELECT specialist_offer_id::text,starts_at,ends_at,created_at,retired FROM booking_slots
+WHERE id::text=$1 AND specialist_identity_id::text=$2 AND tenant_scope='specialist/live'
+FOR UPDATE`, slotID, identityID).Scan(&offerID, &oldStart, &oldEnd, &oldCreated, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return specialist.ErrOfferNotAuthorized
 	}
 	if err != nil {
 		return err
 	}
-	var oldStart, oldEnd, oldCreated time.Time
-	err = tx.QueryRowContext(ctx, `
-SELECT starts_at,ends_at,created_at FROM booking_slots WHERE id::text=$1 AND specialist_identity_id::text=$2
-AND specialist_offer_id=$3::uuid AND tenant_scope='specialist/live' AND NOT retired FOR UPDATE`, slotID, identityID, offerID).Scan(&oldStart, &oldEnd, &oldCreated)
-	if errors.Is(err, sql.ErrNoRows) {
+	if retired {
 		return specialist.ErrSlotConflict
+	}
+	// Recheck the exact offer and its current owner under the offer lock.
+	// The row identity came from the already locked canonical slot, not the
+	// request. Creation locks the offer without waiting on existing slots.
+	err = tx.QueryRowContext(ctx, `
+SELECT specialist_id::text FROM specialist_bookable_offers
+WHERE id=$1::uuid AND specialist_identity_id::text=$2 FOR UPDATE`, offerID, identityID).Scan(&profileID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return specialist.ErrOfferNotAuthorized
 	}
 	if err != nil {
 		return err

@@ -309,6 +309,91 @@ func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
 	if w := call("POST", changePath, remove(incarnation(restored[0])), ownerCookie, owner); w.Code != 204 || len(workspace(casAt)) != 0 {
 		t.Fatalf("current remove %d %s", w.Code, w.Body.String())
 	}
+	// Deterministically model Hold's initial slot lock. A concurrent change
+	// must be blocked there without already owning the offer; otherwise the
+	// same live Hold cannot take its canonical shared offer lock.
+	lockAt := local(0, 12, 0)
+	if _, err = store.AddBookableSlotExpected(owner, offer.ID, &policy, lockAt, lockAt.Add(40*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	lockRows := workspace(lockAt)
+	if len(lockRows) != 1 {
+		t.Fatal("missing lock-order fixture")
+	}
+	lockSlot := lockRows[0].SlotID
+	lockExpected := incarnation(lockRows[0])
+	func() {
+		lockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		holdTx, e := store.db.BeginTx(lockCtx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer holdTx.Rollback()
+		if _, e = holdTx.ExecContext(lockCtx, "SELECT id FROM booking_slots WHERE id=$1::uuid FOR UPDATE", lockSlot); e != nil {
+			t.Fatal(e)
+		}
+		changeTx, e := store.db.BeginTx(lockCtx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer changeTx.Rollback()
+		var pid int
+		if e = changeTx.QueryRowContext(lockCtx, "SELECT pg_backend_pid()").Scan(&pid); e != nil {
+			t.Fatal(e)
+		}
+		changedResult := make(chan error, 1)
+		newEnd := lockAt.Add(45 * time.Minute)
+		go func() {
+			e := changeUnusedSlotCheckedTx(lockCtx, changeTx, owner, lockSlot, &lockExpected, &policy, &lockAt, &newEnd)
+			if e == nil {
+				e = changeTx.Commit()
+			}
+			changedResult <- e
+		}()
+		wait := time.NewTicker(10 * time.Millisecond)
+		defer wait.Stop()
+		for {
+			var blocked bool
+			if e = store.db.QueryRowContext(lockCtx, "SELECT cardinality(pg_blocking_pids($1)) > 0", pid).Scan(&blocked); e != nil {
+				t.Fatal(e)
+			}
+			if blocked {
+				break
+			}
+			select {
+			case premature := <-changedResult:
+				t.Fatalf("change did not wait for locked slot: %v", premature)
+			case <-lockCtx.Done():
+				t.Fatal(lockCtx.Err())
+			case <-wait.C:
+			}
+		}
+		// The pre-existing Hold guard uses this offer row lock after the
+		// slot. NOWAIT makes the old inversion fail immediately, not flakily
+		// depend on the PostgreSQL deadlock detector or a shorter timeout.
+		if _, e = holdTx.ExecContext(lockCtx, "SELECT id FROM specialist_bookable_offers WHERE id=$1::uuid FOR SHARE NOWAIT", offer.ID); e != nil {
+			t.Fatalf("slot-first hold cannot take offer lock: %v", e)
+		}
+		if e = holdTx.Rollback(); e != nil {
+			t.Fatal(e)
+		}
+		select {
+		case e = <-changedResult:
+			if e != nil {
+				t.Fatalf("unblocked change: %v", e)
+			}
+		case <-lockCtx.Done():
+			t.Fatal(lockCtx.Err())
+		}
+	}()
+	lockRows = workspace(lockAt)
+	if len(lockRows) != 1 || !lockRows[0].EndsAt.Equal(lockAt.Add(45*time.Minute)) || incarnation(lockRows[0]).CreatedAt.Equal(lockExpected.CreatedAt) {
+		t.Fatalf("lock-order replacement not committed: %#v", lockRows)
+	}
+	if err = store.ChangeUnusedSlotExpected(ctx, owner, lockSlot, incarnation(lockRows[0]), &policy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	// Hold only, no payment. Its immutable history must never be movable/deleted.
 	heldAt := local(0, 14, 0)
 	held, err := store.AddBookableSlot(owner, offer.ID, heldAt, heldAt.Add(40*time.Minute))
@@ -322,7 +407,91 @@ func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
 	if _, err = service.ConfirmIntent(intent.ID, []string{"anxiety"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.AcquireHold(intent.ID, held.ID, client); err != nil {
+	// Real canonical owners run independently: Hold, strict create, strict
+	// change and policy save compete in the same specialist schedule.
+	raceAt, newAt := local(0, 13, 0), local(0, 16, 0)
+	if _, err = store.AddBookableSlotExpected(owner, offer.ID, &policy, raceAt, raceAt.Add(30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	raceRows := workspace(raceAt)
+	if len(raceRows) != 1 {
+		t.Fatal("missing concurrent change fixture")
+	}
+	raceSlot, raceExpected := raceRows[0].SlotID, incarnation(raceRows[0])
+	raceEnd := raceAt.Add(35 * time.Minute)
+	raceCtx, raceCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer raceCancel()
+	type raceResult struct {
+		name string
+		err  error
+	}
+	startRace := make(chan struct{})
+	raceResults := make(chan raceResult, 4)
+	go func() {
+		<-startRace
+		_, e := service.AcquireHold(intent.ID, held.ID, client)
+		raceResults <- raceResult{"hold", e}
+	}()
+	go func() {
+		<-startRace
+		_, e := store.AddBookableSlotExpected(owner, offer.ID, &policy, newAt, newAt.Add(40*time.Minute))
+		raceResults <- raceResult{"create", e}
+	}()
+	go func() {
+		<-startRace
+		raceResults <- raceResult{"change", store.ChangeUnusedSlotExpected(raceCtx, owner, raceSlot, raceExpected, &policy, &raceAt, &raceEnd)}
+	}()
+	go func() {
+		<-startRace
+		raceResults <- raceResult{"policy", store.SaveSchedulePolicyExpected(raceCtx, owner, &policy, policyA)}
+	}()
+	close(startRace)
+	outcomes := map[string]error{}
+	for i := 0; i < 4; i++ {
+		select {
+		case result := <-raceResults:
+			outcomes[result.name] = result.err
+		case <-raceCtx.Done():
+			t.Fatal("canonical schedule owners did not complete:", raceCtx.Err())
+		}
+	}
+	if outcomes["hold"] != nil || outcomes["policy"] != nil {
+		t.Fatalf("concurrent hold or policy failed: %#v", outcomes)
+	}
+	for _, name := range []string{"create", "change"} {
+		if e := outcomes[name]; e != nil && !errors.Is(e, specialist.ErrScheduleChanged) {
+			t.Fatalf("concurrent %s unexpected failure: %v", name, e)
+		}
+	}
+	if saved, e := store.ReadSchedulePolicy(ctx, owner); e != nil || saved == nil || *saved != policyA {
+		t.Fatalf("concurrent saved policy %#v %v", saved, e)
+	}
+	raceRows = workspace(raceAt)
+	if len(raceRows) != 1 {
+		t.Fatal("concurrent change lost original slot")
+	}
+	if outcomes["change"] == nil {
+		if !raceRows[0].EndsAt.Equal(raceEnd) || incarnation(raceRows[0]).CreatedAt.Equal(raceExpected.CreatedAt) {
+			t.Fatal("successful change has wrong incarnation")
+		}
+	} else if incarnation(raceRows[0]) != raceExpected {
+		t.Fatal("rejected change modified original incarnation")
+	}
+	if err = store.ChangeUnusedSlotExpected(ctx, owner, raceSlot, incarnation(raceRows[0]), &policyA, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	newRows := workspace(newAt)
+	if outcomes["create"] == nil {
+		if len(newRows) != 1 || !newRows[0].StartsAt.Equal(newAt) {
+			t.Fatalf("successful create absent: %#v", newRows)
+		}
+		if err = store.ChangeUnusedSlotExpected(ctx, owner, newRows[0].SlotID, incarnation(newRows[0]), &policyA, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	} else if len(newRows) != 0 {
+		t.Fatal("rejected create inserted a slot")
+	}
+	if err = store.SaveSchedulePolicyExpected(ctx, owner, &policyA, policy); err != nil {
 		t.Fatal(err)
 	}
 	heldRows := workspace(heldAt)
