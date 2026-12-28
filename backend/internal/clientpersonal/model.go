@@ -10,6 +10,7 @@ import (
 var ErrInvalidCursor = errors.New("invalid personal history cursor")
 var ErrInvalidPreferences = errors.New("invalid personal preferences")
 var ErrIdentityNotFound = errors.New("client identity not found")
+var ErrPersonalChanged = errors.New("personal preferences changed")
 
 const MaxHistoryLimit = 50
 

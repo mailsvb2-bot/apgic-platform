@@ -1,7 +1,9 @@
 import {parseClientPersonalView, type ClientPersonalPreferences, type ClientPersonalView} from "../../../packages/contracts/src/client-personal";
 
+import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn,type PersonalMutationTransport} from "../../../packages/contracts/src/client-personal-mutations";
+
 export class PersonalAPIError extends Error {
-  constructor(public readonly reason: "SESSION"|"UNAVAILABLE"|"INVALID", message: string) {super(message);}
+  constructor(public readonly reason: "SESSION"|"UNAVAILABLE"|"INVALID"|"STALE", message: string) {super(message);}
 }
 async function check(response: Response): Promise<void> {
   if (response.status === 401 || response.status === 403) {
@@ -18,31 +20,22 @@ export async function loadClientPersonal(cursor = "", signal?: AbortSignal): Pro
   try { return parseClientPersonalView(await response.json()); }
   catch { throw new PersonalAPIError("INVALID","Сервер вернул некорректную историю."); }
 }
-export async function saveClientPersonalPreferences(p: ClientPersonalPreferences): Promise<ClientPersonalPreferences> {
-  const response=await fetch("/v1/client/personal/preferences", {
-    method:"PUT",credentials:"include",cache:"no-store",
-    headers:{"content-type":"application/json",Accept:"application/json"},
-    body:JSON.stringify({display_name:p.display_name,locale:p.locale,time_zone:p.time_zone}),
-  });
-  await check(response);
-  const value: unknown = await response.json();
-  if (!value || typeof value!=="object" ||
-    (value as ClientPersonalPreferences).display_name !== p.display_name ||
-    (value as ClientPersonalPreferences).locale !== p.locale ||
-    (value as ClientPersonalPreferences).time_zone !== p.time_zone) {
-    throw new PersonalAPIError("INVALID","Настройки не подтверждены сервером.");
-  }
-  return value as ClientPersonalPreferences;
+const personalMutationTransport:PersonalMutationTransport=async(path,init)=>{
+ const response=await fetch(path,{...init,credentials:"include",cache:"no-store"});
+ let value:unknown=null;
+ if(response.ok){try{value=await response.json();}catch{}}
+ return {status:response.status,ok:response.ok,value};
+};
+function mutationFailure(e:unknown):never{
+ if(e instanceof PersonalMutationError){
+  if(e.reason==="SESSION")throw new PersonalAPIError("SESSION","Нет подтверждённой сессии. Аккаунт изменился. Обновите кабинет.");
+  if(e.reason==="STALE")throw new PersonalAPIError("STALE","Данные уже изменились. Обновите кабинет.");
+ }
+ throw new PersonalAPIError("UNAVAILABLE","Не удалось подтвердить сохранение. Обновите кабинет перед повторной попыткой.");
 }
-
-export async function recordPersonalCheckIn(input: import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput): Promise<void> {
-  const response=await fetch("/v1/client/personal/check-ins",{
-    method:"POST",credentials:"include",cache:"no-store",
-    headers:{"content-type":"application/json",Accept:"application/json"},
-    body:JSON.stringify(input),
-  });
-  await check(response);
-  const reply=await response.json() as {booking_id?:string,progress_code?:string};
-  if(reply.booking_id!==input.booking_id || reply.progress_code!==input.progress_code)
-    throw new PersonalAPIError("INVALID","Сервер не подтвердил сохранение оценки.");
+export async function saveClientPersonalPreferences(identity:string,previous:ClientPersonalPreferences,p:ClientPersonalPreferences):Promise<ClientPersonalPreferences>{
+ try{return await saveConfirmedPersonalPreferences(personalMutationTransport,identity,previous,p);}catch(e){mutationFailure(e);}
+}
+export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<void>{
+ try{await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
 }

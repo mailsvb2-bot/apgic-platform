@@ -84,6 +84,37 @@ func TestClientPersonalOwnerIsolationAndRestartReadback(t *testing.T) {
 		t.Fatalf("personal read invented a booking or lost preferences: %#v", a)
 	}
 	assertRequests(a)
+	// Two devices with the same exact stored preference must not overwrite
+	// each other. A legacy write also advances the same canonical timestamp.
+	w1, w2 := prefs, prefs
+	w1.TimeZone, w2.TimeZone = "UTC", "Europe/Berlin"
+	results := make(chan error, 2)
+	go func() {
+		_, e := first.UpdateClientPersonalPreferencesExpected(ctx, owner, a.Preferences, w1)
+		results <- e
+	}()
+	go func() {
+		_, e := first.UpdateClientPersonalPreferencesExpected(ctx, owner, a.Preferences, w2)
+		results <- e
+	}()
+	x, y := <-results, <-results
+	if !((x == nil && errors.Is(y, clientpersonal.ErrPersonalChanged)) || (y == nil && errors.Is(x, clientpersonal.ErrPersonalChanged))) {
+		t.Fatalf("concurrent preference CAS: %v / %v", x, y)
+	}
+	current, e := first.ReadClientPersonal(ctx, owner, 10, nil, now)
+	if e != nil || current.Preferences.UpdatedAt == nil || current.Preferences.UpdatedAt.Equal(*a.Preferences.UpdatedAt) {
+		t.Fatalf("preference incarnation: %#v %v", current.Preferences, e)
+	}
+	if _, e = first.UpdateClientPersonalPreferences(ctx, owner, prefs); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = first.UpdateClientPersonalPreferencesExpected(ctx, owner, a.Preferences, w1); !errors.Is(e, clientpersonal.ErrPersonalChanged) {
+		t.Fatalf("ABA stale preference update: %v", e)
+	}
+	// Default (missing row) is an exact expectation, not a wildcard.
+	if _, e = first.UpdateClientPersonalPreferencesExpected(ctx, foreign, a.Preferences, w1); !errors.Is(e, clientpersonal.ErrPersonalChanged) {
+		t.Fatalf("foreign preference expectation accepted: %v", e)
+	}
 	b, err := first.ReadClientPersonal(ctx, foreign, 10, nil, now)
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +158,19 @@ func TestClientPersonalOwnerIsolationAndRestartReadback(t *testing.T) {
 	again, err := restarted.ReadClientPersonal(ctx, foreign, 10, nil, now.Add(time.Minute))
 	if err != nil || again.Preferences.DisplayName != "" {
 		t.Fatalf("restart disclosed owner data across identities: %#v, %v", again, err)
+	}
+	// The store itself must deny a restricted account, even if a signed
+	// request passed session lookup immediately before restriction changed.
+	if _, err = restarted.db.ExecContext(ctx, "INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", owner, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.ReadClientPersonal(ctx, owner, 10, nil, now); !errors.Is(err, clientpersonal.ErrIdentityNotFound) {
+		t.Fatalf("restricted private preferences/requests exposed: %v", err)
+	}
+	if _, err = restarted.UpdateClientPersonalPreferencesExpected(ctx, owner, after.Preferences, prefs); !errors.Is(err, clientpersonal.ErrIdentityNotFound) {
+		t.Fatalf("restricted preference update: %v", err)
+	}
+	if _, err = restarted.CreateClientCheckIn(ctx, owner, checkin); !errors.Is(err, clientpersonal.ErrIdentityNotFound) {
+		t.Fatalf("restricted check-in write: %v", err)
 	}
 }
