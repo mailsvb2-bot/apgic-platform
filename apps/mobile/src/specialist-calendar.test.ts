@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {calendarLocalISO,calendarLocalDateTime,calendarMonthRange,exactCurrentSlot,parseSchedulePolicy,parseCalendarWorkspace,initialSchedulePolicy,schedulePolicyValid,parseScheduleMinute,scheduleSlotIncarnation,schedulePolicySame,conditionalSchedulePolicyRequest,conditionalScheduleSlotRequest,scheduleMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict} from "../../../packages/contracts/src/specialist-calendar.ts";
+import {calendarLocalISO,calendarLocalDateTime,calendarMonthRange,exactCurrentSlot,parseSchedulePolicy,parseCalendarWorkspace,initialSchedulePolicy,schedulePolicyValid,parseScheduleMinute,scheduleSlotIncarnation,schedulePolicySame,conditionalSchedulePolicyRequest,conditionalScheduleSlotRequest,scheduleMutationAcknowledged,scheduleCreateMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,ScheduleMutationRejected} from "../../../packages/contracts/src/specialist-calendar.ts";
 import {nativeScheduleRequest,nativeReadSchedulePolicy} from "./native-specialist-availability-client.ts";
 const owner="123e4567-e89b-42d3-a456-426614174001",foreign="123e4567-e89b-42d3-a456-426614174002",slot="123e4567-e89b-42d3-a456-426614174003",offer="123e4567-e89b-42d3-a456-426614174004";
 test("saved clinician timezone is explicit, never device timezone",()=>{
@@ -64,6 +64,18 @@ test("conditional availability uses precise slot incarnation and full policy, ne
  assert.equal(schedulePolicySame(policy,next),false);assert.equal(schedulePolicySame(policy,{...policy}),true);
  assert.equal(schedulePolicySame(null,policy),false);
  assert.deepEqual(conditionalSchedulePolicyRequest(policy,next).body,{expected_policy:policy,policy:next});
+});
+test("only explicit create overlap preserves draft; stale, malformed and all existing-slot conflicts require refresh",async()=>{
+ const response=(code:string)=>new Response(JSON.stringify({code}),{status:409,headers:{"Content-Type":"application/json"}});
+ await assert.rejects(scheduleCreateMutationAcknowledged(response("SPECIALIST_SLOT_CONFLICT")),cause=>cause instanceof ScheduleMutationRejected&&scheduleMutationDefinitive(cause)&&cause.message.includes("Время пересекается"));
+ for(const code of ["SPECIALIST_SCHEDULE_STALE","SPECIALIST_OFFER_NOT_ELIGIBLE","UNKNOWN"]){
+  await assert.rejects(scheduleCreateMutationAcknowledged(response(code)),ScheduleConflict);
+ }
+ await assert.rejects(scheduleCreateMutationAcknowledged(new Response("not JSON",{status:409})),ScheduleConflict);
+ await assert.rejects(scheduleCreateMutationAcknowledged(new Response(null,{status:404})),ScheduleMutationRejected);
+ assert.throws(()=>scheduleMutationAcknowledged(response("SPECIALIST_SLOT_CONFLICT")),ScheduleConflict);
+ assert.equal(await scheduleCreateMutationAcknowledged(new Response(null,{status:503})),false);
+ assert.equal(await scheduleCreateMutationAcknowledged(new Response(null,{status:201})),true);
 });
 test("conditional route never retries legacy on definitive stale or old server",async()=>{
  const p=initialSchedulePolicy(),m=conditionalSchedulePolicyRequest(null,p);

@@ -122,6 +122,19 @@ export function scheduleMutationAcknowledged(response:Response):boolean{
  if(response.status>=400&&response.status<500)throw new ScheduleMutationRejected("Сервер отклонил изменение расписания.");
  return false; // an uncertain server/network outcome has readback only
 }
+// Only a new-slot create may preserve its draft after an explicit overlap.
+ // A stale policy/incarnation, unknown 409, or any change/remove is still
+ // a definitive conflict requiring current readback before another action.
+export async function scheduleCreateMutationAcknowledged(response:Response):Promise<boolean>{
+ if(response.status!==409)return scheduleMutationAcknowledged(response);
+ let timer:ReturnType<typeof setTimeout>|undefined,body:unknown;
+ try{
+  body=await Promise.race([response.json(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ScheduleConflict()),8000);})]);
+ }catch{throw new ScheduleConflict();}finally{if(timer!==undefined)clearTimeout(timer);}
+ if(body&&typeof body==="object"&&!Array.isArray(body)&&(body as {code?:unknown}).code==="SPECIALIST_SLOT_CONFLICT")
+  throw new ScheduleMutationRejected("Время пересекается с другим слотом или уже занято. Выберите другое время.");
+ throw new ScheduleConflict();
+}
 export function scheduleMutationDefinitive(cause:unknown):boolean{
  return cause instanceof ScheduleConflict||cause instanceof ScheduleMutationRejected||
   cause instanceof Error&&cause.message==="Сессия специалиста изменилась.";

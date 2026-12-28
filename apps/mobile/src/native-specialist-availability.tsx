@@ -3,7 +3,7 @@ import {AppState,Pressable,Text,TextInput,View} from "react-native";
 import {nativeScheduleRequest,nativeScheduleJSON,nativeReadSchedulePolicy,nativeReadCalendarEntries as readEntries} from "./native-specialist-availability-client.ts";
 import {readNativeSpecialistCalendarOwner} from "./native-specialist-workspace.ts";
 import type {RescheduleSession} from "./booking-reschedule-client.ts";
-import {calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,parseCalendarOffers,exactCurrentSlot,initialSchedulePolicy,schedulePolicyValid,sameSchedulePolicy,schedulePolicySame,conditionalSchedulePolicyRequest,conditionalScheduleSlotRequest,scheduleMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,scheduleMinuteText,parseScheduleMinute,validCalendarUUID,type CalendarEntry,type CalendarOffer,type SchedulePolicy} from "../../../packages/contracts/src/specialist-calendar.ts";
+import {calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,parseCalendarOffers,exactCurrentSlot,initialSchedulePolicy,schedulePolicyValid,sameSchedulePolicy,schedulePolicySame,conditionalSchedulePolicyRequest,conditionalScheduleSlotRequest,scheduleMutationAcknowledged,scheduleCreateMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,scheduleMinuteText,parseScheduleMinute,validCalendarUUID,type CalendarEntry,type CalendarOffer,type SchedulePolicy} from "../../../packages/contracts/src/specialist-calendar.ts";
 const button={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
 const input={padding:12,borderWidth:1,borderRadius:8};
 const minuteFields=["start_minute","end_minute","break_start","break_end","duty_start","duty_end","priority_start","priority_end"] as const;
@@ -96,7 +96,7 @@ export default function NativeSpecialistAvailability(session:RescheduleSession){
    const expected=await confirmZone(identity,current);
    let acknowledgement=false;
    const mutation=conditionalScheduleSlotRequest(expected,chosen,from,until,original??undefined,!!remove);
-   try{const res=await nativeScheduleRequest(session,mutation.path,identity,current,{method:mutation.method,headers:{"Content-Type":"application/json"},body:JSON.stringify(mutation.body)});acknowledgement=scheduleMutationAcknowledged(res);}
+   try{const res=await nativeScheduleRequest(session,mutation.path,identity,current,{method:mutation.method,headers:{"Content-Type":"application/json"},body:JSON.stringify(mutation.body)});acknowledgement=original?scheduleMutationAcknowledged(res):await scheduleCreateMutationAcknowledged(res);}
    catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    const old=original?await readEntries(session,identity,current,calendarExactRange(original.starts_at)):[],oldRow=old.find(x=>x.slot_id===original?.slot_id);
    if(remove){if(oldRow)throw Error("Слот занят или имеет историю. Удаление не подтверждено.");}

@@ -5,7 +5,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import FinanceStatusView from "../../src/finance-status";
 import {SchedulePolicyEditor} from "./schedule-policy";
 import {specialistWorkspaceGroups,specialistWorkspaceEntryState as state,specialistConsultationMayInspect} from "../../../../packages/contracts/src/specialist-workspace";
-import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,validCalendarMonth,parseSchedulePolicy,parseCalendarWorkspace,parseCalendarOffers,exactCurrentSlot,conditionalScheduleSlotRequest,schedulePolicySame,scheduleMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,type CalendarEntry as Entry,type CalendarOffer as Offer,type SchedulePolicy} from "../../../../packages/contracts/src/specialist-calendar";
+import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,validCalendarMonth,parseSchedulePolicy,parseCalendarWorkspace,parseCalendarOffers,exactCurrentSlot,conditionalScheduleSlotRequest,schedulePolicySame,scheduleMutationAcknowledged,scheduleCreateMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,type CalendarEntry as Entry,type CalendarOffer as Offer,type SchedulePolicy} from "../../../../packages/contracts/src/specialist-calendar";
 
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
 export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpenGrowth}:{overview?:boolean;onOpenCalendar?:()=>void;onOpenGrowth?:()=>void}={}){
@@ -134,7 +134,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    const mutation=conditionalScheduleSlotRequest(policy,offerID,start,end);
    try{
     const response=await fetch(mutation.path,{method:mutation.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:owner},body:JSON.stringify(mutation.body)});
-    acknowledgement=scheduleMutationAcknowledged(response);
+    acknowledgement=await scheduleCreateMutationAcknowledged(response);
    }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
    if(!current())return;
    const snapshot=await readEntries(calendarExactRange(start),owner),actual=exactCurrentSlot(snapshot,offerID,start,end);
