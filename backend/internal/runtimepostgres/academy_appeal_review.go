@@ -9,9 +9,42 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
 
+// Account restriction and confirmed deletion take the existing exclusive
+// identity advisory lock (7301). Acquire the shared lock first, then the
+// identity row, before any grant or appeal/attempt row. Read eligibility in
+// a fresh statement after waiting; a pre-lock snapshot is not authority.
+func academyAppealActorGuard(ctx context.Context, tx *sql.Tx, actor string) error {
+	if !academyMediaUUID(actor) {
+		return academy.ErrInvalid
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,7301))", actor); err != nil {
+		return err
+	}
+	var identity string
+	err := tx.QueryRowContext(ctx, "SELECT id::text FROM identities WHERE id=$1::uuid FOR SHARE", actor).Scan(&identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return academy.ErrDenied
+	}
+	if err != nil {
+		return err
+	}
+	var eligible bool
+	if err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED')`, actor).Scan(&eligible); err != nil {
+		return err
+	}
+	if !eligible {
+		return academy.ErrDenied
+	}
+	return nil
+}
+
 // The same independent grant protects the read projection and mutations.
 // Lock the actual grant row, not an EXISTS result, to serialize revocation.
 func academyAppealReviewerGrant(ctx context.Context, tx *sql.Tx, actor string) error {
+	if err := academyAppealActorGuard(ctx, tx, actor); err != nil {
+		return err
+	}
 	var grantID string
 	err := tx.QueryRowContext(ctx, `SELECT id::text FROM academy_appeal_reviewer_grants
  WHERE reviewer_identity_id=$1::uuid AND revoked_at IS NULL

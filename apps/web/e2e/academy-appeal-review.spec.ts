@@ -77,3 +77,38 @@ test("stale independent reviewer card cannot claim under a different signed acco
  expect(posted).toBe(1);expect(readbacks).toBe(0);
  await expect(page.getByRole("button",{name:"Принять апелляцию"})).toHaveCount(0);
 });
+
+for(const status of [404,307] as const){
+ test(`strict independent reviewer rejects old-node ${status} without legacy mutation`,async({page})=>{
+  let posts=0,readbacks=0,legacy=0;
+  const strictPath="/v1/academy/review/appeals/"+id+"/confirmed-owner",legacyPath="/v1/academy/review/appeals/"+id;
+  await page.route("**/v1/academy/**",route=>{
+   const req=route.request(),path=new URL(req.url()).pathname;
+   if(path==="/v1/academy/review/appeals/confirmed-owner")return route.fulfill({json:{identity_id:owner,appeals:[work]}});
+   if(path===strictPath){
+    expect(req.headers()["x-academy-identity"]).toBe(owner);
+    if(req.method()==="POST"){
+     posts++;
+     return status===307?route.fulfill({status,headers:{location:legacyPath}}):route.fulfill({status,json:{}});
+    }
+    readbacks++;return route.fulfill({status:404,json:{}});
+   }
+   if(path===legacyPath){legacy++;return route.fulfill({json:{id,attempt_id:attempt,state:"UNDER_REVIEW",evidence_ref:""}});}
+   if(path==="/v1/academy/review/attempts")return route.fulfill({json:{attempts:[]}});
+   if(path.endsWith("courses"))return route.fulfill({json:{courses:[]}});
+   if(path.endsWith("my-enrollments"))return route.fulfill({json:{enrollments:[]}});
+   if(path.endsWith("course-access"))return route.fulfill({json:{course_ids:[]}});
+   if(path.endsWith("certificates"))return route.fulfill({json:{certificates:[]}});
+   return route.fulfill({status:404,json:{}});
+  });
+  await page.goto("/academy?tab=reviews");
+  await page.getByRole("button",{name:"Открыть независимый пересмотр"}).click();
+  await page.getByRole("button",{name:"Принять апелляцию"}).click();
+  await expect(page.getByText("Решение отклонено сервером.",{exact:false})).toBeVisible();
+  expect(posts).toBe(1);expect(legacy).toBe(0);
+  // Fetch redirect:error may report only an ambiguous transport rejection;
+  // the single strict GET must never forward or perform another mutation.
+  expect(readbacks).toBe(status===307?1:0);
+  await expect(page.getByText("Апелляция принята на независимый пересмотр.")).toHaveCount(0);
+ });
+}

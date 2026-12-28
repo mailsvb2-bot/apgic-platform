@@ -49,6 +49,13 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	reason := "Прошу независимую проверку выставленного результата."
+	proveAcademyAppealRestrictionRace(t, db, learner, author, func() error {
+		_, err := store.AcademySubmitAppeal(learner, attemptID, reason)
+		if !errors.Is(err, academy.ErrDenied) {
+			return fmt.Errorf("restricted learner submit: %v", err)
+		}
+		return nil
+	})
 	if _, err = store.AcademySubmitAppeal(author, attemptID, reason); !errors.Is(err, academy.ErrDenied) {
 		t.Fatalf("author forged learner appeal: %v", err)
 	}
@@ -144,6 +151,22 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 	send("POST", path, claim, "", ownerCookie, 403)
 	send("POST", path, decision(secondReviewer, "UNDER_REVIEW", ""), reviewer, ownerCookie, 409)
 	send("GET", path, "", reviewer, ownerCookie, 404)
+	proveAcademyAppealRestrictionRace(t, db, reviewer, author, func() error {
+		r := httptest.NewRequest("POST", path, strings.NewReader(claim))
+		r.AddCookie(ownerCookie)
+		r.Header.Set("X-Academy-Identity", reviewer)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != 403 {
+			return fmt.Errorf("restricted signed reviewer claim: %d %s", w.Code, w.Body.String())
+		}
+		return nil
+	})
+	var state string
+	var claimedBy sql.NullString
+	if e = db.QueryRow("SELECT state,independent_reviewer_id::text FROM academy_assessment_appeals WHERE id=$1::uuid", appeal.ID).Scan(&state, &claimedBy); e != nil || state != "SUBMITTED" || claimedBy.Valid {
+		t.Fatalf("restricted claim changed canonical appeal: %s %v %v", state, claimedBy, e)
+	}
 	send("POST", path, claim, reviewer, ownerCookie, 200)
 	raw = send("GET", path, "", reviewer, ownerCookie, 200)
 	if !strings.Contains(raw, `"state":"UNDER_REVIEW"`) || !strings.Contains(raw, attemptID) {
@@ -165,7 +188,7 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 		t.Fatal("terminal appeal left in actionable queue")
 	}
 	send("GET", path, "", secondReviewer, otherCookie, 404)
-	if _, e = db.Exec("INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", reviewer, author); e != nil {
+	if _, e = db.Exec("UPDATE platform_account_restrictions SET restricted_at=clock_timestamp(),restored_at=NULL WHERE identity_id=$1::uuid AND restricted_by=$2::uuid", reviewer, author); e != nil {
 		t.Fatal(e)
 	}
 	send("GET", path, "", reviewer, ownerCookie, 403)
@@ -185,6 +208,59 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 	}
 	if _, err = db.Exec("DELETE FROM academy_assessment_appeals WHERE id=$1::uuid", appeal.ID); err == nil {
 		t.Fatal("direct SQL deleted immutable appeal")
+	}
+	// Run the actual deletion owner while the appeal current-account gate is
+	// held. It must wait on the shared canonical advisory lock, not on an
+	// appeal-specific lock or an inverted deletion request row lock.
+	func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if _, e := store.SubmitAccountDeletionRequest(ctx, secondReviewer, "WEB"); e != nil {
+			t.Fatal(e)
+		}
+		guard, e := db.BeginTx(ctx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer guard.Rollback()
+		var pid int
+		if e = guard.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); e != nil {
+			t.Fatal(e)
+		}
+		if e = academyAppealActorGuard(ctx, guard, secondReviewer); e != nil {
+			t.Fatal(e)
+		}
+		done := make(chan error, 1)
+		go func() {
+			receipt, e := store.ConfirmAccountDeletionFromSession(ctx, secondReviewer, "session:"+strings.Repeat("a", 48))
+			if e == nil && receipt.State != "IDENTITY_RECONFIRMED" {
+				e = fmt.Errorf("deletion state %s", receipt.State)
+			}
+			done <- e
+		}()
+		waitAcademyAppealOwnerBlocked(t, ctx, db, pid, done)
+		if e = guard.Commit(); e != nil {
+			t.Fatal(e)
+		}
+		select {
+		case e = <-done:
+			if e != nil {
+				t.Fatal(e)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}()
+	send("GET", queuePath, "", secondReviewer, otherCookie, 403)
+	send("GET", path, "", secondReviewer, otherCookie, 403)
+	send("POST", path, claim, secondReviewer, otherCookie, 403)
+	learnerCookie := sign(learner)
+	if _, e = db.Exec("UPDATE platform_account_restrictions SET restricted_at=clock_timestamp(),restored_at=NULL WHERE identity_id=$1::uuid", learner); e != nil {
+		t.Fatal(e)
+	}
+	send("GET", "/v1/academy/me/appeals", "", "", learnerCookie, 403)
+	if _, e = db.Exec("UPDATE platform_account_restrictions SET restored_at=GREATEST(clock_timestamp(),restricted_at) WHERE identity_id=$1::uuid", learner); e != nil {
+		t.Fatal(e)
 	}
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
@@ -209,5 +285,72 @@ func TestAcademyAppealIndependentReviewerAndImmutableEvidence(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("durable independent review missing from learner history")
+	}
+}
+
+// Poll actual PostgreSQL lock ownership, not wall-clock sleep. If the operation
+// returns before the competing canonical lock releases, the old race is proven.
+func waitAcademyAppealOwnerBlocked(t *testing.T, ctx context.Context, db *sql.DB, pid int, done <-chan error) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if e := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked); e != nil {
+			t.Fatal(e)
+		}
+		if blocked {
+			return
+		}
+		select {
+		case e := <-done:
+			t.Fatalf("operation bypassed canonical identity lock: %v", e)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// Synthetic restriction fixture uses the same canonical advisory and identity
+// row locks as platform_admin_accounts.go. No provider, payment or production.
+func proveAcademyAppealRestrictionRace(t *testing.T, db *sql.DB, actor, admin string, run func() error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	lock, e := db.BeginTx(ctx, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer lock.Rollback()
+	var pid int
+	if e = lock.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = lock.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,7301))", actor); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = lock.ExecContext(ctx, "SELECT id FROM identities WHERE id=$1::uuid FOR UPDATE", actor); e != nil {
+		t.Fatal(e)
+	}
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	waitAcademyAppealOwnerBlocked(t, ctx, db, pid, done)
+	if _, e = lock.ExecContext(ctx, "INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", actor, admin); e != nil {
+		t.Fatal(e)
+	}
+	if e = lock.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case e = <-done:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, e = db.ExecContext(ctx, "UPDATE platform_account_restrictions SET restored_at=GREATEST(clock_timestamp(),restricted_at) WHERE identity_id=$1::uuid", actor); e != nil {
+		t.Fatal(e)
 	}
 }

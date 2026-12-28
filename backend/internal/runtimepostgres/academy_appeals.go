@@ -22,6 +22,9 @@ func (c *Checker) AcademySubmitAppeal(actor, attemptID, reason string) (academy.
 		return academy.Appeal{}, err
 	}
 	defer tx.Rollback()
+	if err = academyAppealActorGuard(ctx, tx, actor); err != nil {
+		return academy.Appeal{}, err
+	}
 	var learner, result string
 	err = tx.QueryRowContext(ctx, `SELECT e.identity_id::text,a.result
  FROM academy_attempts a JOIN academy_enrollments e ON e.id=a.enrollment_id
@@ -65,12 +68,16 @@ func (c *Checker) AcademySubmitAppeal(actor, attemptID, reason string) (academy.
 }
 
 func (c *Checker) AcademyMyAppeals(actor string) ([]academy.Appeal, error) {
-	if c == nil || c.db == nil {
-		return nil, academy.ErrUnavailable
-	}
-	ctx, cancel := academyContext()
+	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,ap.reason,
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = academyAppealActorGuard(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,ap.reason,
  ap.submitted_at,ap.resolved_at
  FROM academy_assessment_appeals ap
  JOIN academy_attempts a ON a.id=ap.attempt_id
@@ -94,5 +101,14 @@ func (c *Checker) AcademyMyAppeals(actor string) ([]academy.Appeal, error) {
 		}
 		result = append(result, item)
 	}
-	return result, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

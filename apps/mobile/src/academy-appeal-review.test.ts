@@ -68,7 +68,7 @@ test("lost reviewer write acknowledgement checks exact GET only, no second mutat
  },command);
  await readConfirmedAcademyAppealReceipt(async(_path,body)=>{calls.push(body===undefined?"GET":"POST");return receipt;},command);
  assert.deepEqual(calls,["POST","GET","GET"]);
- for(const status of [403,404,409]){
+ for(const status of [302,307,308,400,403,404,405,409,410,422,429]){
   let count=0;
   await assert.rejects(submitConfirmedAcademyAppeal(async()=>{count++;throw Object.assign(Error("denied"),{status});},command));
   assert.equal(count,1);
