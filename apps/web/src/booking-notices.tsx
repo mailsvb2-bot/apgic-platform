@@ -1,6 +1,6 @@
 "use client";
 import {useCallback,useLayoutEffect,useRef,useState} from "react";
-import {bookingNoticeHistoryDeliveryLines,bookingNoticeHistoryTitle,bookingNoticeHistorySubject,bookingNoticeHistoryPath,parseBookingNoticeHistory,type BookingNoticeHistoryPage} from "../../../packages/contracts/src/booking-notices";
+import {bookingNoticeHistoryDeliveryLines,bookingNoticeHistoryTitle,bookingNoticeHistorySubject,bookingNoticeHistoryRequest,parseBookingNoticeHistory,type BookingNoticeHistoryPage} from "../../../packages/contracts/src/booking-notices";
 import {parseClientPersonalView} from "../../../packages/contracts/src/client-personal";
 
 export function BookingNoticesView({expectedIdentity,role,onSessionLost}:{expectedIdentity?:string;role:"CLIENT"|"SPECIALIST";onSessionLost?:()=>void}){
@@ -13,13 +13,16 @@ export function BookingNoticesView({expectedIdentity,role,onSessionLost}:{expect
   const timer=setTimeout(()=>controller.abort(),8000);
   const current=()=>opened.current&&active.current===controller&&!controller.signal.aborted&&document.visibilityState==="visible";
   try{
-   const get=(path:string,identity?:string)=>fetch(path,{credentials:"include",cache:"no-store",signal:controller.signal,headers:{Accept:"application/json",...(identity?{"X-Booking-Notice-Identity":identity}:{})}});
-   const read=async(path:string,identity?:string)=>{const response=await get(path,identity);if(response.status===401||response.status===403)throw new Error("SESSION");if(!response.ok)throw new Error("UNAVAILABLE");return response.json();};
-   const owner=async()=>parseClientPersonalView(await read("/v1/client/personal")).identity_id;
-   const identity=await owner();if(expectedIdentity&&identity!==expectedIdentity)throw new Error("SESSION");
-   const after=trail.current.at(-1)??"";
-   const result=parseBookingNoticeHistory(await read(bookingNoticeHistoryPath(role,after),identity),identity,role,after);
-   if(await owner()!==identity)throw new Error("SESSION");
+   const get=(path:string,init:RequestInit={})=>{const headers=new Headers(init.headers);headers.set("Accept","application/json");return fetch(path,{...init,credentials:"include",cache:"no-store",redirect:"error",signal:controller.signal,headers});};
+   const read=async(path:string,init?:RequestInit)=>{const response=await get(path,init);if(response.status===401||response.status===403)throw new Error("SESSION");if(!response.ok)throw new Error("UNAVAILABLE");return response.json();};
+   const owner=async(expected?:string)=>parseClientPersonalView(await read("/v1/client/personal",expected?{headers:{"X-Client-Personal-Identity":expected}}:undefined)).identity_id;
+   const identity=await owner(expectedIdentity);if(expectedIdentity&&identity!==expectedIdentity)throw new Error("SESSION");
+   // The specialist entry may initially discover the signed identity. Before
+   // reading private history it must be confirmed by the same owner fence.
+   if(!expectedIdentity&&await owner(identity)!==identity)throw new Error("SESSION");
+   const after=trail.current.at(-1)??"",request=bookingNoticeHistoryRequest(role,identity,after);
+   const result=parseBookingNoticeHistory(await read(request.path,request.init),identity,role,after);
+   if(await owner(identity)!==identity)throw new Error("SESSION");
    if(!current())return;setPage(result);
    expiry.current=setTimeout(()=>{clear();if(opened.current&&document.visibilityState==="visible")void load();},5000);
   }catch(cause){if(active.current!==controller)return;if(cause instanceof Error&&cause.message==="SESSION"){opened.current=false;clear();onSessionLost?.();setError("Сессия изменилась. Войдите снова.");}else setError("Не удалось подтвердить историю уведомлений. Повторите проверку.");}

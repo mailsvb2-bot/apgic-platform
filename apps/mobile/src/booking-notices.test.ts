@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {bookingNoticeDeliveryLines,parseBookingNotices} from "../../../packages/contracts/src/booking-notices.ts";
+import {bookingNoticeDeliveryLines,parseBookingNotices,bookingNoticeHistoryRequest} from "../../../packages/contracts/src/booking-notices.ts";
+import {readPersonalBookingScope,readPersonalSessionJSON} from "./client-personal-session.ts";
 const identity="10000000-0000-0000-0000-000000000001";
 const notice={notice_id:"10000000-0000-0000-0000-000000000002",booking_id:"10000000-0000-0000-0000-000000000003",created_at:"2026-12-26T00:00:00Z",purpose:"BOOKING_CONFIRMED",recipient_role:"CLIENT",deliveries:[]};
 const page={identity_id:identity,items:[notice],truncated:false};
@@ -18,6 +19,25 @@ test("booking notice fails closed on identity and unsupported payload",()=>{
  assert.throws(()=>parseBookingNotices({...page,items:[{...notice,endpoint_ref:"private"}]},identity));
 });
 
+test("signed notice history and known-owner recheck deny redirects and foreign snapshot",async()=>{
+ const session={baseURL:"http://127.0.0.1:43113",sessionCookie:"__Host-apgic_session=synthetic"};
+ const request=bookingNoticeHistoryRequest("CLIENT",identity);
+ assert.equal(request.path,"/v1/client/booking-notices/history?role=CLIENT");
+ const noticeSend:typeof fetch=async(url,init)=>{
+  assert.equal(new URL(String(url)).pathname,"/v1/client/booking-notices/history");
+  assert.equal(init?.redirect,"error");assert.equal(new Headers(init?.headers).get("X-Booking-Notice-Identity"),identity);
+  return new Response(null,{status:307,headers:{Location:"/v1/client/booking-notices"}});
+ };
+ assert.equal((await readPersonalSessionJSON(session,request.path,request.init,()=>true,noticeSend)).status,307);
+ const view={identity_id:identity,as_of:notice.created_at,preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]};
+ const ownerSend=(returned:string):typeof fetch=>async(url,init)=>{
+  assert.equal(new URL(String(url)).pathname,"/v1/client/personal");
+  assert.equal(init?.redirect,"error");assert.equal(new Headers(init?.headers).get("X-Client-Personal-Identity"),identity);
+  return new Response(JSON.stringify({...view,identity_id:returned}),{status:200,headers:{"Content-Type":"application/json"}});
+ };
+ assert.equal((await readPersonalBookingScope(session,()=>true,ownerSend(identity),5000,identity)).identity_id,identity);
+ await assert.rejects(readPersonalBookingScope(session,()=>true,ownerSend(notice.booking_id),5000,identity),/PERSONAL_SCOPE_SESSION_LOST/);
+});
 test("role-scoped booking and historical waitlist page validates exact next cursor",async()=>{
  const {parseBookingNoticeHistory,bookingNoticeHistoryPath,bookingNoticeHistorySubject,bookingNoticeHistoryTitle,bookingNoticeHistoryDeliveryLines}=await import("../../../packages/contracts/src/booking-notices.ts");
  const id=(n:number)=>"10000000-0000-0000-0000-"+String(n).padStart(12,"0");

@@ -46,6 +46,12 @@ export function bookingNoticeHistoryPath(role:BookingNoticeRole,after=""):string
  if(!["CLIENT","SPECIALIST"].includes(role)||(after!==""&&!uuid(after)))throw Error("BOOKING_NOTICE_INVALID");
  return bookingNoticeHistoryEndpoint+"?role="+role+(after?"&after="+encodeURIComponent(after):"");
 }
+// Both native and Web read only the dedicated signed history route. A
+// redirect is not an alternate endpoint or permission to expose the owner.
+export function bookingNoticeHistoryRequest(role:BookingNoticeRole,identity:string,after=""):{path:string;init:RequestInit}{
+ if(!uuid(identity))throw Error("BOOKING_NOTICE_INVALID");
+ return {path:bookingNoticeHistoryPath(role,after),init:{redirect:"error",headers:{"X-Booking-Notice-Identity":identity}}};
+}
 export function parseBookingNoticeHistory(value:unknown,identity:string,role:BookingNoticeRole,after=""):BookingNoticeHistoryPage{
  const invalid=()=>{throw Error("BOOKING_NOTICE_INVALID");};
  if(!object(value)||!exact(value,value.next_cursor===undefined?["identity_id","role","items"]:["identity_id","role","items","next_cursor"])||

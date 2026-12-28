@@ -1,6 +1,6 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
-import {bookingNoticeHistoryPath,bookingNoticeHistoryDeliveryLines,bookingNoticeHistoryTitle,bookingNoticeHistorySubject,parseBookingNoticeHistory,type BookingNoticeHistoryPage,type BookingNoticeRole} from "../../../packages/contracts/src/booking-notices.ts";
+import {bookingNoticeHistoryRequest,bookingNoticeHistoryDeliveryLines,bookingNoticeHistoryTitle,bookingNoticeHistorySubject,parseBookingNoticeHistory,type BookingNoticeHistoryPage,type BookingNoticeRole} from "../../../packages/contracts/src/booking-notices.ts";
 import {readPersonalBookingScope,readPersonalSessionJSON} from "./client-personal-session.ts";
 
 export default function NativeBookingNotices({baseURL,sessionCookie,identity,onSessionLost}:{baseURL:string;sessionCookie?:string;identity:string;onSessionLost:()=>void}){
@@ -13,13 +13,13 @@ export default function NativeBookingNotices({baseURL,sessionCookie,identity,onS
   const session={baseURL,sessionCookie},controller=new AbortController();
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
-   if((await readPersonalBookingScope(session,current)).identity_id!==identity)throw new Error("SESSION");
-   const after=trail.current.at(-1)??"",selectedRole=role.current;
-   const res=await Promise.race([readPersonalSessionJSON(session,bookingNoticeHistoryPath(selectedRole,after),{signal:controller.signal,headers:{"X-Booking-Notice-Identity":identity}},current),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("TIMEOUT"));},5000);})]);
+   if((await readPersonalBookingScope(session,current,undefined,undefined,identity)).identity_id!==identity)throw new Error("SESSION");
+   const after=trail.current.at(-1)??"",selectedRole=role.current,request=bookingNoticeHistoryRequest(selectedRole,identity,after);
+   const res=await Promise.race([readPersonalSessionJSON(session,request.path,{...request.init,signal:controller.signal},current),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("TIMEOUT"));},5000);})]);
    if(res.status===401||res.status===403)throw new Error("SESSION");
    if(!res.ok)throw new Error("UNAVAILABLE");
    const result=parseBookingNoticeHistory(res.value,identity,selectedRole,after);
-   if((await readPersonalBookingScope(session,current)).identity_id!==identity)throw new Error("SESSION");
+   if((await readPersonalBookingScope(session,current,undefined,undefined,identity)).identity_id!==identity)throw new Error("SESSION");
    if(!current())return;setPage(result);
    expiry.current=setTimeout(()=>{clear();if(opened.current)void load();},5000);
   }catch(cause){if(!current())return;if(cause instanceof Error&&["SESSION","PERSONAL_SCOPE_SESSION_LOST","PERSONAL_SESSION_CHANGED"].includes(cause.message)){clear();opened.current=false;onSessionLost();return;}setError("Не удалось подтвердить историю уведомлений.");}

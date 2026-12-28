@@ -36,17 +36,20 @@ export async function readPersonalSessionJSON(
 // Bounded, signed and context-fenced owner revalidation after a scoped 404.
 // Native fetch even if slow/abort-insensitive cannot keep an unknown scope
 // visible forever; the timer rejects and aborts the old transport.
-export async function readPersonalBookingScope(session:PersonalSession,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=5000):Promise<ClientPersonalView>{
+export async function readPersonalBookingScope(session:PersonalSession,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=5000,expectedIdentity?:string):Promise<ClientPersonalView>{
+ if(expectedIdentity!==undefined&&!bankUUID.test(expectedIdentity))throw new Error("PERSONAL_SCOPE_SESSION_LOST");
  const controller=new AbortController();
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
   const response=await Promise.race([
-   readPersonalSessionJSON(session,"/v1/client/personal",{signal:controller.signal},current,send),
+   readPersonalSessionJSON(session,"/v1/client/personal",{signal:controller.signal,...(expectedIdentity?{redirect:"error",headers:{"X-Client-Personal-Identity":expectedIdentity}}:{})},current,send),
    new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error("PERSONAL_SCOPE_UNAVAILABLE"));},timeoutMS);}),
   ]);
   if(!current())throw new Error("PERSONAL_SESSION_CHANGED");
   if(response.status===401||response.status===403)throw new Error("PERSONAL_SCOPE_SESSION_LOST");
   if(!response.ok)throw new Error("PERSONAL_SCOPE_UNAVAILABLE");
-  return parseClientPersonalView(response.value);
+  const view=parseClientPersonalView(response.value);
+  if(expectedIdentity!==undefined&&view.identity_id!==expectedIdentity)throw new Error("PERSONAL_SCOPE_SESSION_LOST");
+  return view;
  }finally{if(timer!==undefined)clearTimeout(timer);}
 }

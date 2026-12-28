@@ -63,3 +63,36 @@ test("signed booking notice history pages historical waitlist without reviving a
  await expect(panel.getByText("Страница 1",{exact:true})).toBeVisible();
  expect(observed.slice(0,3)).toEqual(["",first.at(-1)!.notice_id,""]);expect(legacyReads).toBe(0);
 });
+
+for(const status of [404,307] as const){
+ test(`strict notice history rejects old-node ${status} without a legacy read`,async({page})=>{
+  await cabinet(page);let strictReads=0,legacyReads=0;
+  await page.route("**/v1/client/booking-notices",r=>{legacyReads++;return r.fulfill({status:200,json:{identity_id:identity,items:[],truncated:false}})});
+  await page.route(endpoint,r=>{
+   strictReads++;expect(r.request().headers()["x-booking-notice-identity"]).toBe(identity);
+   return status===307?r.fulfill({status,headers:{location:"/v1/client/booking-notices"}}):r.fulfill({status,json:{}});
+  });
+  await page.goto("/personal");const panel=page.getByRole("region",{name:"История уведомлений о записях"});
+  await panel.getByRole("button",{name:"Обновить уведомления"}).click();
+  await expect(panel.getByRole("alert")).toContainText("Не удалось подтвердить историю");
+  await expect(panel.getByText("Страница 1",{exact:true})).toHaveCount(0);
+  expect(strictReads).toBe(1);expect(legacyReads).toBe(0);
+ });
+}
+test("history rechecks the exact owner before rendering after account switch",async({page})=>{
+ await cabinet(page);let switched=false,ownerChecks=0,historyReads=0;
+ await page.route("**/v1/client/personal",r=>{
+  const expected=r.request().headers()["x-client-personal-identity"];
+  if(expected){expect(expected).toBe(identity);ownerChecks++;if(switched)return r.fulfill({status:403,json:{}});}
+  return r.fulfill({json:personal});
+ });
+ await page.route(endpoint,r=>{
+  historyReads++;switched=true;
+  return r.fulfill({json:{identity_id:identity,role:"CLIENT",items:[{notice_id:"00000000-0000-4000-8000-000000000011",subject_id:"00000000-0000-4000-8000-000000000012",subject_kind:"WAITLIST",purpose:"WAITLIST_AVAILABLE",recipient_role:"CLIENT",created_at:now,deliveries:[]}]}});
+ });
+ await page.goto("/personal");const panel=page.getByRole("region",{name:"История уведомлений о записях"});
+ await panel.getByRole("button",{name:"Обновить уведомления"}).click();
+ await expect(page.getByRole("alert").filter({hasText:"Нет подтверждённой сессии"})).toBeVisible();
+ await expect(page.getByText("Ранее найдено подходящее время",{exact:true})).toHaveCount(0);
+ expect(ownerChecks).toBe(2);expect(historyReads).toBe(1);
+});
