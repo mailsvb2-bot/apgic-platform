@@ -7,11 +7,12 @@ import {academyReadWithDeadline} from "./mobile-academy-session.ts";
 type Request=<T>(path:string,method:"GET"|"POST",body:unknown,signal:AbortSignal,owner?:string)=>Promise<T>;
 export default function NativeAcademyAppealReview({request}:{request:Request}){
  const [open,setOpen]=useState(false),[items,setItems]=useState<AcademyAppealReviewWork[]>([]);
+ const [cursor,setCursor]=useState<string|undefined>(undefined),[nextCursor,setNextCursor]=useState<string|undefined>(undefined);
  const [draft,setDraft]=useState<string|null>(null),[evidence,setEvidence]=useState("");
  const [pending,setPending]=useState<ConfirmedAppealCommand|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const generation=useRef(0),running=useRef(false),owner=useRef<string|undefined>(undefined);
  const close=useCallback(()=>{
-  generation.current++;running.current=false;owner.current=undefined;setOpen(false);setItems([]);setDraft(null);setEvidence("");setPending(null);setBusy(false);
+  generation.current++;running.current=false;owner.current=undefined;setCursor(undefined);setNextCursor(undefined);setOpen(false);setItems([]);setDraft(null);setEvidence("");setPending(null);setBusy(false);
  },[]);
  useEffect(()=>{
   const subscription=AppState.addEventListener("change",state=>{if(state!=="active"){close();setNotice("");}});
@@ -21,14 +22,18 @@ export default function NativeAcademyAppealReview({request}:{request:Request}){
   if(!open||busy||pending)return;
   const epoch=generation.current;
   return watchAcademyAppealQueue(async signal=>{
-   const value=await readConfirmedAcademyAppealQueue((path,body,expected)=>request(path,"GET",body,signal,expected),owner.current);
+   const value=await readConfirmedAcademyAppealQueue((path,body,expected)=>request(path,"GET",body,signal,expected),owner.current,cursor);
    if(epoch!==generation.current||signal.aborted)throw Error("ACADEMY_APPEAL_SESSION_CHANGED");
-   owner.current=value.identity;return {appeals:value.appeals};
+   owner.current=value.identity;setNextCursor(value.nextCursor);return {appeals:value.appeals};
   },
    ()=>epoch===generation.current&&AppState.currentState==="active",
    list=>{setItems(list);if(draft&&!list.some(item=>item.id===draft&&item.state==="UNDER_REVIEW")){setDraft(null);setEvidence("");}},
-   ()=>{close();setNotice("Очередь апелляций не подтверждена. Нужны действующие полномочия независимого проверяющего.");});
- },[open,busy,pending,draft,close,request]);
+   (error)=>{close();setNotice((error as {status?:number})?.status===409?"Очередь изменилась. Откройте её заново с первой страницы.":"Очередь апелляций не подтверждена. Нужны действующие полномочия независимого проверяющего.");});
+ },[open,busy,pending,draft,cursor,close,request]);
+ const navigate=(after?:string)=>{
+  if(busy||pending||running.current||!owner.current||after===cursor)return;
+  generation.current++;setItems([]);setNextCursor(undefined);setDraft(null);setEvidence("");setCursor(after);
+ };
  const submit=async(work?:AcademyAppealReviewWork,decision?:AcademyAppealDecision["input"]["decision"])=>{
   if(running.current||!open||AppState.currentState!=="active")return;
   let exact:ConfirmedAppealCommand;
@@ -39,7 +44,7 @@ export default function NativeAcademyAppealReview({request}:{request:Request}){
    if(exact.owner!==owner.current)throw Error("ACADEMY_APPEAL_SESSION_CHANGED");
   }catch{setNotice("Проверьте полномочия, решение и основание.");return;}
   running.current=true;const epoch=++generation.current;
-  setPending(exact);setBusy(true);setItems([]);setDraft(null);setEvidence("");
+  setPending(exact);setBusy(true);setCursor(undefined);setNextCursor(undefined);setItems([]);setDraft(null);setEvidence("");
   try{
    const send:ConfirmedAppealRequest=(path,body,expected)=>academyReadWithDeadline(signal=>request(path,body===undefined?"GET":"POST",body,signal,expected),15000);
    if(recovery)await readConfirmedAcademyAppealReceipt(send,exact);
@@ -70,6 +75,8 @@ export default function NativeAcademyAppealReview({request}:{request:Request}){
     </>}
    </>}
   </View>)}
+  {open&&!pending&&!busy&&cursor&&<Pressable accessibilityRole="button" onPress={()=>navigate()}><Text>К началу очереди</Text></Pressable>}
+  {open&&!pending&&!busy&&nextCursor&&<Pressable accessibilityRole="button" onPress={()=>navigate(nextCursor)}><Text>Следующая страница апелляций</Text></Pressable>}
   {open&&!pending&&!items.length&&<Text>Ожидание подтверждённой очереди или нет доступных апелляций.</Text>}
  </View>;
 }

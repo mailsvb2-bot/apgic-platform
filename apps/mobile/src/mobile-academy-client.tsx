@@ -32,6 +32,7 @@ export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
 export type NativeAcademyCohort={id:string;version_id:string;label:string;capacity:number;members:number;starts_at?:string;enrollment_closes_at?:string;is_member?:boolean;can_join?:boolean};
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
+import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../packages/contracts/src/academy-author-course-page.ts";
 type NativeAuthorCourse=NativeAcademyCourse&{state:string};
 type NativeAuthorOutline={state:string;version_id:string;modules:{id:string;title:string;ordinal:number}[];lessons:(NativeAcademyLesson&{module_id:string;ordinal:number;passing_score?:number})[]};
 type AcademyFetch=(url:string,init?:RequestInit)=>Promise<Response>;
@@ -69,6 +70,8 @@ export function AcademySurface(){
  const watchedPurchases=useRef(false);
  const [courses,setCourses]=useState<NativeAcademyCourse[]>([]);
  const [ownedCourses,setOwnedCourses]=useState<NativeAuthorCourse[]>([]);
+ const [authorNext,setAuthorNext]=useState(""),[authorPrevious,setAuthorPrevious]=useState<string[]>([]);
+ const authorOwner=useRef<string|undefined>(undefined),authorAfter=useRef("");
  const [preview,setPreview]=useState<{course:NativeAuthorCourse;outline:NativeAuthorOutline}|null>(null);
  const [previewIndex,setPreviewIndex]=useState(0);
  const projectionEpoch=useRef(0);
@@ -124,7 +127,7 @@ export function AcademySurface(){
    if(state!=="active"){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
-    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
+    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setPreview(null);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
     setVerifiedCourseIDs([]);clearCertificateHistory();setPurchases(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
@@ -132,7 +135,7 @@ export function AcademySurface(){
  },[clearLearning,clearReview,clearCertificateHistory]);
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
-  setCourses([]);setOwnedCourses([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
+  setCourses([]);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
   clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);clearCertificateHistory();
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview,clearCertificateHistory]);
@@ -468,6 +471,16 @@ export function AcademySurface(){
    setStatus("Ответ не подтверждён. Повторите проверку того же решения без изменения оценки.");
   }
  };
+ async function loadAuthorPage(after:string,previous:string[]){
+  const epoch=++projectionEpoch.current;setPreview(null);clearLearning();
+  const owner=authorOwner.current;
+  if(after&&!owner)throw Error("Владелец авторских курсов не подтверждён.");
+  const data=requireAcademyAuthorCoursePage<NativeAuthorCourse>(await nativeResumeRead(academyAuthorCoursePagePath(after),owner?{"X-Academy-Identity":owner}:undefined),owner);
+  if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
+  if(enrollmentOwner.current&&data.identity_id&&enrollmentOwner.current!==data.identity_id){invalidateIdentity();return;}
+  authorOwner.current=data.identity_id;authorAfter.current=after;setAuthorNext(data.next_cursor??"");setAuthorPrevious(previous);setOwnedCourses(data.courses);
+  setStatus(data.courses.length?"Выберите собственный курс для просмотра.":"У вас пока нет авторских курсов.");
+ }
  return <View style={{gap:12,marginTop:16,padding:16,borderWidth:1,borderRadius:14}}
   accessibilityLabel="APGIC Academy">
   <Text style={{fontSize:22,fontWeight:"700"}}>Курсы и обучение</Text>
@@ -501,13 +514,7 @@ export function AcademySurface(){
      onPress={()=>void act(submitReview)}><Text>Проверить то же решение</Text></Pressable>}
   </View>}
   <Pressable accessibilityRole="button" disabled={busy}
-   onPress={()=>void act(async()=>{
-    const epoch=++projectionEpoch.current;setPreview(null);setOwnedCourses([]);clearLearning();
-    const data=await academyRequest<{courses:NativeAuthorCourse[]}>("/v1/academy/my-courses");
-    if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
-    setOwnedCourses(data.courses);
-    setStatus(data.courses.length?"Выберите собственный курс для просмотра.":"У вас пока нет авторских курсов.");
-   })} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
+   onPress={()=>void act(()=>loadAuthorPage("",[]))} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
    <Text>Мои курсы (автор)</Text>
   </Pressable>
   {ownedCourses.map(course=><View key={course.id+":"+course.version_id} style={{gap:6,padding:8}}>
@@ -515,12 +522,21 @@ export function AcademySurface(){
    <Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
     onPress={()=>void act(async()=>{
      const epoch=++projectionEpoch.current;setPreview(null);clearLearning();
+     const owner=authorOwner.current;
+     const current=owner?requireAcademyAuthorCoursePage<NativeAuthorCourse>(await nativeResumeRead(academyAuthorCoursePagePath("",course.id),{"X-Academy-Identity":owner}),owner,course.id).courses[0]:course;
+     if(current.version_id!==course.version_id)throw Error("Версия курса изменилась. Откройте список снова.");
      const outline=await academyRequest<NativeAuthorOutline>(`/v1/academy/courses/${encodeURIComponent(course.id)}/versions/${encodeURIComponent(course.version_id)}/outline`);
      if(!academyAuthorOutlineIsValid(course.version_id,outline))throw new Error("Не удалось подтвердить версию курса.");
      if(epoch!==projectionEpoch.current||AppState.currentState!=="active")return;
      setPreviewIndex(0);setPreview({course,outline});setStatus("Предпросмотр автора. Учебный прогресс не записывается.");
     })}><Text>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</Text></Pressable>
   </View>)}
+  {(authorPrevious.length>0||authorNext)&&<View accessibilityLabel="Страницы авторских курсов">
+   <Pressable accessibilityRole="button" disabled={busy||!authorPrevious.length}
+    onPress={()=>void act(()=>loadAuthorPage(authorPrevious.at(-1)??"",authorPrevious.slice(0,-1)))}><Text>← Предыдущие курсы</Text></Pressable>
+   <Pressable accessibilityRole="button" disabled={busy||!authorNext}
+    onPress={()=>void act(()=>loadAuthorPage(authorNext,[...authorPrevious,authorAfter.current]))}><Text>Следующие курсы →</Text></Pressable>
+  </View>}
   {preview&&<View accessibilityLabel="Предпросмотр курса" style={{gap:12,padding:12,borderWidth:1,borderRadius:12}}>
    <Text style={{fontSize:20,fontWeight:"700"}}>{preview.course.title}</Text>
    <Text>{preview.course.description}</Text>

@@ -40,6 +40,14 @@ type Course struct {
 	Currency    string `json:"currency"`
 }
 
+// AuthorCoursePage projects existing author-owned courses without hiding
+// older drafts or requiring a remembered local browser ID.
+type AuthorCoursePage struct {
+	IdentityID string   `json:"identity_id"`
+	Courses    []Course `json:"courses"`
+	NextCursor string   `json:"next_cursor,omitempty"`
+}
+
 // CourseOffer is an author-controlled Commerce offer, not a payment receipt.
 type CourseOffer struct {
 	CourseID   string `json:"course_id"`

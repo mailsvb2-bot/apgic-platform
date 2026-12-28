@@ -380,3 +380,155 @@ func proveAcademyAppealRestrictionRace(t *testing.T, db *sql.DB, actor, admin st
 		t.Fatal(e)
 	}
 }
+
+// Free isolated curriculum exercises more than one bounded page through the
+// existing Academy owners; no fabricated payment or production record.
+func TestAcademyAppealIndependentReviewerAndImmutableEvidencePagination(t *testing.T) {
+	dsn := os.Getenv("APGIC_ORGANIZATION_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated migrated database")
+	}
+	ctx := context.Background()
+	store, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	id := func() string {
+		v, e := academyID()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	author, learner, reviewer := id(), id(), id()
+	for _, actor := range []string{author, learner, reviewer} {
+		if _, err = store.db.ExecContext(ctx, `INSERT INTO identities(id) VALUES($1::uuid)`, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = store.db.ExecContext(ctx, `INSERT INTO academy_appeal_reviewer_grants(id,reviewer_identity_id,approval_evidence_ref,granted_by) VALUES($1::uuid,$2::uuid,'academy/test-page','ci-authorized-operator')`, id(), reviewer); err != nil {
+		t.Fatal(err)
+	}
+	course, err := store.AcademyCreateStandaloneDraft(author, "Synthetic appeal pagination", "Synthetic free curriculum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := store.AcademyAddModule(author, course.ID, course.VersionID, academy.Module{Title: "Assessments", Ordinal: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lessons := []academy.Lesson{}
+	for i := 1; i <= 102; i++ {
+		l, e := store.AcademyAddLesson(author, course.ID, course.VersionID, module.ID, academy.Lesson{Title: fmt.Sprintf("Appeal task %03d", i), Kind: academy.Assessment, Ordinal: i, PassingScore: 70, RubricVersion: "page-v1"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		lessons = append(lessons, l)
+	}
+	if _, err = store.AcademyDeclareOriginalRights(author, course.ID, course.VersionID, "original/isolated-appeals"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.AcademyPublish(author, course.ID, course.VersionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.AcademySetCourseOffer(author, course.ID, "FREE", 0); err != nil {
+		t.Fatal(err)
+	}
+	en, err := store.AcademyEnroll(learner, course.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := map[string]bool{}
+	for _, l := range lessons {
+		a, e := store.AcademySubmitAttempt(learner, en.ID, l.ID, "Synthetic assessment answer")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = store.AcademyEvaluateAttempt(author, a.ID, "private/isolated-review", 50); e != nil {
+			t.Fatal(e)
+		}
+		appeal, e := store.AcademySubmitAppeal(learner, a.ID, "Independent synthetic appeal review requested")
+		if e != nil {
+			t.Fatal(e)
+		}
+		wanted[appeal.ID] = true
+	}
+	key := []byte("isolated-independent-appeal-pagination-key-0001")
+	sign := func(actor string) *http.Cookie {
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", actor, id(), time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	api := httpapi.New(httpapi.Options{Academy: store, ClientSessionKey: key})
+	cookie := sign(reviewer)
+	read := func(after, expected string, status int) ([]academy.AppealReviewWork, string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/academy/review/appeals/confirmed-owner"+after, nil)
+		r.AddCookie(cookie)
+		if expected != "" {
+			r.Header.Set("X-Academy-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("page status %d want %d %s", w.Code, status, w.Body.String())
+		}
+		if status != 200 {
+			return nil, ""
+		}
+		var page struct {
+			Identity string                     `json:"identity_id"`
+			Appeals  []academy.AppealReviewWork `json:"appeals"`
+			Next     string                     `json:"next_cursor"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Identity != reviewer {
+			t.Fatal("wrong page")
+		}
+		return page.Appeals, page.Next
+	}
+	first, next := read("", "", 200)
+	if len(first) != 100 || next == "" {
+		t.Fatalf("first page %d next %q", len(first), next)
+	}
+	read("?after="+next, "", 403)
+	read("?after=wrong", reviewer, 400)
+	read("?after="+next+"&after="+next, reviewer, 400)
+	found := map[string]bool{}
+	visit := func(items []academy.AppealReviewWork) {
+		for _, w := range items {
+			if found[w.ID] {
+				t.Fatalf("duplicate %s", w.ID)
+			}
+			found[w.ID] = true
+			if w.State == "SUBMITTED" && (w.Reason != "" || w.ResponseText != "" || w.OriginalEvidenceRef != "") {
+				t.Fatal("unclaimed queue returned answer")
+			}
+		}
+	}
+	visit(first)
+	cursor := next
+	for cursor != "" {
+		page, following := read("?after="+cursor, reviewer, 200)
+		visit(page)
+		cursor = following
+	}
+	for target := range wanted {
+		if !found[target] {
+			t.Fatalf("missing appeal %s", target)
+		}
+	}
+	last := first[len(first)-1]
+	if last.State != "SUBMITTED" {
+		t.Fatal("unexpected fixture anchor state")
+	}
+	if _, err = store.AcademyReviewAppealReceiptExpected(reviewer, last.ID, last.AttemptID, "UNDER_REVIEW", ""); err != nil {
+		t.Fatal(err)
+	}
+	read("?after="+next, reviewer, 409)
+	refreshed, _ := read("", reviewer, 200)
+	if refreshed[0].ID != last.ID || refreshed[0].State != "UNDER_REVIEW" || refreshed[0].Reason == "" {
+		t.Fatal("claimed appeal not returned first")
+	}
+}

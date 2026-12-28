@@ -6,6 +6,7 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 )
 
@@ -377,6 +378,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	})
 
 	mux.HandleFunc("GET /v1/academy/my-courses", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
@@ -385,14 +387,54 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
+		expected := r.Header.Get("X-Academy-Identity")
+		if expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q, qerr := url.ParseQuery(r.URL.RawQuery)
+		if qerr != nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		after, selected := q.Get("after"), q.Get("selected")
+		for key, values := range q {
+			if (key != "after" && key != "selected") || len(values) != 1 || values[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if (after != "" && !academyUUID(after)) || (selected != "" && !academyUUID(selected)) || (after != "" && selected != "") {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if after != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		if owner, supported := store.(interface {
+			AcademyAuthorCoursePage(string, string, string, int) (academy.AuthorCoursePage, error)
+		}); supported {
+			page, err := owner.AcademyAuthorCoursePage(actor, after, selected, 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, 200, page)
+			return
+		}
+		if after != "" || selected != "" {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
 		courses, err := store.AcademyAuthorCourses(actor)
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, 200, map[string]any{"courses": courses})
 	})
+
 	mux.HandleFunc("GET /v1/academy/courses/{courseID}/versions/{versionID}/outline", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)

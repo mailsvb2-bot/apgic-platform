@@ -112,3 +112,36 @@ for(const status of [404,307] as const){
   await expect(page.getByText("Апелляция принята на независимый пересмотр.")).toHaveCount(0);
  });
 }
+
+test("independent reviewer opens later appeal page and returns to a fresh first page",async({page})=>{
+ const items=Array.from({length:100},(_,i)=>({...work,id:`11111111-1111-4111-8111-${String(i).padStart(12,"0")}`,lesson_title:`Задание ${i}`}));
+ const after="SUBMITTED:"+items.at(-1)!.id;
+ const later={...work,lesson_title:"Следующее задание"};let stale=false,continuations=0;
+ await page.route("**/v1/academy/**",route=>{
+  const req=route.request(),url=new URL(req.url()),path=url.pathname;
+  if(path==="/v1/academy/review/appeals/confirmed-owner"){
+   if(url.searchParams.has("after")){
+    expect(url.searchParams.get("after")).toBe(after);expect(req.headers()["x-academy-identity"]).toBe(owner);continuations++;
+    return stale?route.fulfill({status:409,json:{}}):route.fulfill({json:{identity_id:owner,appeals:[later]}});
+   }
+   return route.fulfill({json:{identity_id:owner,appeals:items,next_cursor:after}});
+  }
+  if(path==="/v1/academy/review/attempts")return route.fulfill({json:{attempts:[]}});
+  if(path.endsWith("courses"))return route.fulfill({json:{courses:[]}});
+  if(path.endsWith("my-enrollments"))return route.fulfill({json:{enrollments:[]}});
+  if(path.endsWith("course-access"))return route.fulfill({json:{course_ids:[]}});
+  if(path.endsWith("certificates"))return route.fulfill({json:{certificates:[]}});
+  return route.fulfill({status:404,json:{}});
+ });
+ await page.goto("/academy?tab=reviews");await page.getByRole("button",{name:"Открыть независимый пересмотр"}).click();
+ await expect(page.getByText("Курс — Задание 99",{exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"Следующая страница апелляций"}).click();
+ await expect(page.getByText("Курс — Следующее задание",{exact:true})).toBeVisible();
+ await expect(page.getByText("Курс — Задание 99",{exact:true})).toHaveCount(0);
+ await page.getByRole("button",{name:"К началу очереди"}).click();
+ await expect(page.getByText("Курс — Задание 99",{exact:true})).toBeVisible();
+ stale=true;await page.getByRole("button",{name:"Следующая страница апелляций"}).click();
+ await expect(page.getByText("Очередь изменилась.",{exact:false})).toBeVisible();
+ await expect(page.getByText("Курс — Задание 99",{exact:true})).toHaveCount(0);
+ expect(continuations).toBeGreaterThanOrEqual(2);
+});
