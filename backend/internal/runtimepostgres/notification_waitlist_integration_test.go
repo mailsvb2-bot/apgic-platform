@@ -4,20 +4,20 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"database/sql"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/clientpersonal"
-	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/httpapi"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/notification"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 )
@@ -67,7 +67,9 @@ func proveWaitlistNotificationRevocation(t *testing.T, store *Checker) {
 			IdempotencyKey: "test-waitlist:" + request.ID, Transactional: true, DataClass: "PERSONAL",
 		}
 		var fixedAt any
-		if len(at)==1{fixedAt=at[0]}
+		if len(at) == 1 {
+			fixedAt = at[0]
+		}
 		err = store.db.QueryRowContext(ctx, `WITH marked AS (
 			UPDATE client_waitlist SET availability_notified_at=COALESCE($3::timestamptz,clock_timestamp()) WHERE id=$1::uuid
 			RETURNING id,identity_id,availability_notified_at,before_at
@@ -148,52 +150,83 @@ func proveWaitlistNotificationRevocation(t *testing.T, store *Checker) {
 	}
 	// Preserve the cancelled episode and uncertain transport as immutable
 	// history. Exercise >50 real guarded intent inserts, no external sends.
-	if err=store.DeleteWaitlist(ctx,owner,replacement.WaitlistID);err!=nil{t.Fatal(err)}
-	tieAt:=time.Now().UTC().Truncate(time.Microsecond)
-	for i:=0;i<51;i++{
-		episode:=makeNotice(tieAt)
-		if err=store.DeleteWaitlist(ctx,owner,episode.WaitlistID);err!=nil{t.Fatal(err)}
+	if err = store.DeleteWaitlist(ctx, owner, replacement.WaitlistID); err != nil {
+		t.Fatal(err)
 	}
-	foreign:=newID()
-	exec("INSERT INTO identities(id) VALUES($1::uuid)",foreign)
-	key:=[]byte("isolated-notice-history-owner-proof-key-0001")
-	sign:=func(id string)*http.Cookie{
-		payload:="v2."+base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d",id,newID(),time.Now().Add(time.Hour).Unix())))
-		mac:=hmac.New(sha256.New,key);mac.Write([]byte(payload))
-		return &http.Cookie{Name:"__Host-apgic_session",Value:payload+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	tieAt := time.Now().UTC().Truncate(time.Microsecond)
+	for i := 0; i < 51; i++ {
+		episode := makeNotice(tieAt)
+		if err = store.DeleteWaitlist(ctx, owner, episode.WaitlistID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	api:=httpapi.New(httpapi.Options{ClientPersonal:store,ClientSessionKey:key})
-	ownCookie,foreignCookie:=sign(owner),sign(foreign)
-	call:=func(role,cursor,expected string,cookie *http.Cookie,want int)clientpersonal.BookingNoticeHistoryPage{
+	foreign := newID()
+	exec("INSERT INTO identities(id) VALUES($1::uuid)", foreign)
+	key := []byte("isolated-notice-history-owner-proof-key-0001")
+	sign := func(id string) *http.Cookie {
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", id, newID(), time.Now().Add(time.Hour).Unix())))
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		return &http.Cookie{Name: "__Host-apgic_session", Value: payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	api := httpapi.New(httpapi.Options{ClientPersonal: store, ClientSessionKey: key})
+	ownCookie, foreignCookie := sign(owner), sign(foreign)
+	call := func(role, cursor, expected string, cookie *http.Cookie, want int) clientpersonal.BookingNoticeHistoryPage {
 		t.Helper()
-		path:="/v1/client/booking-notices/history?role="+role
-		if cursor!=""{path+="&after="+cursor}
-		r:=httptest.NewRequest("GET",path,nil);r.AddCookie(cookie)
-		if expected!=""{r.Header.Set("X-Booking-Notice-Identity",expected)}
-		w:=httptest.NewRecorder();api.ServeHTTP(w,r)
-		if w.Code!=want{t.Fatalf("history status %d want %d %s",w.Code,want,w.Body.String())}
+		path := "/v1/client/booking-notices/history?role=" + role
+		if cursor != "" {
+			path += "&after=" + cursor
+		}
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(cookie)
+		if expected != "" {
+			r.Header.Set("X-Booking-Notice-Identity", expected)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("history status %d want %d %s", w.Code, want, w.Body.String())
+		}
 		var page clientpersonal.BookingNoticeHistoryPage
-		if want==200&&(json.Unmarshal(w.Body.Bytes(),&page)!=nil||page.IdentityID!=expected||page.Role!=role||!strings.Contains(w.Header().Get("Cache-Control"),"no-store")){t.Fatalf("wrong notice page %s",w.Body.String())}
+		if want == 200 && (json.Unmarshal(w.Body.Bytes(), &page) != nil || page.IdentityID != expected || page.Role != role || !strings.Contains(w.Header().Get("Cache-Control"), "no-store")) {
+			t.Fatalf("wrong notice page %s", w.Body.String())
+		}
 		return page
 	}
-	page:=call("CLIENT","",owner,ownCookie,200)
-	if len(page.Items)!=50||page.NextCursor!=page.Items[49].ID{t.Fatalf("first page %#v",page)}
-	second:=call("CLIENT",page.NextCursor,owner,ownCookie,200)
-	if len(second.Items)!=3||second.NextCursor!=""{t.Fatalf("second page %#v",second)}
-	seen:=map[string]bool{}
-	all:=append(page.Items,second.Items...)
-	for i,row:=range all{
-		if i>0&&(row.CreatedAt.After(all[i-1].CreatedAt)||row.CreatedAt.Equal(all[i-1].CreatedAt)&&row.ID>=all[i-1].ID){t.Fatal("notice keyset order not deterministic")}
-		if seen[row.ID]||row.SubjectKind!="WAITLIST"||row.Purpose!="WAITLIST_AVAILABLE"||row.RecipientRole!="CLIENT"{t.Fatalf("invalid archived row %#v",row)}
-		seen[row.ID]=true
+	page := call("CLIENT", "", owner, ownCookie, 200)
+	if len(page.Items) != 50 || page.NextCursor != page.Items[49].ID {
+		t.Fatalf("first page %#v", page)
 	}
-	if !seen[n.ID]||!seen[replacement.ID]{t.Fatal("cancelled or uncertain old episode lost")}
-	if specialistPage:=call("SPECIALIST","",owner,ownCookie,200);len(specialistPage.Items)!=0{t.Fatal("client notices crossed role scope")}
-	call("SPECIALIST",page.NextCursor,owner,ownCookie,404)
-	call("CLIENT",page.NextCursor,foreign,foreignCookie,404)
-	call("CLIENT","",foreign,ownCookie,403)
-	call("CLIENT","","",ownCookie,403)
-	call("CLIENT","invalid",owner,ownCookie,400)
-	if foreignPage:=call("CLIENT","",foreign,foreignCookie,200);len(foreignPage.Items)!=0{t.Fatal("foreign history exposed")}
-	if calls!=1{t.Fatal("history operation invoked transport")}
+	second := call("CLIENT", page.NextCursor, owner, ownCookie, 200)
+	if len(second.Items) != 3 || second.NextCursor != "" {
+		t.Fatalf("second page %#v", second)
+	}
+	seen := map[string]bool{}
+	all := append(page.Items, second.Items...)
+	for i, row := range all {
+		if i > 0 && (row.CreatedAt.After(all[i-1].CreatedAt) || row.CreatedAt.Equal(all[i-1].CreatedAt) && row.ID >= all[i-1].ID) {
+			t.Fatal("notice keyset order not deterministic")
+		}
+		if seen[row.ID] || row.SubjectKind != "WAITLIST" || row.Purpose != "WAITLIST_AVAILABLE" || row.RecipientRole != "CLIENT" {
+			t.Fatalf("invalid archived row %#v", row)
+		}
+		seen[row.ID] = true
+	}
+	if !seen[n.ID] || !seen[replacement.ID] {
+		t.Fatal("cancelled or uncertain old episode lost")
+	}
+	if specialistPage := call("SPECIALIST", "", owner, ownCookie, 200); len(specialistPage.Items) != 0 {
+		t.Fatal("client notices crossed role scope")
+	}
+	call("SPECIALIST", page.NextCursor, owner, ownCookie, 404)
+	call("CLIENT", page.NextCursor, foreign, foreignCookie, 404)
+	call("CLIENT", "", foreign, ownCookie, 403)
+	call("CLIENT", "", "", ownCookie, 403)
+	call("CLIENT", "invalid", owner, ownCookie, 400)
+	if foreignPage := call("CLIENT", "", foreign, foreignCookie, 200); len(foreignPage.Items) != 0 {
+		t.Fatal("foreign history exposed")
+	}
+	if calls != 1 {
+		t.Fatal("history operation invoked transport")
+	}
 }
