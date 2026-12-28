@@ -141,6 +141,7 @@ VALUES ($1::uuid,$2::uuid,'specialist/live',$3,$4,true,$5::uuid,GREATEST(clock_t
 type scheduleQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
+
 func requireScheduleOwner(ctx context.Context, q scheduleQuery, owner string) error {
 	if !financeUUIDPattern.MatchString(owner) {
 		return specialist.ErrOfferNotAuthorized
@@ -149,8 +150,12 @@ func requireScheduleOwner(ctx context.Context, q scheduleQuery, owner string) er
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities i WHERE id=$1::uuid
  AND NOT apgic_account_restricted(i.id)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))`, owner).Scan(&allowed)
-	if err != nil { return err }
-	if !allowed { return specialist.ErrOfferNotAuthorized }
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return specialist.ErrOfferNotAuthorized
+	}
 	return nil
 }
 
@@ -158,8 +163,12 @@ func readSchedulePolicy(ctx context.Context, q scheduleQuery, owner string) (*sp
 	var p specialist.SchedulePolicy
 	err := q.QueryRowContext(ctx, `SELECT timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end,priority_start,priority_end
  FROM specialist_schedule_policies WHERE specialist_identity_id=$1::uuid`, owner).Scan(&p.Timezone, &p.WorkingDays, &p.StartMinute, &p.EndMinute, &p.BreakStart, &p.BreakEnd, &p.MaxMeetings, &p.DutyStart, &p.DutyEnd, &p.PriorityStart, &p.PriorityEnd)
-	if errors.Is(err, sql.ErrNoRows) { return nil, nil }
-	if err != nil { return nil, err }
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	return &p, nil
 }
 
@@ -169,10 +178,16 @@ func lockSchedulePolicy(ctx context.Context, tx *sql.Tx, owner string) error {
 }
 
 func requireExpectedSchedulePolicy(ctx context.Context, tx *sql.Tx, owner string, expected *specialist.SchedulePolicy) error {
-	if err := lockSchedulePolicy(ctx, tx, owner); err != nil { return err }
-	if err := requireScheduleOwner(ctx, tx, owner); err != nil { return err }
+	if err := lockSchedulePolicy(ctx, tx, owner); err != nil {
+		return err
+	}
+	if err := requireScheduleOwner(ctx, tx, owner); err != nil {
+		return err
+	}
 	actual, err := readSchedulePolicy(ctx, tx, owner)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if (actual == nil) != (expected == nil) || actual != nil && *actual != *expected {
 		return specialist.ErrScheduleChanged
 	}
@@ -181,13 +196,19 @@ func requireExpectedSchedulePolicy(ctx context.Context, tx *sql.Tx, owner string
 
 // ReadSchedulePolicy returns nil when no optional policy has been configured.
 func (c *Checker) ReadSchedulePolicy(ctx context.Context, owner string) (*specialist.SchedulePolicy, error) {
-	if c == nil || c.db == nil { return nil, errors.New("PostgreSQL unavailable") }
+	if c == nil || c.db == nil {
+		return nil, errors.New("PostgreSQL unavailable")
+	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback()
-	if err = requireScheduleOwner(ctx, tx, owner); err != nil { return nil, err }
+	if err = requireScheduleOwner(ctx, tx, owner); err != nil {
+		return nil, err
+	}
 	return readSchedulePolicy(ctx, tx, owner)
 }
 
@@ -198,17 +219,29 @@ func (c *Checker) SaveSchedulePolicyExpected(ctx context.Context, owner string, 
 	return c.saveSchedulePolicy(ctx, owner, true, expected, p)
 }
 func (c *Checker) saveSchedulePolicy(ctx context.Context, owner string, conditional bool, expected *specialist.SchedulePolicy, p specialist.SchedulePolicy) error {
-	if c == nil || c.db == nil { return errors.New("PostgreSQL unavailable") }
-	if !p.Valid() || expected != nil && !expected.Valid() { return specialist.ErrSlotInvalid }
+	if c == nil || c.db == nil {
+		return errors.New("PostgreSQL unavailable")
+	}
+	if !p.Valid() || expected != nil && !expected.Valid() {
+		return specialist.ErrSlotInvalid
+	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
-	if err = requireScheduleOwner(ctx, tx, owner); err != nil { return err }
+	if err = requireScheduleOwner(ctx, tx, owner); err != nil {
+		return err
+	}
 	if conditional {
-		if err = requireExpectedSchedulePolicy(ctx, tx, owner, expected); err != nil { return err }
-	} else if err = lockSchedulePolicy(ctx, tx, owner); err != nil { return err }
+		if err = requireExpectedSchedulePolicy(ctx, tx, owner, expected); err != nil {
+			return err
+		}
+	} else if err = lockSchedulePolicy(ctx, tx, owner); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO specialist_schedule_policies(specialist_identity_id,timezone,working_days,start_minute,end_minute,break_start,break_end,max_meetings,duty_start,duty_end,priority_start,priority_end)
 SELECT identity_id,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 FROM specialist_profiles WHERE identity_id::text=$1
@@ -216,9 +249,15 @@ AND NOT apgic_account_restricted(identity_id) AND NOT EXISTS(SELECT 1 FROM delet
 ON CONFLICT(specialist_identity_id) DO UPDATE SET timezone=EXCLUDED.timezone,working_days=EXCLUDED.working_days,
 start_minute=EXCLUDED.start_minute,end_minute=EXCLUDED.end_minute,break_start=EXCLUDED.break_start,break_end=EXCLUDED.break_end,max_meetings=EXCLUDED.max_meetings,duty_start=EXCLUDED.duty_start,duty_end=EXCLUDED.duty_end,priority_start=EXCLUDED.priority_start,priority_end=EXCLUDED.priority_end`,
 		owner, p.Timezone, p.WorkingDays, p.StartMinute, p.EndMinute, p.BreakStart, p.BreakEnd, p.MaxMeetings, p.DutyStart, p.DutyEnd, p.PriorityStart, p.PriorityEnd)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	n, err := result.RowsAffected()
-	if err != nil { return err }
-	if n == 0 { return specialist.ErrOfferNotAuthorized }
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return specialist.ErrOfferNotAuthorized
+	}
 	return tx.Commit()
 }

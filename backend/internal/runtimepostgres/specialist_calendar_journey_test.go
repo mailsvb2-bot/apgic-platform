@@ -227,52 +227,88 @@ func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
 	policyA, policyB := policy, policy
 	policyA.MaxMeetings, policyB.MaxMeetings = 8, 9
 	policyResults := make(chan error, 2)
-	go func(){ policyResults <- store.SaveSchedulePolicyExpected(ctx, owner, &policy, policyA) }()
-	go func(){ policyResults <- store.SaveSchedulePolicyExpected(ctx, owner, &policy, policyB) }()
+	go func() { policyResults <- store.SaveSchedulePolicyExpected(ctx, owner, &policy, policyA) }()
+	go func() { policyResults <- store.SaveSchedulePolicyExpected(ctx, owner, &policy, policyB) }()
 	first, second := <-policyResults, <-policyResults
-	if !((first == nil && errors.Is(second,specialist.ErrScheduleChanged)) || (second == nil && errors.Is(first,specialist.ErrScheduleChanged))) {
+	if !((first == nil && errors.Is(second, specialist.ErrScheduleChanged)) || (second == nil && errors.Is(first, specialist.ErrScheduleChanged))) {
 		t.Fatalf("concurrent policy expectations: %v / %v", first, second)
 	}
 	actualPolicy, err := store.ReadSchedulePolicy(ctx, owner)
-	if err != nil || actualPolicy == nil || (*actualPolicy != policyA && *actualPolicy != policyB) { t.Fatalf("current policy: %#v %v", actualPolicy, err) }
+	if err != nil || actualPolicy == nil || (*actualPolicy != policyA && *actualPolicy != policyB) {
+		t.Fatalf("current policy: %#v %v", actualPolicy, err)
+	}
 	strictPolicy := "/v1/specialist/schedule-policy/confirmed-owner"
-	if w := call("PUT", strictPolicy, map[string]any{"expected_policy":policy,"policy":policy}, ownerCookie, owner); w.Code != 409 { t.Fatalf("stale policy status %d %s",w.Code,w.Body.String()) }
-	if w := call("PUT", strictPolicy, map[string]any{"policy":policy}, ownerCookie, owner); w.Code != 400 { t.Fatalf("omitted expectation %d",w.Code) }
-	if w := call("PUT", strictPolicy, map[string]any{"expected_policy":actualPolicy,"policy":policy}, ownerCookie, ""); w.Code != 403 { t.Fatalf("absent expected owner %d",w.Code) }
-	if w := call("PUT", strictPolicy, map[string]any{"expected_policy":actualPolicy,"policy":policy}, ownerCookie, owner); w.Code != 204 { t.Fatalf("restore policy %d %s",w.Code,w.Body.String()) }
+	if w := call("PUT", strictPolicy, map[string]any{"expected_policy": policy, "policy": policy}, ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("stale policy status %d %s", w.Code, w.Body.String())
+	}
+	if w := call("PUT", strictPolicy, map[string]any{"policy": policy}, ownerCookie, owner); w.Code != 400 {
+		t.Fatalf("omitted expectation %d", w.Code)
+	}
+	if w := call("PUT", strictPolicy, map[string]any{"expected_policy": actualPolicy, "policy": policy}, ownerCookie, ""); w.Code != 403 {
+		t.Fatalf("absent expected owner %d", w.Code)
+	}
+	if w := call("PUT", strictPolicy, map[string]any{"expected_policy": actualPolicy, "policy": policy}, ownerCookie, owner); w.Code != 204 {
+		t.Fatalf("restore policy %d %s", w.Code, w.Body.String())
+	}
 	// Exact same-start replacement reuses the slot UUID but not the old
 	// creation timestamp. Even an ABA with equal bounds must not admit stale UI.
-	strictCreate := createPath+"/confirmed-owner"
+	strictCreate := createPath + "/confirmed-owner"
 	casAt := local(0, 12, 0)
-	createBody := map[string]any{"expected_policy":policy,"starts_at":casAt,"ends_at":casAt.Add(40*time.Minute)}
-	if w := call("POST", strictCreate, createBody, ownerCookie, ""); w.Code != 403 { t.Fatalf("unsigned expected context %d",w.Code) }
-	if w := call("POST", strictCreate, map[string]any{"expected_policy":policyA,"starts_at":casAt,"ends_at":casAt.Add(40*time.Minute)}, ownerCookie, owner); w.Code != 409 { t.Fatalf("stale create policy %d",w.Code) }
-	if w := call("POST", strictCreate, createBody, ownerCookie, owner); w.Code != 201 { t.Fatalf("strict create %d %s",w.Code,w.Body.String()) }
+	createBody := map[string]any{"expected_policy": policy, "starts_at": casAt, "ends_at": casAt.Add(40 * time.Minute)}
+	if w := call("POST", strictCreate, createBody, ownerCookie, ""); w.Code != 403 {
+		t.Fatalf("unsigned expected context %d", w.Code)
+	}
+	if w := call("POST", strictCreate, map[string]any{"expected_policy": policyA, "starts_at": casAt, "ends_at": casAt.Add(40 * time.Minute)}, ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("stale create policy %d", w.Code)
+	}
+	if w := call("POST", strictCreate, createBody, ownerCookie, owner); w.Code != 201 {
+		t.Fatalf("strict create %d %s", w.Code, w.Body.String())
+	}
 	incarnation := func(entry specialist.WorkspaceEntry) specialist.ScheduleSlotIncarnation {
 		t.Helper()
-		if entry.SlotCreatedAt == nil { t.Fatal("missing canonical slot incarnation") }
-		return specialist.ScheduleSlotIncarnation{OfferID:entry.OfferID, StartsAt:entry.StartsAt, EndsAt:entry.EndsAt, CreatedAt:*entry.SlotCreatedAt}
+		if entry.SlotCreatedAt == nil {
+			t.Fatal("missing canonical slot incarnation")
+		}
+		return specialist.ScheduleSlotIncarnation{OfferID: entry.OfferID, StartsAt: entry.StartsAt, EndsAt: entry.EndsAt, CreatedAt: *entry.SlotCreatedAt}
 	}
 	createdSlot := workspace(casAt)
-	if len(createdSlot) != 1 { t.Fatalf("strict created count %d",len(createdSlot)) }
+	if len(createdSlot) != 1 {
+		t.Fatalf("strict created count %d", len(createdSlot))
+	}
 	orig := incarnation(createdSlot[0])
-	changePath := "/v1/specialist/slots/"+createdSlot[0].SlotID+"/change-unused"
-	replace := func(observed specialist.ScheduleSlotIncarnation,end time.Time) map[string]any {
-		return map[string]any{"action":"REPLACE","expected_slot":observed,"expected_policy":policy,"starts_at":casAt,"ends_at":end}
+	changePath := "/v1/specialist/slots/" + createdSlot[0].SlotID + "/change-unused"
+	replace := func(observed specialist.ScheduleSlotIncarnation, end time.Time) map[string]any {
+		return map[string]any{"action": "REPLACE", "expected_slot": observed, "expected_policy": policy, "starts_at": casAt, "ends_at": end}
 	}
 	remove := func(observed specialist.ScheduleSlotIncarnation) map[string]any {
-		return map[string]any{"action":"REMOVE","expected_slot":observed,"expected_policy":policy}
+		return map[string]any{"action": "REMOVE", "expected_slot": observed, "expected_policy": policy}
 	}
-	if w := call("POST",changePath,replace(orig,casAt.Add(50*time.Minute)),ownerCookie,owner); w.Code != 204 { t.Fatalf("replace same id %d %s",w.Code,w.Body.String()) }
+	if w := call("POST", changePath, replace(orig, casAt.Add(50*time.Minute)), ownerCookie, owner); w.Code != 204 {
+		t.Fatalf("replace same id %d %s", w.Code, w.Body.String())
+	}
 	changed := workspace(casAt)
-	if len(changed)!=1 || changed[0].SlotID!=createdSlot[0].SlotID || incarnation(changed[0]).CreatedAt.Equal(orig.CreatedAt) { t.Fatalf("slot incarnation not changed %#v",changed) }
-	if w:=call("POST",changePath,remove(orig),ownerCookie,owner); w.Code!=409 { t.Fatalf("stale remove %d",w.Code) }
-	if w:=call("POST",changePath,replace(incarnation(changed[0]),orig.EndsAt),ownerCookie,owner); w.Code!=204 { t.Fatalf("ABA restore bounds %d %s",w.Code,w.Body.String()) }
+	if len(changed) != 1 || changed[0].SlotID != createdSlot[0].SlotID || incarnation(changed[0]).CreatedAt.Equal(orig.CreatedAt) {
+		t.Fatalf("slot incarnation not changed %#v", changed)
+	}
+	if w := call("POST", changePath, remove(orig), ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("stale remove %d", w.Code)
+	}
+	if w := call("POST", changePath, replace(incarnation(changed[0]), orig.EndsAt), ownerCookie, owner); w.Code != 204 {
+		t.Fatalf("ABA restore bounds %d %s", w.Code, w.Body.String())
+	}
 	restored := workspace(casAt)
-	if len(restored)!=1 || !restored[0].EndsAt.Equal(orig.EndsAt) || incarnation(restored[0]).CreatedAt.Equal(orig.CreatedAt) { t.Fatal("ABA identity not distinguished") }
-	if w:=call("POST",changePath,remove(orig),ownerCookie,owner); w.Code!=409 { t.Fatalf("ABA stale remove %d",w.Code) }
-	if w:=call("POST",changePath,remove(incarnation(restored[0])),foreignCookie,owner); w.Code!=403 { t.Fatalf("foreign strict remove %d",w.Code) }
-	if w:=call("POST",changePath,remove(incarnation(restored[0])),ownerCookie,owner); w.Code!=204 || len(workspace(casAt))!=0 { t.Fatalf("current remove %d %s",w.Code,w.Body.String()) }
+	if len(restored) != 1 || !restored[0].EndsAt.Equal(orig.EndsAt) || incarnation(restored[0]).CreatedAt.Equal(orig.CreatedAt) {
+		t.Fatal("ABA identity not distinguished")
+	}
+	if w := call("POST", changePath, remove(orig), ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("ABA stale remove %d", w.Code)
+	}
+	if w := call("POST", changePath, remove(incarnation(restored[0])), foreignCookie, owner); w.Code != 403 {
+		t.Fatalf("foreign strict remove %d", w.Code)
+	}
+	if w := call("POST", changePath, remove(incarnation(restored[0])), ownerCookie, owner); w.Code != 204 || len(workspace(casAt)) != 0 {
+		t.Fatalf("current remove %d %s", w.Code, w.Body.String())
+	}
 	// Hold only, no payment. Its immutable history must never be movable/deleted.
 	heldAt := local(0, 14, 0)
 	held, err := store.AddBookableSlot(owner, offer.ID, heldAt, heldAt.Add(40*time.Minute))
@@ -302,9 +338,9 @@ func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
 			t.Fatalf("held %s %d", method, w.Code)
 		}
 	}
-	if w:=call("POST","/v1/specialist/slots/"+heldRows[0].SlotID+"/change-unused",
-		map[string]any{"action":"REMOVE","expected_policy":policy,"expected_slot":incarnation(heldRows[0])},ownerCookie,owner); w.Code!=409 {
-		t.Fatalf("strict held slot removed: %d %s",w.Code,w.Body.String())
+	if w := call("POST", "/v1/specialist/slots/"+heldRows[0].SlotID+"/change-unused",
+		map[string]any{"action": "REMOVE", "expected_policy": policy, "expected_slot": incarnation(heldRows[0])}, ownerCookie, owner); w.Code != 409 {
+		t.Fatalf("strict held slot removed: %d %s", w.Code, w.Body.String())
 	}
 	if len(workspace(heldAt)) != 1 {
 		t.Fatal("held history removed")
@@ -331,14 +367,32 @@ func TestSpecialistCalendarOwnerZoneJourneyPostgres(t *testing.T) {
 	}
 	// Current private policy owner is denied once independently restricted or
 	// identity reconfirmed for deletion. No production data is involved.
-	if _,err=store.UpsertProfile(client,"Synthetic restricted specialist","PSYCHOLOGIST"); err!=nil { t.Fatal(err) }
-	if err=store.SaveSchedulePolicy(ctx,client,policy); err!=nil { t.Fatal(err) }
-	if _,err=store.db.ExecContext(ctx,"INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)",client,owner); err!=nil { t.Fatal(err) }
-	if _,err=store.ReadSchedulePolicy(ctx,client); !errors.Is(err,specialist.ErrOfferNotAuthorized) { t.Fatalf("restricted read %v",err) }
-	if err=store.SaveSchedulePolicyExpected(ctx,client,&policy,policyA); !errors.Is(err,specialist.ErrOfferNotAuthorized) { t.Fatalf("restricted write %v",err) }
-	if _,err=store.SubmitAccountDeletionRequest(ctx,owner,"WEB"); err!=nil { t.Fatal(err) }
-	if _,err=store.ConfirmAccountDeletionFromSession(ctx,owner,"session:"+newID()); err!=nil { t.Fatal(err) }
-	if _,err=store.ReadSchedulePolicy(ctx,owner); !errors.Is(err,specialist.ErrOfferNotAuthorized) { t.Fatalf("deleting read %v",err) }
-	if err=store.SaveSchedulePolicyExpected(ctx,owner,&policy,policyA); !errors.Is(err,specialist.ErrOfferNotAuthorized) { t.Fatalf("deleting write %v",err) }
+	if _, err = store.UpsertProfile(client, "Synthetic restricted specialist", "PSYCHOLOGIST"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SaveSchedulePolicy(ctx, client, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.ExecContext(ctx, "INSERT INTO platform_account_restrictions(identity_id,restricted_by) VALUES($1::uuid,$2::uuid)", client, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ReadSchedulePolicy(ctx, client); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("restricted read %v", err)
+	}
+	if err = store.SaveSchedulePolicyExpected(ctx, client, &policy, policyA); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("restricted write %v", err)
+	}
+	if _, err = store.SubmitAccountDeletionRequest(ctx, owner, "WEB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ConfirmAccountDeletionFromSession(ctx, owner, "session:"+newID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ReadSchedulePolicy(ctx, owner); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("deleting read %v", err)
+	}
+	if err = store.SaveSchedulePolicyExpected(ctx, owner, &policy, policyA); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+		t.Fatalf("deleting write %v", err)
+	}
 	t.Log("SPECIALIST_SCHEDULE_CANONICAL_OWNER_ZONE_AND_STALE_WRITE_OK")
 }

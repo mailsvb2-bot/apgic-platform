@@ -9,20 +9,20 @@ import (
 // WorkspaceEntry contains only owner-scoped booking and consultation state.
 // No private client identity or evidence appears in this projection.
 type WorkspaceEntry struct {
-	SlotID            string    `json:"slot_id"`
-	OfferID           string    `json:"offer_id,omitempty"`
-	Editable          bool      `json:"editable"`
-	Bookable          bool      `json:"bookable"`
-	Priority          bool      `json:"priority"`
-	Availability      string    `json:"availability"`
-	BookingID         string    `json:"booking_id,omitempty"`
-	OrderID           string    `json:"order_id,omitempty"`
-	BookingState      string    `json:"booking_state,omitempty"`
-	ConsultationState string    `json:"consultation_state,omitempty"`
+	SlotID            string     `json:"slot_id"`
+	OfferID           string     `json:"offer_id,omitempty"`
+	Editable          bool       `json:"editable"`
+	Bookable          bool       `json:"bookable"`
+	Priority          bool       `json:"priority"`
+	Availability      string     `json:"availability"`
+	BookingID         string     `json:"booking_id,omitempty"`
+	OrderID           string     `json:"order_id,omitempty"`
+	BookingState      string     `json:"booking_state,omitempty"`
+	ConsultationState string     `json:"consultation_state,omitempty"`
 	SlotCreatedAt     *time.Time `json:"slot_created_at,omitempty"`
-	StartsAt          time.Time `json:"starts_at"`
-	EndsAt            time.Time `json:"ends_at"`
-	TopicID           string    `json:"topic_id,omitempty"`
+	StartsAt          time.Time  `json:"starts_at"`
+	EndsAt            time.Time  `json:"ends_at"`
+	TopicID           string     `json:"topic_id,omitempty"`
 }
 
 type WorkspaceStore interface {

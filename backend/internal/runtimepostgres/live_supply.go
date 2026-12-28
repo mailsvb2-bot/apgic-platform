@@ -204,8 +204,12 @@ func (c *Checker) addBookableSlot(identityID, offerID string, conditional bool, 
 		return empty, err
 	}
 	if conditional {
-		if expected != nil && !expected.Valid() { return empty, specialist.ErrSlotInvalid }
-		if err = requireExpectedSchedulePolicy(ctx, tx, identityID, expected); err != nil { return empty, err }
+		if expected != nil && !expected.Valid() {
+			return empty, specialist.ErrSlotInvalid
+		}
+		if err = requireExpectedSchedulePolicy(ctx, tx, identityID, expected); err != nil {
+			return empty, err
+		}
 	}
 	var valid bool
 	if err := tx.QueryRowContext(ctx, `SELECT apgic_live_offer_valid($1::uuid)`, offerID).Scan(&valid); err != nil {
