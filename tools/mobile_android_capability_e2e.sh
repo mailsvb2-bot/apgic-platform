@@ -899,22 +899,30 @@ print(math.ceil(44 * int(sys.argv[1]) / 160))
 PY
 )"
 
+  ensure_demand_backend_bridge || fail "Android accessibility local compatibility transport unavailable before launch"
   "$ADB" shell settings put system font_scale 1.30
   "$ADB" shell am force-stop com.apgic.ci
   "$ADB" shell am start -W \
     -n com.apgic.ci/.MainActivity \
     --es APGIC_E2E_CAPABILITY_STATE GRANTED \
+    --es APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL" \
+    --es APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION" \
     --ez APGIC_E2E_ACCESSIBILITY true \
     >/dev/null
+  ensure_demand_backend_bridge || fail "Android accessibility local compatibility transport unavailable after launch"
 
   for attempt in $(seq 1 60); do
     if "$ADB" shell uiautomator dump /sdcard/apgic-accessibility.xml >/dev/null 2>&1 &&
-       "$ADB" pull /sdcard/apgic-accessibility.xml "$output" >/dev/null 2>&1 &&
-       grep -q 'a11y-action-primary' "$output" &&
-       grep -q 'a11y-action-secondary' "$output" &&
-       grep -q 'a11y-font-scale:' "$output" &&
-       grep -q 'a11y-reduced-motion:' "$output"; then
-      break
+       "$ADB" pull /sdcard/apgic-accessibility.xml "$output" >/dev/null 2>&1; then
+      if grep -Eq 'compatibility-e2e:FAIL|compatibility-status:UPDATE_REQUIRED' "$output"; then
+        fail "Android accessibility blocked by actual compatibility gate; inspect $output"
+      fi
+      if grep -q 'a11y-action-primary' "$output" &&
+         grep -q 'a11y-action-secondary' "$output" &&
+         grep -q 'a11y-font-scale:' "$output" &&
+         grep -q 'a11y-reduced-motion:' "$output"; then
+        break
+      fi
     fi
     # UiAutomator exposes only the current ScrollView viewport. Move through
     # the real rendered screen instead of retrying an unchanged top viewport.
@@ -962,15 +970,30 @@ if labels.index("a11y-action-primary") >= labels.index("a11y-action-secondary"):
     raise SystemExit("critical action accessibility order is not deterministic")
 PY
 
-  python3 - "$ADB" "$EVIDENCE_DIR" "$matrix" <<'PY'
+  python3 - "$ADB" "$EVIDENCE_DIR" "$matrix" "$COMPATIBILITY_BASE_URL" "$COMPATIBILITY_CONTRACT_VERSION" <<'PY'
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
 
-adb, evidence_dir, output = sys.argv[1:]
+adb, evidence_dir, output, compatibility_base, contract_version = sys.argv[1:]
+
+def ensure_bridge():
+    with urllib.request.urlopen(compatibility_base + "/healthz", timeout=5) as response:
+        if response.status != 200:
+            raise SystemExit("Android accessibility local compatibility backend is unavailable")
+    pattern = r"tcp:43113\s+tcp:43113(?:\s|$)"
+    routes = subprocess.check_output([adb, "reverse", "--list"], text=True)
+    if not re.search(pattern, routes):
+        subprocess.run([adb, "reverse", "tcp:43113", "tcp:43113"], check=True, stdout=subprocess.DEVNULL)
+        routes = subprocess.check_output([adb, "reverse", "--list"], text=True)
+    if not re.search(pattern, routes):
+        raise SystemExit("Android accessibility local compatibility reverse bridge unavailable")
+
 profiles = [
     ("PHONE_COMPACT", "720x1280", "320"),
     ("PHONE_LARGE", "1080x2400", "420"),
@@ -978,16 +1001,20 @@ profiles = [
 ]
 result = []
 for name, size, density in profiles:
+    ensure_bridge()
     subprocess.run([adb, "shell", "wm", "size", size], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([adb, "shell", "wm", "density", density], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([adb, "shell", "am", "force-stop", "com.apgic.ci"], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(
         [adb, "shell", "am", "start", "-W", "-n", "com.apgic.ci/.MainActivity",
          "--es", "APGIC_E2E_CAPABILITY_STATE", "GRANTED",
+         "--es", "APGIC_E2E_COMPATIBILITY_BASE_URL", compatibility_base,
+         "--es", "APGIC_E2E_CONTRACT_VERSION", contract_version,
          "--ez", "APGIC_E2E_ACCESSIBILITY", "true"],
         check=True,
         stdout=subprocess.DEVNULL,
     )
+    ensure_bridge()
     remote = f"/sdcard/apgic-a11y-{name.lower()}.xml"
     local = pathlib.Path(evidence_dir) / f"android-a11y-{name.lower()}.xml"
     ready = False
@@ -996,6 +1023,8 @@ for name, size, density in profiles:
             if subprocess.run([adb, "pull", remote, str(local)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
                 root = ET.parse(local).getroot()
                 labels = [n.attrib.get("content-desc") for n in root.iter("node")]
+                if "compatibility-e2e:FAIL" in labels or "compatibility-status:UPDATE_REQUIRED" in labels:
+                    raise SystemExit(f"{name}: actual compatibility gate blocked accessibility; inspect {local}")
                 if "a11y-action-primary" in labels and "a11y-action-secondary" in labels:
                     ready = True
                     break

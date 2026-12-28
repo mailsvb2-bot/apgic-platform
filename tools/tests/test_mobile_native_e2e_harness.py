@@ -447,6 +447,24 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         self.assertIn("/v1/mobile/workspaces", client)
         self.assertIn("WORKSPACE_E2E_FOREIGN_SCOPE_ALLOWED", client)
 
+    def test_android_accessibility_all_launches_use_hermetic_compatibility_gate(self) -> None:
+        android = self._read("mobile_android_capability_e2e.sh")
+        start = android.index("assert_accessibility_and_device_matrix() {")
+        end = android.index("\n}\n", start)
+        block = android[start:end]
+        self.assertIn('APGIC_E2E_COMPATIBILITY_BASE_URL "$COMPATIBILITY_BASE_URL"', block)
+        self.assertIn('APGIC_E2E_CONTRACT_VERSION "$COMPATIBILITY_CONTRACT_VERSION"', block)
+        self.assertIn('"APGIC_E2E_COMPATIBILITY_BASE_URL", compatibility_base', block)
+        self.assertIn('"APGIC_E2E_CONTRACT_VERSION", contract_version', block)
+        self.assertEqual(block.count("ensure_demand_backend_bridge ||"), 2)
+        self.assertEqual(block.count("    ensure_bridge()"), 2)
+        self.assertIn('compatibility-e2e:FAIL', block)
+        self.assertIn('compatibility-status:UPDATE_REQUIRED', block)
+        # iOS passes its local compatibility environment to every simulator launch.
+        ios = self._read("mobile_ios_capability_e2e.sh")
+        self.assertIn("export SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL=http://127.0.0.1:43113", ios)
+        self.assertIn("export SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.10.0-r0-remote-config", ios)
+
     def test_mobile029_accessibility_runtime_is_exercised_on_both_native_surfaces(self) -> None:
         android_script = self._read("mobile_android_capability_e2e.sh")
         ios_script = self._read("mobile_ios_capability_e2e.sh")
