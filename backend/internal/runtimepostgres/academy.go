@@ -1060,35 +1060,8 @@ func (c *Checker) AcademyEvaluateAttempt(author, attemptID, evidence string, sco
 }
 
 func (c *Checker) AcademyAuthorCourses(actor string) ([]academy.Course, error) {
-	if c == nil || c.db == nil {
-		return nil, academy.ErrUnavailable
-	}
-	ctx, cancel := academyContext()
-	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT c.id::text,c.product_id::text,c.title,c.description,c.state,
- COALESCE(v.id::text,''),COALESCE(v.version_no,0),
- COALESCE(terms.access_mode,'UNLISTED'),
- COALESCE(terms.price_minor,0),'RUB'
- FROM academy_courses c
- JOIN products p ON p.id=c.product_id
- LEFT JOIN commerce_product_access_terms terms ON terms.product_id=c.product_id
- LEFT JOIN LATERAL(SELECT id,version_no FROM academy_course_versions
-   WHERE course_id=c.id ORDER BY (state='DRAFT') DESC,version_no DESC LIMIT 1)v ON true
- WHERE c.author_id=$1::uuid ORDER BY c.created_at DESC LIMIT 100`, actor)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []academy.Course{}
-	for rows.Next() {
-		var co academy.Course
-		if err = rows.Scan(&co.ID, &co.ProductID, &co.Title, &co.Description, &co.State, &co.VersionID, &co.VersionNo,
-			&co.AccessMode, &co.PriceMinor, &co.Currency); err != nil {
-			return nil, err
-		}
-		result = append(result, co)
-	}
-	return result, rows.Err()
+	page, err := c.AcademyAuthorCoursePage(actor, "", "", 100)
+	return page.Courses, err
 }
 func (c *Checker) AcademyOutline(actor, courseID, versionID string) (map[string]any, error) {
 	ctx, cancel, tx, err := academyBegin(c)

@@ -1,0 +1,23 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../packages/contracts/src/academy-author-course-page.ts";
+const owner="00000000-0000-0000-0000-000000000001";
+const foreign="00000000-0000-0000-0000-000000000002";
+const id=(n:number)=>"00000000-0000-0000-0000-"+n.toString(16).padStart(12,"0");
+const rows=Array.from({length:100},(_,i)=>({id:id(i+10),version_id:id(i+200),author_id:owner}));
+test("author page is owner-bound and exact; cursor must be the last listed ID",()=>{
+ const value={identity_id:owner,courses:rows,next_cursor:rows.at(-1)!.id};
+ assert.equal(requireAcademyAuthorCoursePage(value,owner).next_cursor,rows.at(-1)!.id);
+ assert.equal(academyAuthorCoursePagePath(rows.at(-1)!.id),"/v1/academy/my-courses?after="+rows.at(-1)!.id);
+ assert.throws(()=>requireAcademyAuthorCoursePage(value,foreign));
+ assert.throws(()=>requireAcademyAuthorCoursePage({...value,next_cursor:rows[0].id},owner));
+ assert.throws(()=>requireAcademyAuthorCoursePage({...value,courses:[{...rows[0],author_id:foreign},...rows.slice(1)]},owner));
+ assert.throws(()=>requireAcademyAuthorCoursePage({...value,courses:[rows[0],...rows.slice(0,99)]},owner));
+ const exact={identity_id:owner,courses:[rows[0]]};
+ assert.deepEqual(requireAcademyAuthorCoursePage(exact,owner,rows[0].id).courses,[rows[0]]);
+ assert.throws(()=>requireAcademyAuthorCoursePage(exact,owner,rows[1].id));
+ assert.throws(()=>requireAcademyAuthorCoursePage(value,owner,rows[0].id));
+ assert.throws(()=>requireAcademyAuthorCoursePage({courses:rows},owner));
+ assert.throws(()=>requireAcademyAuthorCoursePage({courses:rows,next_cursor:rows[0].id}));
+ assert.equal(requireAcademyAuthorCoursePage({courses:rows}).identity_id,undefined);
+});

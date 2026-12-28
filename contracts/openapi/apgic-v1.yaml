@@ -418,6 +418,28 @@ paths:
         '404': { description: Enrollment absent or not visible to current account }
         '409': { description: Current completion requirements not satisfied }
         '503': { description: Certificate owner unavailable }
+  /v1/academy/my-courses:
+    get:
+      operationId: readAcademyAuthorCoursePage
+      summary: Read the current author's bounded course page or exact course projection
+      description: Cursor and selected course are mutually exclusive. Continuation requires the expected signed owner. Exact selection and pagination use the same canonical Academy author projection and never create a course or change its publication.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: after, in: query, schema: { type: string, format: uuid } }
+        - { name: selected, in: query, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Private no-store author page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyAuthorCoursePage' }
+        '400': { description: Invalid query }
+        '401': { description: Trusted session required }
+        '403': { description: Expected owner changed or continuation lacks owner fence }
+        '404': { description: Course or cursor not visible to current author }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/my-enrollments:
     get:
       operationId: readAcademyEnrollmentPage
@@ -4538,6 +4560,30 @@ components:
         verification_url: { type: string }
         evidence_candidate_state: { type: string, enum: [PENDING_VERIFICATION] }
         issued_at: { type: string, format: date-time }
+    AcademyAuthorCoursePage:
+      type: object
+      required: [identity_id, courses]
+      properties:
+        identity_id: { type: string, format: uuid }
+        next_cursor: { type: string, format: uuid }
+        courses:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, product_id, title, description, author_id, state, access_mode, price_minor, currency]
+            properties:
+              id: { type: string, format: uuid }
+              product_id: { type: string, format: uuid }
+              author_id: { type: string, format: uuid }
+              title: { type: string }
+              description: { type: string }
+              state: { type: string }
+              version_id: { type: string, format: uuid }
+              version_no: { type: integer }
+              access_mode: { type: string }
+              price_minor: { type: integer }
+              currency: { type: string }
     AcademyEnrollmentPage:
       type: object
       required: [identity_id, enrollments]
