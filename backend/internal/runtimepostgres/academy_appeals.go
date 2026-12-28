@@ -22,10 +22,14 @@ func (c *Checker) AcademySubmitAppeal(actor, attemptID, reason string) (academy.
 		return academy.Appeal{}, err
 	}
 	defer tx.Rollback()
+	if err = academyAppealActorGuard(ctx, tx, actor); err != nil {
+		return academy.Appeal{}, err
+	}
 	var learner, result string
 	err = tx.QueryRowContext(ctx, `SELECT e.identity_id::text,a.result
  FROM academy_attempts a JOIN academy_enrollments e ON e.id=a.enrollment_id
- WHERE a.id=$1::uuid FOR UPDATE OF a`, attemptID).Scan(&learner, &result)
+ WHERE a.id=$1::uuid AND NOT apgic_account_restricted(e.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED') FOR UPDATE OF a`, attemptID).Scan(&learner, &result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.Appeal{}, academy.ErrNotFound
 	}
@@ -64,17 +68,22 @@ func (c *Checker) AcademySubmitAppeal(actor, attemptID, reason string) (academy.
 }
 
 func (c *Checker) AcademyMyAppeals(actor string) ([]academy.Appeal, error) {
-	if c == nil || c.db == nil {
-		return nil, academy.ErrUnavailable
-	}
-	ctx, cancel := academyContext()
+	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,ap.reason,
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = academyAppealActorGuard(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT ap.id::text,ap.attempt_id::text,ap.state,ap.reason,
  ap.submitted_at,ap.resolved_at
  FROM academy_assessment_appeals ap
  JOIN academy_attempts a ON a.id=ap.attempt_id
  JOIN academy_enrollments e ON e.id=a.enrollment_id
- WHERE e.identity_id=$1::uuid ORDER BY ap.submitted_at DESC LIMIT 200`, actor)
+ WHERE e.identity_id=$1::uuid AND NOT apgic_account_restricted(e.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=e.identity_id AND d.state<>'REQUESTED') ORDER BY ap.submitted_at DESC LIMIT 200`, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -92,5 +101,14 @@ func (c *Checker) AcademyMyAppeals(actor string) ([]academy.Appeal, error) {
 		}
 		result = append(result, item)
 	}
-	return result, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

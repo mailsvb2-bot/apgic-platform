@@ -219,7 +219,8 @@ export function watchAcademyAppealQueue(read:(signal:AbortSignal)=>Promise<{appe
  },data=>verified(data.appeals),lost,intervalMs,deadlineMs);
 }
 export function academyAppealDefinitiveRejection(error:unknown):boolean {
- return [400,401,402,403,404,409,422].includes((error as {status:number})?.status);
+ const status=(error as {status:number})?.status;
+ return Number.isInteger(status)&&status>=300&&status<500;
 }
 
 export function academyAppealStateLabel(state:string|undefined):string{

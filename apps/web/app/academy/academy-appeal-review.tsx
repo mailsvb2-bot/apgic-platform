@@ -1,50 +1,61 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
-import {academyAppealQueuePath,academyAppealDecision,academyAppealDecisionPath,academyAppealReceiptMatches,academyAppealDefinitiveRejection,watchAcademyAppealQueue,type AcademyAppealDecision,type AcademyAppealReviewWork} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyAppealDecision,academyAppealDefinitiveRejection,watchAcademyAppealQueue,type AcademyAppealDecision,type AcademyAppealReviewWork} from "../../../../packages/contracts/src/academy-access.ts";
+import {readConfirmedAcademyAppealQueue,submitConfirmedAcademyAppeal,readConfirmedAcademyAppealReceipt,type ConfirmedAppealCommand,type ConfirmedAppealRequest} from "../../../../packages/contracts/src/academy-appeal-confirmed.ts";
 
-async function request<T>(path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+async function request<T>(path:string,signal:AbortSignal,body?:unknown,owner?:string):Promise<T>{
  const response=await fetch(path,{method:body===undefined?"GET":"POST",credentials:"same-origin",cache:"no-store",
-  headers:{"Content-Type":"application/json","Accept":"application/json"},signal,body:body===undefined?undefined:JSON.stringify(body)});
+  headers:{"Content-Type":"application/json","Accept":"application/json",...(owner?{"X-Academy-Identity":owner}:{})},redirect:"error",signal,body:body===undefined?undefined:JSON.stringify(body)});
  if(!response.ok)throw Object.assign(new Error("Проверка полномочий или решения не подтверждена."),{status:response.status});
  return response.json();
 }
 export default function AcademyAppealReview(){
  const [open,setOpen]=useState(false),[items,setItems]=useState<AcademyAppealReviewWork[]>([]);
  const [draft,setDraft]=useState<string|null>(null),[evidence,setEvidence]=useState("");
- const [pending,setPending]=useState<AcademyAppealDecision|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
- const generation=useRef(0),running=useRef(false);
+ const [pending,setPending]=useState<ConfirmedAppealCommand|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const generation=useRef(0),running=useRef(false),owner=useRef<string|undefined>(undefined);
  const close=useCallback(()=>{
-  generation.current++;running.current=false;setOpen(false);setItems([]);setDraft(null);setEvidence("");setPending(null);setBusy(false);
+  generation.current++;running.current=false;owner.current=undefined;setOpen(false);setItems([]);setDraft(null);setEvidence("");setPending(null);setBusy(false);
  },[]);
  useEffect(()=>{
   const hide=()=>{if(document.visibilityState!=="visible"){close();setNotice("");}};
-  document.addEventListener("visibilitychange",hide);
-  return ()=>{document.removeEventListener("visibilitychange",hide);generation.current++;};
+  const changed=()=>{close();setNotice("");};
+  document.addEventListener("visibilitychange",hide);window.addEventListener("apgic:client-session-established",changed);
+  return ()=>{document.removeEventListener("visibilitychange",hide);window.removeEventListener("apgic:client-session-established",changed);generation.current++;};
  },[close]);
  useEffect(()=>{
   if(!open||busy||pending)return;
   const epoch=generation.current;
-  return watchAcademyAppealQueue(signal=>request(academyAppealQueuePath,signal),
+  return watchAcademyAppealQueue(async signal=>{
+   const value=await readConfirmedAcademyAppealQueue((path,body,expected)=>request(path,signal,body,expected),owner.current);
+   if(epoch!==generation.current||signal.aborted)throw Error("ACADEMY_APPEAL_SESSION_CHANGED");
+   owner.current=value.identity;return {appeals:value.appeals};
+  },
    ()=>epoch===generation.current&&document.visibilityState==="visible",
    list=>{setItems(list);if(draft&&!list.some(item=>item.id===draft&&item.state==="UNDER_REVIEW")){setDraft(null);setEvidence("");}},
    ()=>{close();setNotice("Очередь апелляций не подтверждена. Нужны действующие полномочия независимого проверяющего.");});
  },[open,busy,pending,draft,close]);
  const submit=async(work?:AcademyAppealReviewWork,decision?:AcademyAppealDecision["input"]["decision"])=>{
   if(running.current||!open||document.visibilityState!=="visible")return;
-  let exact:AcademyAppealDecision;
-  try {exact=pending??academyAppealDecision(work!,decision!,decision==="UNDER_REVIEW"?"":evidence);}
-  catch{setNotice("Выберите решение и укажите основание.");return;}
+  let exact:ConfirmedAppealCommand;
+  const recovery=pending!==null;
+  try {
+   if(!owner.current)throw Error("ACADEMY_APPEAL_SESSION_CHANGED");
+   exact=pending??{owner:owner.current,decision:academyAppealDecision(work!,decision!,decision==="UNDER_REVIEW"?"":evidence)};
+   if(exact.owner!==owner.current)throw Error("ACADEMY_APPEAL_SESSION_CHANGED");
+  }catch{setNotice("Проверьте полномочия, решение и основание.");return;}
   running.current=true;const epoch=++generation.current;
   setPending(exact);setBusy(true);setItems([]);setDraft(null);setEvidence("");
   try{
-   const receipt=await request(academyAppealDecisionPath(exact),AbortSignal.timeout(15000),exact.input);
+   const send:ConfirmedAppealRequest=(path,body,expected)=>request(path,AbortSignal.timeout(15000),body,expected);
+   if(recovery)await readConfirmedAcademyAppealReceipt(send,exact);
+   else await submitConfirmedAcademyAppeal(send,exact);
    if(epoch!==generation.current)return;
-   if(!academyAppealReceiptMatches(exact,receipt))throw new Error("ACADEMY_UNCONFIRMED_APPEAL_RECEIPT");
-   setPending(null);setNotice(exact.input.decision==="UNDER_REVIEW"?"Апелляция принята на независимый пересмотр.":"Решение по апелляции подтверждено. Исходная оценка сохранена.");
+   setPending(null);setNotice(exact.decision.input.decision==="UNDER_REVIEW"?"Апелляция принята на независимый пересмотр.":"Решение по апелляции подтверждено. Исходная оценка сохранена.");
   }catch(error){
    if(epoch!==generation.current)return;
    if(academyAppealDefinitiveRejection(error)){close();setNotice("Решение отклонено сервером. Откройте очередь заново.");}
-   else setNotice("Ответ не подтверждён. Повторите проверку того же решения.");
+   else setNotice("Ответ не подтверждён. Проверьте сохранённое решение без повторной отправки.");
   }finally{if(epoch===generation.current){running.current=false;setBusy(false);}}
  };
  return <section aria-label="Независимый пересмотр" className="panel">
