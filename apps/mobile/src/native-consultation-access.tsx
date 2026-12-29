@@ -1,3 +1,4 @@
+import NativeConsultationTimeline from "./native-consultation-timeline.tsx";
 import NativeBookingServiceReport from "./native-booking-service-report.tsx";
 import React, {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {AppState, Linking, Pressable, Text, TextInput, View} from "react-native";
@@ -252,6 +253,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         {!bothReady ? <Text>Система ожидает готовность обеих сторон. Данные обновляются автоматически.</Text> : null}
       </> : null}
     </View> : null}
+    <NativeConsultationTimeline bookingID={bookingID} enabled={enabled} expectedRole={expectedRole} baseURL={baseURL} sessionCookie={sessionCookie} expectedIdentity={expectedIdentity}/>
     {canReport?<NativeVerifiedSpecialistFeedback key={bookingID} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={bookingID}/>:null}
     {canReport?<View style={{gap:8}} accessibilityLabel="native-consultation-feedback">
       <Text style={{fontWeight:"700"}}>Мой отклик после консультации</Text>
