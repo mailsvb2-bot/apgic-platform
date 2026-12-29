@@ -563,6 +563,53 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	if timelineResponse.Code != http.StatusOK || timelineResponse.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("post-restart owner consultation history unreadable: HTTP=%d %s", timelineResponse.Code, timelineResponse.Body.String())
 	}
+	var actualTimeline connector.ConsultationTimeline
+	if err = json.Unmarshal(timelineResponse.Body.Bytes(), &actualTimeline); err != nil ||
+		actualTimeline.BookingID != hold.BookingID || len(actualTimeline.Facts) < 8 ||
+		len(actualTimeline.Recovery) != 1 || actualTimeline.Recovery[0].Action != "FALLBACK_PROVIDER" ||
+		actualTimeline.RequiresFollowup {
+		t.Fatalf("signed provider timeline projection mismatch: %+v %v", actualTimeline, err)
+	}
+	for _, expected := range []string{intent.ClientIdentityID, stranger} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/consultations/"+hold.BookingID+"/timeline", nil)
+		r.AddCookie(sessionCookie)
+		r.Header.Set("X-Consultation-Participant-Identity", expected)
+		w := httptest.NewRecorder()
+		secondAPI.ServeHTTP(w, r)
+		if expected == intent.ClientIdentityID && w.Code != http.StatusOK ||
+			expected == stranger && w.Code != http.StatusForbidden {
+			t.Fatalf("client timeline expected participant: HTTP %d", w.Code)
+		}
+	}
+	if os.Getenv("APGIC_RUN_CONSULTATION_TIMELINE_BROWSER") == "1" {
+		other := httptest.NewRecorder()
+		secondAPI.ServeHTTP(other, httptest.NewRequest(http.MethodPost, "/v1/help-intents", strings.NewReader(`{"free_text":"synthetic timeline foreign client"}`)))
+		var foreignCookie *http.Cookie
+		for _, cookie := range other.Result().Cookies() {
+			if cookie.Name == "__Host-apgic_session" {
+				foreignCookie = cookie
+			}
+		}
+		if other.Code != http.StatusCreated || foreignCookie == nil {
+			t.Fatalf("foreign fixture entry %d", other.Code)
+		}
+		server := httptest.NewServer(secondAPI)
+		defer server.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": intent.ClientIdentityID, "ownerCookie": sessionCookie.Name + "=" + sessionCookie.Value, "foreignCookie": foreignCookie.Name + "=" + foreignCookie.Value, "booking": hold.BookingID})
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-timeline-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		chain, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(chain, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_TIMELINE_ORIGIN="+server.URL, "APGIC_TIMELINE_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("actual timeline journey: %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
 	if apiResult.State != "COMPLETED" || apiResult.ProviderInstanceID != fallbackID || apiResult.CompletionEvidenceRef != "provider-evidence/ENDED/SYSTEM" {
 		t.Fatalf("wrong HTTP restart result: %#v", apiResult)
 	}

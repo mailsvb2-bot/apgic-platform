@@ -1,7 +1,8 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
 import {requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
-import type { ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
+import {requireConsultationTimeline} from "../../../packages/contracts/src/consultation-timeline.ts";
+import type { ConsultationTimeline, ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
 export type ConsultationClientConfig=BookingClientConfig&{expectedIdentity?:string};
 export type ConsultationReadiness = ConsultationReadySnapshot;
@@ -16,7 +17,7 @@ function expectedParticipant(config:ConsultationClientConfig):Record<string,stri
  if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(config.expectedIdentity))throw Error("CONSULT_PARTICIPANT_INVALID");
  return {"X-Consultation-Participant-Identity":config.expectedIdentity};
 }
-function endpoint(config: ConsultationClientConfig, bookingID: string, endpointName: "ready" | "result" | "outcome"): string {
+function endpoint(config: ConsultationClientConfig, bookingID: string, endpointName: "ready" | "result" | "outcome" | "timeline"): string {
   if (!/^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(bookingID)) {
     throw new Error("CONSULT_BOOKING_ID_INVALID");
   }
@@ -38,7 +39,7 @@ function transportDefault(url: string, init: Parameters<Transport>[1]) {
   return fetch(url, init);
 }
 async function execute(config: ConsultationClientConfig, bookingID: string,
-  segment: "ready" | "result" | "outcome", method: "GET" | "POST",
+  segment: "ready" | "result" | "outcome" | "timeline", method: "GET" | "POST",
   request: Transport = transportDefault, body?: string): Promise<unknown> {
   const response = await request(endpoint(config, bookingID, segment), {
     method, credentials: "include", cache: "no-store",
@@ -65,6 +66,11 @@ export async function readProviderConsultationResult(config: ConsultationClientC
   request?: Transport): Promise<ConsultationResult> {
   const v = await execute(config, bookingID, "result", "GET", request);
   return requireProviderConsultationResult(v,bookingID);
+}
+export async function readConsultationTimeline(config:ConsultationClientConfig,bookingID:string,
+  request?:Transport):Promise<ConsultationTimeline> {
+  const value=await execute(config,bookingID,"timeline","GET",request);
+  return requireConsultationTimeline(value,bookingID);
 }
 export async function readClientOutcome(config:ConsultationClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
   const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
