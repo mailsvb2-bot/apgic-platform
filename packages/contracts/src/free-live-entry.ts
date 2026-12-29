@@ -11,16 +11,17 @@ export function requireFreeLiveEntryRegistration(scope:FreeLiveEntryScope,reg:Li
   !reg||reg.event_id!==scope.eventID||reg.id!==scope.registrationID||reg.identity_id!==scope.identity||
   reg.payment_verified===true||reg.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(reg.event_state??""))throw new Error("LIVE_FREE_ENTRY_UNAVAILABLE");
 }
-export function requireFreeLiveEntryGrant(value:unknown,now=Date.now()):FreeLiveEntryGrant {
+export function requireLiveEntryGrant(value:unknown,role:"attendee"|"host",now=Date.now()):FreeLiveEntryGrant {
  if(!value||typeof value!=="object")throw new Error("LIVE_FREE_ENTRY_INVALID");
  const row=value as Record<string,unknown>;
- if(row.role!=="attendee"||typeof row.join_url!=="string"||typeof row.expires_at!=="string")throw new Error("LIVE_FREE_ENTRY_INVALID");
+ if(row.role!==role||typeof row.join_url!=="string"||typeof row.expires_at!=="string")throw new Error("LIVE_FREE_ENTRY_INVALID");
  let url:URL;try{url=new URL(row.join_url);}catch{throw new Error("LIVE_FREE_ENTRY_INVALID");}
  const expiry=Date.parse(row.expires_at),fragment=new URLSearchParams(url.hash.slice(1));
  if(url.protocol!=="https:"||url.username||url.password||fragment.getAll("ucr_join").length!==1||!fragment.get("ucr_join")||
   !Number.isFinite(expiry)||expiry<=now||expiry>now+5*60_000)throw new Error("LIVE_FREE_ENTRY_INVALID");
  return {join_url:url.toString(),expires_at:row.expires_at};
 }
+export function requireFreeLiveEntryGrant(value:unknown,now=Date.now()):FreeLiveEntryGrant {return requireLiveEntryGrant(value,"attendee",now);}
 export async function requestVerifiedFreeLiveEntry(scope:FreeLiveEntryScope,current:()=>boolean,readRegistration:()=>Promise<LiveRegistration|null>,requestGrant:()=>Promise<unknown>):Promise<FreeLiveEntryGrant>{
  const verify=async()=>{if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");requireFreeLiveEntryRegistration(scope,await readRegistration());if(!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");};
  await verify();

@@ -2,6 +2,7 @@ package runtimepostgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -14,16 +15,13 @@ func (c *Checker) ReadLiveEventAttendance(ctx context.Context, actor, organizati
 	if c == nil || c.db == nil {
 		return liveevents.AttendanceSummary{}, liveevents.ErrUnavailable
 	}
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return liveevents.AttendanceSummary{}, err
+	}
+	defer tx.Rollback()
 	var owned bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM live_events e
- JOIN organization_ownerships owner ON owner.organization_id=e.organization_id
- AND owner.identity_id=$2::uuid AND owner.status='ACTIVE'
- JOIN organization_memberships member ON member.organization_id=e.organization_id
- AND member.identity_id=$2::uuid AND member.status='ACTIVE'
- JOIN organizations org ON org.id=e.organization_id AND org.status='ACTIVE'
- WHERE e.id=$1::uuid AND e.organization_id=$3::uuid
-)`, eventID, actor, organizationID).Scan(&owned)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_events e WHERE e.id=$1::uuid AND e.organization_id=$3::uuid AND `+liveOrganizerPredicate("e.organization_id", "$2::uuid")+`)`, eventID, actor, organizationID).Scan(&owned)
 	if err != nil {
 		return liveevents.AttendanceSummary{}, fmt.Errorf("check live event attendance scope: %w", err)
 	}
@@ -32,7 +30,7 @@ func (c *Checker) ReadLiveEventAttendance(ctx context.Context, actor, organizati
 	}
 	var summary liveevents.AttendanceSummary
 	summary.EventID = eventID
-	err = c.db.QueryRowContext(ctx, `SELECT
+	err = tx.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM live_event_registrations r WHERE r.event_id=$1::uuid AND r.state='REGISTERED'),
  (SELECT count(DISTINCT identity_id) FROM live_event_attendance_snapshots
   WHERE event_id=$1::uuid),
@@ -52,5 +50,8 @@ func (c *Checker) ReadLiveEventAttendance(ctx context.Context, actor, organizati
 		return liveevents.AttendanceSummary{}, fmt.Errorf("aggregate signed attendance: %w", err)
 	}
 	summary.VerifiedEvidence = summary.MediaReadyObservations > 0
+	if err = tx.Commit(); err != nil {
+		return liveevents.AttendanceSummary{}, err
+	}
 	return summary, nil
 }

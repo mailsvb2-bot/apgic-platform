@@ -46,9 +46,12 @@ func registerLiveEventSeats(mux *http.ServeMux, store LiveEventStore, sessions *
 		w.Header().Set("Cache-Control", "private, no-store")
 		return seats, actor, true
 	}
-	mux.HandleFunc("POST /v1/live-events/{eventID}/enable-reservation-only", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/enable-reservation-only", "POST /v1/live-events/{eventID}/enable-reservation-only/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		seats, actor, ok := auth(w, r)
 		if !ok {
+			return
+		}
+		if !liveOrganizerScope(w, r, store, actor, false) {
 			return
 		}
 		result, err := seats.ActivateLivePaidReservations(r.Context(), actor, r.PathValue("eventID"))

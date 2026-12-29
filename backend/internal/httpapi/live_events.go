@@ -110,7 +110,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 	registerLiveEventSeats(mux, store, sessions, sessionConfigErr)
 	registerLiveEventPurchaseHistory(mux, store, sessions, sessionConfigErr)
 	registerFreeLiveRegistrationHistory(mux, store, sessions, sessionConfigErr)
-	mux.HandleFunc("GET /v1/organizations/{organizationID}/live-events/{eventID}/attendance", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "GET /v1/organizations/{organizationID}/live-events/{eventID}/attendance", "GET /v1/organizations/{organizationID}/live-events/{eventID}/attendance/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			liveError(w, r, liveevents.ErrUnavailable)
 			return
@@ -121,6 +121,9 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if !liveOrganizerScope(w, r, store, actor, false) {
 			return
 		}
 		summary, err := store.ReadLiveEventAttendance(r.Context(), actor, r.PathValue("organizationID"), r.PathValue("eventID"))
@@ -131,7 +134,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, http.StatusOK, summary)
 	})
-	mux.HandleFunc("GET /v1/organizations/{organizationID}/live-events", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "GET /v1/organizations/{organizationID}/live-events", "GET /v1/organizations/{organizationID}/live-events/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			liveError(w, r, liveevents.ErrUnavailable)
 			return
@@ -144,12 +147,19 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		if !ok {
 			return
 		}
+		if !liveOrganizerScope(w, r, store, actor, true) {
+			return
+		}
 		events, err := store.ListOrganizationLiveEvents(r.Context(), actor, r.PathValue("organizationID"))
 		if err != nil {
 			liveError(w, r, err)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "private, no-store")
+		if liveOrganizerVersioned(r) {
+			writeJSON(w, http.StatusOK, map[string]any{"identity_id": actor, "organization_id": r.PathValue("organizationID"), "events": events})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"events": events})
 	})
 	mux.HandleFunc("GET /v1/live-events", func(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +220,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		writeJSON(w, 200, event)
 	})
 	// Owner-only publication: draft creation never silently publishes.
-	mux.HandleFunc("POST /v1/organizations/{organizationID}/live-events", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/organizations/{organizationID}/live-events", "POST /v1/organizations/{organizationID}/live-events/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		if !liveMutationAllowed(r) {
 			liveError(w, r, liveevents.ErrForbidden)
 			return
@@ -225,6 +235,9 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if !liveOrganizerScope(w, r, store, actor, false) {
 			return
 		}
 		var input liveevents.DraftInput
@@ -247,7 +260,7 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 		{"publish", liveevents.Published}, {"start", liveevents.Live}, {"complete", liveevents.Completed}, {"cancel", liveevents.Cancelled},
 	} {
 		transition := transition
-		mux.HandleFunc("POST /v1/live-events/{eventID}/"+transition.path, func(w http.ResponseWriter, r *http.Request) {
+		registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/"+transition.path, "POST /v1/live-events/{eventID}/"+transition.path+"/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 			if !liveMutationAllowed(r) {
 				liveError(w, r, liveevents.ErrForbidden)
 				return
@@ -262,6 +275,9 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			}
 			actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 			if !ok {
+				return
+			}
+			if !liveOrganizerScope(w, r, store, actor, false) {
 				return
 			}
 			// Do not mutate a remote UCR room before validating local authority and

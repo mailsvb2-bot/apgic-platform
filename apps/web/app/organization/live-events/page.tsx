@@ -1,10 +1,24 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {requireLiveEntryGrant} from "../../../../../packages/contracts/src/free-live-entry";
 import type {LiveAttendanceSummary} from "../../../../../packages/contracts/src/r9-live-events";
 
 type MediaGrant={join_url:string;expires_at:string;role:string};
+type OrganizerScope={identity:string;organization:string;generation:number};
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function ownerPath(organization:string){return `/v1/organizations/${encodeURIComponent(organization)}/live-events/owner-v1`;}
+function eventAction(id:string,action:string){return `/v1/live-events/${encodeURIComponent(id)}/${action}/owner-v1`;}
+function ownerHeaders(scope:OrganizerScope){return {"X-Live-Identity":scope.identity,"X-Live-Organization":scope.organization};}
+function validateGrant(grant:MediaGrant){try{requireLiveEntryGrant(grant,"host");return true;}catch{return false;}}
+function validOrganizerPage(data:unknown,organization:string,expected?:string):{identity_id:string;organization_id:string;events:LiveEvent[]}{
+ const row=data as {identity_id:string;organization_id:string;events:LiveEvent[]};
+ if(!row||!uuid.test(row.identity_id)||row.organization_id!==organization||(expected&&row.identity_id!==expected)||!Array.isArray(row.events))throw Error("Владелец мероприятий не подтверждён.");
+ const seen=new Set<string>();
+ for(const event of row.events){if(!event||!uuid.test(event.id)||event.organization_id!==organization||seen.has(event.id))throw Error("Список мероприятий не подтверждён.");seen.add(event.id);}
+ return row;
+}
 type Organization = { id: string; name: string };
 type Product = { id: string; name: string; status: string };
 type EventState = "DRAFT" | "PUBLISHED" | "LIVE" | "COMPLETED" | "CANCELLED";
@@ -37,7 +51,7 @@ const transitions: Partial<Record<EventState, { action: string; label: string }>
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const result = await fetch(url, { cache: "no-store", credentials: "include", ...init });
   const payload = await result.json().catch(() => ({}));
-  if (!result.ok) throw new Error(payload?.message_safe || payload?.error?.message || `Ошибка ${result.status}`);
+  if (!result.ok) throw Object.assign(new Error(payload?.message_safe || payload?.error?.message || `Ошибка ${result.status}`),{status:result.status});
   return payload as T;
 }
 export default function ManageLiveEvents() {
@@ -63,134 +77,178 @@ export default function ManageLiveEvents() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    request<{ organizations: Organization[] }>("/v1/organizations")
-      .then(r => { setOrganizations(r.organizations || []); if (r.organizations?.[0]) setOrg(r.organizations[0].id); })
-      .catch(() => setError("Для создания мероприятия нужен вход и своя организация."));
-  }, []);
-  const refresh = useCallback(async () => {
-    if (!org) { setItems([]); return; }
-    const data = await request<{ events: LiveEvent[] }>(`/v1/organizations/${encodeURIComponent(org)}/live-events`);
-    setItems(data.events || []);
-  }, [org]);
-  useEffect(() => { void refresh().catch(() => setError("Список мероприятий сейчас недоступен.")); }, [refresh]);
-  useEffect(() => {
-    let current = true;
-    setProducts([]); setProduct(""); setProductOrg("");
-    if (org && paid) {
-      request<{products: Product[]}>(`/v1/organizations/${encodeURIComponent(org)}/products`)
-        .then(r => { if (current) { setProducts((r.products || []).filter(p => p.status === "PUBLISHED")); setProductOrg(org); } })
-        .catch(() => { if (current) setError("Опубликованные продукты организации сейчас недоступны."); });
-    }
-    return () => { current = false; };
-  }, [org, paid]);
-
+  const [scope,setScope]=useState<OrganizerScope|null>(null);
+  const scopeRef=useRef<OrganizerScope|null>(null),generation=useRef(0),activeOrg=useRef(""),working=useRef(false);
+  const pendingCreate=useRef<{scope:OrganizerScope;body:string;key:string}|null>(null);
+  const clearPrivate=useCallback(()=>{
+    generation.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;
+    setScope(null);setBusy(false);setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});setProducts([]);setProduct("");setProductOrg("");setNotice("");setError("");
+    setTitle("");setDescription("");setStart("");setDuration(60);setCapacity(25);setPaid(false);setPrice("");
+  },[]);
+  const selectOrg=useCallback((value:string)=>{
+    if(activeOrg.current===value)return;
+    clearPrivate();activeOrg.current=value;setOrg(value);
+  },[clearPrivate]);
+  const loadOrganizations=useCallback(async()=>{
+    const preferred=activeOrg.current;
+    clearPrivate();activeOrg.current="";setOrg("");setOrganizations([]);
+    const current=generation.current;
+    try{
+      const data=await request<{organizations:Organization[]}>("/v1/organizations");
+      if(current!==generation.current||document.visibilityState!=="visible")return;
+      const valid=(data.organizations??[]).filter(row=>uuid.test(row.id));
+      setOrganizations(valid);const chosen=valid.find(item=>item.id===preferred)??valid[0];if(chosen){activeOrg.current=chosen.id;setOrg(chosen.id);}
+    }catch{if(current===generation.current)setError("Для создания мероприятия нужен вход и своя организация.");}
+  },[clearPrivate]);
+  useEffect(()=>{
+    void loadOrganizations();
+    const update=()=>void loadOrganizations();
+    const visible=()=>{if(document.visibilityState==="visible")update();else clearPrivate();};
+    window.addEventListener("apgic:client-session-established",update);window.addEventListener("pageshow",update);document.addEventListener("visibilitychange",visible);
+    return()=>{generation.current++;scopeRef.current=null;window.removeEventListener("apgic:client-session-established",update);window.removeEventListener("pageshow",update);document.removeEventListener("visibilitychange",visible);};
+  },[loadOrganizations,clearPrivate]);
+  const refresh=useCallback(async(expected?:OrganizerScope)=>{
+    if(!org)return;
+    const token=generation.current,requested=org;
+    const current=()=>token===generation.current&&activeOrg.current===requested&&document.visibilityState==="visible";
+    try{
+      const data=validOrganizerPage(await request<unknown>(ownerPath(requested),{headers:expected?ownerHeaders(expected):{"X-Live-Organization":requested}}),requested,expected?.identity);
+      if(!current())return;
+      const nextScope=expected??{identity:data.identity_id,organization:requested,generation:token};
+      scopeRef.current=nextScope;setScope(nextScope);setItems(data.events);
+    }catch(e){if(current()){clearPrivate();setError(e instanceof Error?e.message:"Список мероприятий недоступен.");}}
+  },[org,clearPrivate]);
+  useEffect(()=>{void refresh()},[refresh]);
+  useEffect(()=>{
+    if(!scope||!org||!paid)return;
+    let alive=true;
+    const current=()=>alive&&scopeRef.current===scope&&generation.current===scope.generation&&document.visibilityState==="visible";
+    setProducts([]);setProduct("");setProductOrg("");
+    request<{products: Product[]}>(`/v1/organizations/${encodeURIComponent(org)}/products`,{headers:ownerHeaders(scope)})
+      .then(r=>{if(current()){setProducts((r.products||[]).filter(p=>p.status==="PUBLISHED"));setProductOrg(org);}})
+      .catch(()=>{if(current())setError("Опубликованные продукты организации сейчас недоступны.");});
+    return()=>{alive=false;}
+  },[scope,org,paid]);
+  useEffect(()=>{
+    if(!Object.keys(hostGrants).length)return;
+    const timer=window.setInterval(()=>setHostGrants(old=>Object.fromEntries(Object.entries(old).filter(([,grant])=>validateGrant(grant)))),1000);
+    return()=>window.clearInterval(timer);
+  },[hostGrants]);
+  function begin(item?:LiveEvent){
+    const known=scopeRef.current;
+    if(!known||known.organization!==org||working.current||document.visibilityState!=="visible"||(item&&item.organization_id!==known.organization))return null;
+    working.current=true;setBusy(true);setError("");setNotice("");
+    const current=()=>scopeRef.current===known&&generation.current===known.generation&&document.visibilityState==="visible";
+    const read=<T,>(path:string,init:RequestInit={})=>request<T>(path,{...init,headers:{...init.headers,...ownerHeaders(known)}});
+    const fail=(e:unknown)=>{if(current()){
+      const status=(e as {status?:number})?.status;
+      if(status===401||status===403||status===404){clearPrivate();setError("Доступ организатора не подтверждён. Обновите список мероприятий.");}
+      else setError(e instanceof Error?e.message:"Действие не подтверждено.");
+    }};
+    const done=()=>{if(current()){working.current=false;setBusy(false);}};
+    return {known,current,read,fail,done};
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setError("");
-    setNotice("");
-    setBusy(true);
-    try {
-      const startDate = new Date(start);
-      if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(duration) || duration < 15 || duration > 480)
-        throw new Error("Проверьте дату и продолжительность.");
-      let priceMinor = 0;
-      if (paid) {
-        const match = /^(\d{1,9})(?:[.,](\d{1,2}))?$/.exec(price.trim());
-        if (!match || productOrg !== org || !products.some(p => p.id === product))
-          throw new Error("Выберите опубликованный продукт этой организации и укажите стоимость.");
-        priceMinor = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2,"0"));
-        if (!Number.isSafeInteger(priceMinor) || priceMinor <= 0 || priceMinor > 10000000000)
-          throw new Error("Стоимость участия должна быть больше нуля и не более 100 000 000 ₽.");
+    const op=begin();if(!op)return;
+    try{
+      const startDate=new Date(start);
+      if(!Number.isFinite(startDate.getTime())||!Number.isFinite(duration)||duration<15||duration>480)throw Error("Проверьте дату и продолжительность.");
+      let priceMinor=0;
+      if(paid){
+        const match=/^(\d{1,9})(?:[.,](\d{1,2}))?$/.exec(price.trim());
+        if(!match||productOrg!==org||!products.some(p=>p.id===product))throw Error("Выберите опубликованный продукт этой организации и укажите стоимость.");
+        priceMinor=Number(match[1])*100+Number((match[2]||"").padEnd(2,"0"));
+        if(!Number.isSafeInteger(priceMinor)||priceMinor<=0||priceMinor>10000000000)throw Error("Стоимость участия должна быть больше нуля и не более 100 000 000 ₽.");
       }
-      const data = {
-        title, description, format,
-        starts_at: startDate.toISOString(),
-        ends_at: new Date(startDate.getTime() + duration * 60000).toISOString(),
-        capacity, price_minor: priceMinor, currency: "RUB", ...(paid ? {product_id: product} : {}),
-      };
-      const result = await request<LiveEvent>(`/v1/organizations/${encodeURIComponent(org)}/live-events`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() + crypto.randomUUID() },
-        body: JSON.stringify(data),
-      });
-      setNotice(result.price_minor>0 ? `Платный черновик «${result.title}» сохранён. Публикация, бронирование места и оплата заблокированы до подключения коммерческого контура.` : `Черновик «${result.title}» создан и сохранён.`);
-      await refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать мероприятие."); }
-    finally { setBusy(false); }
+      const body=JSON.stringify({title,description,format,starts_at:startDate.toISOString(),ends_at:new Date(startDate.getTime()+duration*60000).toISOString(),capacity,price_minor:priceMinor,currency:"RUB",...(paid?{product_id:product}:{})});
+      if(pendingCreate.current&&pendingCreate.current.body!==body)throw Error("Создание предыдущего черновика не подтверждено. Восстановите исходные поля и повторите проверку, не создавая новый запрос.");
+      const attempt=pendingCreate.current??{scope:op.known,body,key:crypto.randomUUID()+crypto.randomUUID()};
+      pendingCreate.current=attempt;
+      let result:LiveEvent;
+      try{
+        result=await op.read<LiveEvent>(ownerPath(op.known.organization),{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key},body:attempt.body});
+      }catch(error){const status=(error as {status?:number})?.status;if(op.current()&&(status===400||status===409))pendingCreate.current=null;throw error;}
+      if(!op.current())return;
+      if(result.organization_id!==org||!uuid.test(result.id))throw Error("Сохранение черновика не подтверждено.");
+      pendingCreate.current=null;
+      setNotice(result.price_minor>0?`Платный черновик «${result.title}» сохранён. Публикация, бронирование места и оплата заблокированы до подключения коммерческого контура.`:`Черновик «${result.title}» создан и сохранён.`);
+      await refresh(op.known);
+    }catch(e){op.fail(e)}finally{op.done()}
   }
-  async function prepareMedia(item:LiveEvent) {
-    setBusy(true);setError("");setNotice("");
+  async function prepareMedia(item:LiveEvent){
+    const op=begin(item);if(!op)return;
     try{
-      const response=await request<{event_id:string;provider_ready:boolean;conference_bound:boolean}>(
-        `/v1/live-events/${encodeURIComponent(item.id)}/prepare-media`,{method:"POST"});
-      if(!response.provider_ready||!response.conference_bound)throw new Error("UCR не подтвердил готовность комнаты.");
-      setMediaPrepared(x=>({...x,[item.id]:true}));
-      setNotice("UCR-комната создана и проверена. Теперь можно управлять мероприятием.");
-    }catch(e){setError(e instanceof Error?e.message:"Видеопровайдер недоступен.")}
-    finally{setBusy(false)}
+      const response=await op.read<{event_id:string;provider_ready:boolean;conference_bound:boolean}>(eventAction(item.id,"prepare-media"),{method:"POST"});
+      if(!op.current())return;
+      if(response.event_id!==item.id||!response.provider_ready||!response.conference_bound)throw Error("UCR не подтвердил готовность комнаты.");
+      setMediaPrepared(x=>({...x,[item.id]:true}));setNotice("UCR-комната создана и проверена. Теперь можно управлять мероприятием.");
+    }catch(e){op.fail(e)}finally{op.done()}
   }
-  async function hostJoin(item:LiveEvent) {
-    setBusy(true);setError("");
+  async function hostJoin(item:LiveEvent){
+    const op=begin(item);if(!op)return;
+    setHostGrants(x=>{const next={...x};delete next[item.id];return next});
     try{
-      const grant=await request<MediaGrant>(`/v1/live-events/${encodeURIComponent(item.id)}/join`,{method:"POST"});
-      if(!grant.join_url)throw new Error("UCR не выдал защищённый доступ.");
+      const grant=await op.read<MediaGrant>(eventAction(item.id,"join"),{method:"POST"});
+      if(!op.current())return;
+      if(!validateGrant(grant))throw Error("Защищённый доступ ведущего не подтверждён.");
       setHostGrants(x=>({...x,[item.id]:grant}));
-    }catch(e){setError(e instanceof Error?e.message:"Сейчас невозможно подключиться.")}
-    finally{setBusy(false)}
+    }catch(e){op.fail(e)}finally{op.done()}
+  }
+  async function openHostMedia(item:LiveEvent,grant:MediaGrant){
+    const op=begin(item);if(!op)return;
+    try{
+      const data=validOrganizerPage(await op.read<unknown>(ownerPath(op.known.organization)),op.known.organization,op.known.identity);
+      if(!op.current())return;
+      if(!data.events.some(event=>event.id===item.id&&["PUBLISHED","LIVE"].includes(event.state)&&event.price_minor===0)||!validateGrant(grant))throw Error("Защищённый вход ведущего больше не подтверждён.");
+      setHostGrants(x=>{const next={...x};delete next[item.id];return next});
+      // Like attendee entry, the short-lived capability is not exposed as a
+      // reusable DOM link. The actual click follows a fresh signed owner read.
+      const link=document.createElement("a");link.href=grant.join_url;link.referrerPolicy="no-referrer";link.rel="noreferrer";document.body.appendChild(link);link.click();link.remove();
+    }catch(error){if(op.current())setHostGrants(x=>{const next={...x};delete next[item.id];return next});op.fail(error)}
+    finally{op.done()}
   }
   async function loadParticipants(item:LiveEvent){
-    setBusy(true);setError("");
+    const op=begin(item);if(!op)return;
     try{
-      const results=await request<{identities:string[]}>(
-       `/v1/live-events/${encodeURIComponent(item.id)}/participants`);
-      setParticipants(x=>({...x,[item.id]:results.identities||[]}));
-    }catch(e){setError(e instanceof Error?e.message:"Список участников недоступен.")}
-    finally{setBusy(false)}
+      const result=await op.read<{identities:string[]}>(eventAction(item.id,"participants"));
+      if(!op.current())return;
+      if(!Array.isArray(result.identities)||result.identities.some(id=>!uuid.test(id)))throw Error("Список участников не подтверждён.");
+      setParticipants(x=>({...x,[item.id]:result.identities}));
+    }catch(e){op.fail(e)}finally{op.done()}
   }
   async function moderate(item:LiveEvent,identity:string,action:"mute"|"remove"){
-    setBusy(true);setError("");
+    const op=begin(item);if(!op)return;
     try{
-      await request(`/v1/live-events/${encodeURIComponent(item.id)}/moderate`,{
-       method:"POST",headers:{"Content-Type":"application/json"},
-       body:JSON.stringify({identity_id:identity,action})
-      });
+      const result=await op.read<{confirmed:boolean;action:string}>(eventAction(item.id,"moderate"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({identity_id:identity,action})});
+      if(!op.current())return;
+      if(!result.confirmed||result.action!==action)throw Error("Действие модерации не подтверждено.");
+      if(action==="remove")setParticipants(x=>({...x,[item.id]:(x[item.id]??[]).filter(id=>id!==identity)}));
       setNotice(action==="mute"?"UCR подтвердил отключение микрофона.":"UCR удалил участника из комнаты; повторный доступ заблокирован.");
-    }catch(e){setError(e instanceof Error?e.message:"Не удалось выполнить модерацию.")}
-    finally{setBusy(false)}
+    }catch(e){op.fail(e)}finally{op.done()}
   }
-  async function syncVerifiedAttendance(item:LiveEvent) {
-    setBusy(true);setError("");
+  async function inspectAttendance(item:LiveEvent,sync=false){
+    const op=begin(item);if(!op)return;
     try{
-      const result=await request<{registered:number;provider_verified_attendees:number}>(
-        `/v1/live-events/${encodeURIComponent(item.id)}/attendance/sync`,{method:"POST"});
-      setNotice(`Подтверждено UCR: ${result.provider_verified_attendees} посещений из ${result.registered} регистраций.`);
-      const stats=await request<LiveAttendanceSummary>(
-        `/v1/organizations/${encodeURIComponent(org)}/live-events/${encodeURIComponent(item.id)}/attendance`);
-      setAttendance(x=>({...x,[item.id]:stats}));
-    }catch(e){setError(e instanceof Error?e.message:"Не удалось подтвердить посещаемость.")}
-    finally{setBusy(false)}
+      if(sync){
+        const result=await op.read<{registered:number;provider_verified_attendees:number}>(eventAction(item.id,"attendance/sync"),{method:"POST"});
+        if(!op.current())return;
+        setNotice(`Подтверждено UCR: ${result.provider_verified_attendees} посещений из ${result.registered} регистраций.`);
+      }
+      const stats=await op.read<LiveAttendanceSummary>(`/v1/organizations/${encodeURIComponent(org)}/live-events/${encodeURIComponent(item.id)}/attendance/owner-v1`);
+      if(op.current()){if(stats.event_id!==item.id)throw Error("Посещаемость не подтверждена.");setAttendance(x=>({...x,[item.id]:stats}));}
+    }catch(e){op.fail(e)}finally{op.done()}
   }
-  async function inspectAttendance(item: LiveEvent) {
-    setError("");
-    setBusy(true);
-    try {
-      const result = await request<LiveAttendanceSummary>(`/v1/organizations/${encodeURIComponent(org)}/live-events/${encodeURIComponent(item.id)}/attendance`);
-      setAttendance(current => ({ ...current, [item.id]: result }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Статистика подтверждённых посещений недоступна.");
-    } finally { setBusy(false); }
-  }
-  async function change(item: LiveEvent, action: string) {
-    setError("");
-    setNotice("");
-    setBusy(true);
-    try {
-      const updated = await request<LiveEvent>(`/v1/live-events/${encodeURIComponent(item.id)}/${action}`, { method: "POST" });
+  async function change(item:LiveEvent,action:string){
+    const op=begin(item);if(!op)return;
+    try{
+      const updated=await op.read<LiveEvent>(eventAction(item.id,action),{method:"POST"});
+      if(!op.current())return;
+      if(updated.id!==item.id||updated.organization_id!==org)throw Error("Изменение мероприятия не подтверждено.");
+      setHostGrants({});setParticipants({});setMediaPrepared({});setAttendance({});
       setNotice(`«${updated.title}»: состояние ${updated.state} подтверждено сервером.`);
-      await refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "Проверьте состояние и готовность видеосервиса."); }
-    finally { setBusy(false); }
+      await refresh(op.known);
+    }catch(e){op.fail(e)}finally{op.done()}
   }
 
   return <main className="site-shell">
@@ -207,13 +265,15 @@ export default function ManageLiveEvents() {
       <p>Встречи принадлежат организации. Публикация требует подтверждённого SFU-провайдера;
         платные предложения можно сохранять в закрытых черновиках. Продажа и бронирование мест пока недоступны.</p>
       {organizations.length > 0 && <label className="live-org-selector">Организация
-        <select value={org} onChange={e => setOrg(e.target.value)}>
+        <select value={org} onChange={e => selectOrg(e.target.value)}>
           {organizations.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
         </select>
       </label>}
       <h2>Ваши мероприятия</h2>
-      {items.length === 0 && <p>Пока нет сохранённых мероприятий.</p>}
-      <ul className="live-events-grid">{items.map(item => {
+      {scope&&items.length===0&&<p>Пока нет сохранённых мероприятий.</p>}
+      {!scope&&<p role="status">Полномочия организатора не подтверждены.</p>}
+      {org&&!scope&&<button type="button" onClick={()=>void refresh()}>Обновить мероприятия</button>}
+      <ul className="live-events-grid">{scope&&scope.organization===org&&items.map(item => {
         const paidEvent = item.price_minor > 0;
         const blocked = paidEvent && !item.paid_reservations_enabled;
         const next = blocked || (paidEvent && item.state !== "DRAFT") ? undefined : transitions[item.state];
@@ -230,7 +290,7 @@ export default function ManageLiveEvents() {
             {!paidEvent && (item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void hostJoin(item)}>Войти ведущим</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE"||item.state==="COMPLETED") &&
-             <button type="button" disabled={busy} onClick={()=>void syncVerifiedAttendance(item)}>Обновить посещаемость из UCR</button>}
+             <button type="button" disabled={busy} onClick={()=>void inspectAttendance(item,true)}>Обновить посещаемость из UCR</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE") &&
              <button type="button" disabled={busy} onClick={()=>void loadParticipants(item)}>Управление участниками</button>}
             {next && <button type="button" disabled={busy} onClick={() => void change(item, next.action)}>{next.label}</button>}
@@ -250,10 +310,10 @@ export default function ManageLiveEvents() {
             </div>)}
            </div>}
           {mediaPrepared[item.id]&&<p role="status">UCR-медиасервис подтвердил комнату.</p>}
-          {hostGrants[item.id]&&<p role="status">
-            <a href={hostGrants[item.id].join_url} target="_blank" rel="noopener noreferrer">
+          {hostGrants[item.id]&&validateGrant(hostGrants[item.id])&&<p role="status">
+            <button type="button" disabled={busy} onClick={()=>void openHostMedia(item,hostGrants[item.id])}>
               Открыть групповую медиасессию ведущего
-            </a>
+            </button>
           </p>}
           {attendance[item.id] && <p role="status">Подтверждённое посещение: {attendance[item.id].joined_participants} участников из {attendance[item.id].registered} регистраций.
             Источник: подписанные события или подтверждённая машинная API-сессия UCR; это не протокол видеозаписи.</p>}
@@ -280,7 +340,7 @@ export default function ManageLiveEvents() {
           <label>Стоимость участия, ₽<input required inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
           <p>Используйте отдельный продукт, не связанный с курсом, консультацией или другим активным мероприятием. Цена закрепляется за этим черновиком. Деньги не списываются, место не резервируется, публикация недоступна.</p>
         </>}
-        <button disabled={busy || !org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
+        <button disabled={busy || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
       </form>
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}

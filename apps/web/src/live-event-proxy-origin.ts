@@ -15,6 +15,11 @@ export function liveEventProxyOrigin(origin:string|null,publicHost:string|null,t
 // Package preparation uses the same backend Origin-vs-Host check as live
 // events. Select only the three canonical mutation shapes, never a prefix.
 const packageUUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+// Organizer draft creation predates the /live-events/* route family. The
+// exact legacy and owner-fenced POST both require the same origin normalization.
+export function liveOrganizerProxyMutation(method:string,path:string[]):boolean{
+ return method==="POST"&&(path.length===3||(path.length===4&&path[3]==="owner-v1"))&&path[0]==="organizations"&&packageUUID.test(path[1])&&path[2]==="live-events";
+}
 export function consultationPackageProxyMutation(method:string,path:string[]):boolean{
  if(path.length!==5)return false;
  if(path[0]==="organizations"&&packageUUID.test(path[1])&&path[2]==="products"&&packageUUID.test(path[3])&&path[4]==="consultation-package-terms")return method==="POST";

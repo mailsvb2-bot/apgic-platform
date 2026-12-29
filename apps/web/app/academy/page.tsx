@@ -17,6 +17,7 @@ import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
+import {readAcademyCatalogPage,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../../packages/contracts/src/academy-author-course-page";
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
@@ -77,6 +78,26 @@ export default function AcademyPage(){
  const [showCreate,setShowCreate]=useState(false);
  const [catalog,setCatalog]=useState<Course[]>([]);
  const [catalogError,setCatalogError]=useState("");
+ const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),[catalogBusy,setCatalogBusy]=useState(false),[catalogSelected,setCatalogSelected]=useState("");
+ const catalogEpoch=useRef(0),catalogSelection=useRef<AcademyCatalogSelection|null>(null),catalogStack=useRef<string[]>([]);
+ const loadCatalog=useCallback(async(selection?:AcademyCatalogSelection,previous?:string[])=>{
+  const epoch=++catalogEpoch.current;
+  if(!selection&&!catalogSelection.current){
+   const hash=window.location.hash;
+   selection=hash.startsWith("#course-")&&bankUUID.test(hash.slice(8))?{selected:hash.slice(8)}:{};
+  }
+  const target=selection??catalogSelection.current??{};
+  catalogSelection.current=target;
+  if(previous)catalogStack.current=previous;
+  setCatalogBusy(true);setCatalogError("");setCatalog([]);setCatalogNext("");setCatalogSelected(target.selected??"");
+  try{
+   const page=await readAcademyCatalogPage<Course>(path=>api<unknown>(path),target);
+   if(epoch!==catalogEpoch.current)return;
+   setCatalog(page.courses);setCatalogNext(page.next_cursor??"");setCatalogPrevious([...catalogStack.current]);
+  }catch(error){if(epoch===catalogEpoch.current){setCatalogError(error instanceof Error?error.message:"Ошибка загрузки каталога");setCatalogPrevious([]);}}
+  finally{if(epoch===catalogEpoch.current)setCatalogBusy(false);}
+ },[]);
+ useEffect(()=>()=>{catalogEpoch.current++;},[]);
  const [mine,setMine]=useState<Course[]>([]);
  const [authorNext,setAuthorNext]=useState(""),[authorPrevious,setAuthorPrevious]=useState<string[]>([]);
  const authorOwner=useRef<string|undefined>(undefined),authorAfter=useRef("");
@@ -226,10 +247,7 @@ export default function AcademyPage(){
    }
    return result;
   };
-  const publicCourses=read(api<{courses:Course[]}>("/v1/academy/courses"),result=>{
-   setCatalog(result.status==="fulfilled"?result.value.courses:[]);
-   setCatalogError(result.status==="rejected"?result.reason instanceof Error?result.reason.message:"Ошибка загрузки каталога":"");
-  },true);
+  const publicCourses=loadCatalog();
   const expectedAuthor=authorOwner.current;
   const owned=read(api<unknown>(academyAuthorCoursePagePath(authorAfter.current),undefined,expectedAuthor?{"X-Academy-Identity":expectedAuthor}:undefined).then(value=>requireAcademyAuthorCoursePage<Course>(value,expectedAuthor)),result=>{
    if(result.status==="fulfilled"){
@@ -286,7 +304,7 @@ export default function AcademyPage(){
     certificateOwner.current=r.value.identity_id;setCertificates(r.value.certificates);setCertificateNext(r.value.next_cursor??"");setCertificatesUnavailable(false);
    })
   ]);
- },[invalidateProjection,invalidateIdentityViews,clearCertificateHistory]);
+ },[invalidateProjection,invalidateIdentityViews,clearCertificateHistory,loadCatalog]);
  useEffect(()=>{
   const invalidate=()=>{if(document.visibilityState!=="visible")clearCertificateHistory();else void refresh();};
   document.addEventListener("visibilitychange",invalidate);
@@ -403,6 +421,20 @@ export default function AcademyPage(){
   if(tab==="courses"){setView("courses");if(params.get("create")==="1")setShowCreate(true);}
  },[]);
 
+ // Same-page links and browser history may change only the hash without
+ // remounting Academy. Resolve the new exact public course instead of merely
+ // scrolling the old page, and invalidate any previous protected view.
+ useEffect(()=>{
+  const changed=()=>{
+   const hash=window.location.hash;
+   const selected=hash.startsWith("#course-")&&bankUUID.test(hash.slice(8))?hash.slice(8):"";
+   if(selected&&catalogSelection.current?.selected!==selected){
+    navigationEpoch.current++;invalidateProjection();setView("catalog");void loadCatalog({selected},[]);
+   }else if(!selected&&catalogSelection.current?.selected){void loadCatalog({},[]);}
+  };
+  window.addEventListener("hashchange",changed);
+  return()=>window.removeEventListener("hashchange",changed);
+ },[invalidateProjection,loadCatalog]);
  useEffect(()=>{
   if(view!=="catalog"||catalog.length===0)return;
   const hash=window.location.hash;
@@ -444,8 +476,7 @@ export default function AcademyPage(){
    if(!validCommercialPublication(confirmed,selected)||confirmed.product_state!=="PUBLISHED"||confirmed.version_id!==state.version_id||confirmed.offer_revision!==state.offer_revision||confirmed.price_minor!==state.price_minor)throw new Error("Коммерческая публикация не подтверждена повторным чтением.");
    setCommercialPublication(confirmed);
    // Public catalog is never inferred from author-only write response.
-   const publicCatalog=await api<{courses:Course[]}>("/v1/academy/courses");
-   if(current())setCatalog(publicCatalog.courses);
+   if(current())await loadCatalog({},[]);
   }catch(error){if(current()){
    if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
    // Unknown response can be a committed publication. Reconcile read-only;
@@ -957,7 +988,8 @@ export default function AcademyPage(){
    <div className="how-grid">
     {view==="catalog"&&<section className="panel"><h2>Доступные курсы</h2>
      {catalogError?<p role="alert">Каталог временно недоступен: {catalogError}. Ваши курсы и обучения можно открыть отдельно.</p>:null}
-     {!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
+     {catalogBusy&&<p role="status">Загружаем каталог…</p>}
+     {!catalogBusy&&!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
       <article key={c.id} id={`course-${c.id}`}><h3>{c.title}</h3><p>{c.description}</p>
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
@@ -993,6 +1025,9 @@ export default function AcademyPage(){
          </div>:
          <p>Автор ещё не открыл запись на этот курс.</p>}
       </article>)}
+     {catalogPrevious.length>0&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogPrevious.at(-1)||undefined},catalogPrevious.slice(0,-1))}>Предыдущие страницы каталога</button>}
+     {catalogNext&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogNext},[...catalogPrevious,catalogSelection.current?.after??""])}>Следующие курсы каталога</button>}
+     <button type="button" disabled={busy||catalogBusy} onClick={()=>{if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);}void loadCatalog({},[]);}}>{catalogSelected?"Весь каталог":"Обновить каталог"}</button>
      <AcademyPurchaseHistory onOrders={onPurchaseHistory} onSessionLost={invalidateIdentityViews}/>
      <p>Доступ предоставляется только по подтверждённому entitlement. Если покупки нет, платформа не создаёт фиктивную оплату.</p>
     </section>}
@@ -1342,8 +1377,7 @@ export default function AcademyPage(){
       setMine(old=>old.map(item=>item.id===confirmed.id?confirmed:item));
       // Saving a price is not commercial publication. Only the public
       // catalog owner can project the newly available course.
-      try{const publicCatalog=await api<{courses:Course[]}>("/v1/academy/courses");if(current()){setCatalog(publicCatalog.courses);setCatalogError("");}}
-      catch{if(current())setCatalogError("Не удалось подтвердить актуальный публичный каталог.");}
+      if(current())await loadCatalog({},[]);
       if(!current())return;
       setOfferFeedback({kind:"success",message:saved.access_mode==="FREE"?
        (course.state==="PUBLISHED"?"Сохранено: курс доступен бесплатно.":"Сохранено: бесплатный доступ после публикации курса."):"Сохранено: "+(saved.price_minor/100).toLocaleString("ru-RU")+" ₽. Для платного курса проверьте коммерческую публикацию."});
