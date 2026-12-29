@@ -14,6 +14,19 @@ import (
 // All parties use the existing booking-reschedule owner when a proposal is
 // accepted. The proposal itself deliberately reserves no time or funds.
 func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID, id string, start time.Time) (specialist.RescheduleRequest, error) {
+	return c.proposeBookingReschedule(ctx, actor, bookingID, id, start, nil, nil)
+}
+
+// A relative-move preview is anchored to the exact appointment the participant saw.
+// Legacy absolute proposals use the same canonical owner without an anchor.
+func (c *Checker) ProposeBookingRescheduleExpected(ctx context.Context, actor, bookingID, id string, start, originalStart, originalEnd time.Time) (specialist.RescheduleRequest, error) {
+	if originalStart.IsZero() || !originalEnd.After(originalStart) {
+		return specialist.RescheduleRequest{}, specialist.ErrSlotInvalid
+	}
+	return c.proposeBookingReschedule(ctx, actor, bookingID, id, start, &originalStart, &originalEnd)
+}
+
+func (c *Checker) proposeBookingReschedule(ctx context.Context, actor, bookingID, id string, start time.Time, expectedStart, expectedEnd *time.Time) (specialist.RescheduleRequest, error) {
 	var out specialist.RescheduleRequest
 	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) || !financeUUIDPattern.MatchString(id) || start.IsZero() || start.Second() != 0 || start.Nanosecond() != 0 {
 		return out, specialist.ErrSlotInvalid
@@ -30,10 +43,10 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
 		return out, err
 	}
 	var oldActor, oldBooking string
-	var oldStart time.Time
-	err = tx.QueryRowContext(ctx, `SELECT proposed_by::text,booking_id::text,proposed_start FROM booking_reschedule_requests WHERE id=$1::uuid`, id).Scan(&oldActor, &oldBooking, &oldStart)
+	var oldStart, oldOriginalStart, oldOriginalEnd time.Time
+	err = tx.QueryRowContext(ctx, `SELECT q.proposed_by::text,q.booking_id::text,q.proposed_start,s.starts_at,s.ends_at FROM booking_reschedule_requests q JOIN booking_slots s ON s.id=q.source_slot_id WHERE q.id=$1::uuid`, id).Scan(&oldActor, &oldBooking, &oldStart, &oldOriginalStart, &oldOriginalEnd)
 	if err == nil {
-		if oldActor != actor || oldBooking != bookingID || !oldStart.Equal(start) {
+		if oldActor != actor || oldBooking != bookingID || !oldStart.Equal(start) || (expectedStart != nil && (!oldOriginalStart.Equal(*expectedStart) || !oldOriginalEnd.Equal(*expectedEnd))) {
 			return out, specialist.ErrSlotConflict
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
@@ -43,7 +56,8 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
    AND b.client_identity_id<>s.specialist_identity_id AND NOT s.retired
    AND s.tenant_scope='specialist/live' AND b.state='CONFIRMED' AND b.starts_at>clock_timestamp()+interval '15 minutes'
    AND $4::timestamptz>clock_timestamp()+interval '15 minutes' AND $4<>b.starts_at
-   AND NOT apgic_account_restricted($2::uuid)`, id, actor, bookingID, start.UTC())
+   AND NOT apgic_account_restricted($2::uuid)
+   AND ($5::timestamptz IS NULL OR (b.starts_at=$5 AND b.ends_at=$6))`, id, actor, bookingID, start.UTC(), expectedStart, expectedEnd)
 		if e != nil {
 			return out, participantRescheduleError(e)
 		}
@@ -52,6 +66,16 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
 			return out, e
 		}
 		if n != 1 {
+			if expectedStart != nil {
+				var authorized bool
+				e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b JOIN booking_slots s ON s.id=b.slot_id WHERE b.id=$1::uuid AND $2::uuid IN (b.client_identity_id,s.specialist_identity_id) AND s.tenant_scope='specialist/live' AND NOT apgic_account_restricted($2::uuid))`, bookingID, actor).Scan(&authorized)
+				if e != nil {
+					return out, e
+				}
+				if authorized {
+					return out, specialist.ErrSlotConflict
+				}
+			}
 			return out, specialist.ErrOfferNotAuthorized
 		}
 	} else {

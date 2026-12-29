@@ -383,6 +383,8 @@ export interface BookingRescheduleDecision {
 }
 
 export interface BookingRescheduleProposal {
+  expected_original_end?: string;
+  expected_original_start?: string;
   proposed_start: string;
 }
 

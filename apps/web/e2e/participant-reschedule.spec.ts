@@ -2,7 +2,7 @@ import {specialistWorkspaceFixture} from "./specialist-workspace-fixture";
 import {expect,test,type Page} from "@playwright/test";
 const booking="123e4567-e89b-42d3-a456-426614174001",identity="123e4567-e89b-42d3-a456-426614174000",key="123e4567-e89b-42d3-a456-426614174003";
 const local=(d:Date)=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
-test("client and specialist agree on exact minute without changing order or committing before approval",async({page,context})=>{
+for(const useRelative of [false,true])test(`client and specialist agree on exact minute (${useRelative?"relative":"absolute"}) without changing order or committing before approval`,async({page,context})=>{
  const start=new Date(Date.now()+48*3600000);start.setSeconds(0,0);
  let actual=start.toISOString(),original=actual,proposal:string|null=null,proposalID=key,proposer="client",state="PENDING",conflict=false,loseDecision=false,acceptances=0;
  const history:Array<{id:string;booking_id:string;original_start:string;original_end:string;proposed_start:string;created_at:string;mine:boolean;state:string}>=[];
@@ -20,7 +20,8 @@ test("client and specialist agree on exact minute without changing order or comm
   await p.route("**/v1/bookings/"+booking+"/reschedule-requests",r=>{
    if(r.request().method()==="POST"){
     if(proposal)history.unshift({...row(),proposed_start:proposal,mine:false});
-    original=actual;proposal=r.request().postDataJSON().proposed_start;proposer=role;state="PENDING";
+    const input=r.request().postDataJSON();if(useRelative){expect(input.expected_original_start).toBe(actual);expect(input.expected_original_end).toBe(ends(actual));}else expect(input.expected_original_start).toBeUndefined();
+    original=actual;proposal=input.proposed_start;proposer=role;state="PENDING";
     proposalID=r.request().headers()["idempotency-key"];expect(proposalID).toMatch(/^[a-f0-9-]{36}$/i);
     return r.fulfill({status:201,json:row()});
    }
@@ -39,7 +40,8 @@ test("client and specialist agree on exact minute without changing order or comm
  await page.goto("/personal");const toggle=page.getByRole("button",{name:/^Перенести консультацию \/ предложения: Ирина/});await expect(toggle).toHaveAttribute("aria-expanded","false");await toggle.focus();await page.keyboard.press("Enter");await expect(page.getByRole("button",{name:/^Скрыть предложения: Ирина/})).toHaveAttribute("aria-expanded","true");
  await expect(page.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
  const first=new Date(start.getTime()+60000);
- await page.getByLabel("Новая дата и время").fill(local(first));await page.getByRole("button",{name:"Предложить перенос"}).click();
+ if(useRelative){await page.getByLabel(/Минут переноса/).fill("1");await page.getByRole("button",{name:"Рассчитать новую дату"}).click();await page.getByRole("button",{name:"Предложить рассчитанный перенос"}).click();}
+ else {await page.getByLabel("Новая дата и время").fill(local(first));await page.getByRole("button",{name:"Предложить перенос"}).click();}
  await expect(page.getByText("Ожидает согласования",{exact:false})).toBeVisible();
  expect(actual).toBe(start.toISOString());await expect(page.getByRole("button",{name:"Согласиться"})).toHaveCount(0);
  await specialist.goto("/specialist");
@@ -56,7 +58,8 @@ test("client and specialist agree on exact minute without changing order or comm
  // Specialist is now the initiator and the client accepts an earlier minute.
  const earlier=new Date(first.getTime()-7*60000-24*3600000);
  await section.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
- await section.getByLabel("Новая дата и время").fill(local(earlier));await section.getByRole("button",{name:"Предложить перенос"}).click();
+ if(useRelative){await section.getByLabel(/Направление переноса/).selectOption("earlier");await section.getByLabel(/Дней переноса/).fill("1");await section.getByLabel(/Минут переноса/).fill("7");await section.getByRole("button",{name:"Рассчитать новую дату"}).click();await section.getByRole("button",{name:"Предложить рассчитанный перенос"}).click();}
+ else {await section.getByLabel("Новая дата и время").fill(local(earlier));await section.getByRole("button",{name:"Предложить перенос"}).click();}
  await expect(section.getByText("Ожидает согласования",{exact:false})).toBeVisible();expect(actual).toBe(first.toISOString());
  await expect(page.getByRole("button",{name:"Скрыть предложения"})).toBeVisible();await page.getByRole("button",{name:"Обновить предложения"}).click();const clientAccept=page.getByRole("button",{name:/^Согласиться: Ирина.+ → /});await clientAccept.focus();await page.keyboard.press("Enter");
  await expect.poll(()=>actual).toBe(earlier.toISOString());expect(acceptances).toBe(2);

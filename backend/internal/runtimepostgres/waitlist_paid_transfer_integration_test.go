@@ -979,8 +979,12 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 		t.Fatal(got)
 	}
 	proposalPath := "/v1/bookings/" + booked.ID + "/reschedule-requests"
-	propose := func(owner *http.Cookie, op string, at time.Time) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", proposalPath, strings.NewReader(fmt.Sprintf(`{"proposed_start":%q}`, at.Format(time.RFC3339))))
+	propose := func(owner *http.Cookie, op string, at time.Time, anchor ...time.Time) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"proposed_start":%q}`, at.Format(time.RFC3339))
+		if len(anchor) == 2 {
+			body = fmt.Sprintf(`{"proposed_start":%q,"expected_original_start":%q,"expected_original_end":%q}`, at.Format(time.RFC3339), anchor[0].Format(time.RFC3339), anchor[1].Format(time.RFC3339))
+		}
+		r := httptest.NewRequest("POST", proposalPath, strings.NewReader(body))
 		r.Header.Set("Idempotency-Key", op)
 		r.AddCookie(owner)
 		w := httptest.NewRecorder()
@@ -1045,13 +1049,27 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 			proposer, approver = approver, proposer
 		}
 		op := id()
-		w = propose(proposer, op, next)
+		originalEnd := current.Add(target.EndsAt.Sub(target.StartsAt))
+		if w = propose(proposer, id(), next, current.Add(time.Minute), originalEnd.Add(time.Minute)); w.Code != 409 {
+			t.Fatalf("stale relative anchor %d %s", w.Code, w.Body.String())
+		}
+		if w = propose(foreignCookie, id(), next, current, originalEnd); w.Code != 404 {
+			t.Fatalf("foreign relative proposal %d %s", w.Code, w.Body.String())
+		}
+		w = propose(proposer, op, next, current, originalEnd)
 		if w.Code != 201 {
 			t.Fatalf("proposal %d %d %s", i, w.Code, w.Body.String())
 		}
 		if !readTime().Equal(current) {
 			t.Fatal("proposal changed booking ahead of agreement")
 		}
+		if w = propose(proposer, op, next, current, originalEnd); w.Code != 201 {
+			t.Fatalf("relative replay %d %s", w.Code, w.Body.String())
+		}
+		if w = propose(proposer, op, next, current.Add(time.Minute), originalEnd.Add(time.Minute)); w.Code != 409 {
+			t.Fatalf("replay with changed anchor %d %s", w.Code, w.Body.String())
+		}
+
 		readParticipantSnapshot(proposer, current)
 		readParticipantSnapshot(approver, current)
 		readCalendar(proposer, current, 1+i)
