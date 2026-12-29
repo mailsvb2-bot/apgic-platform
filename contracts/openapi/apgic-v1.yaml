@@ -6088,6 +6088,8 @@ components:
       required: [proposed_start]
       properties:
         proposed_start: { type: string, format: date-time }
+        expected_original_start: { type: string, format: date-time, description: Required together with expected_original_end when proposing a relative shift. }
+        expected_original_end: { type: string, format: date-time, description: Original confirmed appointment end for relative shift precondition. }
     BookingRescheduleRequestKey:
       type: object
       required: [request_key]

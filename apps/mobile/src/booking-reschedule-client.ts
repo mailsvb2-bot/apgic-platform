@@ -1,5 +1,5 @@
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
-import {parseRescheduleRequest,parseRescheduleSnapshot,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {parseRescheduleRequest,parseRescheduleSnapshot,requireRelativeProposalReceipt,type RelativeRescheduleDraft,type RescheduleRequest} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 export const validRescheduleUUID=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 export type RescheduleSession={baseURL:string;sessionCookie?:string};
 export async function rescheduleJSON(s:RescheduleSession,path:string,init:RequestInit,current:()=>boolean,send:typeof fetch=fetch):Promise<unknown>{
@@ -29,10 +29,10 @@ export async function rescheduleKey(s:RescheduleSession,id:string,current:()=>bo
  if(!validRescheduleUUID(result?.request_key))throw new Error("RESCHEDULE_KEY_INVALID");
  return result.request_key;
 }
-export async function proposeReschedule(s:RescheduleSession,id:string,key:string,start:string,current:()=>boolean,send:typeof fetch=fetch){
+export async function proposeReschedule(s:RescheduleSession,id:string,key:string,start:string,current:()=>boolean,send:typeof fetch=fetch,draft?:RelativeRescheduleDraft){
  if(!validRescheduleUUID(key))throw new Error("RESCHEDULE_KEY_INVALID");
- const result=parseRescheduleRequest(await rescheduleJSON(s,reschedulePath(id),{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},body:JSON.stringify({proposed_start:start})},current,send),id);
- if(!result.mine||Date.parse(result.proposed_start)!==Date.parse(start))throw new Error("RESCHEDULE_UNCONFIRMED");return result;
+ const result=parseRescheduleRequest(await rescheduleJSON(s,reschedulePath(id),{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":key},body:JSON.stringify(draft??{proposed_start:start})},current,send),id);
+ if(!result.mine||Date.parse(result.proposed_start)!==Date.parse(start))throw new Error("RESCHEDULE_UNCONFIRMED");if(draft)requireRelativeProposalReceipt(result,draft);return result;
 }
 export async function decideReschedule(s:RescheduleSession,id:string,row:RescheduleRequest,decision:"ACCEPTED"|"DECLINED"|"CANCELLED",current:()=>boolean,send:typeof fetch=fetch){
  if(!validRescheduleUUID(row.id)||row.booking_id!==id||row.state!=="PENDING"||(decision==="CANCELLED")!==row.mine)throw new Error("RESCHEDULE_DECISION_INVALID");

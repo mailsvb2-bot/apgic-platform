@@ -116,12 +116,31 @@ func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Stor
 			return
 		}
 		var body struct {
-			ProposedStart time.Time `json:"proposed_start"`
+			ProposedStart         time.Time  `json:"proposed_start"`
+			ExpectedOriginalStart *time.Time `json:"expected_original_start"`
+			ExpectedOriginalEnd   *time.Time `json:"expected_original_end"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
-		out, err := owner.ProposeBookingReschedule(r.Context(), actor, r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.ProposedStart)
+		var out specialist.RescheduleRequest
+		var err error
+		if (body.ExpectedOriginalStart == nil) != (body.ExpectedOriginalEnd == nil) {
+			fail(w, r, specialist.ErrSlotInvalid)
+			return
+		}
+		if body.ExpectedOriginalStart != nil {
+			conditional, supported := owner.(interface {
+				ProposeBookingRescheduleExpected(context.Context, string, string, string, time.Time, time.Time, time.Time) (specialist.RescheduleRequest, error)
+			})
+			if !supported {
+				writeSpecialistError(w, r, 503, "RESCHEDULE_UNAVAILABLE", "Перенос записи недоступен.")
+				return
+			}
+			out, err = conditional.ProposeBookingRescheduleExpected(r.Context(), actor, r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.ProposedStart, *body.ExpectedOriginalStart, *body.ExpectedOriginalEnd)
+		} else {
+			out, err = owner.ProposeBookingReschedule(r.Context(), actor, r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.ProposedStart)
+		}
 		if err != nil {
 			fail(w, r, err)
 			return

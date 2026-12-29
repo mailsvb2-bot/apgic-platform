@@ -9,6 +9,7 @@ import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readNativeSpecialistWorkspace,inspectNativeSpecialistConsultation} from "../../mobile/src/native-specialist-workspace.ts";
 import {readReschedules,rescheduleKey,proposeReschedule,decideReschedule} from "../../mobile/src/booking-reschedule-client.ts";
+import {relativeRescheduleDraft} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 import {readBookingReportJourney} from "../../../packages/contracts/src/booking-service-report.ts";
 import {readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
 import {specialistWorkspaceGroups,localSpecialistMonth,specialistConsultationMayEnter} from "../../../packages/contracts/src/specialist-workspace.ts";
@@ -25,8 +26,8 @@ if(f.state==="confirmed"){
  const reschedules=await readReschedules(session,f.booking,()=>true);assert.equal(Date.parse(reschedules.booking.starts_at),Date.parse(f.start));
  const cal=await fetch(api+"/v1/bookings/"+f.booking+"/calendar.ics",{headers:{Cookie:f.seller}});assert.equal(cal.status,200);assert.equal(privateCalendarSnapshotValid(await cal.text(),"booking"),true);
  // Real existing native proposal owner -> other signed participant approves.
- const next=new Date(Date.parse(f.start)+60000).toISOString();
- const key=await rescheduleKey(session,f.booking,()=>true),proposal=await proposeReschedule(session,f.booking,key,next,()=>true);
+ const draft=relativeRescheduleDraft(reschedules.booking,"later","0","0","1"),next=draft.proposed_start;
+ const key=await rescheduleKey(session,f.booking,()=>true),proposal=await proposeReschedule(session,f.booking,key,next,()=>true,undefined,draft);
  const clientSession={baseURL:api,sessionCookie:f.client},incoming=(await readReschedules(clientSession,f.booking,()=>true)).requests.find(q=>q.id===proposal.id);
  assert.ok(incoming&&!incoming.mine);await decideReschedule(clientSession,f.booking,incoming,"ACCEPTED",()=>true);
  const moved=await inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true);
@@ -76,6 +77,33 @@ try{
      await page.getByText("Медиасервис подтвердил технический сбой.",{exact:false}).waitFor();await page.getByRole("region",{name:"Обращение по записи"}).getByRole("button",{name:"Проверить обращения"}).click();await page.getByRole("region",{name:"Обращение по записи"}).getByLabel("Тип обращения").waitFor();
     }
     await page.goto(tlsBase+"/specialist");await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();await panel.getByLabel("Месяц").fill(month);await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').waitFor();
+    if(f.state==="confirmed"){
+     const clientSession={baseURL:api,sessionCookie:f.client};
+     const relativeMove=async(item,direction,proposer,approver)=>{
+      const before=(await readReschedules(proposer,f.booking,()=>true)).booking;
+      const expected=relativeRescheduleDraft(before,direction,"0","0","1");
+      await item.getByRole("button",{name:/^Перенести консультацию \/ предложения/}).click();
+      await item.getByLabel(/Направление переноса/).selectOption(direction);
+      await item.getByLabel(/Минут переноса/).fill("1");
+      await item.getByRole("button",{name:/^Рассчитать новую дату/}).click();
+      const response=page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/reschedule-requests"));
+      await item.getByRole("button",{name:/^Предложить рассчитанный перенос/}).click();
+      const receipt=await response;assert.equal(receipt.status(),201);assert.deepEqual(receipt.request().postDataJSON(),expected);
+      const created=await receipt.json(),pending=await readReschedules(approver,f.booking,()=>true);
+      assert.equal(Date.parse(pending.booking.starts_at),Date.parse(before.starts_at));
+      const incoming=pending.requests.find(q=>q.id===created.id);assert.ok(incoming&&!incoming.mine);
+      await decideReschedule(approver,f.booking,incoming,"ACCEPTED",()=>true);
+      assert.equal(Date.parse((await readReschedules(proposer,f.booking,()=>true)).booking.starts_at),Date.parse(expected.proposed_start));
+     };
+     const specialistItem=panel.locator("li").filter({has:page.locator('a[href="/specialist/consultations/'+f.booking+'"]')});
+     await relativeMove(specialistItem,"earlier",session,clientSession);
+     await context.clearCookies();await setCookie(f.client);await page.goto(tlsBase+"/personal");
+     const clientItem=page.locator("li.personal-booking").filter({has:page.locator('a[href="/bookings/'+f.booking+'"]')});
+     await relativeMove(clientItem,"later",clientSession,session);
+     assert.equal(Date.parse((await readReschedules(session,f.booking,()=>true)).booking.starts_at),Date.parse(f.start));
+     console.log("REAL_SIGNED_WEB_BOTH_PARTICIPANTS_RELATIVE_AND_NATIVE_ACCEPT_OK",viewport.width);
+     await context.clearCookies();await setCookie(f.seller);await page.goto(tlsBase+"/specialist");await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();await panel.getByLabel("Месяц").fill(month);await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').waitFor();
+    }
    }else{
     await panel.getByText("Запись отменена",{exact:false}).waitFor();assert.equal(await panel.locator('a[href="/specialist/consultations/'+f.booking+'"]').count(),0);
    }

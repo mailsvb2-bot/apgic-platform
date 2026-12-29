@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey} from "./booking-reschedule-client.ts";
-import {localMinuteToISO,parseRescheduleSnapshot,rescheduleAppointmentChanged} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {localMinuteToISO,parseRescheduleSnapshot,rescheduleAppointmentChanged,relativeRescheduleDraft,relativeDraftMatches} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 const booking="123e4567-e89b-42d3-a456-426614174001",id="123e4567-e89b-42d3-a456-426614174002";
 const start="2027-01-02T09:37:00.000Z";
 const row={id,booking_id:booking,proposed_start:start,original_start:"2027-01-02T09:36:00Z",original_end:"2027-01-02T10:36:00Z",created_at:"2026-12-23T12:00:00Z",mine:false,state:"PENDING" as const};
@@ -43,4 +43,22 @@ test("current booking evidence wins over accepted historical proposals",async()=
  assert.throws(()=>parseRescheduleSnapshot({booking:bookingView,requests:[row]},booking),/не согласованы/);
  assert.equal(rescheduleAppointmentChanged(parseRescheduleSnapshot({booking:{...bookingView,state:"CANCELLED"},requests:[]},booking),bookingView.starts_at,bookingView.ends_at),true);
  await assert.rejects(readReschedules(session,booking,()=>true,async()=>response({},404)),/BOOKING_UNAVAILABLE/);
+});
+
+
+test("relative shift uses elapsed days, hours and minutes in both directions and binds the exact receipt",async()=>{
+ const start=new Date(Date.now()+20*86400000); start.setUTCSeconds(0,0);
+ const source={booking_id:booking,state:"CONFIRMED" as const,starts_at:start.toISOString(),ends_at:new Date(start.getTime()+3600000).toISOString()};
+ for(const direction of ["earlier","later"] as const){
+  const draft=relativeRescheduleDraft(source,direction,"3","7","21");
+  assert.equal(Date.parse(draft.proposed_start)-start.getTime(),(direction==="earlier"?-1:1)*(3*1440+7*60+21)*60000);
+  assert.equal(relativeDraftMatches(draft,source),true);
+  assert.equal(relativeDraftMatches(draft,{...source,starts_at:new Date(start.getTime()+60000).toISOString()}),false);
+  const receipt={...row,mine:true,original_start:source.starts_at,original_end:source.ends_at,proposed_start:draft.proposed_start};
+  assert.equal((await proposeReschedule(session,booking,id,draft.proposed_start,()=>true,async(_,init)=>{assert.deepEqual(JSON.parse(String(init?.body)),draft);return response(receipt,201);},draft)).state,"PENDING");
+  await assert.rejects(proposeReschedule(session,booking,id,draft.proposed_start,()=>true,async()=>response({...receipt,original_start:new Date(start.getTime()+60000).toISOString()},201),draft),/не подтвердил перенос/);
+  let calls=0;await assert.rejects(proposeReschedule(session,booking,id,draft.proposed_start,()=>true,async()=>{calls++;return response({},400);},draft));assert.equal(calls,1);
+ }
+ for(const parts of [["0","0","0"],["-1","0","0"],["0","1.5","0"],["99999999999999999999","0","0"]])assert.throws(()=>relativeRescheduleDraft(source,"later",parts[0],parts[1],parts[2]));
+ assert.throws(()=>relativeRescheduleDraft(source,"earlier","21","0","0"));
 });

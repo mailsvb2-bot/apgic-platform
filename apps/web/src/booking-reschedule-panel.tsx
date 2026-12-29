@@ -2,14 +2,15 @@
 import {useEffect,useId,useRef,useState} from "react";
 import {useAsyncControlFocus} from "./use-async-control-focus";
 import {BookingCalendarExportLink} from "./booking-calendar-export";
-import {localMinuteToISO,parseRescheduleRequest,parseRescheduleSnapshot,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleRequest,type RescheduleSnapshot,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
+import {localMinuteToISO,relativeRescheduleDraft,relativeDraftMatches,requireRelativeProposalReceipt,type RelativeRescheduleDraft,parseRescheduleRequest,parseRescheduleSnapshot,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleRequest,type RescheduleSnapshot,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
 export default function BookingReschedulePanel({bookingID,startsAt,endsAt,labelContext,onChanged,onSessionLost,onUnavailable}:{bookingID:string;startsAt:string;endsAt:string;labelContext?:string;onChanged:(appointment:RescheduleAppointment,focusInPanel?:boolean)=>void;onSessionLost?:()=>void;onUnavailable?:(bookingID:string)=>void}){
  const [open,setOpen]=useState(false),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[time,setTime]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [direction,setDirection]=useState<"earlier"|"later">("later"),[days,setDays]=useState("0"),[hours,setHours]=useState("0"),[minutes,setMinutes]=useState("0"),[relative,setRelative]=useState<RelativeRescheduleDraft|null>(null);
  const focus=useAsyncControlFocus(busy),sectionID=useId();
  const generation=useRef(0),working=useRef(false),retry=useRef<{time:string;key:string}|null>(null);
  const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
- useEffect(()=>{focus.clear();generation.current++;working.current=false;retry.current=null;setSnapshot(null);setBusy(false);setOpen(false);setError("");setTime("");return()=>{generation.current++;};},[bookingID]);
+ useEffect(()=>{focus.clear();generation.current++;working.current=false;retry.current=null;setSnapshot(null);setBusy(false);setOpen(false);setError("");setTime("");setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");return()=>{generation.current++;};},[bookingID]);
  const path="/v1/bookings/"+encodeURIComponent(bookingID)+"/reschedule-requests";
  const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
  const rows=snapshot?.requests??[];
@@ -20,12 +21,12 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,labelC
  const label=(action:string)=>action+": "+context;
  const rowLabel=(action:string,row:RescheduleRequest)=>label(action)+"; "+format(row.original_start)+" → "+format(row.proposed_start);
  function apply(value:RescheduleSnapshot){
-  focus.capture();setSnapshot(value);setError("");
+  focus.capture();setSnapshot(value);setRelative(draft=>draft&&relativeDraftMatches(draft,value.booking)?draft:null);setError("");
   const p=parent.current;
   if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking,focus.needsFallback());
  }
  function unavailable(reason:unknown){
-  focus.capture();setSnapshot(null);
+  focus.capture();setSnapshot(null);setRelative(null);
   if(reason==="SESSION"||reason==="NOT_FOUND"){
    focus.clear();generation.current++;working.current=false;setOpen(false);setBusy(false);retry.current=null;
    if(reason==="SESSION")parent.current.onSessionLost?.();
@@ -69,14 +70,18 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,labelC
   try{await operation(current);}catch(e){if(current())setError(e instanceof Error?e.message:"Не удалось выполнить действие.");}
   finally{if(current()){working.current=false;setBusy(false);}}
  }
- function propose(){
+ function calculateShift(){
+  setRelative(null);setError("");try{if(!snapshot)throw Error("Актуальное время записи не подтверждено.");setRelative(relativeRescheduleDraft(snapshot.booking,direction,days,hours,minutes));}catch(e){setError(e instanceof Error?e.message:"Не удалось рассчитать перенос.");}
+ }
+ function propose(draft?:RelativeRescheduleDraft){
   if(!active)return;
   void run(async current=>{
-   const start=localMinuteToISO(time);
-   if(retry.current?.time!==start)retry.current={time:start,key:crypto.randomUUID()};
-   const value=parseRescheduleRequest(await request(path,current,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":retry.current.key},body:JSON.stringify({proposed_start:start})}),bookingID);
+   if(draft&&!relativeDraftMatches(draft,snapshot?.booking))throw Error("Запись изменилась. Рассчитайте перенос заново.");
+   const start=draft?.proposed_start??localMinuteToISO(time), body=draft??{proposed_start:start}, operation=JSON.stringify(body);
+   if(retry.current?.time!==operation)retry.current={time:operation,key:crypto.randomUUID()};
+   const value=parseRescheduleRequest(await request(path,current,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":retry.current.key},body:operation}),bookingID);
    if(!current())return;if(Date.parse(value.proposed_start)!==Date.parse(start)||!value.mine)throw new Error("Предложение не подтверждено.");
-   retry.current=null;setTime("");await refresh(current);
+   if(draft)requireRelativeProposalReceipt(value,draft);retry.current=null;setTime("");setRelative(null);await refresh(current);
   });
  }
  function decide(row:RescheduleRequest,decision:string){
@@ -107,6 +112,15 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,labelC
   <form onSubmit={e=>{e.preventDefault();propose();}}><label>Новая дата и время <input aria-label={label("Новая дата и время")} required type="datetime-local" step={60} value={time} onChange={e=>setTime(e.target.value)}/></label>
    <button aria-label={label("Предложить перенос")} disabled={busy||!active} type="submit">Предложить перенос</button>
   </form>
+  <fieldset disabled={busy||!active}><legend>Перенести относительно текущей записи</legend>
+   <label>Направление <select aria-label={label("Направление переноса")} value={direction} onChange={e=>{setDirection(e.target.value as "earlier"|"later");setRelative(null);}}><option value="later">На более позднее время</option><option value="earlier">На более раннее время</option></select></label>
+   <label>Дней <input aria-label={label("Дней переноса")} inputMode="numeric" value={days} onChange={e=>{setDays(e.target.value);setRelative(null);}}/></label>
+   <label>Часов <input aria-label={label("Часов переноса")} inputMode="numeric" value={hours} onChange={e=>{setHours(e.target.value);setRelative(null);}}/></label>
+   <label>Минут <input aria-label={label("Минут переноса")} inputMode="numeric" value={minutes} onChange={e=>{setMinutes(e.target.value);setRelative(null);}}/></label>
+   <p>Один день = 24 часа. При смене часового пояса проверьте точную дату.</p>
+   <button type="button" aria-label={label("Рассчитать новую дату")} onClick={calculateShift}>Рассчитать новую дату</button>
+   {relative&&<><p role="status">Предлагаемое время: {format(relative.proposed_start)}</p><button type="button" aria-label={label("Предложить рассчитанный перенос")} onClick={()=>propose(relative)}>Предложить рассчитанный перенос</button></>}
+  </fieldset>
   <button type="button" aria-label={label("Обновить предложения")} disabled={busy} onClick={()=>void run(async current=>{await refresh(current);})}>Обновить предложения</button>
   {busy&&<p role="status">Проверяем…</p>}{error&&<p role="alert">{error}</p>}
   {rows.map(row=><div key={row.id}><p>{row.mine?"Ваше предложение":"Предложение второй стороны"}: {format(row.original_start)} → {format(row.proposed_start)}. {rescheduleLabels[row.state]}</p>
