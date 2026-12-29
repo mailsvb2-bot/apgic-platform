@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
+	"strings"
 	"time"
 )
 
@@ -88,37 +89,100 @@ func (c *Checker) ReadClientReservationWithdrawal(ctx context.Context, actor, ho
 	defer cancel()
 	return scanReservationWithdrawal(c.db.QueryRowContext(ctx, withdrawalSource+" AND h.id=$2::uuid", actor, hold))
 }
+
+const reservationPageEligible = ` AND s.starts_at>transaction_timestamp()
+ AND ((h.state='ACTIVE' AND h.expires_at>transaction_timestamp()) OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
+ OR (h.updated_at>transaction_timestamp()-interval '7 days' AND h.state='RELEASED') OR (b.updated_at>transaction_timestamp()-interval '7 days' AND b.state IN ('CANCELLED','EXPIRED')))`
+const reservationPageRank = `CASE WHEN (h.state='ACTIVE' OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')) THEN 0
+ WHEN (h.state='ACTIVE' OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')) IS FALSE THEN 1 ELSE 2 END`
+
+func reservationCursor(item specialist.ReservationWithdrawal) string {
+	sum := sha256.Sum256([]byte(item.Revision + "|" + item.StartsAt.UTC().Format(time.RFC3339Nano)))
+	return item.HoldID + "." + hex.EncodeToString(sum[:])
+}
+
 func (c *Checker) ListClientReservations(ctx context.Context, actor string) ([]specialist.ReservationWithdrawal, error) {
+	page, err := c.ClientReservationPage(ctx, actor, "")
+	return page.Items, err
+}
+
+// ClientReservationPage preserves active-first ordering and validates the
+// current anchor, actor and all page rows within one read snapshot. A stale
+// continuation requires a fresh list; it cannot redirect a withdrawal.
+func (c *Checker) ClientReservationPage(ctx context.Context, actor, after string) (specialist.ReservationPage, error) {
+	page := specialist.ReservationPage{Items: []specialist.ReservationWithdrawal{}}
 	if !financeUUIDPattern.MatchString(actor) {
-		return nil, specialist.ErrSlotInvalid
+		return page, specialist.ErrSlotInvalid
+	}
+	var anchorID string
+	if after != "" {
+		parts := strings.Split(after, ".")
+		if len(parts) != 2 || !financeUUIDPattern.MatchString(parts[0]) || len(parts[1]) != 64 {
+			return page, specialist.ErrSlotInvalid
+		}
+		if _, err := hex.DecodeString(parts[1]); err != nil {
+			return page, specialist.ErrSlotInvalid
+		}
+		anchorID = parts[0]
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
 	var allowed bool
-	if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities WHERE id=$1::uuid) AND NOT apgic_account_restricted($1::uuid)
  AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, actor).Scan(&allowed); err != nil {
-		return nil, err
+		return page, err
 	}
 	if !allowed {
-		return nil, specialist.ErrOfferNotAuthorized
+		return page, specialist.ErrOfferNotAuthorized
 	}
-	rows, err := c.db.QueryContext(ctx, withdrawalSource+` AND s.starts_at>clock_timestamp()
- AND ((h.state='ACTIVE' AND h.expires_at>clock_timestamp()) OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
- OR (h.updated_at>clock_timestamp()-interval '7 days' AND h.state='RELEASED') OR (b.updated_at>clock_timestamp()-interval '7 days' AND b.state IN ('CANCELLED','EXPIRED')))
- ORDER BY (h.state='ACTIVE' OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')) DESC NULLS LAST,s.starts_at,h.id LIMIT 50`, actor)
+	source := strings.Replace(withdrawalSource, "clock_timestamp()", "transaction_timestamp()", 1) + reservationPageEligible
+	args := []any{actor}
+	tail := ""
+	if anchorID != "" {
+		anchor, e := scanReservationWithdrawal(tx.QueryRowContext(ctx, source+" AND h.id=$2::uuid", actor, anchorID))
+		if errors.Is(e, specialist.ErrOfferNotAuthorized) {
+			return page, specialist.ErrSlotConflict
+		}
+		if e != nil {
+			return page, e
+		}
+		if reservationCursor(anchor) != after {
+			return page, specialist.ErrSlotConflict
+		}
+		// The anchor is already proven eligible in this exact read snapshot.
+		tail = " AND (" + reservationPageRank + ",s.starts_at,h.id) > (SELECT " + reservationPageRank + ",s.starts_at,h.id FROM booking_holds h JOIN booking_slots s ON s.id=h.slot_id LEFT JOIN bookings b ON b.hold_id=h.id WHERE h.id=$2::uuid AND h.client_identity_id=$1::uuid)"
+		args = append(args, anchorID)
+	}
+	rows, err := tx.QueryContext(ctx, source+tail+" ORDER BY "+reservationPageRank+",s.starts_at,h.id LIMIT 51", args...)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
-	defer rows.Close()
-	items := []specialist.ReservationWithdrawal{}
 	for rows.Next() {
 		item, e := scanReservationWithdrawal(rows)
 		if e != nil {
-			return nil, e
+			rows.Close()
+			return page, e
 		}
-		items = append(items, item)
+		page.Items = append(page.Items, item)
 	}
-	return items, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return page, err
+	}
+	if len(page.Items) > 50 {
+		page.Items = page.Items[:50]
+		page.NextCursor = reservationCursor(page.Items[49])
+	}
+	if err = tx.Commit(); err != nil {
+		return specialist.ReservationPage{}, err
+	}
+	return page, nil
 }
 func (c *Checker) WithdrawClientReservation(ctx context.Context, actor, hold, revision string) (specialist.ReservationWithdrawal, error) {
 	var out specialist.ReservationWithdrawal

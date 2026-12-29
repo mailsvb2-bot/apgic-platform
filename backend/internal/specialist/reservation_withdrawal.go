@@ -14,3 +14,10 @@ type ReservationWithdrawal struct {
 	Reason              string    `json:"reason"`
 	Revision            string    `json:"revision"`
 }
+
+// ReservationPage is a bounded current-owner projection. The cursor is a
+// read continuation only, never permission to withdraw or reopen a hold.
+type ReservationPage struct {
+	Items      []ReservationWithdrawal `json:"items"`
+	NextCursor string                  `json:"next_cursor"`
+}

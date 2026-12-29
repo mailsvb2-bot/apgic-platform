@@ -662,3 +662,23 @@ for(const status of [404,409,307] as const){
   await expect(page.getByText("Добро пожаловать, Черновик.",{exact:true})).toHaveCount(0);
  });
 }
+
+test("client continues beyond the reservation cap and abandons stale or foreign pages",async({page})=>{
+  const held=Array.from({length:50},(_,i)=>({hold_id:`123e4567-e89b-42d3-a456-${(1000+i).toString().padStart(12,"0")}`,booking_id:`123e4567-e89b-42d3-a456-${(2000+i).toString().padStart(12,"0")}`,booking_materialized:false,state:"HELD",starts_at:"2027-01-02T12:00:00Z",expires_at:"2027-01-01T12:00:00Z",can_withdraw:true,reason:"NO_ORDER",revision:"a".repeat(64)}));
+  const cursor=held[49].hold_id+"."+"b".repeat(64);
+  const last={...held[0],hold_id:"123e4567-e89b-42d3-a456-000000009999",state:"CANCELLED",can_withdraw:false,reason:"TERMINAL"};
+  let response:"valid"|"stale"|"foreign"="valid";let requests=0;
+  await page.route("**/v1/client/personal",r=>r.fulfill({json:makeView()}));
+  await page.route("**/v1/client/reservations**",r=>{
+    const url=new URL(r.request().url());expect(r.request().method()).toBe("GET");requests++;
+    if(!url.searchParams.has("after"))return r.fulfill({json:{identity_id:identity,items:held,next_cursor:cursor}});
+    expect(url.searchParams.get("after")).toBe(cursor);
+    if(response==="stale")return r.fulfill({status:409,json:{code:"RESERVATION_CONFLICT"}});
+    return r.fulfill({json:{identity_id:response==="foreign"?booking:identity,items:[last],next_cursor:""}});
+  });
+  await page.goto("/personal");const panel=page.getByRole("region",{name:"Управление резервом консультации"});
+  const refresh=panel.getByRole("button",{name:"Проверить резервы"}),next=panel.getByRole("button",{name:"Следующие резервы"}),withdraw=panel.getByRole("button",{name:"Снять неоплаченный резерв"});
+  await refresh.click();await expect(withdraw).toHaveCount(50);await next.click();await expect(panel.getByText("Резерв снят. Этот раздел не подтверждает возврат.",{exact:true})).toBeVisible();await expect(withdraw).toHaveCount(0);await expect(next).toHaveCount(0);
+  for(const failure of ["stale","foreign"] as const){response=failure;await refresh.click();await expect(withdraw).toHaveCount(50);await next.click();await expect(panel.getByRole("alert")).toContainText("Проверьте резерв заново");await expect(withdraw).toHaveCount(0);await expect(panel.getByText("Резерв снят. Этот раздел не подтверждает возврат.")).toHaveCount(0);}
+  expect(requests).toBe(6);
+});

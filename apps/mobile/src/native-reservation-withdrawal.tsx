@@ -1,19 +1,20 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
-import {readReservations,withdrawReservation,reservationLine,type ReservationWithdrawal,type ReservationRequest} from "../../../packages/contracts/src/reservation-withdrawal.ts";
+import {readReservations,readReservationPage,withdrawReservation,reservationLine,type ReservationWithdrawal,type ReservationRequest} from "../../../packages/contracts/src/reservation-withdrawal.ts";
 import {readPersonalSessionJSON} from "./client-personal-session.ts";
 export default function NativeReservationWithdrawal({baseURL,sessionCookie,holdID,expectedIdentity,onChanged,onResume,disabled=false}:{baseURL:string;sessionCookie?:string;holdID?:string;expectedIdentity?:string;onChanged?:(item:ReservationWithdrawal)=>void;onResume?:(item:ReservationWithdrawal)=>void;disabled?:boolean}){
- const [rows,setRows]=useState<ReservationWithdrawal[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [rows,setRows]=useState<ReservationWithdrawal[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[next,setNext]=useState(""),[incomplete,setIncomplete]=useState(false);
  const generation=useRef(0),lock=useRef(false);
- useLayoutEffect(()=>{const clear=()=>{generation.current++;lock.current=false;setRows(null);setBusy(false);setError("")};clear();const sub=AppState.addEventListener("change",state=>{if(state!=="active")clear()});return()=>{generation.current++;sub.remove()}},[baseURL,sessionCookie,holdID,expectedIdentity]);
- const run=async(item?:ReservationWithdrawal)=>{
+ useLayoutEffect(()=>{const clear=()=>{generation.current++;lock.current=false;setRows(null);setNext("");setIncomplete(false);setBusy(false);setError("")};clear();const sub=AppState.addEventListener("change",state=>{if(state!=="active")clear()});return()=>{generation.current++;sub.remove()}},[baseURL,sessionCookie,holdID,expectedIdentity]);
+ const run=async(item?:ReservationWithdrawal,after?:string)=>{
   if(disabled||lock.current||AppState.currentState!=="active")return;
-  lock.current=true;setBusy(true);setError("");setRows(null);const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
+  lock.current=true;setBusy(true);setError("");setRows(null);setNext("");setIncomplete(false);const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
   const request:ReservationRequest=(path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,{...init,signal:controller.signal},()=>current()&&!controller.signal.aborted);
   try{
    if(item){const result=await withdrawReservation(request,item);if(!current())return;setRows([result]);onChanged?.(result);}
-   else{const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
+   else if(holdID){const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
+   else{const page=await readReservationPage(request,expectedIdentity,after);if(current()){setRows(page.items);setNext(page.nextCursor);setIncomplete(!page.complete&&!page.nextCursor)}}
   }catch{if(current())setError("Не удалось подтвердить состояние. Проверьте резерв заново.")}
   finally{clearTimeout(timeout);if(current()){lock.current=false;setBusy(false)}}
  };
@@ -25,6 +26,8 @@ export default function NativeReservationWithdrawal({baseURL,sessionCookie,holdI
    {!holdID&&onResume&&(r.can_withdraw||r.state==="PENDING_PAYMENT"&&Date.parse(r.expires_at)>Date.now())?<Pressable accessibilityRole="button" disabled={disabled||busy} onPress={()=>onResume(r)}><Text>Проверить и продолжить оформление</Text></Pressable>:null}
    {r.can_withdraw&&<Pressable accessibilityRole="button" disabled={disabled||busy} onPress={()=>void run(r)} style={{minHeight:48,padding:12,borderWidth:1,borderRadius:8}}><Text>Снять неоплаченный резерв</Text></Pressable>}
   </View>)}
+  {next?<Pressable accessibilityRole="button" disabled={disabled||busy} onPress={()=>void run(undefined,next)}><Text>Следующие резервы</Text></Pressable>:null}
+  {incomplete&&<Text accessibilityRole="summary">Показана только первая часть резервов. Обновите приложение после обновления сервера.</Text>}
   {error&&<Text accessibilityRole="alert">{error}</Text>}
  </View>
 }

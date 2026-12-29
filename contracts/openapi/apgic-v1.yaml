@@ -625,6 +625,11 @@ paths:
   /v1/client/reservations:
     get:
       operationId: listClientReservations
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema: { type: string, minLength: 101, maxLength: 101 }
       description: Signed client reservations including actual pre-booking holds and recent terminal receipts. No payment action.
       security: [{ ClientSession: [] }]
       responses:
@@ -633,6 +638,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ClientReservationList' }
+        '400': { description: Invalid continuation }
+        '409': { description: Changed continuation; refresh the list }
         '401': { description: Signed client required }
         '404': { description: Owner scope unavailable }
         '503': { description: Canonical storage unavailable }
@@ -2047,6 +2054,30 @@ paths:
         '401': { description: Signed session required }
         '403': { description: Current owner or cursor denied }
         '503': { description: Readiness unavailable }
+  /v1/admin/specialists/pending:
+    get:
+      operationId: listSpecialistModerationQueue
+      description: Signed, currently granted specialist moderator only. Each read is audited. Continuation binds the exact pending anchor identity and update timestamp; refresh after a stale anchor. No public evidence access is granted.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: after, in: query, required: false, schema: { type: string, maxLength: 56 } }
+      responses:
+        '200':
+          description: Up to 50 authorized pending specialist profiles with private evidence references
+          headers:
+            X-APGIC-Admin-Identity:
+              schema: { type: string, format: uuid }
+              description: Current successfully authorized moderator identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpecialistModerationPage'
+        '400': { description: Invalid continuation }
+        '401': { description: Signed session required }
+        '403': { description: Current moderator grant required }
+        '409': { description: Queue anchor changed; refresh }
+        '503': { description: Authorization or moderation owner unavailable }
   /v1/admin/consultation-checkout-readiness:
     get:
       operationId: readAdminConsultationCheckoutReadiness
@@ -4712,6 +4743,7 @@ components:
       required: [identity_id, items]
       properties:
         identity_id: { type: string, format: uuid }
+        next_cursor: { type: string, maxLength: 101, description: Empty on the final page. }
         items:
           type: array
           maxItems: 50
@@ -5567,6 +5599,12 @@ components:
         published_topics:
           type: array
           items: { type: string }
+    SpecialistModerationPage:
+      type: object
+      required: [profiles]
+      properties:
+        profiles: { type: array, items: { $ref: '#/components/schemas/SpecialistProfile' } }
+        next_cursor: { type: string, maxLength: 56 }
     SpecialistProfileUpsertRequest:
       type: object
       additionalProperties: false
