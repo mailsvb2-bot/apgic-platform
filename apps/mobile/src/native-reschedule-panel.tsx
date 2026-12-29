@@ -1,6 +1,6 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
-import {localMinuteToISO,relativeRescheduleDraft,relativeDraftMatches,type RelativeRescheduleDraft,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
+import {absoluteRescheduleDraft,rescheduleDeviceZone,rescheduleAnchorMatches,relativeRescheduleDraft,relativeDraftMatches,requireRescheduleDecisionReceipt,type RelativeRescheduleDraft,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 import {bookingCalendarPagePath} from "../../../packages/contracts/src/booking-calendar-export.ts";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
@@ -10,8 +10,11 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  const [open,setOpen]=useState(false),[time,setTime]=useState(""),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [direction,setDirection]=useState<"earlier"|"later">("later"),[days,setDays]=useState("0"),[hours,setHours]=useState("0"),[minutes,setMinutes]=useState("0"),[relative,setRelative]=useState<RelativeRescheduleDraft|null>(null);
  const epoch=useRef(0),working=useRef(false),retry=useRef<{start:string;key:string}|null>(null);
+ const absoluteAnchor=useRef<RescheduleAppointment|null>(null);
+ const absoluteZone=useRef<string|null>(null);
+ const clearAbsolute=()=>{absoluteAnchor.current=null;absoluteZone.current=null;setTime("");};
  const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
- useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);setTime("");setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
+ useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);clearAbsolute();setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
  const session={baseURL,sessionCookie},rows=snapshot?.requests??[];
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
  const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;
@@ -20,7 +23,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  const label=(action:string)=>action+": "+context;
  const actions={ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"};
  function unavailable(cause:unknown){
-  setSnapshot(null);setRelative(null);
+  setSnapshot(null);clearAbsolute();setRelative(null);
   const reason=cause instanceof Error?cause.message:"";
   if(reason==="RESCHEDULE_SESSION_LOST"||reason==="RESCHEDULE_BOOKING_UNAVAILABLE"){
    epoch.current++;working.current=false;retry.current=null;setOpen(false);setBusy(false);
@@ -31,11 +34,13 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   }
   setError(reason==="RESCHEDULE_SESSION_LOST"?"Сессия истекла.":reason==="RESCHEDULE_BOOKING_UNAVAILABLE"?"Запись больше недоступна.":"Не удалось проверить актуальное время записи. Обновите предложения.");
  }
- const refresh=async(current:()=>boolean)=>{
+ const refresh=async(current:()=>boolean,receiptID?:string)=>{
   try{
-   const value=await readReschedules(session,bookingID,current);
+   const value=await readReschedules(session,bookingID,current,fetch,receiptID);
    if(!current())return null;
-   setSnapshot(value);setRelative(draft=>draft&&relativeDraftMatches(draft,value.booking)?draft:null);setError("");
+   const stale=absoluteAnchor.current&&!rescheduleAnchorMatches(absoluteAnchor.current,value.booking);
+  if(stale){clearAbsolute();retry.current=null;}
+  setSnapshot(value);setRelative(draft=>draft&&relativeDraftMatches(draft,value.booking)?draft:null);setError(stale?"Исходное время записи изменилось. Введите новую дату заново.":"");
    const p=parent.current;
    if(rescheduleAppointmentChanged(value,p.startsAt,p.endsAt))p.onChanged(value.booking);
    return value;
@@ -61,23 +66,36 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   }}
   finally{if(current()){working.current=false;setBusy(false);}}
  };
+ const captureAbsoluteAnchor=()=>{if(snapshot&&active&&!absoluteAnchor.current){absoluteAnchor.current={...snapshot.booking};absoluteZone.current=rescheduleDeviceZone();}};
+ const changeAbsolute=(value:string)=>{
+  // datetime-local may emit an empty intermediate value while typing. The
+  // editing episode stays anchored until explicitly invalidated or submitted.
+  if(!snapshot||!active){clearAbsolute();return;}
+  if(absoluteAnchor.current&&!rescheduleAnchorMatches(absoluteAnchor.current,snapshot.booking)){
+   clearAbsolute();retry.current=null;setError("Исходное время записи изменилось. Введите новую дату заново.");return;
+  }
+  captureAbsoluteAnchor();
+  setTime(value);
+ };
  const calculateShift=()=>{setRelative(null);setError("");try{if(!snapshot)throw Error("Актуальное время записи не подтверждено.");setRelative(relativeRescheduleDraft(snapshot.booking,direction,days,hours,minutes));}catch(cause){setError(cause instanceof Error?cause.message:"Не удалось рассчитать перенос.");}};
  const propose=(draft?:RelativeRescheduleDraft)=>void run(async current=>{
-  if(draft&&!relativeDraftMatches(draft,snapshot?.booking))throw Error("Запись изменилась. Рассчитайте перенос заново.");
-  const start=draft?.proposed_start??localMinuteToISO(time.trim().replace(" ","T")),operation=JSON.stringify(draft??{proposed_start:start});
+  if(!draft&&absoluteZone.current!==rescheduleDeviceZone()){clearAbsolute();retry.current=null;throw Error("Часовой пояс изменился. Введите новую дату заново.");}
+  const selected=draft??(absoluteAnchor.current?absoluteRescheduleDraft(absoluteAnchor.current,time.trim().replace(" ","T"),absoluteZone.current??undefined):null);
+  if(!selected||!relativeDraftMatches(selected,snapshot?.booking))throw Error("Запись изменилась. Введите новую дату или рассчитайте перенос заново.");
+  const operation=JSON.stringify(selected);
   if(retry.current?.start!==operation){const key=await rescheduleKey(session,bookingID,current);if(!current())return;retry.current={start:operation,key};}
-  await proposeReschedule(session,bookingID,retry.current!.key,start,current,undefined,draft);
-  if(!current())return;retry.current=null;setTime("");setRelative(null);await refresh(current);
+  await proposeReschedule(session,bookingID,retry.current!.key,selected,current);
+  if(!current())return;retry.current=null;clearAbsolute();setRelative(null);await refresh(current);
  });
  const decide=async(row:RescheduleRequest,decision:"ACCEPTED"|"DECLINED"|"CANCELLED",current:()=>boolean)=>{
   let problem:unknown=null;
   try{await decideReschedule(session,bookingID,row,decision,current);}catch(cause){problem=cause;}
   if(!current())return;
   if(problem instanceof Error&&["RESCHEDULE_SESSION_LOST","RESCHEDULE_BOOKING_UNAVAILABLE"].includes(problem.message))throw problem;
-  const readback=await refresh(current);
+  const readback=await refresh(current,row.id);
   if(!current())return;
   const result=readback?.requests.find(q=>q.id===row.id);
-  if(result?.state!==decision||Date.parse(result.proposed_start)!==Date.parse(row.proposed_start))throw problem??new Error("Решение пока не подтверждено сервером.");
+  try{if(!result)throw new Error("Решение пока не подтверждено сервером.");requireRescheduleDecisionReceipt(result,row,decision);}catch{throw problem??new Error("Решение пока не подтверждено сервером.");}
  };
  return <View style={{gap:7,paddingVertical:8}}>
   <Pressable accessibilityRole="button" accessibilityLabel={label(open?"Скрыть предложения":"Перенести консультацию / предложения")} accessibilityState={{expanded:open,disabled:busy,busy}} disabled={busy} style={action} onPress={()=>{if(open)setOpen(false);else{setOpen(true);void run(async current=>{await refresh(current);});}}}><Text>{open?"Скрыть предложения":"Перенести консультацию / предложения"}</Text></Pressable>
@@ -92,8 +110,8 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   {open&&<>
    {snapshot?<Text accessibilityLiveRegion="polite">Текущая запись: {format(snapshot.booking.starts_at)} — {format(snapshot.booking.ends_at)}. {snapshot.booking.state==="CONFIRMED"?"Подтверждена.":"Перенос недоступен."}</Text>:<Text>Актуальное время записи не подтверждено.</Text>}
    <Text>Новая дата и время (часовой пояс устройства). Запись и оплата сохраняются до согласия другой стороны. Перенос возможен до начала встречи с действующим защитным интервалом 15 минут.</Text>
-   <TextInput accessibilityLabel={label("Новая дата и время")} placeholder="2027-01-15 14:37" value={time} onChangeText={setTime} style={{padding:12,borderWidth:1,borderRadius:8}}/>
-   <Pressable accessibilityRole="button" accessibilityLabel={label("Предложить перенос")} accessibilityState={{disabled:busy||!active,busy}} disabled={busy||!active} style={action} onPress={()=>propose()}><Text>Предложить перенос</Text></Pressable>
+   <TextInput accessibilityLabel={label("Новая дата и время")} placeholder="2027-01-15 14:37" value={time} editable={!busy&&!!active} onFocus={captureAbsoluteAnchor} onChangeText={changeAbsolute} style={{padding:12,borderWidth:1,borderRadius:8}}/>
+   <Pressable accessibilityRole="button" accessibilityLabel={label("Предложить перенос")} accessibilityState={{disabled:busy||!active||!time,busy}} disabled={busy||!active||!time} style={action} onPress={()=>propose()}><Text>Предложить перенос</Text></Pressable>
    <Text accessibilityRole="header">Перенести относительно текущей записи</Text>
    {(["later","earlier"] as const).map(value=><Pressable key={value} accessibilityRole="radio" accessibilityState={{checked:direction===value,disabled:busy||!active}} disabled={busy||!active} style={action} onPress={()=>{setDirection(value);setRelative(null);}}><Text>{value==="later"?"На более позднее время":"На более раннее время"}</Text></Pressable>)}
    {([["Дней",days,setDays],["Часов",hours,setHours],["Минут",minutes,setMinutes]] as const).map(([name,value,set])=><View key={name}><Text>{name}</Text><TextInput accessibilityLabel={label(name+" переноса")} keyboardType="number-pad" editable={!busy&&!!active} value={value} onChangeText={v=>{set(v);setRelative(null);}} style={action}/></View>)}

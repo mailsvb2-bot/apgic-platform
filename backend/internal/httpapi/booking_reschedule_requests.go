@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/calendar"
@@ -87,7 +88,26 @@ func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Stor
 		if !ok {
 			return
 		}
-		rows, err := owner.ReadBookingRescheduleRequests(r.Context(), actor, r.PathValue("id"))
+		query, parseErr := url.ParseQuery(r.URL.RawQuery)
+		receipts, specified := query["receipt_id"]
+		if parseErr != nil || (specified && (len(receipts) != 1 || receipts[0] == "")) {
+			fail(w, r, specialist.ErrSlotInvalid)
+			return
+		}
+		var rows specialist.RescheduleSnapshot
+		var err error
+		if specified {
+			pinned, supported := owner.(interface {
+				ReadBookingRescheduleRequestsWithReceipt(context.Context, string, string, string) (specialist.RescheduleSnapshot, error)
+			})
+			if !supported {
+				writeSpecialistError(w, r, 503, "RESCHEDULE_UNAVAILABLE", "Перенос записи недоступен.")
+				return
+			}
+			rows, err = pinned.ReadBookingRescheduleRequestsWithReceipt(r.Context(), actor, r.PathValue("id"), receipts[0])
+		} else {
+			rows, err = owner.ReadBookingRescheduleRequests(r.Context(), actor, r.PathValue("id"))
+		}
 		if err != nil {
 			fail(w, r, err)
 			return

@@ -9,6 +9,8 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readNativeRegistrationScope,changeNativeFreeRegistration} from "../../mobile/src/native-live-registration-client.ts";
+import {readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory} from "../../mobile/src/native-purchased-entitlements.ts";
+import {sameFreeRegistrationEpisode} from "../../../packages/contracts/src/free-live-registration.ts";
 
 const api=process.env.APGIC_FREE_LIVE_REGISTRATION_ORIGIN;
 const fixture=JSON.parse(process.env.APGIC_FREE_LIVE_REGISTRATION_FIXTURE||"null");
@@ -27,15 +29,29 @@ const lost=async(url,init)=>{
 };
 const registered=await changeNativeFreeRegistration(session,event,scope,"registrations",current,lost);
 assert.equal(registered.state,"REGISTERED");assert.equal(writes,1);
-scope=await readNativeRegistrationScope(session,event,current);
-assert.equal(scope.registration.id,registered.id);
-assert.equal((await changeNativeFreeRegistration(session,event,scope,"unregister",current,lost)).state,"CANCELLED");
+const history=async()=>await readNativeEntitlementHistory(session,identity,"free-live-event-registrations","",current);
+const before=await history();
+const clicked=before.page.items.find(item=>sameFreeRegistrationEpisode(item,registered));
+assert.ok(clicked);assert.equal(clicked.registration_state,"REGISTERED");
+const withdrawn=await cancelNativeFreeRegistrationFromHistory(session,identity,"",clicked,current,lost);
+assert.equal(withdrawn.page.items.find(item=>sameFreeRegistrationEpisode(item,clicked)).registration_state,"CANCELLED");
 assert.equal(writes,2);
-await assert.rejects(changeNativeFreeRegistration({baseURL:api,sessionCookie:fixture.foreign_cookie},event,scope,"unregister",current,async(url,init)=>{
- if(init?.method==="POST")assert.fail("foreign native mutation");
+const noWrite=async(url,init)=>{
+ if(init?.method==="POST")assert.fail("stale or foreign native mutation");
  return fetch(url,init);
-}));
-console.log("REAL_SIGNED_NATIVE_FREE_REGISTRATION_ACK_RECOVERY_OK");
+};
+scope=await readNativeRegistrationScope(session,event,current);
+const again=await changeNativeFreeRegistration(session,event,scope,"registrations",current,lost);
+assert.equal(writes,3);assert.equal(again.id,registered.id);assert.ok(!sameFreeRegistrationEpisode(again,clicked));
+await assert.rejects(cancelNativeFreeRegistrationFromHistory(session,identity,"",clicked,current,noWrite));
+const currentClicked=(await history()).page.items.find(item=>sameFreeRegistrationEpisode(item,again));
+assert.ok(currentClicked);
+await assert.rejects(cancelNativeFreeRegistrationFromHistory({baseURL:api,sessionCookie:fixture.foreign_cookie},identity,"",currentClicked,current,noWrite));
+assert.equal(writes,3);
+const currentCanceled=await cancelNativeFreeRegistrationFromHistory(session,identity,"",currentClicked,current,lost);
+assert.equal(currentCanceled.page.items.find(item=>sameFreeRegistrationEpisode(item,again)).registration_state,"CANCELLED");
+assert.equal(writes,4);
+console.log("REAL_SIGNED_NATIVE_FREE_REGISTRATION_HISTORY_CANCEL_AND_ACK_RECOVERY_OK");
 
 const port=43375,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43376";
 const temp=mkdtempSync(join(tmpdir(),"apg-free-registration-tls-"));
@@ -74,7 +90,15 @@ try {
     });
    }
    await joinButton.click();await cancelButton.waitFor();await page.getByText("Текущая регистрация подтверждена.",{exact:true}).waitFor();assert.equal(posts,1);
+   await page.goto(tlsBase+"/personal");
+   const personalHistory=page.getByRole("region",{name:"Мои бесплатные мероприятия"});
+   await personalHistory.getByRole("button",{name:"Проверить мероприятия"}).click();
+   const selectedEvent=personalHistory.getByRole("link",{name:"Открыть мероприятие"}).and(personalHistory.locator('a[href="/live-events/'+event+'"]'));
+   await selectedEvent.click();await cancelButton.waitFor();
    await cancelButton.click();await joinButton.waitFor();await page.getByText("Текущая регистрация отменена.",{exact:true}).waitFor();assert.equal(posts,2);
+   await page.goto(tlsBase+"/personal");await personalHistory.getByRole("button",{name:"Проверить мероприятия"}).click();
+   await personalHistory.getByText("Вы отменили регистрацию.",{exact:true}).waitFor();
+   await selectedEvent.click();await joinButton.waitFor();
    await page.unroute("**"+path+"/registrations/conditional-v1");await page.unroute("**"+path+"/unregister/conditional-v1");
    // A concurrent account switch during the actual POST response cannot
    // expose the previous user's record or acknowledge it in the new view.

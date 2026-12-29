@@ -206,3 +206,58 @@ test("native exact subscription timeline never returns a stale owner, foreign cu
  await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async url=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,404)),/UNAVAILABLE/);
  await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,identity,()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():page)),/INVALID/);
 });
+
+test("native history cancels only the exact signed upcoming free registration and reconciles lost ACK",async()=>{
+ const {cancelNativeFreeRegistrationFromHistory}=await import("./native-purchased-entitlements.ts");
+ const {freeLiveMayCancel}=await import("../../../packages/contracts/src/free-live-registration-history.ts");
+ const stamp="2030-01-01T10:00:00.123456Z",newer="2030-01-01T10:00:00.123457Z";
+ const selected={id:identity,event_id:other,title:"Мероприятие",starts_at:"2035-01-01T11:00:00Z",ends_at:"2035-01-01T12:00:00Z",registered_at:stamp,event_state:"PUBLISHED" as const,registration_state:"REGISTERED" as const};
+ assert.equal(freeLiveMayCancel(selected,Date.parse(selected.starts_at)-1),true);
+ assert.equal(freeLiveMayCancel(selected,Date.parse(selected.starts_at)),false);
+ for(const state of ["LIVE","COMPLETED","CANCELLED"] as const)assert.equal(freeLiveMayCancel({...selected,event_state:state}),false);
+ assert.equal(freeLiveMayCancel({...selected,registration_state:"CANCELLED"}),false);
+ const scenarios=["success","new-history","new-scope","old-read","old-write","foreign","elapsed","stale-view","unconfirmed"] as const;
+ for(const scenario of scenarios){
+  let posts=0,historyReads=0,registrationReads=0,active=true;
+  const input=scenario==="elapsed"?{...selected,starts_at:"2020-01-01T11:00:00Z"}:selected;
+  const send:typeof fetch=async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+   if(path==="/v1/client/personal"){
+    return reply(personal(scenario==="foreign"?other:identity));
+   }
+   if(path==="/v1/live-events/me/registrations"){
+    historyReads++;
+    const row={...selected,registered_at:scenario==="new-history"?newer:stamp,registration_state:posts&&scenario!=="unconfirmed"?"CANCELLED":"REGISTERED"};
+    return reply({identity_id:identity,observed_at:timestamp,items:[row]});
+   }
+   if(path==="/v1/live-events/"+other+"/registration"){
+    registrationReads++;
+    if(scenario==="stale-view"){active=false;}
+    return Response.json({id:identity,event_id:other,identity_id:identity,state:posts?"CANCELLED":"REGISTERED",registered_at:scenario==="new-scope"?newer:stamp,event_state:"PUBLISHED"},{headers:{"X-Live-Registration-Conditional":scenario==="old-read"?"":"v1"}});
+   }
+   assert.equal(path,"/v1/live-events/"+other+"/unregister/conditional-v1");
+   assert.equal(init?.method,"POST");assert.equal(new Headers(init?.headers).get("X-Live-Registration"),identity);
+   assert.equal(new Headers(init?.headers).get("X-Live-Registered-At"),stamp);
+   assert.equal(new Headers(init?.headers).get("X-Live-Identity"),identity);
+   posts++;
+   if(scenario==="old-write")return new Response(null,{status:404});
+   throw Error("synthetic lost successful acknowledgement");
+  };
+  const action=cancelNativeFreeRegistrationFromHistory(session,identity,"",input,()=>active,send);
+  if(scenario==="success"){
+   const confirmed=await action;
+   assert.equal(posts,1);assert.equal(historyReads,2);assert.equal(registrationReads,3);
+   assert.equal(confirmed.page.items[0].registration_state,"CANCELLED");
+  }else{
+   const expected={
+    "new-history":/LIVE_FREE_HISTORY_CHANGED/,"new-scope":/LIVE_FREE_HISTORY_CHANGED/,
+    "old-read":/LIVE_REGISTRATION_CONDITIONAL_UNAVAILABLE/,"old-write":/LIVE_REGISTRATION_UNAVAILABLE/,
+    foreign:/ENTITLEMENT_SESSION_CHANGED/,elapsed:/LIVE_FREE_HISTORY_CHANGED/,
+    "stale-view":/LIVE_REGISTRATION_SESSION_CHANGED/,"unconfirmed":/LIVE_FREE_HISTORY_UNCONFIRMED/
+   };
+   await assert.rejects(action,expected[scenario],scenario);
+   assert.equal(posts,["old-write","unconfirmed"].includes(scenario)?1:0,scenario);
+  }
+ }
+});
