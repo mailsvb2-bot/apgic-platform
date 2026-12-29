@@ -104,8 +104,15 @@ try{
    await panel.getByText("Расписание изменилось или время больше недоступно. Обновите календарь.",{exact:true}).waitFor();
    assert.equal((await nativeRead(from)).find(row=>row.slot_id===before.slot_id).slot_created_at,recreated.slot_created_at);
    assert.equal(await exact(attempted),null);
+   const blocked=panel.getByRole("button",{name:"Добавить свободное время"});
+   assert.equal(await blocked.isDisabled(),true);
+   const unavailable=panel.locator("#specialist-calendar-unverified-reason");
+   assert.equal(await unavailable.isVisible(),true);
+   assert.equal(await unavailable.innerText(),"Расписание не подтверждено. Нажмите «Обновить», чтобы снова открыть изменение свободного времени.");
+   assert.equal(await blocked.getAttribute("aria-describedby"),await unavailable.getAttribute("id"));
    await panel.getByRole("button",{name:"Обновить",exact:true}).click();
    await item.getByRole("button",{name:"Изменить",exact:true}).click();
+   assert.equal(await unavailable.count(),0);
    const next=new Date(Date.parse(from)+90*60000).toISOString();
    await panel.getByLabel("Начало",{exact:true}).fill(calendarLocalDateTime(next,zone).slice(0,16));
    await panel.getByLabel("Окончание",{exact:true}).fill(calendarLocalDateTime(endOf(next),zone).slice(0,16));

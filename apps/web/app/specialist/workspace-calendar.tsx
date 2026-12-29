@@ -250,6 +250,9 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
       owner's safe error and blocked control. Never display this after an
       identity/scope transition which clears identity and mutation state. */}
   {!overview&&identity&&zone&&mutationError?<p role="alert">{mutationError}</p>:null}
-  {!overview&&identity&&zone&&!scopeVerified&&!loading?<button type="button" disabled>Добавить свободное время</button>:null}
+  {!overview&&identity&&zone&&!scopeVerified&&!loading?<>
+   <p id="specialist-calendar-unverified-reason">Расписание не подтверждено. Нажмите «Обновить», чтобы снова открыть изменение свободного времени.</p>
+   <button type="button" disabled aria-describedby="specialist-calendar-unverified-reason">Добавить свободное время</button>
+  </>:null}
  </section>;
 }

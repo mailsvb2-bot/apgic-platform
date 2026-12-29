@@ -553,13 +553,18 @@ test("specialist calendar creates a slot through the canonical offer and reads i
   await section.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(section.getByRole("alert")).toContainText("Расписание изменилось");
   await expect(section.getByRole("button", { name: "Создать", exact: true })).toHaveCount(0);
-  await expect(section.getByRole("button", { name: "Добавить свободное время" })).toBeDisabled();
+  const blockedCreate=section.getByRole("button", { name: "Добавить свободное время" });
+  await expect(blockedCreate).toBeDisabled();
+  const blockedReason="Расписание не подтверждено. Нажмите «Обновить», чтобы снова открыть изменение свободного времени.";
+  await expect(section.getByText(blockedReason,{exact:true})).toBeVisible();
+  await expect(blockedCreate).toHaveAccessibleDescription(blockedReason);
   await expect(section.getByLabel("Месяц")).toBeDisabled();
   await expect(section.getByText("Редактируемое время (1)")).toHaveCount(0);
   // Only an explicit fresh owner/policy read admits the next mutation.
   await section.getByRole("button", { name: "Обновить", exact:true }).click();
   await expect(section.getByRole("button", { name: "Добавить свободное время" })).toBeEnabled();
   await expect(section.getByText("Редактируемое время (1)")).toBeVisible();
+  await expect(section.getByText(blockedReason,{exact:true})).toHaveCount(0);
   expect(writes).toBe(3);
   expect(legacyWrites).toBe(0);
 });
