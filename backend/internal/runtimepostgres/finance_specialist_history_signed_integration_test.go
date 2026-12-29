@@ -322,6 +322,7 @@ func TestSignedSpecialistFinanceHistoryJourney(t *testing.T) {
 		t.Logf("%s", output)
 	}
 	browser("PROVIDER_PAID_OUT")
+	proveDiscrepancyQueueJourney(t, store, result.SettlementInstructionID, signed)
 	rejection := final
 	rejection.EvidenceKind, rejection.BankStatus = "PAYOUT_FAILED", "REJECTED"
 	signed(rejection, true, 200)

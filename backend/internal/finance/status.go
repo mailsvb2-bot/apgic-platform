@@ -101,6 +101,16 @@ type OpenDiscrepancy struct {
 	CreatedAt               time.Time `json:"created_at"`
 }
 
+// OpenDiscrepancyPage reports the whole queue count at the same database
+// snapshot as this bounded page. The cursor identifies an immutable row,
+// including one resolved since the previous read.
+type OpenDiscrepancyPage struct {
+	Items              []OpenDiscrepancy `json:"items"`
+	TotalOpen          int64             `json:"total_open"`
+	NextCursor         string            `json:"next_cursor"`
+	OperatorIdentityID string            `json:"operator_identity_id,omitempty"`
+}
+
 var (
 	ErrProviderEventSequenceGap   = errors.New("provider event stream sequence gap")
 	ErrProviderEventSequenceStale = errors.New("provider event stream sequence is stale")

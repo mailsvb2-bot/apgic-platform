@@ -1016,6 +1016,9 @@ export interface FinanceOpenDiscrepancy {
 
 export interface FinanceOpenDiscrepancyList {
   items: Array<FinanceOpenDiscrepancy>;
+  next_cursor?: string;
+  operator_identity_id?: string;
+  total_open?: number;
 }
 
 export interface FinanceOrderStatus {

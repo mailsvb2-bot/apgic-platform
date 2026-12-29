@@ -35,8 +35,15 @@ func (s *testFinanceOpsStore) FinanceMFAActiveAt(_ context.Context, _ string, _ 
 	return s.factorActive, nil
 }
 
-func (s *testFinanceOpsStore) ListOpenFinanceDiscrepancies(context.Context, int) ([]finance.OpenDiscrepancy, error) {
-	return []finance.OpenDiscrepancy{{DiscrepancyID: "00000000-0000-4000-8000-0000000000d1", Kind: "PROVIDER_LEDGER_MISMATCH", Currency: "RUB"}}, nil
+func (s *testFinanceOpsStore) ListOpenFinanceDiscrepanciesPage(_ context.Context, limit int, after string) (finance.OpenDiscrepancyPage, error) {
+	const id = "00000000-0000-4000-8000-0000000000d1"
+	if after != "" {
+		if after != id {
+			return finance.OpenDiscrepancyPage{}, finance.ErrResolutionInvalid
+		}
+		return finance.OpenDiscrepancyPage{Items: []finance.OpenDiscrepancy{}, TotalOpen: 1}, nil
+	}
+	return finance.OpenDiscrepancyPage{Items: []finance.OpenDiscrepancy{{DiscrepancyID: id, Kind: "PROVIDER_LEDGER_MISMATCH", Currency: "RUB"}}, TotalOpen: 1}, nil
 }
 
 func (s *testFinanceOpsStore) ReadFinanceDiscrepancy(_ context.Context, id string) (finance.DiscrepancyReadback, error) {
@@ -125,6 +132,18 @@ func TestFinanceDiscrepancyResolutionRequiresGrantStepUpAndAudit(t *testing.T) {
 		if rec := do(http.MethodGet, list+validLimit, "", operatorCookie); rec.Code != http.StatusOK {
 			t.Fatalf("valid finance queue limit %q rejected: %d %s", validLimit, rec.Code, rec.Body.String())
 		}
+	}
+	for _, invalid := range []string{"?after=", "?after=bad", "?after=x&after=y", "?after=%zz", "?after=00000000-0000-4000-8000-0000000000d2"} {
+		if rec := do(http.MethodGet, list+invalid, "", operatorCookie); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid cursor admitted %q: %d %s", invalid, rec.Code, rec.Body.String())
+		}
+	}
+	cursor := list + "?after=00000000-0000-4000-8000-0000000000d1"
+	if rec := do(http.MethodGet, cursor, "", operatorCookie); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total_open":1`) || !strings.Contains(rec.Body.String(), `"items":[]`) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("operator continuation failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, cursor, "", strangerCookie); rec.Code != 403 {
+		t.Fatalf("ungranted continuation: %d", rec.Code)
 	}
 	if rec := do(http.MethodGet, readback, "", strangerCookie); rec.Code != http.StatusForbidden {
 		t.Fatalf("ungranted readback: %d", rec.Code)

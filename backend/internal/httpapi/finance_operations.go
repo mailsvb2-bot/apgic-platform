@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ import (
 type FinanceOperationsStore interface {
 	audit.Appender
 	ActiveFinanceOperatorGrant(context.Context, string, time.Time) (string, bool, error)
-	ListOpenFinanceDiscrepancies(context.Context, int) ([]finance.OpenDiscrepancy, error)
+	ListOpenFinanceDiscrepanciesPage(context.Context, int, string) (finance.OpenDiscrepancyPage, error)
 	ReadFinanceDiscrepancy(context.Context, string) (finance.DiscrepancyReadback, error)
 	ResolveFinanceDiscrepancy(context.Context, finance.DiscrepancyResolutionRequest) (finance.DiscrepancyResolution, error)
 }
@@ -85,6 +86,14 @@ func authorizeFinanceOperator(
 	correlation := strings.TrimSpace(r.Header.Get("X-Correlation-Id"))
 	if correlation == "" {
 		correlation = "authz:" + auditID
+	}
+	// New clients bind pages, exact readbacks and decisions to the operator
+	// proven by the first signed read. A changed identity is an audited
+	// denial, even if the new identity also holds a finance grant.
+	if action == financeOpsActionList || action == financeOpsActionResolve {
+		if values := r.Header.Values("X-Finance-Identity"); len(values) != 0 && (len(values) != 1 || values[0] != identityID) {
+			granted = false
+		}
 	}
 	principal := authz.Principal{ID: identityID, TenantID: financeOpsTenant, SessionRef: sessionRef, Permissions: map[string]struct{}{}}
 	if granted {
@@ -215,15 +224,22 @@ func registerFinanceOperations(
 		}
 	})
 	mux.HandleFunc("GET /v1/finance/operations/discrepancies", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := authorizeFinanceOperator(w, r, store, sessions, stepUp, sessionConfigErr, now,
-			financeOpsActionList, authz.RiskNormal, "discrepancies"); !ok {
+		op, ok := authorizeFinanceOperator(w, r, store, sessions, stepUp, sessionConfigErr, now,
+			financeOpsActionList, authz.RiskNormal, "discrepancies")
+		if !ok {
 			return
 		}
 		// Pagination bounds are part of the privileged operations contract.
 		// Never silently reinterpret malformed values as a default, and do
 		// not let callers request an unbounded financial evidence scan.
+		w.Header().Set("Cache-Control", "no-store")
+		query, parseErr := url.ParseQuery(r.URL.RawQuery)
+		if parseErr != nil {
+			writeDemandError(w, r, http.StatusBadRequest, "FINANCE_DISCREPANCY_CURSOR_INVALID", "Некорректная страница расхождений.", false, nil)
+			return
+		}
 		limit := 50
-		if values, supplied := r.URL.Query()["limit"]; supplied {
+		if values, supplied := query["limit"]; supplied {
 			if len(values) != 1 || values[0] == "" {
 				writeDemandError(w, r, http.StatusBadRequest, "FINANCE_DISCREPANCY_LIMIT_INVALID", "Некорректный лимит списка расхождений.", false, nil)
 				return
@@ -235,13 +251,25 @@ func registerFinanceOperations(
 			}
 			limit = parsed
 		}
-		items, err := store.ListOpenFinanceDiscrepancies(r.Context(), limit)
+		after := ""
+		if values, supplied := query["after"]; supplied {
+			if len(values) != 1 || values[0] == "" {
+				writeDemandError(w, r, http.StatusBadRequest, "FINANCE_DISCREPANCY_CURSOR_INVALID", "Некорректная страница расхождений.", false, nil)
+				return
+			}
+			after = values[0]
+		}
+		page, err := store.ListOpenFinanceDiscrepanciesPage(r.Context(), limit, after)
+		if errors.Is(err, finance.ErrResolutionInvalid) {
+			writeDemandError(w, r, http.StatusBadRequest, "FINANCE_DISCREPANCY_CURSOR_INVALID", "Некорректная страница расхождений.", false, nil)
+			return
+		}
 		if err != nil {
 			writeDemandError(w, r, http.StatusServiceUnavailable, "FINANCE_DISCREPANCIES_UNAVAILABLE", "Список расхождений временно недоступен.", true, nil)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		page.OperatorIdentityID = op.identityID
+		writeJSON(w, http.StatusOK, page)
 	})
 
 	// Exact readback is independent of queue pagination, but keeps the same

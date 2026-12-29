@@ -36,10 +36,29 @@ function isDiscrepancy(value: unknown): value is FinanceOpenDiscrepancy {
     row.evidence_refs.every((item) => typeof item === "string");
 }
 
-function isList(value: unknown): value is FinanceOpenDiscrepancyList {
-  return !!value && typeof value === "object" &&
-    Array.isArray((value as Partial<FinanceOpenDiscrepancyList>).items) &&
-    (value as FinanceOpenDiscrepancyList).items.every(isDiscrepancy);
+const queuePageSize = 100;
+const discrepancyUUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function isList(value: unknown, after: string, expectedIdentity: string): value is FinanceOpenDiscrepancyList {
+  if (!value || typeof value !== "object") return false;
+  const page = value as Partial<FinanceOpenDiscrepancyList>;
+  const items = page.items;
+  if (!Array.isArray(items) || items.length > queuePageSize || !items.every(isDiscrepancy)) return false;
+  const ids = items.map(item => item.discrepancy_id.toLowerCase());
+  if (new Set(ids).size !== ids.length || (after && ids.includes(after.toLowerCase()))) return false;
+  // Old servers can still return their first bounded list. Never interpret
+  // an old response (or one partially claiming pagination) as a later page.
+  if (page.total_open === undefined && page.next_cursor === undefined && page.operator_identity_id === undefined) {
+    return after === "" && expectedIdentity === "";
+  }
+  return typeof page.operator_identity_id === "string" && discrepancyUUID.test(page.operator_identity_id) &&
+    (!expectedIdentity || expectedIdentity === page.operator_identity_id) &&
+    typeof page.total_open === "number" && Number.isSafeInteger(page.total_open) &&
+    page.total_open >= items.length && typeof page.next_cursor === "string" &&
+    ids.every(id => discrepancyUUID.test(id)) &&
+    (page.next_cursor === "" || (items.length === queuePageSize && page.total_open > items.length &&
+      discrepancyUUID.test(page.next_cursor) && page.next_cursor === items[items.length - 1].discrepancy_id)) &&
+    (after !== "" || ((page.total_open > items.length) === (page.next_cursor !== "")));
 }
 
 function money(minor: number, currency: string): string {
@@ -48,6 +67,10 @@ function money(minor: number, currency: string): string {
 
 export default function FinanceOperationsQueue() {
   const [items, setItems] = useState<FinanceOpenDiscrepancy[]>([]);
+  const [pageAfter, setPageAfter] = useState("");
+  const [nextCursor, setNextCursor] = useState("");
+  const [totalOpen, setTotalOpen] = useState<number|null>(null);
+  const [operatorID, setOperatorID] = useState("");
   const [state, setState] = useState<"IDLE" | "LOADING" | "READY" | "DENIED" | "ERROR">("IDLE");
   const [selectedID, setSelectedID] = useState("");
   const [kind, setKind] = useState<ResolutionKind>("PROVIDER_CORRECTION_CONFIRMED");
@@ -64,35 +87,45 @@ export default function FinanceOperationsQueue() {
   const [mfaState, setMfaState] = useState<"IDLE" | "LOADING" | "VERIFIED" | "ERROR">("IDLE");
   const inFlight = useRef(false);
   const loadEpoch = useRef(0);
+  const sessionEpoch = useRef(0);
   const mounted = useRef(true);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (after = "", expectedIdentity = "") => {
     const epoch = ++loadEpoch.current;
     setState("LOADING");
     try {
-      const response = await fetch("/v1/finance/operations/discrepancies?limit=100", {
+      const response = await fetch("/v1/finance/operations/discrepancies?limit=" + queuePageSize +
+        (after ? "&after=" + encodeURIComponent(after) : ""), {
         method: "GET",
         credentials: "include",
         cache: "no-store",
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", ...(expectedIdentity ? {"X-Finance-Identity": expectedIdentity} : {}) },
       });
       if (!mounted.current || epoch !== loadEpoch.current) return;
       if (response.status === 401 || response.status === 403) {
         setItems([]);
+        setTotalOpen(null);
+        setNextCursor("");
         setState("DENIED");
         return null;
       }
       if (!response.ok) throw new Error("finance operations unavailable");
       const payload: unknown = await response.json();
       if (!mounted.current || epoch !== loadEpoch.current) return;
-      if (!isList(payload)) throw new Error("finance operations contract invalid");
+      if (!isList(payload, after, expectedIdentity)) throw new Error("finance operations contract invalid");
       setItems(payload.items);
+      setPageAfter(after);
+      setTotalOpen(payload.total_open ?? null);
+      setOperatorID(payload.operator_identity_id ?? "");
+      setNextCursor(payload.next_cursor ?? "");
       setSelectedID(previous => payload.items.some(item => item.discrepancy_id === previous) ? previous : "");
       setState("READY");
       return payload.items;
     } catch {
       if (!mounted.current || epoch !== loadEpoch.current) return;
       setItems([]);
+      setTotalOpen(null);
+      setNextCursor("");
       setState("ERROR");
       return null;
     }
@@ -100,8 +133,28 @@ export default function FinanceOperationsQueue() {
 
   useEffect(() => {
     mounted.current = true;
+    // A replacement session may belong to another operator. Remove the
+    // old private page and pending action; never carry a decision key or
+    // delayed reply across that boundary. In the unchanged session,
+    // ordinary read failures still preserve an uncertain action exactly.
+    const changed = () => {
+      sessionEpoch.current += 1;
+      loadEpoch.current += 1;
+      inFlight.current = false;
+      setItems([]); setPageAfter(""); setNextCursor(""); setTotalOpen(null); setOperatorID("");
+      setSelectedID(""); setKind("PROVIDER_CORRECTION_CONFIRMED");
+      setReason(""); setEvidenceText(""); setProviderEvidenceID(""); setSupersedingResultID("");
+      setIdempotencyKey(""); setOutcomeUnknown(false); setSubmitting(false); setCheckingReadback(false);
+      setMfaState("IDLE"); setTotp("");
+      setResultMessage("Сессия изменена. Проверьте прежнее решение из исходной сессии, если его результат был неизвестен.");
+      void refresh();
+    };
     void refresh();
-    return () => { mounted.current = false; loadEpoch.current += 1; };
+    window.addEventListener("apgic:client-session-established", changed);
+    return () => {
+      mounted.current = false; loadEpoch.current += 1; sessionEpoch.current += 1;
+      window.removeEventListener("apgic:client-session-established", changed);
+    };
   }, [refresh]);
 
   const selected = items.find(item => item.discrepancy_id === selectedID);
@@ -123,6 +176,8 @@ export default function FinanceOperationsQueue() {
   };
   async function verifySecondFactor() {
     if (!/^\d{6}$/.test(totp) || mfaState === "LOADING") return;
+    const epoch = sessionEpoch.current;
+    const current = () => mounted.current && epoch === sessionEpoch.current;
     setMfaState("LOADING");
     try {
       const response = await fetch("/v1/finance/mfa/verify", {
@@ -130,7 +185,7 @@ export default function FinanceOperationsQueue() {
         headers: { "Content-Type": "application/json", "X-APGIC-MFA": "totp-v1" },
         body: JSON.stringify({ code: totp }),
       });
-      if (!mounted.current) return;
+      if (!current()) return;
       setTotp("");
       if (response.status === 204) {
         setMfaState("VERIFIED");
@@ -140,7 +195,7 @@ export default function FinanceOperationsQueue() {
         setResultMessage("Подтверждение отклонено. Проверьте код и наличие заранее выданного фактора.");
       }
     } catch {
-      if (mounted.current) {
+      if (current()) {
         setMfaState("ERROR");
         setResultMessage("Не удалось связаться с сервером MFA; финансовое решение не выполнено.");
       }
@@ -149,6 +204,8 @@ export default function FinanceOperationsQueue() {
 
   async function resolve() {
     if (!valid || !selected || inFlight.current) return;
+    const epoch = sessionEpoch.current;
+    const current = () => mounted.current && epoch === sessionEpoch.current;
     inFlight.current = true;
     setSubmitting(true);
     setResultMessage("");
@@ -161,7 +218,7 @@ export default function FinanceOperationsQueue() {
         `/v1/finance/operations/discrepancies/${encodeURIComponent(selected.discrepancy_id)}/resolutions`,
         {
           method: "POST", credentials: "include", cache: "no-store",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          headers: { "Content-Type": "application/json", Accept: "application/json", ...(operatorID ? {"X-Finance-Identity": operatorID} : {}) },
           body: JSON.stringify({
             idempotency_key: key, kind, reason: reason.trim(), evidence_refs: evidenceRefs,
             ...(kind === "PROVIDER_CORRECTION_CONFIRMED" ? { provider_evidence_id: providerEvidenceID.trim() } : {}),
@@ -169,12 +226,12 @@ export default function FinanceOperationsQueue() {
           }),
         },
       );
-      if (!mounted.current) return;
+      if (!current()) return;
       if (response.ok) {
         setOutcomeUnknown(false);
         select("");
-        const readbackConfirmed = (await refresh()) !== null;
-        if (mounted.current) setResultMessage(readbackConfirmed
+        const readbackConfirmed = (await refresh(pageAfter, operatorID)) !== null;
+        if (current()) setResultMessage(readbackConfirmed
           ? "Решение записано сервером; очередь прочитана повторно."
           : "Сервер подтвердил запись решения, но повторная проверка очереди недоступна. Не отправляйте новое решение; обновите очередь позже.");
       } else {
@@ -185,6 +242,9 @@ export default function FinanceOperationsQueue() {
           return;
         }
         if (response.status === 428) setMfaState("IDLE");
+        if (response.status === 401 || response.status === 403) {
+          setState("DENIED"); setMfaState("IDLE");
+        }
         setResultMessage(response.status === 428
           ? "Для действия требуется свежий второй фактор. Проверьте код TOTP ниже; решение не записано."
           : response.status === 401 || response.status === 403
@@ -194,30 +254,31 @@ export default function FinanceOperationsQueue() {
               : "Сервер не подтвердил запись решения. Исправьте данные либо повторите с тем же ключом.");
       }
     } catch {
-      if (mounted.current) {
+      if (current()) {
         setOutcomeUnknown(true);
         setResultMessage("Сетевой результат неизвестен. Поля решения заблокированы: повторите тот же запрос с тем же ключом идемпотентности или обновите очередь для проверки статуса.");
       }
     } finally {
-      inFlight.current = false;
-      if (mounted.current) setSubmitting(false);
+      if (current()) { inFlight.current = false; setSubmitting(false); }
     }
   }
 
   async function verifyQueue() {
     if (inFlight.current) return;
-    if (!outcomeUnknown) { await refresh(); return; }
+    if (!outcomeUnknown) { await refresh(pageAfter, operatorID); return; }
     // Do not infer completion from an absent item in a bounded queue. The
     // exact discrepancy remains pinned with its original key and fields.
     const pendingID = selectedID;
     if (!pendingID) return;
+    const epoch = sessionEpoch.current;
+    const current = () => mounted.current && epoch === sessionEpoch.current;
     inFlight.current = true;
     setCheckingReadback(true);
     try {
       const response = await fetch(`/v1/finance/operations/discrepancies/${encodeURIComponent(pendingID)}`, {
-        method: "GET", credentials: "include", cache: "no-store", headers: { Accept: "application/json" },
+        method: "GET", credentials: "include", cache: "no-store", headers: { Accept: "application/json", ...(operatorID ? {"X-Finance-Identity": operatorID} : {}) },
       });
-      if (!mounted.current) return;
+      if (!current()) return;
       if (response.status === 401 || response.status === 403) {
         setState("DENIED");
         setResultMessage("Доступ к точной проверке запрещён. Результат решения остаётся неизвестным; ключ сохранён.");
@@ -225,7 +286,7 @@ export default function FinanceOperationsQueue() {
       }
       if (!response.ok) throw new Error("exact status unavailable");
       const proof: Partial<FinanceDiscrepancyReadback> | null = await response.json();
-      if (!mounted.current) return;
+      if (!current()) return;
       if (!proof || proof.discrepancy_id !== pendingID || (proof.state !== "OPEN" && proof.state !== "RESOLVED")) {
         throw new Error("exact status invalid");
       }
@@ -237,13 +298,12 @@ export default function FinanceOperationsQueue() {
       // The exact canonical row has an append-only resolution. This doesn't
       // claim that our earlier request (rather than another operator) applied it.
       select("");
-      await refresh();
-      if (mounted.current) setResultMessage("Сервер подтвердил, что расхождение больше не открыто. Новое финансовое решение по нему не отправлялось.");
+      await refresh(pageAfter, operatorID);
+      if (current()) setResultMessage("Сервер подтвердил, что расхождение больше не открыто. Новое финансовое решение по нему не отправлялось.");
     } catch {
-      if (mounted.current) setResultMessage("Точный статус не подтверждён сервером. Результат решения остаётся неизвестным; ключ и поля сохранены.");
+      if (current()) setResultMessage("Точный статус не подтверждён сервером. Результат решения остаётся неизвестным; ключ и поля сохранены.");
     } finally {
-      inFlight.current = false;
-      if (mounted.current) setCheckingReadback(false);
+      if (current()) { inFlight.current = false; setCheckingReadback(false); }
     }
   }
 
@@ -274,10 +334,20 @@ export default function FinanceOperationsQueue() {
       </button>
       {state === "DENIED" ? <p role="alert">Доступ запрещён. Нужна действующая сессия финансового оператора с выданным полномочием.</p> : null}
       {state === "ERROR" ? <p role="alert">Не удалось получить очередь с сервера. Данные не считаются актуальными.</p> : null}
-      {state === "READY" && items.length === 0 ? <p role="status">Открытых расхождений нет.</p> : null}
+      {state === "ERROR" && !outcomeUnknown && <button type="button" disabled={submitting || checkingReadback} onClick={() => void refresh("", operatorID)}>Прочитать очередь с начала</button>}
+      {state === "READY" && <section aria-label="Страницы финансовой очереди">
+        {totalOpen !== null
+          ? <p role="status">Всего открытых расхождений на момент чтения: {totalOpen}. На странице: {items.length}.</p>
+          : <p role="status">Показано расхождений: {items.length}. Полный размер очереди не подтверждён сервером.</p>}
+        {pageAfter && <button type="button" disabled={!!selectedID || submitting || checkingReadback || outcomeUnknown} onClick={() => void refresh("", operatorID)}>В начало очереди</button>}
+        {nextCursor && <button type="button" disabled={!!selectedID || submitting || checkingReadback || outcomeUnknown} onClick={() => void refresh(nextCursor, operatorID)}>Следующая страница</button>}
+        {(pageAfter || nextCursor) && selectedID && <p>Завершите или снимите выбор расхождения перед переходом на другую страницу.</p>}
+      </section>}
+      {state === "READY" && items.length === 0 ? <p role="status">{pageAfter && totalOpen !== 0
+        ? "После выбранной позиции нет открытых расхождений. Вернитесь в начало очереди."
+        : "Открытых расхождений нет."}</p> : null}
       {state === "READY" && items.length > 0 ? (
         <section aria-label="Открытые расхождения">
-          <p>Открыто расхождений: {items.length}</p>
           {items.map((item) => (
             <article key={item.discrepancy_id} className="journey-stage" aria-label={`Расхождение ${item.discrepancy_id}`}>
               <h2>{KIND_LABELS[item.kind]}</h2>
