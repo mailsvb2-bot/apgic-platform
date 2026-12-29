@@ -123,6 +123,18 @@ func TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay(t *testin
 	}
 	if probe, e := store.PrepareCommunicationJoin(ctx, booking, client, provider, policy, authorizedKey, time.Now().UTC()); e != nil || probe == nil || probe.Decision.Decision != communication.Allow {
 		t.Fatalf("canonical PostgreSQL room preparation: %+v %v", probe, e)
+	} else {
+		expected := communication.BookingRoomContext{
+			TenantScope: "tenant/r3-join-test", ClientIdentityID: client, SpecialistIdentityID: specialist,
+			StartsAt: stamp.Add(10 * time.Minute), EndsAt: stamp.Add(40 * time.Minute),
+			OpensAt: stamp.Add(-5 * time.Minute), ClosesAt: stamp.Add(41 * time.Minute),
+		}
+		prepared := probe.Decision.CredentialRequest.RoomContext
+		providerRequest, err := probe.ProviderRequest()
+		if err != nil || !prepared.Equal(expected) || !providerRequest.RoomContext.Equal(expected) ||
+			!prepared.ValidFor(client, communication.RoleClient) {
+			t.Fatalf("room context not bound to canonical PostgreSQL booking: %v", err)
+		}
 	}
 	for n := 0; n < 2; n++ {
 		w := request(authorizedKey)

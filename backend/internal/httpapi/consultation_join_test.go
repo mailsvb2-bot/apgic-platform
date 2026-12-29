@@ -108,6 +108,23 @@ func TestConsultationJoinRequiresTrustedPrincipalPolicyAndDurableDecision(t *tes
 	// The provider can return after the captured entitlement is revoked. No
 	// credential or authorization record may be returned from the stale check.
 	original := store.produced
+	// A reschedule can leave the short credential TTL unchanged. The exact
+	// canonical room window must still be rechecked after provider I/O.
+	original.Decision.CredentialRequest.RoomContext = communication.BookingRoomContext{
+		TenantScope: "tenant-a", ClientIdentityID: journeyIdentityID, SpecialistIdentityID: "other-specialist",
+		StartsAt: expiry, EndsAt: expiry.Add(time.Hour), OpensAt: expiry.Add(-10 * time.Minute), ClosesAt: expiry.Add(time.Hour),
+	}
+	issuer.afterIssue = func() {
+		changed := *original
+		changedRequest := *original.Decision.CredentialRequest
+		changedRequest.RoomContext.StartsAt = expiry.Add(time.Minute)
+		changed.Decision.CredentialRequest = &changedRequest
+		store.produced = &changed
+	}
+	if resp := request(true, true); resp.Code != http.StatusForbidden || store.writes != 1 || strings.Contains(resp.Body.String(), "https://media.example") {
+		t.Fatalf("room grant leaked after in-flight booking room change: %d writes=%d %s", resp.Code, store.writes, resp.Body.String())
+	}
+	store.produced = original
 	issuer.afterIssue = func() {
 		store.produced = &communication.JoinPreparation{Role: communication.RoleClient,
 			Decision: communication.JoinDecision{Decision: communication.Deny, ReasonCode: communication.ReasonEntitlementMissing}}

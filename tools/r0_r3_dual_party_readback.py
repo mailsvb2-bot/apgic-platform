@@ -7,6 +7,7 @@ authorized client/specialist sessions and an unrelated identity are mandatory.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 import sys
@@ -67,6 +68,68 @@ def validate_timelines(client: dict, specialist: dict, booking_id: str) -> list[
     return errors
 
 
+
+def validate_pinned_provider_recovery(client_result: dict, specialist_result: dict,
+                                      client_timeline: dict, specialist_timeline: dict,
+                                      expected_provider_id: str) -> list[str]:
+    """Strict readback for the designated reconnect acceptance case.
+
+    The provider ID is independently pinned by the operator. This still does
+    not authenticate a media stream or establish the provider build.
+    """
+    errors = []
+    observed = []
+    for role, result, timeline in (
+        ("CLIENT", client_result, client_timeline),
+        ("SPECIALIST", specialist_result, specialist_timeline),
+    ):
+        if result.get("provider_instance_id") != expected_provider_id:
+            errors.append(role + "_EXPECTED_PROVIDER_MISMATCH")
+        facts = timeline.get("facts")
+        indexed = []
+        if not isinstance(facts, list):
+            errors.append(role + "_LIFECYCLE_FACTS_MISSING")
+            continue
+        for fact in facts:
+            try:
+                if not isinstance(fact, dict):
+                    raise ValueError("fact")
+                kind, actor, evidence = (fact[k] for k in ("fact_type", "role", "evidence_ref"))
+                if not all(isinstance(v, str) and v.strip() for v in (kind, actor, evidence)):
+                    raise ValueError("fact identity")
+                stamp = datetime.fromisoformat(fact["occurred_at"])
+                if stamp.tzinfo is None:
+                    raise ValueError("fact clock")
+                indexed.append((kind, actor, evidence, stamp))
+            except (KeyError, TypeError, ValueError):
+                errors.append(role + "_LIFECYCLE_FACT_MALFORMED")
+                indexed = []
+                break
+        if len(set(indexed)) != len(indexed):
+            errors.append(role + "_LIFECYCLE_FACT_DUPLICATED")
+        observed.append(sorted(indexed))
+        end = [f[3] for f in indexed if f[0] == "ENDED" and f[1] == "SYSTEM" and
+               f[2] == result.get("completion_evidence_ref")]
+        starts = [f[3] for f in indexed if f[:2] == ("STARTED", "SYSTEM")]
+        recovery_started = [f[3] for f in indexed if f[:2] == ("RECOVERY_STARTED", "SYSTEM")]
+        recovery_succeeded = [f[3] for f in indexed if f[:2] == ("RECOVERY_SUCCEEDED", "SYSTEM")]
+        joins = {actor: [f[3] for f in indexed if f[:2] == ("JOINED", actor)]
+                 for actor in ("CLIENT", "SPECIALIST")}
+        if any(f[0] == "TECHNICAL_FAILURE" for f in indexed):
+            errors.append(role + "_TERMINAL_FAILURE_PRESENT")
+        start = min((value for value in starts
+                     if all(any(j <= value for j in joins[actor]) for actor in joins)), default=None)
+        rec_start = min((value for value in recovery_started
+                         if start is not None and value >= start), default=None)
+        rec_success = min((value for value in recovery_succeeded
+                           if rec_start is not None and value >= rec_start), default=None)
+        if rec_success is None or not any(finish >= rec_success for finish in end):
+            errors.append(role + "_PINNED_RECOVERY_COMPLETION_NOT_PROVEN")
+    if len(observed) != 2 or observed[0] != observed[1]:
+        errors.append("CROSS_ROLE_PINNED_LIFECYCLE_MISMATCH")
+    return errors
+
+
 def denied_for_stranger(api_base: str, booking_id: str, cookie: str) -> bool:
     import urllib.error
     # An unrelated authenticated identity must not learn the appointment's
@@ -95,9 +158,12 @@ def main() -> int:
     p.add_argument("--api-base", default="http://127.0.0.1:43111")
     p.add_argument("--candidate-sha", required=True)
     p.add_argument("--booking-id", required=True)
+    p.add_argument("--expected-provider-instance-id", help="Pin provider and require a completed recovery path")
     args = p.parse_args()
-    if not base.SHA.fullmatch(args.candidate_sha) or not base.UUID.fullmatch(args.booking_id):
-        print("R0-R3 DUAL PARTY: BLOCKED invalid candidate/booking ID", file=sys.stderr)
+    if (not base.SHA.fullmatch(args.candidate_sha) or not base.UUID.fullmatch(args.booking_id) or
+            (args.expected_provider_instance_id is not None and
+             not base.UUID.fullmatch(args.expected_provider_instance_id))):
+        print("R0-R3 DUAL PARTY: BLOCKED invalid candidate/booking/provider ID", file=sys.stderr)
         return 1
     cookies = [os.environ.get(key, "") for key in (
         "APGIC_R0_R3_ACCEPTANCE_SESSION_COOKIE",
@@ -125,6 +191,10 @@ def main() -> int:
         errors += validate_parties(client, specialist, client_result, specialist_result,
                                    args.booking_id)
         errors += validate_timelines(client_timeline, specialist_timeline, args.booking_id)
+        if args.expected_provider_instance_id is not None:
+            errors += validate_pinned_provider_recovery(client_result, specialist_result,
+                                                        client_timeline, specialist_timeline,
+                                                        args.expected_provider_instance_id)
         if not denied_for_stranger(args.api_base, args.booking_id, cookies[2]):
             errors.append("R0_TENANT_PRIVACY_NOT_PROVEN")
     except base.ProbeError as exc:
@@ -135,6 +205,8 @@ def main() -> int:
             print("R0-R3 DUAL PARTY: BLOCKED " + error, file=sys.stderr)
         return 1
     print("R0-R3 DUAL PARTY: PASS independent real participant readback / foreign denial on exact SHA")
+    if args.expected_provider_instance_id is not None:
+        print("PINNED PROVIDER: PASS expected provider, recovery and shared completion reference")
     print("LIMIT: provider signature, actual bidirectional media, native apps and human validation need separate evidence")
     return 0
 

@@ -143,6 +143,15 @@ func prepareCommunicationJoin(ctx context.Context, tx *sql.Tx, bookingID, identi
 		return nil, err
 	}
 	if decision.Decision == communication.Allow {
+		decision.CredentialRequest.RoomContext = communication.BookingRoomContext{
+			TenantScope: slotScope, ClientIdentityID: clientID, SpecialistIdentityID: specialistID,
+			StartsAt: starts.UTC(), EndsAt: ends.UTC(),
+			OpensAt:  starts.Add(-time.Duration(earlySeconds) * time.Second).UTC(),
+			ClosesAt: ends.Add(time.Duration(lateSeconds) * time.Second).UTC(),
+		}
+		if !decision.CredentialRequest.RoomContext.ValidFor(identityID, role) {
+			return deny("COMM_JOIN_AUTHORITY_CHANGED"), nil
+		}
 		// A public idempotency key already committed under a different
 		// entitlement cannot be reassigned to a later authorization.
 		var existingID, existingRole, existingProvider, existingPolicy string
@@ -193,6 +202,7 @@ func (c *Checker) RecordCommunicationJoin(ctx context.Context, bookingID, identi
 	}
 	if current == nil || current.Decision.Decision != communication.Allow || current.Decision.CredentialRequest == nil ||
 		current.Role != prepared.Role || current.EntitlementVersionID != prepared.EntitlementVersionID ||
+		!current.Decision.CredentialRequest.RoomContext.Equal(request.RoomContext) ||
 		grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
 		return communication.ErrRoomGrantConflict
 	}

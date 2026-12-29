@@ -597,7 +597,7 @@ jobs:
         working-directory: backend
         env:
           APGIC_CONSULTATION_JOIN_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
-        run: go test ./internal/httpapi -run TestConsultationJoinRechecksPostgresEntitlementAfterProviderDelay -count=1 -v
+        run: go test ./internal/httpapi -run 'TestConsultationJoin(RechecksPostgresEntitlementAfterProviderDelay|UCRAdapterPostgresTwoRoles)$' -count=1 -v
       - name: Prove authorization audit evidence persists in PostgreSQL
         working-directory: backend
         env:

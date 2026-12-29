@@ -247,6 +247,10 @@ func (c *Client) Change(ctx context.Context, room liveevents.MediaRoom, target l
 // owner identity. It never issues a join grant and cannot bypass APGIC's SQL
 // authorization; callers must first prove registration/owner eligibility.
 func (c *Client) Enroll(ctx context.Context, room liveevents.MediaRoom, identity, role string) error {
+	return c.enrollScoped(ctx, room, identity, role, "apgic-r9", false)
+}
+
+func (c *Client) enrollScoped(ctx context.Context, room liveevents.MediaRoom, identity, role, namespace string, strict bool) error {
 	if identity == "" || (role != "owner" && role != "attendee") {
 		return liveevents.ErrForbidden
 	}
@@ -254,23 +258,24 @@ func (c *Client) Enroll(ctx context.Context, room liveevents.MediaRoom, identity
 	encoded := base64.StdEncoding.EncodeToString([]byte(identity))
 	participant["external_user_id_b64"] = encoded
 	participant["role"] = role
-	participant["idempotency_key"] = "apgic-r9-participant-" + room.EventID + "-" + identity
+	participant["idempotency_key"] = namespace + "-participant-" + room.EventID + "-" + identity
 	result, err := c.request(ctx, "POST", "/v1/participants", participant)
 	if err != nil {
 		return err
 	}
 	record := child(result, "participant")
-	if !yes(record, "active") || str(record, "role") != role {
+	if !yes(record, "active") || str(record, "role") != role ||
+		(strict && (str(record, "external_user_id_b64") != encoded || !yes(record, "publish_audio_allowed") || !yes(record, "publish_video_allowed") || !yes(record, "camera_allowed") || yes(record, "audio_muted"))) {
 		return liveevents.ErrUnavailable
 	}
 	device := c.context(room)
 	device["external_user_id_b64"] = encoded
-	device["idempotency_key"] = "apgic-r9-device-" + room.EventID + "-" + identity
+	device["idempotency_key"] = namespace + "-device-" + room.EventID + "-" + identity
 	result, err = c.request(ctx, "POST", "/v1/participant-devices", device)
 	if err != nil {
 		return err
 	}
-	if !yes(child(result, "device"), "active") {
+	if !yes(child(result, "device"), "active") || (strict && str(child(result, "device"), "external_user_id_b64") != encoded) {
 		return liveevents.ErrUnavailable
 	}
 	return nil
