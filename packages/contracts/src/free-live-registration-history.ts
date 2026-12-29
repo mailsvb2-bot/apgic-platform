@@ -36,6 +36,11 @@ export function freeLiveRegistrationLines(item:FreeLiveRegistrationItem):string[
 export function freeLiveMayRequestEntry(item:FreeLiveRegistrationItem):boolean{
  return item.registration_state==="REGISTERED"&&["PUBLISHED","LIVE"].includes(item.event_state);
 }
+/** An upcoming, still-published free registration can be withdrawn by its owner.
+ * The canonical conditional mutation independently enforces the server clock. */
+export function freeLiveMayCancel(item:FreeLiveRegistrationItem,now=Date.now()):boolean{
+ return item.registration_state==="REGISTERED"&&item.event_state==="PUBLISHED"&&Number.isFinite(now)&&Date.parse(item.starts_at)>now;
+}
 export function freeLiveDetailsPath(item:FreeLiveRegistrationItem):string{
  if(!validLiveSeatID(item.event_id))throw new Error("LIVE_FREE_HISTORY_INVALID");
  return "/live-events/"+encodeURIComponent(item.event_id);

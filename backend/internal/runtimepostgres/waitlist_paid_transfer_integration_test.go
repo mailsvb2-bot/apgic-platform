@@ -1197,6 +1197,46 @@ func runLivePaidConsultationPurchase(t *testing.T, dsn string, refundProof, feed
 	if !readTime().Equal(current) {
 		t.Fatal("rejected/cancelled proposal changed booking")
 	}
+	// A GET-only acknowledgement recovery must work even after the bounded
+	// visible history has evicted the operation. Both identities see the same
+	// immutable receipt and the current booking, without another mutation.
+	for i := 0; i < 101; i++ {
+		op := id()
+		if w = propose(cookie, op, current.Add(time.Duration(i+30)*time.Minute)); w.Code != 201 {
+			t.Fatalf("intervening proposal %d: %d %s", i, w.Code, w.Body.String())
+		}
+		if w = decide(cookie, op, "CANCELLED"); w.Code != 200 {
+			t.Fatalf("intervening decision %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	for i, owner := range []*http.Cookie{cookie, specialistCookie} {
+		normal := readParticipantSnapshot(owner, current)
+		for _, q := range normal.Requests {
+			if q.ID == cancelOp {
+				t.Fatal("fixture did not evict receipt")
+			}
+		}
+		var pinned specialist.RescheduleSnapshot
+		w = call("GET", proposalPath+"?receipt_id="+cancelOp, "", owner)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &pinned) != nil || len(pinned.Requests) != 100 || !pinned.Booking.StartsAt.Equal(current) {
+			t.Fatalf("bounded receipt recovery %d %s", w.Code, w.Body.String())
+		}
+		q := pinned.Requests[0]
+		if q.ID != cancelOp || q.State != "CANCELLED" || q.Mine != (i == 1) || q.BookingID != booked.ID || !q.OriginalStart.Equal(current) || !q.ProposedStart.Equal(current.Add(9*time.Minute)) {
+			t.Fatalf("incorrect pinned receipt %+v", q)
+		}
+	}
+	if w = call("GET", proposalPath+"?receipt_id="+cancelOp, "", foreignCookie); w.Code != 404 {
+		t.Fatalf("foreign pinned receipt admitted: %d", w.Code)
+	}
+	for _, query := range []string{"?receipt_id=", "?receipt_id=invalid", "?receipt_id=" + cancelOp + "&receipt_id=" + cancelOp} {
+		if w = call("GET", proposalPath+query, "", cookie); w.Code != 400 {
+			t.Fatalf("bad receipt query admitted: %d", w.Code)
+		}
+	}
+	if !readTime().Equal(current) || *decodeOrder() != *original {
+		t.Fatal("exact receipt read changed booking or paid order")
+	}
 	if calls != 1 {
 		t.Fatal("new bank operation during participant transfer")
 	}

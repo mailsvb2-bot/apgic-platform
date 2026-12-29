@@ -1,3 +1,4 @@
+import {exactInstantParts,compareExactInstants} from "./exact-instant.ts";
 import {validLiveSeatID} from "./live-event-seat.ts";
 import {requireLiveEventNotices} from "./live-event-notices.ts";
 import {requireParticipantAttendance} from "./live-event-participant-attendance.ts";
@@ -13,14 +14,11 @@ export function freeRegistrationMutationPath(event:string,method:FreeRegistratio
 }
 type Receipt=Pick<LiveRegistration,"id"|"event_id"|"identity_id"|"state"|"registered_at">;
 
-function exactInstant(value:string):[number,string]{
- const m=value.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?:Z|[+-]\d{2}:\d{2})$/);
- const ms=Date.parse(value);
- if(!m||!Number.isFinite(ms))throw new Error("LIVE_REGISTRATION_INVALID");
- return [ms,((m[1]??"")+"000000000").slice(3,9)];
-}
-function compareInstant(a:string,b:string):number{
- const x=exactInstant(a),y=exactInstant(b);return x[0]-y[0]||x[1].localeCompare(y[1]);
+const exactInstant=(value:string)=>exactInstantParts(value,"LIVE_REGISTRATION_INVALID");
+const compareInstant=(a:string,b:string)=>compareExactInstants(a,b,"LIVE_REGISTRATION_INVALID");
+/** Same registration episode, including sub-millisecond precision. */
+export function sameFreeRegistrationEpisode(a:Pick<Receipt,"id"|"event_id"|"registered_at">,b:Pick<Receipt,"id"|"event_id"|"registered_at">):boolean{
+ return a.id===b.id&&a.event_id===b.event_id&&compareInstant(a.registered_at,b.registered_at)===0;
 }
 function receipt(raw:unknown,event:string,identity:string):Receipt{
  const r=raw as Receipt|null;

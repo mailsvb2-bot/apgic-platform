@@ -17,8 +17,8 @@ func (c *Checker) ProposeBookingReschedule(ctx context.Context, actor, bookingID
 	return c.proposeBookingReschedule(ctx, actor, bookingID, id, start, nil, nil)
 }
 
-// A relative-move preview is anchored to the exact appointment the participant saw.
-// Legacy absolute proposals use the same canonical owner without an anchor.
+// Both absolute and relative new proposals are anchored to the exact appointment seen.
+// Legacy unanchored clients keep the existing compatibility entry point.
 func (c *Checker) ProposeBookingRescheduleExpected(ctx context.Context, actor, bookingID, id string, start, originalStart, originalEnd time.Time) (specialist.RescheduleRequest, error) {
 	if originalStart.IsZero() || !originalEnd.After(originalStart) {
 		return specialist.RescheduleRequest{}, specialist.ErrSlotInvalid
@@ -87,10 +87,12 @@ func (c *Checker) proposeBookingReschedule(ctx context.Context, actor, bookingID
 	return c.readRescheduleRequest(ctx, actor, bookingID, id)
 }
 
+const participantRequestState = `CASE WHEN q.state='PENDING' AND (b.slot_id<>q.source_slot_id OR b.hold_id IS DISTINCT FROM q.source_hold_id OR b.state<>'CONFIRMED' OR
+ b.starts_at<=transaction_timestamp()+interval '15 minutes' OR q.proposed_start<=transaction_timestamp()+interval '15 minutes')
+ THEN 'STALE' ELSE q.state END`
+
 const participantRequestProjection = `SELECT q.id::text,q.booking_id::text,q.proposed_start,src.starts_at,src.ends_at,
- CASE WHEN q.state='PENDING' AND (b.slot_id<>q.source_slot_id OR b.hold_id IS DISTINCT FROM q.source_hold_id OR b.state<>'CONFIRMED' OR
- b.starts_at<=clock_timestamp()+interval '15 minutes' OR q.proposed_start<=clock_timestamp()+interval '15 minutes')
- THEN 'STALE' ELSE q.state END,q.proposed_by=$1::uuid,q.created_at
+ ` + participantRequestState + ` AS effective_state,q.proposed_by=$1::uuid,q.created_at
  FROM booking_reschedule_requests q JOIN bookings b ON b.id=q.booking_id
  JOIN booking_slots src ON src.id=q.source_slot_id
  WHERE q.booking_id=$2::uuid AND $1::uuid IN (b.client_identity_id,src.specialist_identity_id)
@@ -133,8 +135,14 @@ func (c *Checker) ReadBookingCalendarExport(ctx context.Context, actor, bookingI
 }
 
 func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, bookingID string) (specialist.RescheduleSnapshot, error) {
+	return c.ReadBookingRescheduleRequestsWithReceipt(ctx, actor, bookingID, "")
+}
+
+// The exact receipt and current appointment share the same signed snapshot.
+// The bounded history cannot evict an explicitly requested receipt.
+func (c *Checker) ReadBookingRescheduleRequestsWithReceipt(ctx context.Context, actor, bookingID, receiptID string) (specialist.RescheduleSnapshot, error) {
 	var out specialist.RescheduleSnapshot
-	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) {
+	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(bookingID) || (receiptID != "" && !financeUUIDPattern.MatchString(receiptID)) {
 		return out, specialist.ErrSlotInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
@@ -153,7 +161,9 @@ func (c *Checker) ReadBookingRescheduleRequests(ctx context.Context, actor, book
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, participantRequestProjection+" ORDER BY CASE WHEN q.state='PENDING' THEN 0 ELSE 1 END,q.created_at DESC,q.id LIMIT 100", actor, bookingID)
+	rows, err := tx.QueryContext(ctx, participantRequestProjection+
+		" ORDER BY CASE WHEN q.id=NULLIF($3,'')::uuid THEN 0 WHEN "+participantRequestState+"='PENDING' THEN 1 ELSE 2 END,q.created_at DESC,q.id LIMIT 100",
+		actor, bookingID, receiptID)
 	if err != nil {
 		return out, err
 	}
