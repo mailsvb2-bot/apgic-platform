@@ -765,11 +765,48 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			writeSpecialistError(w, r, http.StatusForbidden, result.ReasonCode, "Доступ запрещён.")
 			return
 		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			writeSpecialistError(w, r, http.StatusBadRequest, "MODERATION_CURSOR_INVALID", "Недопустимая страница очереди.")
+			return
+		}
+		for name, values := range query {
+			if name != "after" || len(values) != 1 || values[0] == "" {
+				writeSpecialistError(w, r, http.StatusBadRequest, "MODERATION_CURSOR_INVALID", "Недопустимая страница очереди.")
+				return
+			}
+		}
+		after := query.Get("after")
+		if _, _, err = specialist.ParseModerationCursor(after); err != nil {
+			writeSpecialistError(w, r, http.StatusBadRequest, "MODERATION_CURSOR_INVALID", "Недопустимая страница очереди.")
+			return
+		}
+		if pager, ok := owner.(interface {
+			ModerationQueuePage(context.Context, string, string) (specialist.ModerationPage, error)
+		}); ok {
+			page, err := pager.ModerationQueuePage(r.Context(), actor, after)
+			if errors.Is(err, specialist.ErrModerationCursorStale) {
+				writeSpecialistError(w, r, http.StatusConflict, "MODERATION_CURSOR_STALE", "Очередь изменилась. Обновите список.")
+				return
+			}
+			if err != nil {
+				writeBookableSupplyFailure(w, r, err)
+				return
+			}
+			w.Header().Set("X-APGIC-Admin-Identity", actor)
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		if after != "" {
+			writeSpecialistError(w, r, http.StatusServiceUnavailable, "MODERATION_UNAVAILABLE", "Модерация недоступна.")
+			return
+		}
 		profiles, err := owner.ModerationQueue(r.Context(), actor)
 		if err != nil {
 			writeBookableSupplyFailure(w, r, err)
 			return
 		}
+		w.Header().Set("X-APGIC-Admin-Identity", actor)
 		writeJSON(w, http.StatusOK, map[string]any{"profiles": profiles})
 	})
 	mux.HandleFunc("POST /v1/admin/specialists/{kind}/{id}/decision", func(w http.ResponseWriter, r *http.Request) {

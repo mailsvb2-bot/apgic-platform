@@ -7,6 +7,7 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 type clientReservationOwner interface {
@@ -22,7 +23,7 @@ func registerClientReservationWithdrawal(mux *http.ServeMux, store specialist.St
 		if !ok {
 			return nil, "", false
 		}
-		if len(r.URL.Query()) != 0 {
+		if r.URL.Path != "/v1/client/reservations" && len(r.URL.Query()) != 0 {
 			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
 			return nil, "", false
 		}
@@ -51,6 +52,26 @@ func registerClientReservationWithdrawal(mux *http.ServeMux, store specialist.St
 	mux.HandleFunc("GET /v1/client/reservations", func(w http.ResponseWriter, r *http.Request) {
 		owner, actor, ok := auth(w, r)
 		if !ok {
+			return
+		}
+		q, queryErr := url.ParseQuery(r.URL.RawQuery)
+		after := q.Get("after")
+		if queryErr != nil || len(q) > 1 || len(q) > 0 && (len(q["after"]) != 1 || after == "") {
+			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
+			return
+		}
+		if pager, ok := owner.(interface {
+			ClientReservationPage(context.Context, string, string) (specialist.ReservationPage, error)
+		}); ok {
+			page, err := pager.ClientReservationPage(r.Context(), actor, after)
+			if fail(w, r, err) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{"identity_id": actor, "items": page.Items, "next_cursor": page.NextCursor})
+			return
+		}
+		if after != "" {
+			writeSpecialistError(w, r, 503, "RESERVATION_UNAVAILABLE", "Продолжение списка недоступно.")
 			return
 		}
 		result, err := owner.ListClientReservations(r.Context(), actor)

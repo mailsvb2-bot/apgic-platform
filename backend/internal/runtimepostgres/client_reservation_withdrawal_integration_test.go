@@ -129,6 +129,40 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	// A separate synthetic owner can continue beyond 50 and operate on the
+	// exact remote hold without weakening old-device revision checks.
+	pager := createDeletionOwner(t, store)
+	var lastHold string
+	for n := 0; n < 51; n++ {
+		slotID, holdID := id(), id()
+		at := start.Add(time.Duration(100+n) * time.Hour)
+		exec("INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,starts_at,ends_at,specialist_offer_id) VALUES($1,$2,'specialist/live',$3,$4,$5)", slotID, seller, at, at.Add(30*time.Minute), offer.ID)
+		exec("INSERT INTO booking_holds(id,slot_id,client_identity_id,state,expires_at,created_at,updated_at) VALUES($1,$2,$3,'ACTIVE',$4,$5,$5)", holdID, slotID, pager, expiry, now)
+		lastHold = holdID
+	}
+	parsePage := func(raw string) specialist.ReservationPage {
+		t.Helper()
+		var out specialist.ReservationPage
+		if json.Unmarshal([]byte(raw), &out) != nil {
+			t.Fatal(raw)
+		}
+		return out
+	}
+	listPath := "/v1/client/reservations"
+	firstPage := parsePage(request(pager, "GET", listPath, "", 200))
+	if len(firstPage.Items) != 50 || firstPage.NextCursor == "" {
+		t.Fatalf("page size %d continuation %q", len(firstPage.Items), firstPage.NextCursor)
+	}
+	nextPath := listPath + "?after=" + firstPage.NextCursor
+	secondPage := parsePage(request(pager, "GET", nextPath, "", 200))
+	if len(secondPage.Items) != 1 || secondPage.Items[0].HoldID != lastHold || secondPage.NextCursor != "" || !secondPage.Items[0].CanWithdraw {
+		t.Fatalf("second page %+v", secondPage)
+	}
+	request(client, "GET", nextPath, "", 409)
+	request(pager, "GET", listPath+"?after=bad", "", 400)
+	request(pager, "GET", listPath+"?after=%ZZ", "", 400)
+	request(pager, "GET", listPath+"?other=x", "", 400)
+	request(pager, "GET", nextPath+"&after=bad", "", 400)
 	path := "/v1/client/reservations/" + hold + "/withdrawal"
 	parse := func(raw string) specialist.ReservationWithdrawal {
 		t.Helper()
@@ -156,7 +190,7 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 		server := httptest.NewServer(api)
 		defer server.Close()
 		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
-		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign)})
+		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign), "pager": signed(pager), "page_hold": lastHold, "page_actor": pager})
 		harness, e := filepath.Abs("../../../apps/web/e2e/reservation-withdrawal-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -171,6 +205,11 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 		}
 		t.Logf("%s", output)
 	}
+	anchor := firstPage.Items[49]
+	request(pager, "POST", listPath+"/"+anchor.HoldID+"/withdrawal", `{"revision":"`+anchor.Revision+`"}`, 200)
+	request(pager, "GET", nextPath, "", 409)
+	final := secondPage.Items[0]
+	request(pager, "POST", listPath+"/"+final.HoldID+"/withdrawal", `{"revision":"`+final.Revision+`"}`, 200)
 	cancelled := parse(request(client, "POST", path, body, 200))
 	if cancelled.State != "CANCELLED" || cancelled.CanWithdraw || cancelled.BookingMaterialized {
 		t.Fatalf("withdraw %+v", cancelled)

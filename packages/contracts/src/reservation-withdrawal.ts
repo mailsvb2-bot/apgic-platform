@@ -13,13 +13,22 @@ export function requireReservation(value:unknown,hold?:string):ReservationWithdr
  return r;
 }
 function checked(response:ReservationResponse){if(!response.ok)throw Error(response.status===401||response.status===403||response.status===404?"RESERVATION_DENIED":response.status===409?"RESERVATION_CHANGED":"RESERVATION_UNAVAILABLE");return response.value;}
-export async function readReservations(request:ReservationRequest,hold?:string,expectedIdentity?:string):Promise<ReservationWithdrawal[]>{
- if(hold)return [requireReservation(checked(await request(reservationPath(hold))),hold)];
- const v=checked(await request("/v1/client/reservations")) as {identity_id?:string;items?:unknown[]};
+const continuation=/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.[0-9a-f]{64}$/;
+export type ReservationPage={items:ReservationWithdrawal[];nextCursor:string;complete:boolean};
+export async function readReservationPage(request:ReservationRequest,expectedIdentity?:string,after?:string):Promise<ReservationPage>{
+ if(after!==undefined&&!continuation.test(after))throw Error("RESERVATION_INVALID");
+ const v=checked(await request("/v1/client/reservations"+(after?"?after="+encodeURIComponent(after):""))) as {identity_id?:string;items?:unknown[];next_cursor?:unknown};
  if(!v||typeof v.identity_id!=="string"||!uuid.test(v.identity_id)||(expectedIdentity!==undefined&&v.identity_id!==expectedIdentity)||!Array.isArray(v.items)||v.items.length>50)throw Error("RESERVATION_INVALID");
  const rows=v.items.map(r=>requireReservation(r));
- if(new Set(rows.map(r=>r.hold_id)).size!==rows.length)throw Error("RESERVATION_INVALID");
- return rows;
+ if(new Set(rows.map(r=>r.hold_id)).size!==rows.length||after&&rows.some(r=>r.hold_id===after.split(".")[0]))throw Error("RESERVATION_INVALID");
+ // Older servers omit next_cursor. A full legacy page cannot prove completeness.
+ if(v.next_cursor===undefined){if(after)throw Error("RESERVATION_INVALID");return {items:rows,nextCursor:"",complete:rows.length<50}}
+ if(typeof v.next_cursor!=="string"||v.next_cursor&&(rows.length!==50||!continuation.test(v.next_cursor)||v.next_cursor.split(".")[0]!==rows[49].hold_id||v.next_cursor===after))throw Error("RESERVATION_INVALID");
+ return {items:rows,nextCursor:v.next_cursor,complete:!v.next_cursor};
+}
+export async function readReservations(request:ReservationRequest,hold?:string,expectedIdentity?:string):Promise<ReservationWithdrawal[]>{
+ if(hold)return [requireReservation(checked(await request(reservationPath(hold))),hold)];
+ return (await readReservationPage(request,expectedIdentity)).items;
 }
 export async function withdrawReservation(request:ReservationRequest,known:ReservationWithdrawal){
  if(!known.can_withdraw)throw Error("RESERVATION_CHANGED");
