@@ -96,38 +96,79 @@ func (c *Checker) LiveEvent(ctx context.Context, eventID, actor string) (liveeve
 	}
 	return liveEventByID(ctx, c.db, eventID, actor)
 }
+
+const publicLiveEventEligibility = `state IN ('PUBLISHED','LIVE') AND ends_at>now()
+ AND EXISTS(SELECT 1 FROM organizations o WHERE o.id=live_events.organization_id AND o.status='ACTIVE')`
+
 func (c *Checker) ListLiveEvents(ctx context.Context) ([]liveevents.Event, error) {
+	page, err := c.ListLiveEventsPage(ctx, "", 100)
+	return page.Events, err
+}
+
+// Resolve the anchor and page in one consistent public snapshot. A cancelled
+// or expired anchor cannot silently skip events; clients restart explicitly.
+func (c *Checker) ListLiveEventsPage(ctx context.Context, after string, limit int) (liveevents.CatalogPage, error) {
+	page := liveevents.CatalogPage{Events: []liveevents.Event{}}
 	if c == nil || c.db == nil {
-		return nil, liveevents.ErrUnavailable
+		return page, liveevents.ErrUnavailable
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT id::text FROM live_events
- WHERE state IN ('PUBLISHED','LIVE') AND ends_at>now()
- AND EXISTS(SELECT 1 FROM organizations o WHERE o.id=live_events.organization_id AND o.status='ACTIVE')
- ORDER BY starts_at,id LIMIT 100`)
+	if limit < 1 || limit > 100 || (after != "" && !liveevents.ValidCatalogCursor(after)) {
+		return page, liveevents.ErrInvalid
+	}
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return nil, fmt.Errorf("list events: %w", err)
+		return page, err
+	}
+	defer tx.Rollback()
+	var rows *sql.Rows
+	if after == "" {
+		rows, err = tx.QueryContext(ctx, `SELECT id::text FROM live_events WHERE `+publicLiveEventEligibility+
+			` ORDER BY starts_at,id LIMIT $1`, limit+1)
+	} else {
+		var start time.Time
+		err = tx.QueryRowContext(ctx, `SELECT starts_at FROM live_events WHERE id=$1::uuid AND `+publicLiveEventEligibility, after).Scan(&start)
+		if errors.Is(err, sql.ErrNoRows) {
+			return page, liveevents.ErrConflict
+		}
+		if err != nil {
+			return page, err
+		}
+		rows, err = tx.QueryContext(ctx, `SELECT id::text FROM live_events WHERE `+publicLiveEventEligibility+
+			` AND (starts_at,id)>($1,$2::uuid) ORDER BY starts_at,id LIMIT $3`, start, after, limit+1)
+	}
+	if err != nil {
+		return page, fmt.Errorf("list events: %w", err)
 	}
 	defer rows.Close()
-	var ids []string
+	ids := make([]string, 0, limit+1)
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		if err = rows.Scan(&id); err != nil {
+			return page, err
 		}
 		ids = append(ids, id)
 	}
 	if err = rows.Err(); err != nil {
-		return nil, err
+		return page, err
 	}
-	events := make([]liveevents.Event, 0, len(ids))
+	if err = rows.Close(); err != nil {
+		return page, err
+	}
+	if len(ids) > limit {
+		ids = ids[:limit]
+		page.NextCursor = ids[limit-1]
+	}
 	for _, id := range ids {
-		event, err := c.LiveEvent(ctx, id, "")
+		event, err := liveEventByID(ctx, tx, id, "")
 		if err != nil {
-			return nil, err
+			return page, err
 		}
-		events = append(events, event)
+		page.Events = append(page.Events, event)
 	}
-	return events, nil
+	if err = tx.Commit(); err != nil {
+		return page, err
+	}
+	return page, nil
 }
 func (c *Checker) CreateLiveEvent(ctx context.Context, actor, org, idem string, in liveevents.DraftInput, now time.Time) (liveevents.Event, error) {
 	if c == nil || c.db == nil {

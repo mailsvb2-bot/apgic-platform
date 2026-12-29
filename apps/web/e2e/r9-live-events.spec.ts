@@ -108,3 +108,31 @@ test("R9 upgraded registration read and old mutation node never fall back to leg
  expect(conditionalPosts).toBe(1);
  expect(reads).toBe(2); // displayed owner read and action preflight only
 });
+
+test("R9 public catalog reaches event 101 and refreshes after stale cursor",async({page})=>{
+ const ids=Array.from({length:101},(_,i)=>"00000000-0000-0000-0000-"+String(i+1).padStart(12,"0"));
+ const events=ids.map((id,i)=>({id,title:"Catalog event "+(i+1),description:"Тестовое событие",format:"GROUP",starts_at:"2030-01-01T10:00:00Z",ends_at:"2030-01-01T11:00:00Z",capacity:3,registered:0,state:"PUBLISHED",price_minor:0,currency:"RUB",recording_available:false}));
+ let stale=false,refresh=false;
+ await page.route(/\/v1\/live-events(?:\?|$)/,route=>{
+  const after=new URL(route.request().url()).searchParams.get("after");
+  if(after){expect(after).toBe(ids[99]);if(stale)return route.fulfill({status:409,json:{code:"LIVE_EVENT_CONFLICT"}});return route.fulfill({json:{events:events.slice(100)}});}
+  return route.fulfill({json:refresh?{events:events.slice(1)}:{events:events.slice(0,100),next_cursor:ids[99]}});
+ });
+ await page.goto("/live-events");
+ await expect(page.getByRole("link",{name:"Catalog event 100",exact:true})).toBeVisible();
+ await expect(page.getByRole("link",{name:"Catalog event 101",exact:true})).toHaveCount(0);
+ await page.getByRole("button",{name:"Показать ещё"}).click();
+ await expect(page.getByRole("link",{name:"Catalog event 101",exact:true})).toHaveAttribute("href","/live-events/"+ids[100]);
+ await expect(page.getByRole("link",{name:"Catalog event 1",exact:true})).toHaveCount(1);
+ await page.getByRole("button",{name:"Обновить мероприятия"}).click();
+ await expect(page.getByRole("button",{name:"Показать ещё"})).toBeEnabled();
+ stale=true;
+ await page.getByRole("button",{name:"Показать ещё"}).click();
+ await expect(page.locator(".live-events-panel").getByRole("alert")).toContainText("Список изменился");
+ await expect(page.getByRole("link",{name:"Catalog event 100",exact:true})).toHaveCount(0);
+ await expect(page.getByRole("button",{name:"Показать ещё"})).toHaveCount(0);
+ refresh=true;
+ await page.getByRole("button",{name:"Обновить мероприятия"}).click();
+ await expect(page.getByRole("link",{name:"Catalog event 101",exact:true})).toBeVisible();
+ await expect(page.getByRole("link",{name:"Catalog event 1",exact:true})).toHaveCount(0);
+});

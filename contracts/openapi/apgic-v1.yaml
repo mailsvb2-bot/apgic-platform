@@ -3283,6 +3283,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/live-events:
+    get:
+      operationId: listPublicLiveEventCatalog
+      description: Public active catalog in chronological starts_at and id order. To continue, pass the previous exact visible next_cursor; an expired, unpublished or inactive anchor requires a fresh first page.
+      security: []
+      parameters:
+        - { name: after, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Up to 100 public events; next_cursor is omitted on the last page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicLiveEventCatalogPage'
+        '400': { description: Invalid or duplicate continuation query }
+        '404': { description: Live events not enabled }
+        '409': { description: Catalog anchor no longer available; refresh }
+        '503': { description: Canonical owner unavailable }
   /v1/live-events/{eventID}/registration:
     get:
       operationId: readMyLiveRegistration
@@ -6498,6 +6516,34 @@ components:
           items: { $ref: '#/components/schemas/ConsultationPackagePreparation' }
         next_offer_cursor: { type: string, format: uuid }
         next_preparation_cursor: { type: string, format: uuid }
+    PublicLiveEventCatalogPage:
+      type: object
+      required: [events]
+      properties:
+        events: { type: array, items: { $ref: '#/components/schemas/PublicLiveEventCatalogItem' } }
+        next_cursor: { type: string, format: uuid }
+    PublicLiveEventCatalogItem:
+      type: object
+      required: [id, organization_id, title, description, format, starts_at, ends_at, capacity, registered, state, price_minor, commercial_status, reserved, paid_reservations_enabled, reservation_release_available, currency, recording_available]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        format: { type: string, enum: [WEBINAR, GROUP, WORKSHOP, QA, CONFERENCE] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        capacity: { type: integer }
+        registered: { type: integer }
+        state: { type: string, enum: [PUBLISHED, LIVE] }
+        price_minor: { type: integer }
+        product_id: { type: string, format: uuid }
+        commercial_status: { type: string, enum: [FREE_REGISTRATION, PAYMENT_NOT_CONFIGURED, RESERVATION_ONLY] }
+        reserved: { type: integer }
+        paid_reservations_enabled: { type: boolean }
+        reservation_release_available: { type: boolean }
+        currency: { type: string }
+        recording_available: { type: boolean }
     LiveEventPurchaseHistory:
       type: object
       additionalProperties: false

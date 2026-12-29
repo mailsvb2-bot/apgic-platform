@@ -349,3 +349,40 @@ func TestLiveProviderRejectsAdditionalSignedJsonWithoutApplying(t *testing.T) {
 		t.Fatalf("valid live provider event failed: HTTP=%d applied=%d body=%s", valid.Code, stub.webhookApplied, valid.Body.String())
 	}
 }
+
+type publicCatalogStub struct {
+	liveEventStub
+	after string
+	calls int
+}
+
+func (s *publicCatalogStub) ListLiveEventsPage(_ context.Context, after string, limit int) (liveevents.CatalogPage, error) {
+	s.calls++
+	s.after = after
+	if limit != 100 {
+		return liveevents.CatalogPage{}, liveevents.ErrInvalid
+	}
+	if after == "11111111-1111-4111-8111-111111111111" {
+		return liveevents.CatalogPage{}, liveevents.ErrConflict
+	}
+	return liveevents.CatalogPage{Events: []liveevents.Event{{ID: "22222222-2222-4222-8222-222222222222"}}}, nil
+}
+func TestPublicCatalogContinuationUsesCanonicalOwner(t *testing.T) {
+	stub := &publicCatalogStub{}
+	h := New(Options{LiveEventsEnabled: true, LiveEvents: stub})
+	for _, tt := range []struct {
+		q      string
+		status int
+		calls  int
+	}{
+		{"", 200, 1}, {"?after=22222222-2222-4222-8222-222222222222", 200, 2},
+		{"?after=11111111-1111-4111-8111-111111111111", 409, 3},
+		{"?after=garbage", 400, 3}, {"?after=", 400, 3}, {"?after=22222222-2222-4222-8222-222222222222&after=22222222-2222-4222-8222-222222222222", 400, 3}, {"?offset=100", 400, 3},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/live-events"+tt.q, nil))
+		if w.Code != tt.status || stub.calls != tt.calls || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("query %q: status=%d calls=%d body=%s", tt.q, w.Code, stub.calls, w.Body.String())
+		}
+	}
+}
