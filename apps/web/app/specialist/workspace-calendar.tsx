@@ -71,7 +71,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   return()=>{sessionEpoch.current++;requestRef.current++;controller?.abort();document.removeEventListener("visibilitychange",visible);window.removeEventListener("pagehide",hide);window.removeEventListener("apgic:client-session-established",session);};
  },[ownerRevision]);
  const fetchEntries=useCallback(async(signal?:AbortSignal)=>{
-  if(!zone||!identity)return;
+  if(!zone||!identity||observedPolicy.current===undefined)return;
   const request=++requestRef.current,generation=sessionEpoch.current;
   const current=()=>!signal?.aborted&&request===requestRef.current&&generation===sessionEpoch.current;
   if(!validCalendarMonth(month)){setError("Выберите корректный месяц.");setLoading(false);return;}
@@ -105,7 +105,13 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   if(cause instanceof Error&&cause.message==="Сессия специалиста изменилась."){
    sessionEpoch.current++;requestRef.current++;expectedOwner.current=null;zoneMemory.current=null;savingRef.current=false;setSaving(false);setIdentity(null);setZone(null);setItems([]);setEntriesScope(null);setOffers([]);setOfferID("");setCreating(false);setEditing(null);setNewStart("");setNewEnd("");setMutationError("");setMutationMessage("");setLoading(false);setError("Кабинет изменился. Обновите записи.");return;
   }
-  if(cause instanceof ScheduleConflict){observedPolicy.current=undefined;setItems([]);setEntriesScope(null);setCreating(false);setEditing(null);}
+  if(cause instanceof ScheduleConflict){
+   // A concurrent page response must not restore rows under a policy the
+   // canonical mutation has just rejected. Require fresh owner/policy read.
+   requestRef.current++;observedPolicy.current=undefined;setLoading(false);
+   setItems([]);setEntriesScope(null);setOffers([]);setOfferID("");
+   setCreating(false);setEditing(null);setNewStart("");setNewEnd("");
+  }
   setMutationError(cause instanceof Error?cause.message:fallback);
  }
  async function openCreate(){
@@ -194,17 +200,18 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const first=new Date(month+"-01T12:00:00Z");
  const offset=(first.getUTCDay()+6)%7;
  const days=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+ const scopeVerified=!!currentScope&&entriesScope===currentScope&&!error;
  return <section className="panel" id="specialist-calendar" aria-label="Календарь и записи специалиста">
   <h2>{overview?"Оперативный обзор":"Мои записи и календарь"}</h2>
   {!overview&&identity&&<SchedulePolicyEditor key={identity} expectedIdentity={identity} onSaved={afterPolicy}/>}
   {zone&&<p>Часовой пояс рабочего календаря: <strong>{zone}</strong>. При отсутствии сохранённой политики используется UTC.</p>}
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}
-  <input type="month" id="specialist-calendar-month" value={month} disabled={saving||!identity||!zone} onChange={e=>{setEditing(null);setCreating(false);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>
+  <input type="month" id="specialist-calendar-month" value={month} disabled={saving||!identity||!zone||observedPolicy.current===undefined} onChange={e=>{setEditing(null);setCreating(false);setMutationError("");setMonth(e.target.value);}} min="2020-01" max="2099-12"/>
   {" "}<button type="button" disabled={loading||saving} onClick={()=>setOwnerRevision(v=>v+1)}>Обновить</button>
   {loading?<p role="status">Загрузка расписания…</p>:null}
   {error?<p role="alert">{error}</p>:null}
-  {!!currentScope&&entriesScope===currentScope&&!error?<div>
+  {scopeVerified?<div>
    {overview&&<section aria-label="Показатели практики за выбранный месяц"><dl className="practice-summary"><div><dt>Предстоящие подтверждённые записи</dt><dd>{upcoming.length}</dd></div><div><dt>Завершённые консультации</dt><dd>{completed.length}</dd></div><div><dt>Записи ожидают подтверждения</dt><dd>{pending.length}</dd></div><div><dt>Доступно для платной записи</dt><dd>{availabilityKnown?available.length:"Нет данных"}</dd></div></dl><p>Это наблюдаемые данные календаря, а не прогноз дохода или оценка спроса.</p><h3>Следующие действия</h3>{availabilityKnown&&available.length===0&&<p>Нет подтверждённых доступных слотов в выбранном месяце. Проверьте публикацию, услуги и расписание.</p>}<div className="practice-actions"><button type="button" onClick={onOpenCalendar}>Управлять расписанием</button><button type="button" onClick={onOpenGrowth}>Посмотреть рыночные возможности</button></div>{upcoming.length>0&&<p>Следующая запись: {dateLabel(upcoming[0].starts_at)}. <a href={`/specialist/consultations/${encodeURIComponent(upcoming[0].booking_id!)}`}>Открыть запись</a></p>}</section>}
    {!overview&&<>
    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:"4px",marginTop:"16px"}}>
@@ -233,11 +240,16 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    <h3>Редактируемое время ({items.filter(e=>!e.booking_id&&e.editable&&e.offer_id&&e.slot_created_at).length})</h3>
    <button type="button" disabled={loading||saving||creating||!zone||!identity||observedPolicy.current===undefined} onClick={()=>void openCreate()}>Добавить свободное время</button>
    {creating?<form onSubmit={e=>{e.preventDefault();void createSlot();}}><h4>Новое свободное время</h4><label>Услуга <select required value={offerID} onChange={e=>setOfferID(e.target.value)}>{offers.map(o=><option key={o.id} value={o.id}>{topics[o.topic_id]??o.topic_id} · {o.id}</option>)}</select></label><label>Начало <input required type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={loading||saving} type="submit">Создать</button><button disabled={loading||saving} type="button" onClick={()=>setCreating(false)}>Отмена</button></form>:null}
-   {mutationError?<p role="alert">{mutationError}</p>:null}{mutationMessage?<p role="status">{mutationMessage}</p>:null}
+   {mutationMessage?<p role="status">{mutationMessage}</p>:null}
    <ul>{items.filter(e=>!e.booking_id&&e.editable&&e.offer_id&&e.slot_created_at).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}{e.editable?<>{" "}<button disabled={loading||saving} onClick={()=>{setCreating(false);setEditing(e);setNewStart(localDateTime(e.starts_at));setNewEnd(localDateTime(e.ends_at));setMutationError("");}}>Изменить</button>{" "}<button disabled={loading||saving||creating} onClick={()=>void changeSlot(e,true)}>Удалить</button></>:null}</li>)}</ul>
    {items.some(e=>!e.booking_id&&(!e.editable||!e.offer_id||!e.slot_created_at))?<><h3>Время без записи, недоступное для изменения</h3><ul>{items.filter(e=>!e.booking_id&&(!e.editable||!e.offer_id||!e.slot_created_at)).map(e=><li key={e.booking_id??e.slot_id}>{dateLabel(e.starts_at)} · {topics[e.topic_id??""]??e.topic_id} · {state(e)}</li>)}</ul></>:null}
    {editing?<form onSubmit={e=>{e.preventDefault();void changeSlot(editing,false);}}><h4>Изменить свободное время</h4><label>Начало <input required step={1} type="datetime-local" value={newStart} onChange={e=>setNewStart(e.target.value)}/></label><label>Окончание <input required step={1} type="datetime-local" value={newEnd} onChange={e=>setNewEnd(e.target.value)}/></label><button disabled={loading||saving} type="submit">Сохранить</button><button disabled={loading||saving} type="button" onClick={()=>setEditing(null)}>Отмена</button></form>:null}
    </>}
   </div>:null}
+  {/* A rejected policy invalidates the calendar rows, not the current
+      owner's safe error and blocked control. Never display this after an
+      identity/scope transition which clears identity and mutation state. */}
+  {!overview&&identity&&zone&&mutationError?<p role="alert">{mutationError}</p>:null}
+  {!overview&&identity&&zone&&!scopeVerified&&!loading?<button type="button" disabled>Добавить свободное время</button>:null}
  </section>;
 }

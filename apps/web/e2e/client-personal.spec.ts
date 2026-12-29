@@ -470,11 +470,25 @@ for(const outcome of ["different-account","session-revoked","authority-unavailab
    if(outcome==="authority-unavailable")return r.fulfill({status:503,json:{}});
    return r.fulfill({json:{...original,identity_id:"123e4567-e89b-42d3-a456-426614174099",preferences:{...original.preferences,display_name:"Чужой аккаунт"},upcoming:[]}});
   });
-  await page.route(`**/v1/bookings/${booking}/reschedule-requests`,r=>r.fulfill(denied?{status:404,json:{}}:{json:{booking:{booking_id:booking,state:"CONFIRMED",starts_at:starts,ends_at:ends},requests:[]}}));
+  await page.route(`**/v1/bookings/${booking}/reschedule-requests`,r=>{
+   expect(r.request().method()).toBe("GET");
+   return r.fulfill(denied?{status:404,json:{}}:{json:{booking:{booking_id:booking,state:"CONFIRMED",starts_at:starts,ends_at:ends},requests:[]}});
+  });
   await page.route("**/v1/client/personal/preferences/confirmed-owner",r=>r.fulfill({status:401,json:{}}));
   await page.goto("/personal");await expect(page.getByText("Ирина Тестовая").first()).toBeVisible();
   await page.getByRole("button",{name:"Перенести консультацию / предложения"}).click();
-  await expect(page.getByRole("button",{name:"Предложить перенос"})).toBeEnabled();
+  // The blank date is deliberately not a valid proposal. Begin a real
+  // minute-precise edit against the confirmed current appointment, then
+  // exercise scoped owner revalidation with an outstanding draft.
+  const input=page.getByLabel("Новая дата и время");
+  const submit=page.getByRole("button",{name:"Предложить перенос"});
+  await expect(input).toBeEnabled();
+  await expect(submit).toBeDisabled();
+  const draft=new Date(Date.parse(starts)+60000);
+  draft.setUTCSeconds(0,0);
+  const local=new Date(draft.getTime()-draft.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  await input.fill(local);
+  await expect(submit).toBeEnabled();
   denied=true;await page.getByRole("button",{name:"Обновить предложения"}).click();
   await expect.poll(()=>started).toBe(true);
   if(outcome==="late-after-session-loss"){
@@ -488,6 +502,7 @@ for(const outcome of ["different-account","session-revoked","authority-unavailab
   await expect(page.getByText("Ирина Тестовая")).toHaveCount(0);
   await expect(page.getByText("Чужой аккаунт")).toHaveCount(0);
   await expect(page.getByRole("heading",{name:"Предстоящие записи"})).toHaveCount(0);
+  await expect(input).toHaveCount(0);
  });
 }
 
