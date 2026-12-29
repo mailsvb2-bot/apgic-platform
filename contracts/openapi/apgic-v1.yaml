@@ -4293,21 +4293,32 @@ paths:
       security:
         - ClientSession: []
       parameters:
+        - name: X-Finance-Identity
+          in: header
+          required: false
+          description: Expected operator identity from the first signed queue read; mismatches are denied and audited.
+          schema: { type: string, format: uuid }
         - name: limit
           in: query
           required: false
           schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: after
+          in: query
+          required: false
+          description: Immutable discrepancy ID returned as the continuation cursor; valid even after resolution.
+          schema: { type: string, format: uuid }
         - in: header
           name: X-Correlation-Id
           required: false
           schema: { type: string }
       responses:
         '200':
-          description: No-store list of unresolved discrepancies
+          description: No-store bounded page and whole open queue count from the same read snapshot
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/FinanceOpenDiscrepancyList'
+        '400': { description: Invalid limit, cursor or duplicate query parameter }
         '401':
           description: Trusted client session is required
           content:
@@ -4334,6 +4345,11 @@ paths:
       security:
         - ClientSession: []
       parameters:
+        - name: X-Finance-Identity
+          in: header
+          required: false
+          description: Expected operator identity from the first signed queue read; mismatches are denied and audited.
+          schema: { type: string, format: uuid }
         - name: discrepancyID
           in: path
           required: true
@@ -4383,6 +4399,11 @@ paths:
       security:
         - ClientSession: []
       parameters:
+        - name: X-Finance-Identity
+          in: header
+          required: false
+          description: Expected operator identity from the first signed queue read; mismatches are denied and audited.
+          schema: { type: string, format: uuid }
         - name: discrepancyID
           in: path
           required: true
@@ -7496,6 +7517,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FinanceOpenDiscrepancy'
+        total_open: { type: integer, minimum: 0, description: Whole open queue count at this page's snapshot; omitted by legacy servers }
+        next_cursor: { type: string, description: Immutable last-row ID when another page exists; empty at end, omitted by legacy servers }
+        operator_identity_id: { type: string, format: uuid, description: Authenticated operator, omitted by legacy servers }
     ConsultationView:
       type: object
       additionalProperties: false

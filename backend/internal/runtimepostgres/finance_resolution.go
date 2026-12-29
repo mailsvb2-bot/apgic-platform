@@ -79,24 +79,51 @@ SELECT g.id::text FROM finance_operator_grants g
 	return grantID, true, nil
 }
 
-// ListOpenFinanceDiscrepancies is the finance-operations work queue.
-func (c *Checker) ListOpenFinanceDiscrepancies(ctx context.Context, limit int) ([]FinanceOpenDiscrepancy, error) {
+// ListOpenFinanceDiscrepanciesPage is the existing canonical finance work queue.
+// Count, immutable cursor and rows are read from a single snapshot.
+func (c *Checker) ListOpenFinanceDiscrepanciesPage(ctx context.Context, limit int, after string) (finance.OpenDiscrepancyPage, error) {
 	if c == nil || c.db == nil {
-		return nil, errors.New("postgres checker is not initialized")
+		return finance.OpenDiscrepancyPage{}, errors.New("postgres checker is not initialized")
 	}
 	ctx, cancel := context.WithTimeout(ctx, financeTimeout)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return nil, err
+		return finance.OpenDiscrepancyPage{}, err
 	}
 	defer tx.Rollback()
-	return listOpenFinanceDiscrepanciesTx(ctx, tx, limit)
+	page, err := listOpenFinanceDiscrepanciesPageTx(ctx, tx, limit, after)
+	if err != nil {
+		return finance.OpenDiscrepancyPage{}, err
+	}
+	return page, tx.Commit()
 }
 
+// Keep the existing internal proof helper's bounded first-page semantics.
 func listOpenFinanceDiscrepanciesTx(ctx context.Context, tx *sql.Tx, limit int) ([]FinanceOpenDiscrepancy, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	page, err := listOpenFinanceDiscrepanciesPageTx(ctx, tx, limit, "")
+	return page.Items, err
+}
+
+func listOpenFinanceDiscrepanciesPageTx(ctx context.Context, tx *sql.Tx, limit int, after string) (finance.OpenDiscrepancyPage, error) {
+	out := finance.OpenDiscrepancyPage{Items: []finance.OpenDiscrepancy{}}
+	if limit <= 0 || limit > 200 || (after != "" && !financeUUIDPattern.MatchString(after)) {
+		return out, finance.ErrResolutionInvalid
+	}
+	var cursorAt time.Time
+	if after != "" {
+		// Resolved boundaries remain valid because discrepancies are immutable.
+		err := tx.QueryRowContext(ctx, `SELECT created_at FROM finance_reconciliation_discrepancies WHERE id=$1::uuid`, after).Scan(&cursorAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, finance.ErrResolutionInvalid
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	const openPredicate = `NOT EXISTS (SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id = d.id)`
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE `+openPredicate).Scan(&out.TotalOpen); err != nil {
+		return out, fmt.Errorf("count open finance discrepancies: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT d.id::text, d.kind, r.settlement_instruction_id::text, run.provider_instance_id::text,
@@ -105,26 +132,33 @@ SELECT d.id::text, d.kind, r.settlement_instruction_id::text, run.provider_insta
   FROM finance_reconciliation_discrepancies d
   JOIN finance_reconciliation_results r ON r.id = d.result_id
   JOIN finance_reconciliation_runs run ON run.id = r.run_id
- WHERE NOT EXISTS (SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id = d.id)
+ WHERE `+openPredicate+`
+   AND (NULLIF($2,'')::uuid IS NULL OR (d.created_at,d.id)>($3::timestamptz,NULLIF($2,'')::uuid))
  ORDER BY d.created_at, d.id
- LIMIT $1`, limit)
+ LIMIT $1`, limit+1, after, cursorAt)
 	if err != nil {
-		return nil, fmt.Errorf("list open finance discrepancies: %w", err)
+		return out, fmt.Errorf("list open finance discrepancies: %w", err)
 	}
 	defer rows.Close()
-	out := []FinanceOpenDiscrepancy{}
 	for rows.Next() {
 		var item FinanceOpenDiscrepancy
 		var refs string
 		if err := rows.Scan(&item.DiscrepancyID, &item.Kind, &item.SettlementInstructionID, &item.ProviderInstanceID,
 			&item.ExpectedFeeMinor, &item.ProviderFeeMinor, &item.ExpectedGrossMinor, &item.ProviderGrossMinor,
 			&item.Currency, &refs, &item.CreatedAt); err != nil {
-			return nil, err
+			return finance.OpenDiscrepancyPage{}, err
 		}
 		item.EvidenceRefs = strings.Split(refs, "\x1f")
-		out = append(out, item)
+		out.Items = append(out.Items, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return finance.OpenDiscrepancyPage{}, err
+	}
+	if len(out.Items) > limit {
+		out.Items = out.Items[:limit]
+		out.NextCursor = out.Items[limit-1].DiscrepancyID
+	}
+	return out, nil
 }
 
 // ReadFinanceDiscrepancy proves the state of a single immutable discrepancy,
