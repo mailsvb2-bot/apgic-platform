@@ -7,12 +7,18 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
-import {readNativeCoursePurchases,readNativePersonalCoursePurchases,readNativePersonalCourseOrder} from "../../mobile/src/mobile-academy-purchase.ts";
+import {readNativeCoursePurchases,readNativePersonalCoursePurchases,readNativePersonalCourseOrder,openNativePurchasedCourse} from "../../mobile/src/mobile-academy-purchase.ts";
 import {academyBankNoticeLabels,academyBankNoticeDeliveryLabel} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 const api=process.env.APGIC_ACADEMY_NOTICE_ORIGIN;
 const fixture=JSON.parse(process.env.APGIC_ACADEMY_NOTICE_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
 const refund=fixture.phase==="REFUNDED";assert.ok(refund||fixture.phase==="OPEN_COURSE");
+if(fixture.catalogBeyond==="1"){
+ const rawCatalog=await fetch(api+"/v1/academy/courses",{cache:"no-store"});
+ assert.ok(rawCatalog.ok);const page=await rawCatalog.json();
+ assert.equal(page.courses.length,100);assert.ok(page.next_cursor);assert.ok(!page.courses.some(c=>c.id===fixture.courseID));
+ console.log("REAL_PURCHASE_COURSE_BEYOND_FIRST_CATALOG_OK");
+}
 const noticeCount=refund?4:3;
 const expectedNotices=Object.entries(academyBankNoticeLabels).filter(([purpose])=>refund||purpose!=="ACADEMY_REFUND_CONFIRMED").map(([,label])=>label);
 const native=cookie=>readNativeCoursePurchases(async(path,method)=>{
@@ -36,6 +42,31 @@ const foreignOwn=await fetch(api+"/v1/academy/bank/orders/"+fixture.order,{heade
 assert.equal(foreignOwn.status,404);assert.equal(foreignOwn.headers.get("Cache-Control"),"private, no-store");
 console.log("REAL_SIGNED_NATIVE_ACADEMY_ORDER_NOTICE_OK");
 console.log("REAL_SIGNED_NATIVE_PERSONAL_ORDER_DETAIL_OK");
+let enrollmentWrites=0;
+const nativePurchaseRequest=cookie=>async(path,method,body,headers,signal)=>{
+ if(method==="POST"){
+  enrollmentWrites++;assert.equal(path,"/v1/academy/courses/"+fixture.courseID+"/enroll-purchase");
+  assert.equal(headers["X-Checkout-Identity"],fixture.ownerID);assert.deepEqual(body,{order_id:fixture.order,entitlement_id:exact.entitlement_id});
+ }
+ const res=await fetch(api+path,{method,headers:{Cookie:cookie,"Content-Type":"application/json",...headers},cache:"no-store",signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const value=await res.json();if(!res.ok)throw Object.assign(Error("Native exact request denied"),{status:res.status});return value;
+};
+if(refund){
+ await assert.rejects(openNativePurchasedCourse(nativePurchaseRequest(fixture.owner),fixture.order,fixture.courseID,fixture.ownerID,()=>true));
+ assert.equal(enrollmentWrites,0);
+}else{
+ const opened=await openNativePurchasedCourse(nativePurchaseRequest(fixture.owner),fixture.order,fixture.courseID,fixture.ownerID,()=>true);
+ assert.equal(opened.identity_id,fixture.ownerID);assert.equal(opened.entitlement_id,exact.entitlement_id);
+ const replay=await openNativePurchasedCourse(nativePurchaseRequest(fixture.owner),fixture.order,fixture.courseID,fixture.ownerID,()=>true);
+ assert.equal(replay.id,opened.id);assert.equal(enrollmentWrites,2);
+ const lesson=await nativePurchaseRequest(fixture.owner)("/v1/academy/enrollments/"+opened.id+"/learn","GET");
+ assert.ok(lesson.lessons.some(l=>l.body==="Synthetic test lesson"));
+}
+const beforeForeign=enrollmentWrites;
+await assert.rejects(openNativePurchasedCourse(nativePurchaseRequest(fixture.foreign),fixture.order,fixture.courseID,fixture.ownerID,()=>true));
+assert.equal(enrollmentWrites,beforeForeign);
+console.log("REAL_SIGNED_NATIVE_PURCHASE_TO_LESSON_OK",fixture.phase);
+
 const port=43395,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43396";
 const temp=mkdtempSync(join(tmpdir(),"apg-academy-notice-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
 execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
@@ -76,10 +107,11 @@ try{
     await card.getByRole("button",{name:"Начать обучение"}).waitFor();
     // Learning is a synthetic fixture only; exact signed enroll is covered
     // by the already existing Academy route and its entitlement boundary.
-    const responsePromise=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+fixture.courseID+"/enroll");
+    const responsePromise=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+fixture.courseID+"/enroll-purchase");
     await card.getByRole("button",{name:"Начать обучение"}).click();
     const enrollment=await responsePromise;
     assert.equal(enrollment.request().headers()["x-checkout-identity"],fixture.ownerID);
+    assert.deepEqual(enrollment.request().postDataJSON(),{order_id:fixture.order,entitlement_id:exact.entitlement_id});
     assert.ok(enrollment.ok());
     await page.goto(tlsBase+"/personal?course-order="+fixture.order+"#course-purchase-detail");
     await page.getByRole("region",{name:"Детали покупки курса"}).getByText(fixture.courseTitle,{exact:true}).waitFor();

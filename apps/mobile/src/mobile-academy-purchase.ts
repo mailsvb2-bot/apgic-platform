@@ -1,4 +1,4 @@
-import {bankUUID,bankPaymentURL,bankOrderDetailPath,requireBankHistory,requireBankStatus,type BankHistory,type BankStatus,type BankRedirect} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankUUID,bankPaymentURL,bankOrderDetailPath,requireBankHistory,requireBankStatus,academyPurchaseEnrollmentRequest,requirePurchasedEnrollment,type PurchasedEnrollment,type BankHistory,type BankStatus,type BankRedirect} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 import {academyReadWithDeadline,AcademyAccessError,academySessionRejected} from "./mobile-academy-session.ts";
 
@@ -21,6 +21,18 @@ export async function readNativeCourseOrder(request:Request,order:string,identit
  if(after.identity_id!==identity)throw new AcademyAccessError(403,"Сессия изменена.");
  const latest=after.orders.find(item=>item.order_id===order);
  return latest?requireBankStatus(latest,expectedCourse??row.course_id,order):row;
+}
+// Opening a verified historical purchase is not checkout. Never fall back to
+// the legacy enrollment route or automatically repeat an ambiguous POST.
+export async function openNativePurchasedCourse(request:Request,order:string,course:string,identity:string,current:()=>boolean):Promise<PurchasedEnrollment|null>{
+ if(!current())return null;
+ const row=await readNativeCourseOrder(request,order,identity,current,course);
+ if(!current())return null;
+ if(!row)throw Error("Доступ по исходной покупке не подтверждён.");
+ const input=academyPurchaseEnrollmentRequest(row,course,identity);
+ const result=await academyReadWithDeadline(signal=>request(input.path,"POST",input.body,input.headers,signal),15000);
+ if(!current())return null;
+ return requirePurchasedEnrollment(result,row,identity);
 }
 export type NativePurchaseOutcome={history:BankHistory;status:BankStatus|null;redirect?:string};
 export async function nativeCoursePurchase(request:Request,course:string,readOnly:boolean,current:()=>boolean,expectedIdentity?:string|null,expectedOrder?:string):Promise<NativePurchaseOutcome|null>{

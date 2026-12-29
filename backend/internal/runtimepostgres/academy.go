@@ -490,6 +490,19 @@ func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
 	return page.Courses, err
 }
 func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, error) {
+	return c.academyEnroll(actor, courseID, "", "")
+}
+
+// AcademyEnrollPurchased is the existing enrollment owner with an additional
+// exact historical-order fence. No free grant or other purchase may substitute.
+func (c *Checker) AcademyEnrollPurchased(actor, courseID, orderID, entitlementID string) (academy.Enrollment, error) {
+	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(orderID) || !academyMediaUUID(entitlementID) {
+		return academy.Enrollment{}, academy.ErrInvalid
+	}
+	return c.academyEnroll(actor, courseID, orderID, entitlementID)
+}
+
+func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement string) (academy.Enrollment, error) {
 	if actor == "" {
 		return academy.Enrollment{}, academy.ErrDenied
 	}
@@ -511,8 +524,9 @@ func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, err
 	}
 	// A free course has an explicit non-cash grant in the SAME entitlement
 	// registry used by paid courses. Never manufacture a payment verification.
-	var freeProductID, freeVersionID string
-	err = tx.QueryRowContext(ctx, `SELECT c.product_id::text,v.id::text
+	if orderID == "" {
+		var freeProductID, freeVersionID string
+		err = tx.QueryRowContext(ctx, `SELECT c.product_id::text,v.id::text
  FROM academy_courses c
  JOIN commerce_product_access_terms terms ON terms.product_id=c.product_id
  JOIN academy_course_versions v ON v.course_id=c.id AND v.state='PUBLISHED'
@@ -521,25 +535,44 @@ func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, err
  AND apgic_lock_product_scope(c.product_id)
  AND academy_video_learner_delivery_ready(v.id)
  ORDER BY v.version_no DESC LIMIT 1`, courseID).Scan(&freeProductID, &freeVersionID)
-	if err == nil {
-		grantID, idErr := academyID()
-		if idErr != nil {
-			return academy.Enrollment{}, idErr
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO store_entitlements(
+		if err == nil {
+			grantID, idErr := academyID()
+			if idErr != nil {
+				return academy.Enrollment{}, idErr
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO store_entitlements(
  id,identity_id,product_ref,kind,state,verification_id,activated_at,updated_at)
  VALUES($1::uuid,$2::uuid,$3,'FREE','ACTIVE',NULL,now(),now())
  ON CONFLICT(identity_id,product_ref) WHERE kind='FREE' DO NOTHING`,
-			grantID, actor, freeProductID)
-		if err != nil {
+				grantID, actor, freeProductID)
+			if err != nil {
+				return academy.Enrollment{}, err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return academy.Enrollment{}, err
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return academy.Enrollment{}, err
 	}
 	var versionID, entitlementID string
-	err = tx.QueryRowContext(ctx, `SELECT v.id::text,t.id::text `+academyVerifiedEnrollmentFrom+`
- AND c.id=$2::uuid ORDER BY v.version_no DESC LIMIT 1`, actor, courseID).Scan(&versionID, &entitlementID)
+	query := `SELECT v.id::text,t.id::text ` + academyVerifiedEnrollmentFrom + ` AND c.id=$2::uuid`
+	args := []any{actor, courseID}
+	if orderID != "" {
+		// Use the very same canonical bank evidence joins as the order history.
+		// Hold the selected entitlement until the enrollment is committed; a
+		// concurrent confirmed revocation cannot substitute another entitlement.
+		query += ` AND t.id=$4::uuid AND NOT apgic_account_restricted(t.identity_id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=t.identity_id AND d.state<>'REQUESTED')
+ AND EXISTS(SELECT 1 FROM orders o ` + academyDirectAttemptJoin + academyDirectCaptureJoin + academyDirectRefundJoin + `
+ WHERE o.id=$3::uuid AND o.direct_buyer_identity_id=$1::uuid AND o.booking_id IS NULL
+ AND o.product_id=c.product_id AND o.offer_ref='academy/course/'||c.id::text
+ AND capture.verification_id=t.verification_id AND pa.state='SUCCEEDED'
+ AND coalesce(refund.state,'') NOT IN ('REQUESTED','SENT','PENDING','AMBIGUOUS','SUCCEEDED'))`
+		args = append(args, orderID, expectedEntitlement)
+	}
+	query += ` ORDER BY v.version_no DESC LIMIT 1`
+	if orderID != "" {
+		query += ` FOR SHARE OF t`
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&versionID, &entitlementID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return academy.Enrollment{}, academy.ErrEntitlement
 	}
@@ -556,7 +589,7 @@ func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, err
 		// An independently verified newer purchase cannot silently reactivate
 		// an immutable historical enrollment bound to a refunded purchase.
 		// A future repurchase policy must preserve both purchase evidences.
-		if !boundAccessActive {
+		if !boundAccessActive || (expectedEntitlement != "" && e.EntitlementID != expectedEntitlement) {
 			return academy.Enrollment{}, academy.ErrEntitlement
 		}
 		if e.State != "ACTIVE" && e.State != "COMPLETED" {

@@ -14,7 +14,7 @@ import NativeAcademyEducationalOutcomes from "./mobile-academy-educational-outco
 import type {OutcomeRequest} from "../../../packages/contracts/src/academy-educational-outcomes.ts";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../packages/contracts/src/academy-completion.ts";
 import {bankOrderLabel,bankFiscalReceiptLabel,academyBankNoticeLabels,academyBankNoticeDeliveryLabel,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
-import {nativeCoursePurchase,readNativeCoursePurchases} from "./mobile-academy-purchase.ts";
+import {nativeCoursePurchase,readNativeCoursePurchases,openNativePurchasedCourse} from "./mobile-academy-purchase.ts";
 import NativeAcademyLessonVideos,{type FetchManifest} from "./mobile-academy-videos.tsx";
 
 export type NativeAcademyNotifications={enabled:boolean;learning_updates:boolean;assessment_results:boolean;certificate_updates:boolean};
@@ -381,6 +381,17 @@ export function AcademySurface(){
    closeChangedLearning(error);throw error;
   }
  },[clearLearning,readLearning,applyLearning,readExactCertificate,closeChangedLearning]);
+ async function openPurchase(row:BankHistory["orders"][number],current:()=>boolean){
+  const owner=purchasesIdentity.current;
+  if(!owner||purchases?.identity_id!==owner)throw new AcademyAccessError(403,"Сессия изменена.");
+  const enrollment=await openNativePurchasedCourse(purchaseRequest,row.order_id,row.course_id,owner,current);
+  if(!enrollment||!current())return;
+  if((enrollmentOwner.current&&enrollmentOwner.current!==owner)||(certificateOwner.current&&certificateOwner.current!==owner)){
+   invalidateIdentity();return;
+  }
+  enrollmentOwner.current=owner;
+  await loadLearning(enrollment);
+ }
  const mutateLearning=async<T,>(
   enrolled:NativeAcademyEnrollment,write:(signal:AbortSignal)=>Promise<T>,
   onConfirmed:(value:T,projection:LearningProjection)=>void,
@@ -620,6 +631,7 @@ export function AcademySurface(){
     {row.notices&&<View accessibilityLabel="Уведомления по покупке" style={{gap:4}}><Text>Уведомления по покупке ({row.notices.length})</Text>
      {row.notices.length===0?<Text>Записей уведомлений нет.</Text>:row.notices.map(n=><View key={n.id}><Text>{academyBankNoticeLabels[n.purpose]}</Text><Text>{new Date(n.created_at).toLocaleString("ru-RU")}</Text><Text>{academyBankNoticeDeliveryLabel}</Text></View>)}
     </View>}
+    {row.next_action==="OPEN_COURSE"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>openPurchase(row,current))}><Text>Открыть купленный курс</Text></Pressable>:null}
     {row.next_action==="CONTINUE_CHECKOUT"?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,false,current,row.order_id))}><Text>Продолжить оплату</Text></Pressable>:null}
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(row.course_id,true,current,row.order_id))}><Text>Проверить состояние покупки</Text></Pressable>
    </View>)}
@@ -630,7 +642,9 @@ export function AcademySurface(){
    <Text>{course.description}</Text>
    <Text>Версия {course.version_no}</Text>
    {academyCanRequestEnrollment(course,verifiedCourseIDs)?<Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
-    onPress={()=>void act(async()=>{
+    onPress={()=>void act(async current=>{
+     const purchaseRow=purchases?.orders.find(row=>row.course_id===course.id&&row.next_action==="OPEN_COURSE");
+     if(purchaseRow&&course.access_mode!=="FREE"){await openPurchase(purchaseRow,current);return;}
      const epoch=projectionEpoch.current;
      const e=await academyRequest<NativeAcademyEnrollment>(
       `/v1/academy/courses/${encodeURIComponent(course.id)}/enroll`,"POST");
