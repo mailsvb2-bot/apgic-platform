@@ -55,12 +55,41 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			writeDemandError(w, r, 503, "ACADEMY_UNAVAILABLE", "Обучение недоступно.", true, nil)
 			return
 		}
-		courses, err := store.AcademyCatalog()
-		if err != nil {
-			writeDemandError(w, r, 503, "ACADEMY_UNAVAILABLE", "Обучение недоступно.", true, nil)
+		w.Header().Set("Cache-Control", "no-store")
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q) > 1 {
+			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"courses": courses})
+		for key, values := range q {
+			if len(values) != 1 || (key != "after" && key != "selected") ||
+				(key == "after" && !academy.ValidPublicCatalogCursor(values[0])) ||
+				(key == "selected" && !academy.ValidPublicCourseID(values[0])) {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if owner, ok := store.(interface {
+			AcademyCatalogPage(string, string, int) (academy.PublicCourseCatalogPage, error)
+		}); ok {
+			page, err := owner.AcademyCatalogPage(q.Get("after"), q.Get("selected"), 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		if len(q) != 0 {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		courses, err := store.AcademyCatalog()
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"courses": courses})
 	})
 	mux.HandleFunc("POST /v1/academy/courses", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {

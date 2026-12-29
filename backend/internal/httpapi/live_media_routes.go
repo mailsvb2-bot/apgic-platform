@@ -41,6 +41,9 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 			liveError(w, r, liveevents.ErrForbidden)
 			return "", false
 		}
+		if !liveOrganizerScope(w, r, store, actor, false) {
+			return "", false
+		}
 		return actor, true
 	}
 	check := func(w http.ResponseWriter, r *http.Request) (LiveMediaStore, bool) {
@@ -55,7 +58,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		}
 		return service, true
 	}
-	mux.HandleFunc("GET /v1/live-events/{eventID}/participants", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "GET /v1/live-events/{eventID}/participants", "GET /v1/live-events/{eventID}/participants/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		// A private owner-only moderation roster. Never a public attendee directory.
 		if sessions == nil || sessionConfigErr != nil {
 			writeDemandError(w, r, 503, "CLIENT_SESSION_UNAVAILABLE", "Не настроены защищённые сессии.", false, nil)
@@ -63,6 +66,9 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		}
 		actor, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
+			return
+		}
+		if !liveOrganizerScope(w, r, store, actor, false) {
 			return
 		}
 		service, ok := check(w, r)
@@ -77,7 +83,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, 200, map[string]any{"identities": ids})
 	})
-	mux.HandleFunc("POST /v1/live-events/{eventID}/prepare-media", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/prepare-media", "POST /v1/live-events/{eventID}/prepare-media/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := authenticate(w, r)
 		if !ok {
 			return
@@ -112,7 +118,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, map[string]any{"event_id": saved.EventID, "provider_ready": true, "conference_bound": true})
 	})
-	mux.HandleFunc("POST /v1/live-events/{eventID}/join", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/join", "POST /v1/live-events/{eventID}/join/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := authenticate(w, r)
 		if !ok {
 			return
@@ -135,6 +141,10 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		room, role, err := service.LiveMediaForJoin(r.Context(), actor, r.PathValue("eventID"), now().UTC())
 		if err != nil {
 			liveError(w, r, err)
+			return
+		}
+		if liveOrganizerVersioned(r) && role != "host" {
+			liveError(w, r, liveevents.ErrForbidden)
 			return
 		}
 		// UCR must see one Owner and at least one device-ready invited
@@ -184,7 +194,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		writeJSON(w, 200, map[string]any{"join_url": grant.JoinURL, "expires_at": grant.ExpiresAt, "role": role})
 	})
-	mux.HandleFunc("POST /v1/live-events/{eventID}/moderate", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/moderate", "POST /v1/live-events/{eventID}/moderate/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := authenticate(w, r)
 		if !ok {
 			return
@@ -249,7 +259,7 @@ func registerLiveMedia(mux *http.ServeMux, store LiveEventStore, media liveevent
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, 200, map[string]any{"confirmed": true, "action": input.Action})
 	})
-	mux.HandleFunc("POST /v1/live-events/{eventID}/attendance/sync", func(w http.ResponseWriter, r *http.Request) {
+	registerLiveOrganizerRoute(mux, "POST /v1/live-events/{eventID}/attendance/sync", "POST /v1/live-events/{eventID}/attendance/sync/owner-v1", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := authenticate(w, r)
 		if !ok {
 			return

@@ -14,25 +14,19 @@ func (c *Checker) ListOrganizationLiveEvents(ctx context.Context, actor, organiz
 	if c == nil || c.db == nil {
 		return nil, liveevents.ErrUnavailable
 	}
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var allowed bool
-	if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(
-SELECT 1 FROM organization_ownerships ownership
-JOIN organization_memberships membership
- ON membership.organization_id = ownership.organization_id
- AND membership.identity_id = ownership.identity_id
-JOIN organizations organization ON organization.id = ownership.organization_id
-WHERE ownership.organization_id = $1::uuid
- AND ownership.identity_id = $2::uuid
- AND ownership.status = 'ACTIVE'
- AND membership.status = 'ACTIVE'
- AND organization.status = 'ACTIVE'
-)`, organizationID, actor).Scan(&allowed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+liveOrganizerPredicate("$1::uuid", "$2::uuid"), organizationID, actor).Scan(&allowed); err != nil {
 		return nil, fmt.Errorf("verify live event organizer: %w", err)
 	}
 	if !allowed {
 		return nil, liveevents.ErrForbidden
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT id::text FROM live_events
+	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM live_events
 WHERE organization_id=$1::uuid ORDER BY starts_at DESC, id LIMIT 250`, organizationID)
 	if err != nil {
 		return nil, fmt.Errorf("list organization live events: %w", err)
@@ -53,7 +47,7 @@ WHERE organization_id=$1::uuid ORDER BY starts_at DESC, id LIMIT 250`, organizat
 	}
 	out := make([]liveevents.Event, 0, len(ids))
 	for _, id := range ids {
-		item, err := liveEventByID(ctx, c.db, id, actor)
+		item, err := liveEventByID(ctx, tx, id, actor)
 		if err != nil {
 			if err == sql.ErrNoRows {
 				return nil, liveevents.ErrNotFound
@@ -61,6 +55,9 @@ WHERE organization_id=$1::uuid ORDER BY starts_at DESC, id LIMIT 250`, organizat
 			return nil, err
 		}
 		out = append(out, item)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

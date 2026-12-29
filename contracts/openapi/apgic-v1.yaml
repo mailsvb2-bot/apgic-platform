@@ -418,6 +418,24 @@ paths:
         '404': { description: Enrollment absent or not visible to current account }
         '409': { description: Current completion requirements not satisfied }
         '503': { description: Certificate owner unavailable }
+  /v1/academy/courses:
+    get:
+      operationId: readAcademyPublicCourseCatalog
+      summary: Read the public course page or exact published course
+      description: Returns at most 100 courses in the canonical public ordering. Continuation and exact selection are mutually exclusive. Cursor binds the visible anchor and its title; a changed or hidden anchor requires a fresh read. No private author, lesson or payment details.
+      parameters:
+        - { name: after, in: query, schema: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' } }
+        - { name: selected, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Public no-store course page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyPublicCourseCatalogPage' }
+        '400': { description: Invalid query }
+        '404': { description: Selected public course not found }
+        '409': { description: Public cursor anchor changed or is no longer visible }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/my-courses:
     get:
       operationId: readAcademyAuthorCoursePage
@@ -3332,6 +3350,303 @@ paths:
         '404': { description: Live events not enabled }
         '409': { description: Catalog anchor no longer available; refresh }
         '503': { description: Canonical owner unavailable }
+  /v1/organizations/{organizationID}/live-events/owner-v1:
+    get:
+      operationId: readLiveOrganizerScope
+      summary: Read confirmed signed organizer identity and private event list
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: false, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerScopePage' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+    post:
+      operationId: createLiveOrganizerDraft
+      summary: Create or replay an owner-fenced draft only
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOrganizerDraftInput' }
+      responses:
+        '201':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/organizations/{organizationID}/live-events/{eventID}/attendance/owner-v1:
+    get:
+      operationId: readLiveOrganizerAttendance
+      summary: Read current owner only verified aggregate attendance
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerAttendance' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/publish/owner-v1:
+    post:
+      operationId: publishLiveOrganizerEvent
+      summary: Publish exact owner event through existing lifecycle
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/start/owner-v1:
+    post:
+      operationId: startLiveOrganizerEvent
+      summary: Start exact owner event through existing lifecycle
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/complete/owner-v1:
+    post:
+      operationId: completeLiveOrganizerEvent
+      summary: Complete exact owner event through existing lifecycle
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/cancel/owner-v1:
+    post:
+      operationId: cancelLiveOrganizerEvent
+      summary: Cancel exact owner event through existing policies
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/enable-reservation-only/owner-v1:
+    post:
+      operationId: enableLiveOrganizerReservationOnly
+      summary: Enable configured non-payment reservation only
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerEvent' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/prepare-media/owner-v1:
+    post:
+      operationId: prepareLiveOrganizerMedia
+      summary: Prepare exact organizer media binding
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerMediaReady' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/join/owner-v1:
+    post:
+      operationId: joinLiveOrganizerMedia
+      summary: Issue currently authorized host-only media grant
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerMediaGrant' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/moderate/owner-v1:
+    post:
+      operationId: moderateLiveOrganizerParticipant
+      summary: Moderate exact event participant through existing owner
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOrganizerModerationInput' }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerModerationResult' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/attendance/sync/owner-v1:
+    post:
+      operationId: syncLiveOrganizerAttendance
+      summary: Synchronize provider-attested attendance
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerAttendanceSync' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
+  /v1/live-events/{eventID}/participants/owner-v1:
+    get:
+      operationId: readLiveOrganizerRoster
+      summary: Read current organizer private registered participant IDs
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: eventID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Confirmed owner-scoped response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveOrganizerRoster' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner or organization denied }
+        '404': { description: Resource or conditional route unavailable }
+        '409': { description: Current canonical state does not allow this action }
+        '503': { description: Canonical owner or media unavailable }
   /v1/live-events/{eventID}/registration:
     get:
       operationId: readMyLiveRegistration
@@ -4609,6 +4924,29 @@ components:
         verification_url: { type: string }
         evidence_candidate_state: { type: string, enum: [PENDING_VERIFICATION] }
         issued_at: { type: string, format: date-time }
+    AcademyPublicCourseCatalogPage:
+      type: object
+      required: [courses]
+      properties:
+        after_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
+        next_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
+        courses:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, product_id, title, description, state, version_id, version_no, access_mode, price_minor, currency]
+            properties:
+              id: { type: string, format: uuid }
+              product_id: { type: string, format: uuid }
+              title: { type: string }
+              description: { type: string }
+              state: { type: string, enum: [PUBLISHED] }
+              version_id: { type: string, format: uuid }
+              version_no: { type: integer }
+              access_mode: { type: string, enum: [FREE, PAID] }
+              price_minor: { type: integer }
+              currency: { type: string, enum: [RUB] }
     AcademyAuthorCoursePage:
       type: object
       required: [identity_id, courses]
@@ -6584,6 +6922,101 @@ components:
         reservation_release_available: { type: boolean }
         currency: { type: string }
         recording_available: { type: boolean }
+    LiveOrganizerEvent:
+      type: object
+      required: [id, organization_id, title, description, format, starts_at, ends_at, capacity, registered, state, price_minor, commercial_status, reserved, paid_reservations_enabled, reservation_release_available, currency, recording_available]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        format: { type: string, enum: [WEBINAR, GROUP, WORKSHOP, QA, CONFERENCE] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        capacity: { type: integer }
+        registered: { type: integer }
+        state: { type: string, enum: [DRAFT, PUBLISHED, LIVE, COMPLETED, CANCELLED] }
+        price_minor: { type: integer }
+        product_id: { type: string, format: uuid }
+        commercial_status: { type: string, enum: [FREE_REGISTRATION, PAYMENT_NOT_CONFIGURED, RESERVATION_ONLY] }
+        reserved: { type: integer }
+        paid_reservations_enabled: { type: boolean }
+        reservation_release_available: { type: boolean }
+        currency: { type: string }
+        recording_available: { type: boolean }
+        paid_cancel_available: { type: boolean }
+        organizer_refund_requested: { type: integer }
+        organizer_refund_unconfirmed: { type: integer }
+        organizer_refund_confirmed: { type: integer }
+    LiveOrganizerScopePage:
+      type: object
+      required: [identity_id, organization_id, events]
+      properties:
+        identity_id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        events: { type: array, items: { $ref: '#/components/schemas/LiveOrganizerEvent' } }
+    LiveOrganizerDraftInput:
+      type: object
+      required: [title, format, starts_at, ends_at, capacity, price_minor, currency]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        format: { type: string, enum: [WEBINAR, GROUP, WORKSHOP, QA, CONFERENCE] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        capacity: { type: integer }
+        price_minor: { type: integer }
+        product_id: { type: string, format: uuid }
+        currency: { type: string, enum: [RUB] }
+    LiveOrganizerAttendance:
+      type: object
+      required: [event_id, registered, joined_participants, provider_join_facts, provider_leave_facts, media_ready_observations, total_connected_seconds, verified_evidence]
+      properties:
+        event_id: { type: string, format: uuid }
+        registered: { type: integer }
+        joined_participants: { type: integer }
+        provider_join_facts: { type: integer }
+        provider_leave_facts: { type: integer }
+        media_ready_observations: { type: integer }
+        total_connected_seconds: { type: integer }
+        verified_evidence: { type: boolean }
+    LiveOrganizerAttendanceSync:
+      type: object
+      required: [registered, provider_verified_attendees]
+      properties:
+        registered: { type: integer }
+        provider_verified_attendees: { type: integer }
+    LiveOrganizerRoster:
+      type: object
+      required: [identities]
+      properties:
+        identities: { type: array, items: { type: string, format: uuid } }
+    LiveOrganizerMediaReady:
+      type: object
+      required: [event_id, provider_ready, conference_bound]
+      properties:
+        event_id: { type: string, format: uuid }
+        provider_ready: { type: boolean }
+        conference_bound: { type: boolean }
+    LiveOrganizerMediaGrant:
+      type: object
+      required: [join_url, expires_at, role]
+      properties:
+        join_url: { type: string, format: uri }
+        expires_at: { type: string, format: date-time }
+        role: { type: string, enum: [host] }
+    LiveOrganizerModerationInput:
+      type: object
+      required: [identity_id, action]
+      properties:
+        identity_id: { type: string, format: uuid }
+        action: { type: string, enum: [mute, remove] }
+    LiveOrganizerModerationResult:
+      type: object
+      required: [confirmed, action]
+      properties:
+        confirmed: { type: boolean }
+        action: { type: string, enum: [mute, remove] }
     LiveEventPurchaseHistory:
       type: object
       additionalProperties: false

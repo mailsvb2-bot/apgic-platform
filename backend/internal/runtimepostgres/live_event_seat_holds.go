@@ -40,7 +40,7 @@ func (c *Checker) ActivateLivePaidReservations(ctx context.Context, actor, event
 	if err != nil {
 		return liveevents.Event{}, err
 	}
-	allowed, err := activeOrganizationOwner(ctx, tx, actor, org)
+	allowed, err := activeLiveOrganizer(ctx, tx, actor, org)
 	if err != nil {
 		return liveevents.Event{}, err
 	}

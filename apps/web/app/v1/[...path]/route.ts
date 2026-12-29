@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import {liveEventProxyOrigin,consultationPackageProxyMutation,specialistSlotProxyPatch} from "../../../src/live-event-proxy-origin";
+import {liveEventProxyOrigin,liveOrganizerProxyMutation,consultationPackageProxyMutation,specialistSlotProxyPatch} from "../../../src/live-event-proxy-origin";
 
 const origin = process.env.APGIC_API_ORIGIN ?? "http://127.0.0.1:43111";
 
@@ -14,13 +14,14 @@ async function proxy(
   headers.delete("host");
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const packageMutation=consultationPackageProxyMutation(request.method,path);
+  const organizerMutation=liveOrganizerProxyMutation(request.method,path);
   const specialistSlotPatch=specialistSlotProxyPatch(request.method,path);
   const captureObservation=request.method==="POST"&&path.length===5&&path[0]==="finance"&&path[1]==="operations"&&path[2]==="capture-attempts"&&path[4]==="observation";
-  if(hasBody&&(path[0]==="live-events"||packageMutation||captureObservation||specialistSlotPatch)){
+  if(hasBody&&(path[0]==="live-events"||organizerMutation||packageMutation||captureObservation||specialistSlotPatch)){
     try{
       // Origin-less native signed calls remain supported. An actual browser
       // mutation advertising Fetch Metadata must carry its same-origin Origin.
-      if((packageMutation||captureObservation||specialistSlotPatch)&&headers.has("sec-fetch-site")&&!headers.get("origin"))throw new Error("PACKAGE_ORIGIN_REQUIRED");
+      if((organizerMutation||packageMutation||captureObservation||specialistSlotPatch)&&headers.has("sec-fetch-site")&&!headers.get("origin"))throw new Error("PACKAGE_ORIGIN_REQUIRED");
       const normalized=liveEventProxyOrigin(headers.get("origin"),request.headers.get("host"),target);
       if(normalized!==null)headers.set("Origin",normalized);
     }catch{

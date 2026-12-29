@@ -32,12 +32,7 @@ func liveEventByID(ctx context.Context, query interface {
  e.paid_reservations_enabled,(SELECT count(*) FROM live_event_seat_holds h WHERE h.event_id=e.id AND h.state='ACTIVE' AND h.expires_at>clock_timestamp()),
  (SELECT count(*) FROM live_event_registrations r WHERE r.event_id=e.id AND r.state='REGISTERED')
  FROM live_events e WHERE e.id=$1::uuid AND
- (e.state IN ('PUBLISHED','LIVE','COMPLETED') OR EXISTS
- (SELECT 1 FROM organization_ownerships o
- JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
- JOIN organizations g ON g.id=o.organization_id AND g.status='ACTIVE'
- WHERE o.organization_id=e.organization_id AND o.identity_id=NULLIF($2,'')::uuid AND o.status='ACTIVE'
- AND NOT apgic_account_restricted(o.identity_id)) OR
+ (e.state IN ('PUBLISHED','LIVE','COMPLETED') OR `+liveOrganizerPredicate("e.organization_id", "NULLIF($2,'')::uuid")+` OR
  (e.state='CANCELLED' AND (EXISTS(SELECT 1 FROM live_event_seat_holds h WHERE h.event_id=e.id AND h.buyer_identity_id=NULLIF($2,'')::uuid)
   OR EXISTS(SELECT 1 FROM live_event_registrations r WHERE r.event_id=e.id AND r.identity_id=NULLIF($2,'')::uuid))
   AND NOT apgic_account_restricted(NULLIF($2,'')::uuid)
@@ -65,12 +60,7 @@ func liveEventByID(ctx context.Context, query interface {
 	// never acquire sales/refund aggregate access.
 	if actor != "" && event.PriceMinor > 0 {
 		var owns bool
-		err = query.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_ownerships o
-		 JOIN organization_memberships m ON m.organization_id=o.organization_id AND m.identity_id=o.identity_id AND m.status='ACTIVE'
-		 JOIN organizations org ON org.id=o.organization_id AND org.status='ACTIVE'
-		 WHERE o.organization_id=$1::uuid AND o.identity_id=$2::uuid AND o.status='ACTIVE'
-		 AND NOT apgic_account_restricted(o.identity_id)
-		 AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=o.identity_id AND d.state<>'REQUESTED'))`, event.OrganizationID, actor).Scan(&owns)
+		err = query.QueryRowContext(ctx, `SELECT `+liveOrganizerPredicate("$1::uuid", "$2::uuid"), event.OrganizationID, actor).Scan(&owns)
 		if err != nil {
 			return liveevents.Event{}, err
 		}
@@ -196,6 +186,13 @@ func (c *Checker) CreateLiveEvent(ctx context.Context, actor, org, idem string, 
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, actor+":"+idem); err != nil {
 		return liveevents.Event{}, err
 	}
+	allowed, err := activeLiveOrganizer(ctx, tx, actor, org)
+	if err != nil {
+		return liveevents.Event{}, err
+	}
+	if !allowed {
+		return liveevents.Event{}, liveevents.ErrForbidden
+	}
 	var existingID, existingFingerprint string
 	err = tx.QueryRowContext(ctx, `SELECT event_id::text,fingerprint FROM live_event_mutations
  WHERE actor_id=$1::uuid AND idempotency_key=$2`, actor, idem).Scan(&existingID, &existingFingerprint)
@@ -203,20 +200,17 @@ func (c *Checker) CreateLiveEvent(ctx context.Context, actor, org, idem string, 
 		if fingerprint != existingFingerprint {
 			return liveevents.Event{}, liveevents.ErrConflict
 		}
+		event, err := liveEventByID(ctx, tx, existingID, actor)
+		if err != nil {
+			return liveevents.Event{}, err
+		}
 		if err = tx.Commit(); err != nil {
 			return liveevents.Event{}, err
 		}
-		return c.LiveEvent(ctx, existingID, actor)
+		return event, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return liveevents.Event{}, err
-	}
-	allowed, err := activeOrganizationOwner(ctx, tx, actor, org)
-	if err != nil {
-		return liveevents.Event{}, err
-	}
-	if !allowed {
-		return liveevents.Event{}, liveevents.ErrForbidden
 	}
 	if in.PriceMinor > 0 {
 		// Product ownership and the price snapshot are admitted by existing
@@ -298,8 +292,7 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	var eligible bool
 	err = tx.QueryRowContext(ctx, `SELECT e.state,e.organization_id::text,e.starts_at,e.ends_at,
  e.provider_instance_id::text,e.provider_proof_checked_at,e.price_minor,e.paid_reservations_enabled,
- EXISTS(SELECT 1 FROM organization_ownerships o WHERE o.organization_id=e.organization_id
- AND o.identity_id=$2::uuid AND o.status='ACTIVE')
+ `+liveOrganizerPredicate("e.organization_id", "$2::uuid")+`
  FROM live_events e WHERE e.id=$1::uuid FOR UPDATE OF e`, eventID, actor).
 		Scan(&old, &org, &start, &end, &provider, &proof, &price, &paidEnabled, &eligible)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -311,23 +304,16 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	if !eligible {
 		return liveevents.Event{}, liveevents.ErrForbidden
 	}
+	allowed, err := activeLiveOrganizer(ctx, tx, actor, org)
+	if err != nil {
+		return liveevents.Event{}, err
+	}
+	if !allowed {
+		return liveevents.Event{}, liveevents.ErrForbidden
+	}
 	if price > 0 && target == liveevents.Cancelled {
-		allowed, e := activeOrganizationOwner(ctx, tx, actor, org)
-		if e != nil {
-			return liveevents.Event{}, e
-		}
-		if !allowed {
-			return liveevents.Event{}, liveevents.ErrForbidden
-		}
-		var member bool
-		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM organization_memberships WHERE organization_id=$1::uuid AND identity_id=$2::uuid AND status='ACTIVE' FOR SHARE)`, org, actor).Scan(&member); e != nil {
-			return liveevents.Event{}, e
-		}
-		if !member {
-			return liveevents.Event{}, liveevents.ErrForbidden
-		}
 		if old == liveevents.Cancelled {
-			if e = tx.Commit(); e != nil {
+			if e := tx.Commit(); e != nil {
 				return liveevents.Event{}, e
 			}
 			return c.LiveEvent(ctx, eventID, actor)
@@ -354,15 +340,6 @@ func (c *Checker) ChangeLiveEvent(ctx context.Context, actor, eventID string, ta
 	}
 	if price > 0 && target != liveevents.Cancelled && (target != liveevents.Published || !paidEnabled || !livePaidReservationsEnabled()) {
 		return liveevents.Event{}, liveevents.ErrPaymentRequired
-	}
-	if target == liveevents.Published {
-		allowed, err := activeOrganizationOwner(ctx, tx, actor, org)
-		if err != nil {
-			return liveevents.Event{}, err
-		}
-		if !allowed {
-			return liveevents.Event{}, liveevents.ErrForbidden
-		}
 	}
 	if !liveevents.CanTransition(old, target) {
 		return liveevents.Event{}, liveevents.ErrConflict

@@ -486,40 +486,8 @@ func (c *Checker) AcademyPublish(actor, courseID, versionID string) (academy.Cou
 	return academy.Course{ID: courseID, ProductID: pID, Title: title, Description: description, AuthorID: actor, VersionID: versionID, VersionNo: no, State: "PUBLISHED"}, nil
 }
 func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
-	if c == nil || c.db == nil {
-		return nil, academy.ErrUnavailable
-	}
-	ctx, cancel := academyContext()
-	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT c.id::text,c.product_id::text,c.title,c.description,v.id::text,v.version_no,
- COALESCE(terms.access_mode,'UNLISTED'),
- COALESCE(terms.price_minor,0),'RUB'
- FROM academy_courses c
- JOIN products p ON p.id=c.product_id
- LEFT JOIN commerce_product_access_terms terms ON terms.product_id=c.product_id
- JOIN LATERAL (
-  SELECT id,version_no FROM academy_course_versions
-  WHERE course_id=c.id AND state='PUBLISHED' ORDER BY version_no DESC LIMIT 1
- )v ON true WHERE c.state='PUBLISHED' AND terms.access_mode IN ('FREE','PAID')
- AND (terms.access_mode='FREE' OR (p.status='PUBLISHED' AND NOT apgic_account_restricted(c.author_id)
- AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=c.author_id AND state<>'REQUESTED')))
- AND apgic_product_scope_active(p.id)
- ORDER BY c.title,c.id LIMIT 100`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	courses := []academy.Course{}
-	for rows.Next() {
-		var co academy.Course
-		if err = rows.Scan(&co.ID, &co.ProductID, &co.Title, &co.Description, &co.VersionID, &co.VersionNo,
-			&co.AccessMode, &co.PriceMinor, &co.Currency); err != nil {
-			return nil, err
-		}
-		co.State = "PUBLISHED"
-		courses = append(courses, co)
-	}
-	return courses, rows.Err()
+	page, err := c.AcademyCatalogPage("", "", 100)
+	return page.Courses, err
 }
 func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, error) {
 	if actor == "" {

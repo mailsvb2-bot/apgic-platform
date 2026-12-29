@@ -21,3 +21,12 @@ for(const mode of ["success","before-switch","after-switch","after-cancel","wron
  if(mode==="success"){assert.equal(await promise,true);assert.equal(opens,1);assert.equal(joins,1);assert.equal(regReads,2);assert.equal(ownerReads,4);}
  else {await assert.rejects(promise);assert.equal(opens,0);assert.equal(joins,["before-switch","wrong-registration","paid"].includes(mode)?0:1);}
 })}
+
+import {requireLiveEntryGrant} from "../../../packages/contracts/src/free-live-entry.ts";
+test("host grant uses the same expiry and fragment boundary and cannot accept attendee role",()=>{
+ const now=Date.now(),host={join_url:"https://join.invalid/room#ucr_join=local",expires_at:new Date(now+60_000).toISOString(),role:"host"};
+ assert.equal(requireLiveEntryGrant(host,"host",now).join_url,host.join_url);
+ assert.throws(()=>requireLiveEntryGrant({...host,role:"attendee"},"host",now));
+ assert.throws(()=>requireLiveEntryGrant({...host,join_url:"https://join.invalid/room"},"host",now));
+ assert.throws(()=>requireLiveEntryGrant({...host,expires_at:new Date(now+600_000).toISOString()},"host",now));
+});
