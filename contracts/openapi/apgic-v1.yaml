@@ -608,6 +608,32 @@ paths:
         '401': { description: Signed buyer required }
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/courses/{courseID}/enroll-purchase:
+    post:
+      operationId: enrollAcademyExactPurchasedCourse
+      description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AcademyPurchasedEnrollmentRequest' }
+      responses:
+        '201':
+          description: The exact active enrollment (idempotent for the same course version and purchase).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyPurchasedEnrollment' }
+        '400': { description: Invalid identifiers or body }
+        '401': { description: Signed session required }
+        '402': { description: Exact historical purchase entitlement is not current }
+        '403': { description: Current owner or request origin not confirmed }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
   /v1/client/waitlist:
     get:
       operationId: getClientWaitlist
@@ -4971,6 +4997,26 @@ components:
               access_mode: { type: string }
               price_minor: { type: integer }
               currency: { type: string }
+    AcademyPurchasedEnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [order_id, entitlement_id]
+      properties:
+        order_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+    AcademyPurchasedEnrollment:
+      type: object
+      required: [id, identity_id, version_id, entitlement_id, state, access_state, enrolled_at]
+      properties:
+        id: { type: string, format: uuid }
+        identity_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        state: { type: string, enum: [ACTIVE, COMPLETED] }
+        access_state: { type: string, enum: [ACTIVE] }
+        enrolled_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
     AcademyEnrollmentPage:
       type: object
       required: [identity_id, enrollments]

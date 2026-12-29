@@ -68,8 +68,8 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		exec(`INSERT INTO identities(id) VALUES($1::uuid)`, actor)
 	}
 	owner := "identity/" + author
-	exec(`INSERT INTO products(id,owner_type,owner_id,commercial_owner_ref,revenue_beneficiary_ref,author_refs,name,status,published_at) VALUES($1,'IDENTITY',$2,$3,$3,ARRAY[$3]::text[],'Recovery fixture','PUBLISHED',now())`, product, author, owner)
-	course, err := store.AcademyCreateCourse(author, academy.Course{ProductID: product, Title: "Recovery fixture"})
+	exec(`INSERT INTO products(id,owner_type,owner_id,commercial_owner_ref,revenue_beneficiary_ref,author_refs,name,status,published_at) VALUES($1,'IDENTITY',$2,$3,$3,ARRAY[$3]::text[],'ZZZ Recovery fixture','PUBLISHED',now())`, product, author, owner)
+	course, err := store.AcademyCreateCourse(author, academy.Course{ProductID: product, Title: "ZZZ Recovery fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +161,39 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	history := "/v1/academy/bank/orders"
 	var status academy.BankOrderStatus
 	var orders academy.BankOrderHistory
+	enrollExact := func(cookie *http.Cookie, identity, orderID, entitlement, origin string, want int) academy.Enrollment {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"order_id": orderID, "entitlement_id": entitlement})
+		r, e := http.NewRequest("POST", server.URL+"/v1/academy/courses/"+course.ID+"/enroll-purchase", strings.NewReader(string(payload)))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		if identity != "" {
+			r.Header.Set("X-Checkout-Identity", identity)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		res, e := server.Client().Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		body, e := io.ReadAll(res.Body)
+		if e != nil || res.StatusCode != want || res.Header.Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("exact purchase enrollment HTTP %d wanted %d: %s %v", res.StatusCode, want, body, e)
+		}
+		var en academy.Enrollment
+		if want == 201 && json.Unmarshal(body, &en) != nil {
+			t.Fatal("invalid enrollment response")
+		}
+		return en
+	}
 	read(current, ownerCookie, 200, &status)
 	if status.OrderID != order || status.NextAction != "CONTINUE_CHECKOUT" || status.EntitlementActive || len(status.Notices) != 1 || status.Notices[0].Purpose != "ACADEMY_ORDER_CREATED" {
 		t.Fatalf("unclaimed recovery %+v", status)
@@ -176,6 +209,10 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		t.Fatal("foreign order leak")
 	}
 	read(history, nil, 401, nil)
+	enrollExact(ownerCookie, buyer, order, id(), "", 402)
+	enrollExact(foreignCookie, buyer, order, id(), "", 403)
+	enrollExact(ownerCookie, "", order, id(), "", 403)
+	enrollExact(ownerCookie, buyer, order, id(), "https://foreign.invalid", 403)
 	var calls atomic.Int32
 	secret := "synthetic-test-secret"
 	bank, err := payments.NewTBankAcquiring(terminal, secret, &http.Client{Transport: academyRecoveryTransport(func(r *http.Request) (*http.Response, error) {
@@ -289,7 +326,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		}
 		browserAPI := httptest.NewServer(New(Options{Academy: store, ClientPersonal: store, ClientSessionKey: key}))
 		defer browserAPI.Close()
-		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "foreignID": foreign, "order": order, "courseID": course.ID, "courseTitle": course.Title, "phase": phase})
+		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "foreignID": foreign, "order": order, "courseID": course.ID, "courseTitle": course.Title, "phase": phase, "catalogBeyond": os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME")})
 		harness, e := filepath.Abs("../../../apps/web/e2e/academy-order-notice-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -331,11 +368,36 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if _, e = db.Exec("INSERT INTO notification_deliveries(intent_id) VALUES($1::uuid)", paidNotices[0].ID); e == nil || !strings.Contains(e.Error(), "academy commercial notification transport is not configured") {
 		t.Fatalf("uncertified delivery not denied: %v", e)
 	}
-	browserProof("OPEN_COURSE")
+	entitlement := status.EntitlementID
+	if entitlement == "" {
+		t.Fatal("verified payment lacks entitlement")
+	}
+	enrollExact(newCookie, buyer, id(), entitlement, "", 402)
+	enrollExact(newCookie, buyer, order, id(), "", 402)
+	enrollExact(foreignCookie, foreign, order, entitlement, "", 402)
+	opened := enrollExact(newCookie, buyer, order, entitlement, "", 201)
+	if opened.ID == "" || opened.IdentityID != buyer || opened.EntitlementID != entitlement || opened.AccessState != "ACTIVE" {
+		t.Fatalf("wrong verified enrollment %+v", opened)
+	}
+	again := enrollExact(newCookie, buyer, order, entitlement, "", 201)
+	if again.ID != opened.ID {
+		t.Fatalf("duplicate purchase enrollment %s %s", opened.ID, again.ID)
+	}
+	var learning struct {
+		Lessons []academy.Lesson `json:"lessons"`
+	}
+	read("/v1/academy/enrollments/"+opened.ID+"/learn", newCookie, 200, &learning)
+	if len(learning.Lessons) != 1 || learning.Lessons[0].Body != "Synthetic test lesson" {
+		t.Fatalf("verified course lesson %+v", learning)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("purchase enrollment executed provider %d", calls.Load())
+	}
 	resumeEnrollment := ""
 	if os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME") == "1" {
 		resumeEnrollment = proveAcademyEnrollmentResume(t, store, db, course, author, buyer, foreign, key, newCookie, foreignCookie)
 	}
+	browserProof("OPEN_COURSE")
 	// Synthetic approved request; the actual existing canonical refund owner
 	// processes signed refund evidence, never calls Cancel in this fixture.
 	refund := id()
@@ -345,6 +407,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if status.AccessRecoveryState != "REFUND_PENDING" {
 		t.Fatalf("pending refund recovery %+v", status)
 	}
+	enrollExact(newCookie, buyer, order, entitlement, "", 402)
 	exec("UPDATE refund_requests SET state='SENT',provider_reference=$2,updated_at=now() WHERE id=$1", refund, "tbank/"+terminal+"/765432111")
 	raw = signedState("REFUNDED")
 	if e = store.AcademyCommitBankRefund(ctx, order, raw, syntheticBank(raw)); e != nil {
@@ -364,6 +427,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 			t.Fatal("refund replay rewrote notice")
 		}
 	}
+	enrollExact(newCookie, buyer, order, entitlement, "", 402)
 	browserProof("REFUNDED")
 	if resumeEnrollment != "" {
 		var resumed academy.EnrollmentPage

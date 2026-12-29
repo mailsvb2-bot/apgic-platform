@@ -124,3 +124,24 @@ export function bankOrderDetails(row:BankStatus):string[]{
  const fiscal=bankFiscalReceiptLabel(row);if(fiscal)lines.push(fiscal);
  return lines;
 }
+
+// Historical purchase enrollment is conditional on the precise current
+// order and entitlement. The separate route fails closed on older servers.
+export type PurchasedEnrollment={id:string;identity_id:string;version_id:string;entitlement_id:string;state:"ACTIVE"|"COMPLETED";access_state:"ACTIVE";course_id?:string};
+export function academyPurchaseEnrollmentPath(course:string):string{
+ if(!bankUUID.test(course))throw Error("Некорректный курс.");
+ return "/v1/academy/courses/"+encodeURIComponent(course)+"/enroll-purchase";
+}
+export function academyPurchaseEnrollmentRequest(order:BankStatus,course:string,identity:string){
+ const exact=requireBankStatus(order,course,order.order_id);
+ if(!bankUUID.test(identity)||exact.next_action!=="OPEN_COURSE"||!exact.entitlement_id)throw Error("Доступ по исходной покупке не подтверждён.");
+ return {path:academyPurchaseEnrollmentPath(course),body:{order_id:exact.order_id,entitlement_id:exact.entitlement_id},headers:{"X-Checkout-Identity":identity}};
+}
+export function requirePurchasedEnrollment(value:unknown,order:BankStatus,identity:string):PurchasedEnrollment{
+ const row=value as PurchasedEnrollment|null;
+ if(!row||!bankUUID.test(row.id)||!bankUUID.test(row.version_id)||row.identity_id!==identity||
+  row.entitlement_id!==order.entitlement_id||!bankUUID.test(row.entitlement_id)||row.access_state!=="ACTIVE"||
+  !["ACTIVE","COMPLETED"].includes(row.state)||(row.course_id!==undefined&&row.course_id!==order.course_id))
+  throw Object.assign(Error("Зачисление по исходной покупке не подтверждено. Проверьте раздел «Моё обучение»."),{status:403});
+ return row;
+}
