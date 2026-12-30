@@ -81,6 +81,7 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 	grantUsers := map[string]string{}
 	grants := map[string]map[string]any{}
 	providerCalls := 0
+	activationCount := 0
 	// Requests are synchronous in this test. Each response reflects durable
 	// provider state for precisely the addressed room and intended identity.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +138,23 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 		case "/v1/conferences/runtime":
 			result = map[string]any{"runtime": map[string]any{"group_ready": true, "call_ready": true, "admitted_participant_count": len(roles)}}
 		case "/v1/conferences/lifecycle":
-			canonical["lifecycle"] = "waiting"
+			target := str(body, "target")
+			if target == "live" {
+				// The external provider can only see a committed canonical grant.
+				var committed int
+				e := db.QueryRowContext(ctx, `SELECT count(*) FROM communication_join_authorizations
+					WHERE booking_id=$1 AND identity_id=$2 AND role='SPECIALIST' AND decision='ALLOW'
+					AND provider_instance_id=$3 AND provider_room_ref='isolated-room'`, booking, specialist, provider).Scan(&committed)
+				if e != nil || committed != 1 || canonical["lifecycle"] != "waiting" {
+					reject("specialist activation before durable exact grant")
+					return
+				}
+				activationCount++
+			} else if target != "waiting" || canonical["lifecycle"] != "scheduled" {
+				reject("unexpected room transition")
+				return
+			}
+			canonical["lifecycle"] = target
 			result = map[string]any{"conference": canonical}
 		case "/v1/conferences/entry":
 			canonical["entry_open"] = true
@@ -214,10 +231,19 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 				t.Fatal("wrong role grant or replay changed URL")
 			}
 			first = uri
+			mu.Lock()
+			expectedState := "waiting"
+			if identity == specialist {
+				expectedState = "live"
+			}
+			if canonical["lifecycle"] != expectedState {
+				t.Errorf("unexpected provider admission after %s: %v", expectedUserRole[encoded(identity)], canonical["lifecycle"])
+			}
+			mu.Unlock()
 		}
 	}
 	mu.Lock()
-	complete := len(grants) == 2 && len(roles) == 2 && canonical != nil
+	complete := len(grants) == 2 && len(roles) == 2 && canonical != nil && activationCount == 1
 	mu.Unlock()
 	if !complete {
 		t.Fatal("two-party room or grant deduplication not proved")
@@ -225,10 +251,27 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 	var total, parties, refs, sessions int
 	if e := db.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT identity_id),count(DISTINCT provider_credential_ref)
 		FROM communication_join_authorizations WHERE booking_id=$1 AND decision='ALLOW'
-		AND provider_instance_id=$2 AND provider_credential_ref LIKE 'isolated-grant-%'`, booking, provider).
+		AND provider_instance_id=$2 AND provider_credential_ref LIKE 'isolated-grant-%' AND provider_room_ref='isolated-room'`, booking, provider).
 		Scan(&total, &parties, &refs); e != nil || total != 2 || parties != 2 || refs != 2 {
 		t.Fatalf("durable room grants %d parties %d refs %d: %v", total, parties, refs, e)
 	}
+	// The append-only grant itself enforces provider room consistency and
+	// cannot reassign one provider session to multiple authorizations.
+	for _, attempted := range [][3]string{{"foreign-room", "another-session", "communication provider room binding conflicts"}, {"isolated-room", "isolated-grant-1", "communication_join_provider_session_ref_uidx"}} {
+		_, e := db.ExecContext(ctx, `INSERT INTO communication_join_authorizations(
+			id,booking_id,identity_id,role,provider_instance_id,policy_version,entitlement_version_id,decision,reason_code,
+			credential_scope,provider_credential_ref,credential_expires_at,idempotency_key,decided_at,provider_room_ref)
+			SELECT $1,booking_id,identity_id,role,provider_instance_id,policy_version,entitlement_version_id,decision,reason_code,
+			credential_scope,$2,credential_expires_at,$3,decided_at,$4 FROM communication_join_authorizations
+			WHERE booking_id=$5 AND identity_id=$6 LIMIT 1`, id(), attempted[1], "duplicate-"+id(), attempted[0], booking, client)
+		if e == nil || !strings.Contains(e.Error(), attempted[2]) {
+			t.Fatalf("conflicting provider room or session not rejected by exact guard: %s %v", attempted[0], e)
+		}
+	}
+	if e := db.QueryRowContext(ctx, "SELECT count(*) FROM communication_join_authorizations WHERE booking_id=$1", booking).Scan(&total); e != nil || total != 2 {
+		t.Fatalf("conflicting grant modified canonical evidence: %d %v", total, e)
+	}
+
 	if e := db.QueryRowContext(ctx, "SELECT count(*) FROM consultation_sessions WHERE booking_id=$1", booking).Scan(&sessions); e != nil || sessions != 0 {
 		t.Fatalf("provider grant falsely created consultation lifecycle: %d %v", sessions, e)
 	}

@@ -55,14 +55,10 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 	// Hash both intended principals into the provider-owned room descriptor.
 	// Reusing the booking id after a participant change must never admit a
 	// newly booked party to an old room which still contains a former party.
-	bindingBytes, err := json.Marshal([]any{"apgic-r3-binding-v1", req.BookingID, binding.TenantScope,
-		binding.ClientIdentityID, binding.SpecialistIdentityID, binding.StartsAt.UnixMilli(),
-		binding.EndsAt.UnixMilli(), binding.OpensAt.UnixMilli(), binding.ClosesAt.UnixMilli()})
+	bindingEncoded, err := consultationBindingEncoded(req)
 	if err != nil {
-		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
+		return communication.IssuedRoomGrant{}, err
 	}
-	bindingHash := sha256.Sum256(bindingBytes)
-	bindingEncoded := base64.StdEncoding.EncodeToString(bindingHash[:])
 	schedule := map[string]any{
 		"starts_at_unix_ms":   binding.StartsAt.UnixMilli(),
 		"planned_end_unix_ms": binding.EndsAt.UnixMilli(),
@@ -187,11 +183,86 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 		expiry.After(c.now().Add(consultationGrantTTL*time.Second)) {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
 	}
-	return communication.IssuedRoomGrant{ProviderCredentialRef: reference, JoinURI: joinURL.String(), ExpiresAt: expiry}, nil
+	return communication.IssuedRoomGrant{ProviderRoomRef: conferenceID, ProviderCredentialRef: reference, JoinURI: joinURL.String(), ExpiresAt: expiry}, nil
+}
+
+// ActivateRoomAdmission is deliberately separate from issuing a credential.
+// UCR waiting rooms do not admit realtime media. Only the canonical booked
+// specialist, after durable APGIC authorization, may open this exact room.
+func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req communication.CredentialRequest, grant communication.IssuedRoomGrant) error {
+	c := i.client
+	binding := req.RoomContext
+	if c == nil || req.ProviderInstanceID != c.providerID || req.Role != communication.RoleSpecialist ||
+		req.Scope != "ROOM_JOIN" || !binding.ValidFor(req.IdentityID, req.Role) || !validOpaqueRef(grant.ProviderRoomRef) ||
+		!validOpaqueRef(grant.ProviderCredentialRef) || !grant.ExpiresAt.After(c.now()) || grant.ExpiresAt.After(req.ExpiresAt) ||
+		c.now().Before(binding.OpensAt) || !c.now().Before(binding.ClosesAt) {
+		return communication.ErrRoomGrantInvalid
+	}
+	encoded, err := consultationBindingEncoded(req)
+	if err != nil {
+		return err
+	}
+	external := base64.StdEncoding.EncodeToString([]byte("apgic-r3:" + req.BookingID))
+	room := liveevents.MediaRoom{OrganizationID: binding.TenantScope, IntegrationID: c.integrationID, ConferenceID: grant.ProviderRoomRef}
+	resolve := func() (string, error) {
+		result, err := c.request(ctx, "POST", "/v1/conferences/resolve", map[string]any{
+			"scope": c.scope(binding.TenantScope), "integration_id": c.integrationID, "external_conference_id_b64": external,
+		})
+		conf := child(result, "conference")
+		state := str(conf, "lifecycle")
+		schedule := child(conf, "schedule")
+		if err != nil || str(conf, "conference_id") != grant.ProviderRoomRef || str(conf, "integration_id") != c.integrationID ||
+			str(child(conf, "scope"), "tenant_id") != binding.TenantScope || child(conf, "scope")["namespace_id"] != nil ||
+			str(conf, "external_conference_id_b64") != external || !exactBindingMetadata(conf, encoded) ||
+			str(conf, "mode") != "meeting" || !exactNumber(schedule, "starts_at_unix_ms", float64(binding.StartsAt.UnixMilli())) ||
+			!exactNumber(schedule, "planned_end_unix_ms", float64(binding.EndsAt.UnixMilli())) ||
+			!exactNumber(schedule, "join_before_seconds", binding.StartsAt.Sub(binding.OpensAt).Seconds()) ||
+			!exactNumber(schedule, "join_after_seconds", binding.ClosesAt.Sub(binding.EndsAt).Seconds()) ||
+			!yes(conf, "entry_open") || (state != "waiting" && state != "live") {
+			return "", communication.ErrRoomGrantConflict
+		}
+		return state, nil
+	}
+	state, err := resolve()
+	if err != nil {
+		return err
+	}
+	if !grant.ExpiresAt.After(c.now()) || !c.now().Before(binding.ClosesAt) {
+		return communication.ErrRoomGrantInvalid
+	}
+	if state == "live" {
+		return nil
+	}
+	transition := c.context(room)
+	transition["target"] = "live"
+	transition["idempotency_key"] = "apgic-r3-admission-" + req.BookingID
+	_, err = c.request(ctx, "POST", "/v1/conferences/lifecycle", transition)
+	if err != nil {
+		return communication.ErrRoomIssuerUnavailable
+	}
+	// A successful idempotent reply may be historical. Only current live
+	// provider state admits the specialist to the actual encrypted media path.
+	state, err = resolve()
+	if err != nil || state != "live" || !grant.ExpiresAt.After(c.now()) || !c.now().Before(binding.ClosesAt) {
+		return communication.ErrRoomGrantConflict
+	}
+	return nil
+}
+
+func consultationBindingEncoded(req communication.CredentialRequest) (string, error) {
+	binding := req.RoomContext
+	bindingBytes, err := json.Marshal([]any{"apgic-r3-binding-v1", req.BookingID, binding.TenantScope,
+		binding.ClientIdentityID, binding.SpecialistIdentityID, binding.StartsAt.UnixMilli(),
+		binding.EndsAt.UnixMilli(), binding.OpensAt.UnixMilli(), binding.ClosesAt.UnixMilli()})
+	if err != nil {
+		return "", communication.ErrRoomGrantInvalid
+	}
+	bindingHash := sha256.Sum256(bindingBytes)
+	return base64.StdEncoding.EncodeToString(bindingHash[:]), nil
 }
 
 func validOpaqueRef(value string) bool {
-	if len(value) < 1 || len(value) > 160 {
+	if len(value) < 1 || len(value) > 128 {
 		return false
 	}
 	for _, ch := range value {
