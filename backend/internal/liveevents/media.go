@@ -29,6 +29,7 @@ type MediaParticipantFact struct {
 	Joined            bool
 	MediaReady        bool
 	JoinCount         int
+	ReconnectCount    int
 	MediaReadyCount   int
 	ConnectedSeconds  int64
 	FirstJoinedAt     time.Time

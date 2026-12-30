@@ -1188,12 +1188,22 @@ func TestVerifiedLiveEventCaptureAndLateRefundPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()
-	fact := liveevents.MediaParticipantFact{Joined: true, MediaReady: true, JoinCount: 1, MediaReadyCount: 1, ConnectedSeconds: 12, FirstJoinedAt: at.Add(-12 * time.Second), FirstMediaReadyAt: at.Add(-11 * time.Second)}
+	fact := liveevents.MediaParticipantFact{Joined: true, MediaReady: true, JoinCount: 1, ReconnectCount: 1, MediaReadyCount: 2, ConnectedSeconds: 12, FirstJoinedAt: at.Add(-12 * time.Second), FirstMediaReadyAt: at.Add(-11 * time.Second)}
+	invalid := fact
+	invalid.ReconnectCount = 0
+	if err = store.SaveLiveAttendance(ctx, room, freeBuyer, invalid, at); !errors.Is(err, liveevents.ErrInvalid) {
+		t.Fatalf("unproved media-ready count accepted: %v", err)
+	}
 	if err = store.SaveLiveAttendance(ctx, room, freeBuyer, fact, at); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.SaveLiveAttendance(ctx, room, freeBuyer, fact, at); err != nil {
 		t.Fatal(err)
+	}
+	var count, reconnects, ready, snapshots int
+	if err = store.db.QueryRowContext(ctx, `SELECT count(*), max(join_count), max(reconnect_count), max(media_ready_count)
+        FROM live_event_attendance_snapshots WHERE event_id=$1::uuid AND identity_id=$2::uuid`, active.ID, freeBuyer).Scan(&snapshots, &count, &reconnects, &ready); err != nil || snapshots != 1 || count != 1 || reconnects != 1 || ready != 2 {
+		t.Fatalf("exact reconnect evidence not persisted once: %d %d %d %d %v", snapshots, count, reconnects, ready, err)
 	}
 	attendanceRead("MEDIA_CONFIRMED")
 	if media.joins.Load() != 2 || media.enrolls.Load() != 1 {

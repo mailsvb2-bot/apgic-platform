@@ -184,6 +184,23 @@ INSERT INTO live_event_attendance_snapshots(id,event_id,identity_id,provider_ins
  '91919191-0000-4000-8000-000000000002',
  '91919191-0000-4000-8000-000000000020',
  'ucr-r9-ci-conference',1,1,120,clock_timestamp(),clock_timestamp(),clock_timestamp());
+-- Reconnection can re-establish media without creating a fictitious Join.
+INSERT INTO live_event_attendance_snapshots(id,event_id,identity_id,provider_instance_id,
+ ucr_conference_id,join_count,reconnect_count,media_ready_count,connected_seconds,first_join_at,first_media_ready_at,observed_at)
+ VALUES('91919191-0000-4000-8000-000000000066',
+ '91919191-0000-4000-8000-000000000030',
+ '91919191-0000-4000-8000-000000000002',
+ '91919191-0000-4000-8000-000000000020',
+ 'ucr-r9-ci-conference',1,1,2,130,clock_timestamp(),clock_timestamp(),clock_timestamp());
+SELECT pg_temp.r9_must_reject($r9_stmt$
+ INSERT INTO live_event_attendance_snapshots(id,event_id,identity_id,provider_instance_id,
+ ucr_conference_id,join_count,reconnect_count,media_ready_count,connected_seconds,first_join_at,first_media_ready_at,observed_at)
+ VALUES('91919191-0000-4000-8000-000000000067',
+ '91919191-0000-4000-8000-000000000030',
+ '91919191-0000-4000-8000-000000000002',
+ '91919191-0000-4000-8000-000000000020',
+ 'ucr-r9-ci-conference',1,1,3,140,clock_timestamp(),clock_timestamp(),clock_timestamp())
+$r9_stmt$,'r9_media_ready_count_check');
 -- JOINED without media-ready must not become a verified attendee.
 SELECT pg_temp.r9_must_reject($r9_stmt$
  INSERT INTO live_event_attendance_snapshots(id,event_id,identity_id,provider_instance_id,

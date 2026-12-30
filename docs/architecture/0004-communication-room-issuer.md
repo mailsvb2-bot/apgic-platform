@@ -56,3 +56,17 @@ a foreign participant receives 404 without contacting the provider, and
 the database records no fabricated consultation lifecycle. The companion
 PostgreSQL test verifies authority changes during issuance and after
 reinstatement. Neither test represents a real media call.
+
+## Scoped provider transport attendance readback
+
+The existing R9 UCR attendance reader now checks the exact requested provider,
+integration, tenant, conference and participant response identity before it
+returns any participation evidence. Missing, fractional or contradictory
+counts and timestamps are unavailable rather than a made-up zero or another
+participant's media observation. The existing append-only R9 snapshot records
+the separately authenticated reconnect count; a reconnect may produce another
+MediaReady without fabricating a new Join. The constraint remains bounded by
+Join + Reconnect, and a waiting-room-only record still cannot become a
+media-ready snapshot. The additive column defaults to zero for older
+snapshots/writers. None of these facts authorizes R3 consultation completion,
+payment, settlement, or proof of decoded media.

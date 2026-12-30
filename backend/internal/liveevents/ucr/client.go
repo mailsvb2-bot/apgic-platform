@@ -56,6 +56,12 @@ func NewClient(endpoint, bearer, integration, provider, joinOrigin string, clien
 	return &Client{endpoint: u, joinOrigin: j.Scheme + "://" + j.Host, integrationID: integration, providerID: provider, bearer: bearer, httpClient: client, now: now}, nil
 }
 func (c *Client) request(ctx context.Context, method, path string, payload any) (map[string]any, error) {
+	return c.requestJSON(ctx, method, path, payload, false)
+}
+
+// The same transport owner supports lossless numeric decoding for attendance;
+// other legacy provider operations keep their existing float64 contract.
+func (c *Client) requestJSON(ctx context.Context, method, path string, payload any, exactNumbers bool) (map[string]any, error) {
 	var reader io.Reader
 	if payload != nil {
 		bytes, err := json.Marshal(payload)
@@ -89,7 +95,17 @@ func (c *Client) request(ctx context.Context, method, path string, payload any) 
 		return nil, liveevents.ErrUnavailable
 	}
 	var out map[string]any
-	if json.Unmarshal(body, &out) != nil || out == nil {
+	if exactNumbers {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
+		if dec.Decode(&out) != nil || out == nil {
+			return nil, liveevents.ErrUnavailable
+		}
+		var extra any
+		if dec.Decode(&extra) != io.EOF {
+			return nil, liveevents.ErrUnavailable
+		}
+	} else if json.Unmarshal(body, &out) != nil || out == nil {
 		return nil, liveevents.ErrUnavailable
 	}
 	return out, nil
@@ -351,36 +367,83 @@ func (c *Client) Moderate(ctx context.Context, room liveevents.MediaRoom, identi
 	}
 	return nil
 }
+
+// Attendance is a scoped transport observation, not proof of decoded media,
+// consultation completion, or financial fulfillment. Never accept a missing,
+// contradictory or another participant's response as this participant's fact.
 func (c *Client) Attendance(ctx context.Context, room liveevents.MediaRoom, identity string) (liveevents.MediaParticipantFact, error) {
+	if c == nil || room.ProviderInstanceID != c.providerID || room.IntegrationID != c.integrationID ||
+		!validOpaqueRef(room.OrganizationID) || !validOpaqueRef(room.ConferenceID) || strings.TrimSpace(identity) == "" {
+		return liveevents.MediaParticipantFact{}, liveevents.ErrUnavailable
+	}
 	payload := c.context(room)
-	payload["external_user_id_b64"] = base64.StdEncoding.EncodeToString([]byte(identity))
-	result, err := c.request(ctx, "POST", "/v1/attendance", payload)
+	external := base64.StdEncoding.EncodeToString([]byte(identity))
+	payload["external_user_id_b64"] = external
+	result, err := c.requestJSON(ctx, "POST", "/v1/attendance", payload, true)
 	if err != nil {
 		return liveevents.MediaParticipantFact{}, err
 	}
-	response := child(result, "attendance")
-	count := int(num(response, "join_count"))
-	mediaCount := int(num(response, "media_ready_count"))
-	duration := int64(num(response, "total_connected_seconds"))
-	firstJoinMilli := int64(num(response, "first_join_at_unix_ms"))
-	firstMediaMilli := int64(num(response, "first_media_ready_at_unix_ms"))
-	if count < 0 || mediaCount < 0 || duration < 0 ||
-		(count > 0 && firstJoinMilli <= 0) ||
-		(mediaCount > 0 && (count == 0 || firstMediaMilli <= 0 || firstMediaMilli < firstJoinMilli)) {
-		return liveevents.MediaParticipantFact{}, fmt.Errorf("UCR attendance media evidence invalid: %w", liveevents.ErrUnavailable)
+	return decodeAttendance(child(result, "attendance"), external)
+}
+
+func attendanceInteger(row map[string]any, key string, max int64) (int64, bool) {
+	raw, ok := row[key].(json.Number)
+	if !ok {
+		return 0, false
+	}
+	value, err := raw.Int64()
+	return value, err == nil && value >= 0 && value <= max
+}
+
+func attendanceOptionalTime(row map[string]any, key string) (int64, bool) {
+	value, exists := row[key]
+	if !exists {
+		return 0, false
+	}
+	if value == nil { // the UCR JSON contract emits explicit null for absent times
+		return 0, true
+	}
+	ms, valid := attendanceInteger(row, key, 9_007_199_254_740_991)
+	return ms, valid && ms > 0
+}
+
+func decodeAttendance(response map[string]any, external string) (liveevents.MediaParticipantFact, error) {
+	const maxExact = 9_007_199_254_740_991
+	const maxCount = 2_147_483_647 // canonical PostgreSQL integer columns
+	invalid := func() (liveevents.MediaParticipantFact, error) {
+		return liveevents.MediaParticipantFact{}, fmt.Errorf("UCR attendance evidence invalid: %w", liveevents.ErrUnavailable)
+	}
+	if external == "" || str(response, "external_user_id_b64") != external {
+		return invalid()
+	}
+	count, countOK := attendanceInteger(response, "join_count", maxCount)
+	reconnect, reconnectOK := attendanceInteger(response, "reconnect_count", maxCount)
+	mediaCount, mediaOK := attendanceInteger(response, "media_ready_count", maxCount)
+	duration, durationOK := attendanceInteger(response, "total_connected_seconds", maxExact)
+	current, currentOK := attendanceInteger(response, "current_connected_seconds", maxExact)
+	firstJoin, joinOK := attendanceOptionalTime(response, "first_join_at_unix_ms")
+	firstMedia, firstMediaOK := attendanceOptionalTime(response, "first_media_ready_at_unix_ms")
+	lastLeave, leaveOK := attendanceOptionalTime(response, "last_leave_at_unix_ms")
+	connected, connectedOK := response["connected"].(bool)
+	if !countOK || !reconnectOK || !mediaOK || !durationOK || !currentOK || !joinOK ||
+		!firstMediaOK || !leaveOK || !connectedOK || current > duration || (!connected && current != 0) ||
+		mediaCount > count+reconnect || (mediaCount == 0) != (firstMedia == 0) ||
+		(count == 0) != (firstJoin == 0) ||
+		(count == 0 && (connected || duration != 0 || lastLeave != 0 || reconnect != 0 || mediaCount != 0)) ||
+		(firstMedia != 0 && firstMedia < firstJoin) || (lastLeave != 0 && lastLeave < firstJoin) ||
+		(count > 0 && !connected && (lastLeave == 0 || firstMedia > lastLeave || duration > (lastLeave-firstJoin)/1000)) ||
+		count > int64(^uint(0)>>1) || mediaCount > int64(^uint(0)>>1) {
+		return invalid()
 	}
 	fact := liveevents.MediaParticipantFact{
-		Joined:           count > 0,
-		MediaReady:       mediaCount > 0,
-		JoinCount:        count,
-		MediaReadyCount:  mediaCount,
-		ConnectedSeconds: duration,
+		Joined: count > 0, MediaReady: mediaCount > 0,
+		JoinCount: int(count), ReconnectCount: int(reconnect), MediaReadyCount: int(mediaCount), ConnectedSeconds: duration,
 	}
-	if firstJoinMilli > 0 {
-		fact.FirstJoinedAt = time.UnixMilli(firstJoinMilli).UTC()
+	if firstJoin > 0 {
+		fact.FirstJoinedAt = time.UnixMilli(firstJoin).UTC()
 	}
-	if firstMediaMilli > 0 {
-		fact.FirstMediaReadyAt = time.UnixMilli(firstMediaMilli).UTC()
+	if firstMedia > 0 {
+		fact.FirstMediaReadyAt = time.UnixMilli(firstMedia).UTC()
 	}
 	return fact, nil
 }

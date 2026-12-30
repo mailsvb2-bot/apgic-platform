@@ -2,7 +2,9 @@ package ucr
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -116,7 +118,12 @@ func TestUCRServerOwnedConferenceJoinAndModeration(t *testing.T) {
 			w.Write([]byte(`{"participant":{"audio_muted":true}}`))
 		case "/v1/attendance":
 			json.NewEncoder(w).Encode(map[string]any{"attendance": map[string]any{
-				"join_count": 2, "media_ready_count": 1, "first_media_ready_at_unix_ms": now.Add(-30 * time.Second).UnixMilli(), "total_connected_seconds": 850, "first_join_at_unix_ms": now.Add(-time.Minute).UnixMilli()}})
+				"external_user_id_b64": request["external_user_id_b64"],
+				"join_count":           2, "reconnect_count": 0, "media_ready_count": 1,
+				"first_media_ready_at_unix_ms": now.Add(-30 * time.Second).UnixMilli(),
+				"total_connected_seconds":      850, "current_connected_seconds": 0,
+				"first_join_at_unix_ms": now.Add(-15 * time.Minute).UnixMilli(),
+				"last_leave_at_unix_ms": now.UnixMilli(), "connected": false}})
 		default:
 			w.WriteHeader(404)
 		}
@@ -222,14 +229,20 @@ func TestUCRWaitingRoomAdmissionIsNotRealMediaAttendance(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = w.Write([]byte(`{"attendance":{"join_count":1,"media_ready_count":0,"total_connected_seconds":10,"first_join_at_unix_ms":1791793140000}}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{"attendance": map[string]any{
+			"external_user_id_b64": base64.StdEncoding.EncodeToString([]byte("guest")),
+			"join_count":           1, "reconnect_count": 0, "media_ready_count": 0,
+			"total_connected_seconds": 10, "current_connected_seconds": 10,
+			"first_join_at_unix_ms":        now.Add(-10 * time.Second).UnixMilli(),
+			"first_media_ready_at_unix_ms": nil, "last_leave_at_unix_ms": nil, "connected": true,
+		}})
 	}))
 	defer server.Close()
 	c, err := NewClient(server.URL, "machine-test-credential", "integration-id", "provider-id", "https://join.example", server.Client(), func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := liveevents.MediaRoom{OrganizationID: "tenant", ConferenceID: "ucr-room-101", IntegrationID: "integration-id"}
+	room := liveevents.MediaRoom{OrganizationID: "tenant", ProviderInstanceID: "provider-id", ConferenceID: "ucr-room-101", IntegrationID: "integration-id"}
 	fact, err := c.Attendance(context.Background(), room, "guest")
 	if err != nil {
 		t.Fatal(err)
@@ -267,5 +280,109 @@ func TestUCRRejectsUnpreparedRuntimeEvenWhenAPIConferenceExists(t *testing.T) {
 	_, err = c.Prepare(context.Background(), mockEvent(now))
 	if err != liveevents.ErrUnavailable || preparedRuntimeCalls != 1 {
 		t.Fatalf("UCR Group not prepared was certified: %v, runtime_calls=%d", err, preparedRuntimeCalls)
+	}
+}
+
+func TestUCRAttendanceRejectsUnboundMalformedAndContradictoryEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
+	const identity = "participant-a"
+	expected := base64.StdEncoding.EncodeToString([]byte(identity))
+	var mu sync.Mutex
+	var sent map[string]any
+	var response map[string]any
+	requests := 0
+	setResponse := func(row map[string]any) { mu.Lock(); response = row; mu.Unlock() }
+	requestCount := func() int { mu.Lock(); defer mu.Unlock(); return requests }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+		if r.Method != "POST" || r.URL.Path != "/v1/attendance" {
+			t.Errorf("wrong endpoint %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Errorf("request: %v", err)
+			w.WriteHeader(400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"attendance": response})
+	}))
+	defer server.Close()
+	c, err := NewClient(server.URL, "synthetic-machine", "integration-id", "provider-id", "https://join.example", server.Client(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := liveevents.MediaRoom{OrganizationID: "tenant", ProviderInstanceID: "provider-id", ConferenceID: "ucr-room-101", IntegrationID: "integration-id"}
+	valid := func() map[string]any {
+		return map[string]any{
+			"external_user_id_b64": expected, "join_count": 1, "reconnect_count": 1, "media_ready_count": 2,
+			"total_connected_seconds": 20, "current_connected_seconds": 20,
+			"first_join_at_unix_ms":        now.Add(-30 * time.Second).UnixMilli(),
+			"first_media_ready_at_unix_ms": now.Add(-29 * time.Second).UnixMilli(),
+			"last_leave_at_unix_ms":        nil, "connected": true,
+		}
+	}
+	setResponse(valid())
+	fact, err := c.Attendance(context.Background(), room, identity)
+	if err != nil || !fact.MediaReady || fact.ConnectedSeconds != 20 || fact.MediaReadyCount != 2 || fact.ReconnectCount != 1 {
+		t.Fatalf("valid exact transport evidence: %+v %v", fact, err)
+	}
+	mu.Lock()
+	actual := sent
+	mu.Unlock()
+	if actual["external_user_id_b64"] != expected || actual["conference_id"] != room.ConferenceID || actual["integration_id"] != room.IntegrationID || actual["scope"].(map[string]any)["tenant_id"] != room.OrganizationID {
+		t.Fatalf("wrong provider query binding: %+v", actual)
+	}
+	for _, tc := range []struct {
+		name, key string
+		value     any
+		omit      bool
+	}{
+		{"different identity", "external_user_id_b64", base64.StdEncoding.EncodeToString([]byte("participant-b")), false},
+		{"missing identity", "external_user_id_b64", nil, true},
+		{"missing count", "join_count", nil, true},
+		{"fractional join", "join_count", 1.5, false},
+		{"fraction rounded by float64", "join_count", json.Number("1.0000000000000000001"), false},
+		{"noncanonical exponent", "join_count", json.Number("1e0"), false},
+		{"numeric string", "media_ready_count", "2", false},
+		{"unbounded count", "join_count", float64(2_147_483_648), false},
+		{"zero join with progress", "join_count", 0, false},
+		{"too many media transitions", "media_ready_count", 3, false},
+		{"negative time", "first_join_at_unix_ms", -1, false},
+		{"media before join", "first_media_ready_at_unix_ms", now.Add(-31 * time.Second).UnixMilli(), false},
+		{"total below current", "total_connected_seconds", 19, false},
+		{"missing connected", "connected", nil, true},
+		{"disconnected with current", "connected", false, false},
+		{"contradictory leave", "last_leave_at_unix_ms", now.Add(-31 * time.Second).UnixMilli(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := valid()
+			if tc.omit {
+				delete(row, tc.key)
+			} else {
+				row[tc.key] = tc.value
+			}
+			setResponse(row)
+			got, err := c.Attendance(context.Background(), room, identity)
+			if !errors.Is(err, liveevents.ErrUnavailable) || got != (liveevents.MediaParticipantFact{}) {
+				t.Fatalf("invalid evidence admitted: %+v %v", got, err)
+			}
+		})
+	}
+	// A genuinely empty provider record is different from an absent field.
+	setResponse(map[string]any{"external_user_id_b64": expected, "join_count": 0, "reconnect_count": 0, "media_ready_count": 0,
+		"total_connected_seconds": 0, "current_connected_seconds": 0, "first_join_at_unix_ms": nil,
+		"first_media_ready_at_unix_ms": nil, "last_leave_at_unix_ms": nil, "connected": false})
+	fact, err = c.Attendance(context.Background(), room, identity)
+	if err != nil || fact != (liveevents.MediaParticipantFact{}) {
+		t.Fatalf("empty evidence: %+v %v", fact, err)
+	}
+	before := requestCount()
+	foreign := room
+	foreign.ProviderInstanceID = "other-provider"
+	if _, err = c.Attendance(context.Background(), foreign, identity); !errors.Is(err, liveevents.ErrUnavailable) || requestCount() != before {
+		t.Fatal("wrong room provider called transport")
 	}
 }

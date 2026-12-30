@@ -315,7 +315,9 @@ func (c *Checker) SaveLiveAttendance(ctx context.Context, room liveevents.MediaR
 		return nil
 	}
 	if !fact.Joined || fact.JoinCount < 1 || fact.MediaReadyCount < 1 ||
-		fact.MediaReadyCount > fact.JoinCount || fact.ConnectedSeconds < 0 ||
+		fact.ReconnectCount < 0 || fact.JoinCount > 2_147_483_647 || fact.ReconnectCount > 2_147_483_647 ||
+		fact.MediaReadyCount > 2_147_483_647 ||
+		int64(fact.MediaReadyCount) > int64(fact.JoinCount)+int64(fact.ReconnectCount) || fact.ConnectedSeconds < 0 ||
 		fact.FirstJoinedAt.IsZero() || fact.FirstMediaReadyAt.IsZero() ||
 		fact.FirstMediaReadyAt.Before(fact.FirstJoinedAt) {
 		return liveevents.ErrInvalid
@@ -330,10 +332,10 @@ func (c *Checker) SaveLiveAttendance(ctx context.Context, room liveevents.MediaR
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO live_event_attendance_snapshots(id,event_id,identity_id,
- provider_instance_id,ucr_conference_id,join_count,media_ready_count,connected_seconds,first_join_at,first_media_ready_at,observed_at)
- VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11)
+ provider_instance_id,ucr_conference_id,join_count,reconnect_count,media_ready_count,connected_seconds,first_join_at,first_media_ready_at,observed_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11,$12)
  ON CONFLICT(event_id,identity_id,join_count,media_ready_count,connected_seconds) DO NOTHING`,
-		id, room.EventID, identity, room.ProviderInstanceID, room.ConferenceID, fact.JoinCount,
+		id, room.EventID, identity, room.ProviderInstanceID, room.ConferenceID, fact.JoinCount, fact.ReconnectCount,
 		fact.MediaReadyCount, fact.ConnectedSeconds, fact.FirstJoinedAt, fact.FirstMediaReadyAt, at)
 	if err != nil {
 		return err
