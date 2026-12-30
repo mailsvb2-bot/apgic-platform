@@ -215,10 +215,32 @@ func TestAcademyEducationalOutcomeHistoryPostgres(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		pendingGrade := func(marker string) string {
+			t.Helper()
+			actor := id()
+			en, e := store.AcademyEnroll(actor, course.ID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var a academy.Attempt
+			path := "/v1/academy/enrollments/" + en.ID + "/assessments/" + lesson.ID + "/attempts"
+			payload, _ := json.Marshal(map[string]any{"response": marker, "expected_attempt_no": 1})
+			if e = json.Unmarshal(call(actor, actor, "POST", path, string(payload), 201), &a); e != nil {
+				t.Fatal(e)
+			}
+			return a.ID
+		}
+		nativeGrade := pendingGrade("Synthetic native grading ACK")
+		web390 := pendingGrade("Synthetic teacher grading 390")
+		web1440 := pendingGrade("Synthetic teacher grading 1440")
+		call(author, foreign, "POST", "/v1/academy/attempts/"+nativeGrade+"/evaluate/confirmed-owner", `{"score":90,"evidence_ref":"synthetic/grade"}`, 403)
+		call(author, "", "POST", "/v1/academy/attempts/"+nativeGrade+"/evaluate/confirmed-owner", `{"score":90,"evidence_ref":"synthetic/grade"}`, 403)
+		call(foreign, author, "GET", "/v1/academy/review/attempts", "", 403)
+		history(author, "GRADE", "&selected="+nativeGrade, 404)
 		server := httptest.NewServer(api)
 		defer server.Close()
 		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
-		fixture, _ := json.Marshal(map[string]string{"author": signed(author), "authorID": author, "reviewer": signed(reviewer), "reviewerID": reviewer, "foreign": signed(foreign), "foreignID": foreign, "learner": signed(browserLearner), "learnerID": browserLearner, "enrollment": en.ID, "lesson": lesson.ID, "oldestGrade": oldestGrade, "oldestAppeal": oldestAppeal, "courseTitle": course.Title})
+		fixture, _ := json.Marshal(map[string]string{"author": signed(author), "authorID": author, "reviewer": signed(reviewer), "reviewerID": reviewer, "foreign": signed(foreign), "foreignID": foreign, "learner": signed(browserLearner), "learnerID": browserLearner, "enrollment": en.ID, "lesson": lesson.ID, "oldestGrade": oldestGrade, "oldestAppeal": oldestAppeal, "courseTitle": course.Title, "nativeGrade": nativeGrade, "web390": web390, "web1440": web1440})
 		harness, e := filepath.Abs("../../../apps/web/e2e/academy-educational-outcomes-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -232,6 +254,17 @@ func TestAcademyEducationalOutcomeHistoryPostgres(t *testing.T) {
 			t.Fatalf("actual outcome recovery %v %s", e, output)
 		}
 		t.Logf("%s", output)
+		for _, attempt := range []string{nativeGrade, web390, web1440} {
+			var count int
+			if e = db.QueryRow(`SELECT count(*) FROM outbox_events WHERE event_type='academy.assessment.evaluated' AND payload->>'attempt_id'=$1`, attempt).Scan(&count); e != nil || count != 1 {
+				t.Fatalf("grade event count %d %v", count, e)
+			}
+			exact := history(author, "GRADE", "&selected="+attempt, 200)
+			if len(exact.Items) != 1 || exact.Items[0].OriginalScore != 90 || exact.Items[0].EvidenceRef == nil || *exact.Items[0].EvidenceRef != "academy/grade/exact-lost-ack" {
+				t.Fatalf("exact committed grade %+v", exact)
+			}
+		}
+
 	}
 	if _, err = db.Exec("UPDATE academy_appeal_reviewer_grants SET revoked_at=clock_timestamp() WHERE reviewer_identity_id=$1::uuid", reviewer); err != nil {
 		t.Fatal(err)

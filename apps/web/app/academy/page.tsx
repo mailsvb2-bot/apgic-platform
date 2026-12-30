@@ -15,8 +15,9 @@ import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyO
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,reviewQueuePath} from "../../../../packages/contracts/src/academy-review-confirmation";
 import {confirmAcademyLesson} from "../../../../packages/contracts/src/academy-lesson-completion";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 import {readAcademyCatalogPage,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../../packages/contracts/src/academy-author-course-page";
@@ -164,7 +165,8 @@ export default function AcademyPage(){
  const [attemptID,setAttemptID]=useState("");
  const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
  const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
- const reviewLock=useRef(false);
+ const reviewLock=useRef(false),reviewOwner=useRef<string|undefined>(undefined),reviewLifecycleEpoch=useRef(0);
+ const [reviewWatchGeneration,setReviewWatchGeneration]=useState(0);
  const [pendingReviews,setPendingReviews]=useState<ReviewAttempt[]>([]);
  const [reviewError,setReviewError]=useState("");
  const [authorReport,setAuthorReport]=useState<AuthorReport|null>(null);
@@ -213,7 +215,7 @@ export default function AcademyPage(){
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
   identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
-  setMine([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
+  setMine([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);reviewOwner.current=undefined;setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);clearCertificateHistory();
   setCheckoutProblem({});setCheckoutBusy({});setPurchaseStatuses({});purchaseStatusRef.current={};setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
@@ -235,7 +237,7 @@ export default function AcademyPage(){
   setNotice("Доступ к открытому курсу больше не подтверждён. Откройте актуальное обучение повторно.");
  },[invalidateIdentityViews,invalidateProjection,clearCertificateHistory]);
  const refresh=useCallback(async()=>{
-  const epoch=++refreshEpoch.current,identity=identityEpoch.current;
+  const epoch=++refreshEpoch.current,identity=identityEpoch.current,reviewEpoch=reviewLifecycleEpoch.current,expectedReviewOwner=reviewOwner.current;
   type Result<T>=PromiseSettledResult<T>;
   // Apply each independent canonical read as it settles. A public catalog
   // outage or a slow report must not hold private author/learner history.
@@ -291,9 +293,12 @@ export default function AcademyPage(){
    if(o.status==="fulfilled"&&o.value.courses.length===0&&l.status==="fulfilled"&&l.value.enrollments.length>0)setView(current=>current==="home"?"learning":current);
   });
   await Promise.all([publicCourses,defaultView,
-   read(api<{attempts:ReviewAttempt[]}>("/v1/academy/review/attempts"),r=>{
-    setPendingReviews(r.status==="fulfilled"?r.value.attempts:[]);
-    setReviewError(r.status==="rejected"?r.reason instanceof Error?r.reason.message:"Не удалось проверить работы":"");
+   read(api<unknown>(reviewQueuePath,undefined,expectedReviewOwner?{"X-Academy-Identity":expectedReviewOwner}:undefined).then(value=>requireAcademyReviewQueue(value,expectedReviewOwner)),r=>{
+    if(reviewEpoch!==reviewLifecycleEpoch.current||document.visibilityState!=="visible")return;
+    if(r.status==="fulfilled"){
+     const owner=r.value.identity_id;if(owner&&[authorOwner.current,enrollmentOwner.current,reviewOwner.current].some(old=>old&&old!==owner)){invalidateIdentityViews();return;}
+     reviewOwner.current=owner;setPendingReviews(r.value.attempts);setReviewError("");
+    }else{if((r.reason as {status?:number})?.status===403){invalidateIdentityViews();return;}setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");setReviewError(r.reason instanceof Error?r.reason.message:"Не удалось проверить работы");}
    }),
    read(api<AuthorReport>("/v1/academy/author/report"),r=>setAuthorReport(r.status==="fulfilled"?r.value:null)),
    read(api<{cohorts:Cohort[]}>("/v1/academy/author/cohorts"),r=>setAuthorCohorts(r.status==="fulfilled"?r.value.cohorts:[])),
@@ -307,24 +312,29 @@ export default function AcademyPage(){
   ]);
  },[invalidateProjection,invalidateIdentityViews,clearCertificateHistory,loadCatalog]);
  useEffect(()=>{
-  const invalidate=()=>{if(document.visibilityState!=="visible")clearCertificateHistory();else void refresh();};
+  const invalidate=()=>{reviewLifecycleEpoch.current++;setReviewWatchGeneration(n=>n+1);if(document.visibilityState!=="visible"){clearCertificateHistory();reviewOwner.current=undefined;setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");setReviewPending(null);}else void refresh();};
   document.addEventListener("visibilitychange",invalidate);
   return ()=>{document.removeEventListener("visibilitychange",invalidate);certificateEpoch.current++;};
  },[clearCertificateHistory,refresh]);
  useEffect(()=>{
-  if(view!=="reviews"||busy||reviewPending!==null)return;
-  const epoch=navigationEpoch.current,identity=identityEpoch.current;
-  return watchAcademyReviewQueue(signal=>api("/v1/academy/review/attempts",undefined,undefined,signal),
-   ()=>epoch===navigationEpoch.current&&identity===identityEpoch.current,
+  if(view!=="reviews"||busy||reviewPending!==null||document.visibilityState!=="visible")return;
+  const epoch=navigationEpoch.current,identity=identityEpoch.current,reviewEpoch=reviewLifecycleEpoch.current;
+  const current=()=>epoch===navigationEpoch.current&&identity===identityEpoch.current&&reviewEpoch===reviewLifecycleEpoch.current&&document.visibilityState==="visible";
+  return watchAcademyReviewQueue(async signal=>{
+   const expected=reviewOwner.current;const queue=requireAcademyReviewQueue(await api<unknown>(reviewQueuePath,undefined,expected?{"X-Academy-Identity":expected}:undefined,signal),expected);
+   if(!current()||signal.aborted)throw Error("ACADEMY_REVIEW_CONTEXT_CHANGED");
+   if(queue.identity_id&&[authorOwner.current,enrollmentOwner.current].some(old=>old&&old!==queue.identity_id))throw Object.assign(Error("Сессия автора изменена."),{status:403});
+   reviewOwner.current=queue.identity_id;return queue;
+  },current,
    items=>{
     setPendingReviews(items);setReviewError("");
     if(attemptID&&!items.some(item=>item.attempt_id===attemptID)){setAttemptID("");setEvaluationEvidence("");}
    },error=>{
-    if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
+    if(academyAuthorityRejected(error)||(error as {status?:number})?.status===403){invalidateIdentityViews();return;}
     setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");
     setReviewError("Очередь проверки работ больше не подтверждена.");
    });
- },[view,busy,reviewPending,attemptID,invalidateIdentityViews]);
+ },[view,busy,reviewPending,attemptID,reviewWatchGeneration,invalidateIdentityViews]);
  useEffect(()=>{void refresh().catch(error=>setNotice(String(error)))},[refresh]);
  useEffect(()=>{const changed=()=>{invalidateIdentityViews();void refresh();};window.addEventListener("apgic:client-session-established",changed);return()=>window.removeEventListener("apgic:client-session-established",changed);},[invalidateIdentityViews,refresh]);
  useEffect(()=>{
@@ -503,27 +513,27 @@ export default function AcademyPage(){
    else if(item&&!reviewError)decision=academyReviewDecision(item,evaluationScore,evaluationEvidence);
    else throw new Error("Выберите работу из актуальной очереди.");
   }catch(error){setNotice(error instanceof Error?error.message:"Не удалось проверить решение.");return;}
-  const nav=navigationEpoch.current,identity=identityEpoch.current;
-  const current=()=>nav===navigationEpoch.current&&identity===identityEpoch.current;
+  const nav=navigationEpoch.current,identity=identityEpoch.current,owner=reviewOwner.current,reviewEpoch=reviewLifecycleEpoch.current,readOnly=reviewPending!==null;
+  if(!owner){setNotice("Подтвердите текущую очередь автора заново.");return;}
+  const current=()=>nav===navigationEpoch.current&&identity===identityEpoch.current&&owner===reviewOwner.current&&reviewEpoch===reviewLifecycleEpoch.current&&document.visibilityState==="visible";
   reviewLock.current=true;setBusy(true);setReviewPending(decision);setPendingReviews([]);
   try{
-   const receipt=await api<unknown>(academyReviewPath(decision),decision.input,undefined,AbortSignal.timeout(15000));
+   await confirmAcademyGrade((path,body,expected,signal)=>api<unknown>(path,body,expected?{"X-Academy-Identity":expected}:undefined,signal,"error"),decision,owner,current,readOnly);
    if(!current())return;
-   if(!academyReviewReceiptMatches(decision,receipt))throw new Error("ACADEMY_REVIEW_UNCONFIRMED");
    setReviewPending(null);setAttemptID("");setEvaluationEvidence("");
    setPendingReviews(previous=>previous.filter(work=>work.attempt_id!==decision.attempt.attempt_id));
    setNotice("Оценка подтверждена сервером.");
    await refresh();
   }catch(error){
    if(!current())return;
-   if(academyAuthorityRejected(error)){invalidateIdentityViews();return;}
-   if([400,402,403,404,409,422].includes((error as {status:number})?.status)){
+   if(academyAuthorityRejected(error)||(error as {status?:number})?.status===403){invalidateIdentityViews();return;}
+   if([400,402,404,409,422].includes((error as {status:number})?.status)){
     setReviewPending(null);setAttemptID("");setEvaluationEvidence("");setPendingReviews([]);
     setNotice(error instanceof Error?error.message:"Изменение не разрешено.");
     await refresh();return;
    }
    setPendingReviews([]);setAttemptID("");
-   setNotice("Ответ не подтверждён. Повторите проверку того же решения без изменения оценки.");
+   setNotice("Ответ не подтверждён. Проверьте то же решение только чтением, без повторной записи.");
   }finally{reviewLock.current=false;setBusy(false);}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
@@ -1551,7 +1561,7 @@ export default function AcademyPage(){
     <h3>{item.course_title} — {item.lesson_title}</h3>
     <p>Попытка {item.attempt_no}, рубрика {item.rubric_version}, порог {item.passing_score}/100</p>
     <p style={{whiteSpace:"pre-wrap"}}>{item.response_text}</p>
-    <button disabled={busy||reviewPending!==null} onClick={()=>{setAttemptID(item.attempt_id);setEvaluationScore(item.passing_score);setEvaluationEvidence("")}}>Проверить эту работу</button>
+    <button disabled={busy||reviewPending!==null||!reviewOwner.current} onClick={()=>{setAttemptID(item.attempt_id);setEvaluationScore(item.passing_score);setEvaluationEvidence("")}}>Проверить эту работу</button>
    </article>)}</div>
    <form className="panel specialist-form" onSubmit={e=>{e.preventDefault();void submitReview()}}>
     <label htmlFor="academy-attempt">ID попытки ученика (из очереди)</label>
@@ -1560,7 +1570,8 @@ export default function AcademyPage(){
     <input id="academy-score" type="number" min={0} max={100} step={1} value={evaluationScore} disabled={busy||reviewPending!==null} onChange={e=>setEvaluationScore(Number(e.target.value))}/>
     <label htmlFor="academy-evidence">Ссылка на проверяемое доказательство решения (opaque reference)</label>
     <input id="academy-evidence" value={evaluationEvidence} disabled={busy||reviewPending!==null} onChange={e=>setEvaluationEvidence(e.target.value)} />
-    <button disabled={busy||(!reviewPending&&(Boolean(reviewError)||!attemptID||!evaluationEvidence.trim()))}>{reviewPending?"Проверить то же решение":"Зафиксировать оценку"}</button>
+    <button disabled={busy||(!reviewPending&&(Boolean(reviewError)||!reviewOwner.current||!attemptID||!evaluationEvidence.trim()))}>{reviewPending?"Проверить то же решение":"Зафиксировать оценку"}</button>
+    {reviewPending&&<button type="button" disabled={busy} onClick={()=>{setReviewPending(null);setAttemptID("");setEvaluationEvidence("");void refresh();}}>Вернуться к актуальной очереди</button>}
    </form>
   </section>}
   </div>

@@ -236,3 +236,43 @@ func TestAcademyLessonCompletionExpectedOwner(t *testing.T) {
 		}
 	}
 }
+
+type academyGradeReceiptStore struct{ *academyStoreStub }
+
+func (s *academyGradeReceiptStore) AcademyEvaluateAttempt(_, _, _ string, _ int) (academy.Attempt, error) {
+	s.calls++
+	return academy.Attempt{}, nil
+}
+func TestAcademyGradeExpectedOwner(t *testing.T) {
+	key := []byte(strings.Repeat("q", 40))
+	owner := "11111111-1111-4111-8111-111111111111"
+	other := "22222222-2222-4222-8222-222222222222"
+	manager, e := newClientSessionManager(key, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cookie, e := manager.issue(owner)
+	if e != nil {
+		t.Fatal(e)
+	}
+	store := &academyGradeReceiptStore{&academyStoreStub{}}
+	handler := New(Options{Academy: store, ClientSessionKey: key})
+	for _, tc := range []struct {
+		strict      bool
+		expected    string
+		want, calls int
+	}{{false, other, 403, 0}, {true, "", 403, 0}, {true, other, 403, 0}, {true, owner, 200, 1}, {false, "", 200, 2}} {
+		route := "/v1/academy/attempts/33333333-3333-4333-8333-333333333333/evaluate"
+		if tc.strict {
+			route += "/confirmed-owner"
+		}
+		req := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{"score":90,"evidence_ref":"synthetic/grade"}`))
+		req.AddCookie(cookie)
+		req.Header.Set("X-Academy-Identity", tc.expected)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.want || store.calls != tc.calls {
+			t.Fatalf("expected grading owner rejected: status=%d writer calls=%d want %d/%d", w.Code, store.calls, tc.want, tc.calls)
+		}
+	}
+}

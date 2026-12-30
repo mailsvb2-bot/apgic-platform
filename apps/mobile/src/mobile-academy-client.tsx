@@ -4,8 +4,9 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback} from "./mobile-academy-session.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,reviewQueuePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
 import {confirmAcademyLesson} from "../../../packages/contracts/src/academy-lesson-completion.ts";
-import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
+import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../packages/contracts/src/academy-assessment-readback.ts";
@@ -107,13 +108,14 @@ export function AcademySurface(){
  const [appealReasons,setAppealReasons]=useState<Record<string,string>>({});
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
  const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
+ const reviewOwner=useRef<string|undefined>(undefined);
  const [reviewQueue,setReviewQueue]=useState<AcademyReviewAttempt[]|null>(null);
  const [reviewDraft,setReviewDraft]=useState<AcademyReviewAttempt|null>(null);
  const [reviewScore,setReviewScore]=useState("");
  const [reviewEvidence,setReviewEvidence]=useState("");
  const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
  const clearReview=useCallback(()=>{
-  setReviewQueue(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");setReviewPending(null);
+  reviewOwner.current=undefined;setReviewQueue(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");setReviewPending(null);
  },[]);
  const [busy,setBusy]=useState(false);
  const [assessmentExact,setAssessmentExact]=useState<Record<string,AssessmentSnapshot>>({});
@@ -462,47 +464,49 @@ export function AcademySurface(){
  useEffect(()=>{
   if(!reviewing||busy)return;
   const epoch=actionEpoch.current;
-  return watchAcademyReviewQueue(signal=>academyRequest("/v1/academy/review/attempts","GET",fetch,canonicalAPGICOrigin,undefined,signal),
-   ()=>epoch===actionEpoch.current&&AppState.currentState==="active",
+  const current=()=>epoch===actionEpoch.current&&AppState.currentState==="active";
+  return watchAcademyReviewQueue(async signal=>{
+   const expected=reviewOwner.current;const queue=requireAcademyReviewQueue(await nativeResumeRead(reviewQueuePath,expected?{"X-Academy-Identity":expected}:undefined,signal),expected);
+   if(!current()||signal.aborted)throw Error("ACADEMY_REVIEW_CONTEXT_CHANGED");
+   if(queue.identity_id&&[authorOwner.current,enrollmentOwner.current].some(old=>old&&old!==queue.identity_id))throw Object.assign(Error("Сессия автора изменена."),{status:403});
+   reviewOwner.current=queue.identity_id;return queue;
+  },current,
    items=>{
     setReviewQueue(items);
     if(reviewDraft&&!items.some(item=>item.attempt_id===reviewDraft.attempt_id)){
      setReviewDraft(null);setReviewEvidence("");setReviewScore("");
     }
    },error=>{
-    if(academySessionRejected(error)){invalidateIdentity();return;}
+    if(academySessionRejected(error)||(error as {status?:number})?.status===403){invalidateIdentity();return;}
     clearReview();setStatus("Очередь проверки работ больше не подтверждена.");
    });
  },[reviewing,reviewDraft,busy,clearReview,invalidateIdentity]);
  const loadReviewQueue=async(current:()=>boolean)=>{
   try{
-   const data=await academyReadWithDeadline(signal=>academyRequest<{attempts:AcademyReviewAttempt[]}>(
-    "/v1/academy/review/attempts","GET",fetch,canonicalAPGICOrigin,undefined,signal),5000);
+   const expected=reviewOwner.current;
+   const data=requireAcademyReviewQueue(await academyReadWithDeadline(signal=>nativeResumeRead(reviewQueuePath,expected?{"X-Academy-Identity":expected}:undefined,signal),5000),expected);
    if(!current())return;
-   if(!Array.isArray(data.attempts))throw new Error("Очередь проверки работ не подтверждена.");
-   setReviewQueue(data.attempts);
-  }catch(error){if(current()){setReviewQueue(null);setReviewDraft(null);}throw error;}
+   if(data.identity_id&&[authorOwner.current,enrollmentOwner.current].some(old=>old&&old!==data.identity_id)){invalidateIdentity();return;}
+   reviewOwner.current=data.identity_id;setReviewQueue(data.attempts);
+  }catch(error){if(current()){if((error as {status?:number})?.status===403){invalidateIdentity();return;}setReviewQueue(null);setReviewDraft(null);}throw error;}
  };
  const submitReview=async(current:()=>boolean)=>{
   const decision=reviewPending??(reviewDraft&&academyReviewDecision(reviewDraft,Number(reviewScore),reviewEvidence));
-  if(!decision)return;
+  const owner=reviewOwner.current,readOnly=reviewPending!==null;
+  if(!decision||!owner)throw Error("Подтвердите текущую очередь автора заново.");
   setReviewPending(decision);setReviewDraft(null);setReviewQueue(null);
-  // Never send a different payload after an ambiguous response.
   try{
-   const receipt=await academyReadWithDeadline(signal=>academyRequest<unknown>(
-    academyReviewPath(decision),"POST",fetch,canonicalAPGICOrigin,decision.input,signal),15000);
-   if(!current())return;
-   if(!academyReviewReceiptMatches(decision,receipt))throw new Error("Оценка ещё не подтверждена сервером. Проверьте то же решение.");
+   await confirmAcademyGrade((path,body,expected,signal)=>academyRequest<unknown>(path,body===undefined?"GET":"POST",fetch,canonicalAPGICOrigin,body,signal,expected?{"X-Academy-Identity":expected}:undefined,"error"),decision,owner,()=>current()&&reviewOwner.current===owner,readOnly);
+   if(!current()||reviewOwner.current!==owner)return;
    setReviewPending(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");
    setReviewQueue(prev=>prev?.filter(item=>item.attempt_id!==decision.attempt.attempt_id)??null);
    setStatus("Оценка подтверждена сервером.");
   }catch(error){
    if(!current())return;
-   if(error instanceof AcademyAccessError&&[400,401,402,403,404,409,422].includes(error.status)){
-    clearReview();throw error;
-   }
+   if((error as {status?:number})?.status===403){invalidateIdentity();return;}
+   if([400,401,402,404,409,422].includes((error as {status:number})?.status)){clearReview();throw error;}
    setReviewDraft(null);setReviewQueue(null);
-   setStatus("Ответ не подтверждён. Повторите проверку того же решения без изменения оценки.");
+   setStatus("Ответ не подтверждён. Проверьте то же решение только чтением, без повторной записи.");
   }
  };
  async function loadAuthorPage(after:string,previous:string[]){
@@ -534,7 +538,7 @@ export function AcademySurface(){
     <Text>{item.course_title} — {item.lesson_title}</Text>
     <Text>Попытка {item.attempt_no} · порог {item.passing_score}/100 · рубрика {item.rubric_version}</Text>
     <Text>{item.response_text}</Text>
-    <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null}
+    <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null||!reviewOwner.current}
      onPress={()=>{setReviewDraft(item);setReviewScore(String(item.passing_score));setReviewEvidence("");}}><Text>Проверить эту работу</Text></Pressable>
    </View>)}
    {reviewDraft&&!reviewPending&&<View style={{gap:6}}>
@@ -544,8 +548,9 @@ export function AcademySurface(){
     <Pressable accessibilityRole="button" disabled={busy||!reviewScore.trim()||!reviewEvidence.trim()}
      onPress={()=>void act(submitReview)}><Text>Зафиксировать оценку</Text></Pressable>
    </View>}
-   {reviewPending&&<Pressable accessibilityRole="button" disabled={busy}
-     onPress={()=>void act(submitReview)}><Text>Проверить то же решение</Text></Pressable>}
+   {reviewPending&&<><Pressable accessibilityRole="button" disabled={busy}
+     onPress={()=>void act(submitReview)}><Text>Проверить то же решение</Text></Pressable>
+     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{clearReview();void act(loadReviewQueue);}}><Text>Вернуться к актуальной очереди</Text></Pressable></>}
   </View>}
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(()=>loadAuthorPage("",[]))} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>

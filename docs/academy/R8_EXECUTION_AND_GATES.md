@@ -173,3 +173,20 @@ This is defense in depth for the R4 consultation boundary, **not** an Academy
 Finance owner, net author-income reconciliation, or authorization to pay.
 Existing course sales still require external PSP capture, refund/chargeback
 and provider-statement evidence before reconciled author revenue is possible.
+
+### Exact teacher grading acknowledgement
+
+The existing Academy grading owner still records the assessment, score, rubric,
+progress and outbox atomically. The signed pending review queue now identifies
+the current author; the exact-owner evaluation route requires that identity
+again, while the legacy route rejects a supplied mismatching identity. Both
+Web and native preflight the current work, submit at most one explicit grading
+command, then verify the exact immutable GRADE history receipt including the
+original evidence reference, rubric, attempt ordinal and score. A lost or
+unknown acknowledgement is recovered only by bounded reads. A different
+already recorded decision is not attributed to the teacher's current input.
+No unbound legacy answer is shown and no historical read restores eligibility
+to grade. The recovery button does not repeat the write; returning to the
+current queue is a separate explicit choice. Physical-device delivery and
+production release are not certified by the synthetic signed test. The pending
+queue's pre-existing 100-item display bound remains a separate paging concern.

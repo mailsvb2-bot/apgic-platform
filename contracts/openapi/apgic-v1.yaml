@@ -525,6 +525,49 @@ paths:
         '403': {description: Identity mismatch or access revoked}
         '404': {description: Enrollment or lesson not found}
         '409': {description: Ordinal conflict or current assessment state does not allow submission}
+  /v1/academy/review/attempts:
+    get:
+      operationId: readAcademyAuthorReviewQueue
+      description: Signed author queue of pending private assessment work. The response identifies the current author, not the learner.
+      parameters:
+        - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Owner-bound pending review queue.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorReviewQueue'}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access denied}
+  /v1/academy/attempts/{attemptID}/evaluate/confirmed-owner:
+    post:
+      operationId: confirmAcademyAuthorGrade
+      description: Evaluate the current author's exact assessment attempt through the existing grading owner. Verify the persisted decision through signed review/history exact selection; never repeat a write to reconcile lost acknowledgement.
+      parameters:
+        - {name: attemptID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [score, evidence_ref]
+              properties:
+                score: {type: integer, minimum: 0, maximum: 100}
+                evidence_ref: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Current committed attempt result; exact author history confirms evidence reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyLearningHistoryAttempt'}
+        '400': {description: Invalid grading input}
+        '401': {description: Signed session required}
+        '402': {description: Enrollment entitlement no longer active}
+        '403': {description: Expected or actual author denied}
+        '404': {description: Attempt not found}
+        '409': {description: Attempt state or existing decision conflicts}
   /v1/academy/review/history:
     get:
       operationId: readAcademyEducationalOutcomes
@@ -4952,6 +4995,28 @@ components:
         state: { type: string, enum: [ACTIVE, COMPLETED, REVOKED] }
         enrolled_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
+    AcademyAuthorReviewQueue:
+      type: object
+      required: [identity_id, attempts]
+      properties:
+        identity_id: {type: string, format: uuid}
+        attempts:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [attempt_id, enrollment_id, lesson_id, attempt_no, response_text, submitted_at, rubric_version, passing_score, course_title, lesson_title]
+            properties:
+              attempt_id: {type: string, format: uuid}
+              enrollment_id: {type: string, format: uuid}
+              lesson_id: {type: string, format: uuid}
+              attempt_no: {type: integer, minimum: 1}
+              response_text: {type: string}
+              submitted_at: {type: string, format: date-time}
+              rubric_version: {type: string}
+              passing_score: {type: integer, minimum: 0, maximum: 100}
+              course_title: {type: string}
+              lesson_title: {type: string}
     AcademyLearningHistoryAttempt:
       type: object
       additionalProperties: false
