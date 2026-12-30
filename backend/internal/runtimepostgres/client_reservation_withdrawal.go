@@ -90,6 +90,49 @@ func (c *Checker) ReadClientReservationWithdrawal(ctx context.Context, actor, ho
 	return scanReservationWithdrawal(c.db.QueryRowContext(ctx, withdrawalSource+" AND h.id=$2::uuid", actor, hold))
 }
 
+// ReadClientReservationWithdrawalReceipt proves the exact previously submitted
+// revision was acted on by this owner. An unrelated terminal transition (expiry,
+// admin action, another revision) is not a receipt. Reuse the canonical audit
+// written atomically by WithdrawClientReservation and the current hold projection.
+func (c *Checker) ReadClientReservationWithdrawalReceipt(ctx context.Context, actor, hold, revision string) (specialist.ReservationWithdrawal, error) {
+	var out specialist.ReservationWithdrawal
+	if !financeUUIDPattern.MatchString(actor) || !financeUUIDPattern.MatchString(hold) || len(revision) != 64 {
+		return out, specialist.ErrSlotInvalid
+	}
+	if _, err := hex.DecodeString(revision); err != nil {
+		return out, specialist.ErrSlotInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	out, err = scanReservationWithdrawal(tx.QueryRowContext(ctx, withdrawalSource+" AND h.id=$2::uuid", actor, hold))
+	if err != nil {
+		return out, err
+	}
+	if out.CanWithdraw || (out.State != "CANCELLED" && out.State != "EXPIRED") {
+		return out, specialist.ErrSlotConflict
+	}
+	resource := "hold:" + hold
+	if out.BookingMaterialized {
+		resource = "booking:" + out.BookingID
+	}
+	var count int
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM audit_records WHERE actor_id=$1 AND action='BOOKING_WITHDRAWAL'
+ AND scope='BOOKING' AND policy_version='client-unfunded-withdrawal-v1' AND reason='CLIENT_REQUEST_NO_ORDER'
+ AND old_state->>'hold_id'=$2 AND old_state->>'revision'=$3 AND new_state->>'state'=$4 AND resource_ref=$5`, actor, hold, revision, out.State, resource).Scan(&count)
+	if err != nil {
+		return out, err
+	}
+	if count != 1 {
+		return out, specialist.ErrSlotConflict
+	}
+	return out, nil
+}
+
 const reservationPageEligible = ` AND s.starts_at>transaction_timestamp()
  AND ((h.state='ACTIVE' AND h.expires_at>transaction_timestamp()) OR b.state IN ('HELD','PENDING_PAYMENT','CONFIRMED')
  OR (h.updated_at>transaction_timestamp()-interval '7 days' AND h.state='RELEASED') OR (b.updated_at>transaction_timestamp()-interval '7 days' AND b.state IN ('CANCELLED','EXPIRED')))`

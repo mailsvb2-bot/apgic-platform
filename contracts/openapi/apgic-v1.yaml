@@ -693,6 +693,7 @@ paths:
     get:
       operationId: listClientReservations
       parameters:
+        - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
         - name: after
           in: query
           required: false
@@ -716,9 +717,12 @@ paths:
         in: path
         required: true
         schema: { type: string, format: uuid }
+      - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getClientReservationWithdrawal
-      description: Exact owner hold and optional booking revision, including review-required state for any order.
+      description: Exact owner hold and optional booking revision, including review-required state for any order. When receipt_revision is supplied, requires the existing exact owner withdrawal audit and current terminal projection; no mutation.
+      parameters:
+        - { name: receipt_revision, in: query, required: false, schema: { type: string, minLength: 64, maxLength: 64 } }
       security: [{ ClientSession: [] }]
       responses:
         '200':
@@ -729,6 +733,7 @@ paths:
         '400': { description: Invalid hold identifier }
         '401': { description: Signed client required }
         '404': { description: Foreign or missing hold }
+        '409': { description: Exact withdrawal receipt not confirmed }
         '503': { description: Canonical storage unavailable }
     post:
       operationId: withdrawClientReservation

@@ -9,14 +9,17 @@ export default function NativeReservationWithdrawal({baseURL,sessionCookie,holdI
  const run=async(item?:ReservationWithdrawal,after?:string)=>{
   if(disabled||lock.current||AppState.currentState!=="active")return;
   lock.current=true;setBusy(true);setError("");setRows(null);setNext("");setIncomplete(false);const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
-  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
-  const request:ReservationRequest=(path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,{...init,signal:controller.signal},()=>current()&&!controller.signal.aborted);
+  const request:ReservationRequest=async(path,init)=>{
+   if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");const controller=new AbortController();let timeout:ReturnType<typeof setTimeout>|undefined;
+   const headers=new Headers(init?.headers);if(expectedIdentity)headers.set("X-Reservation-Identity",expectedIdentity);
+   try{return await Promise.race([readPersonalSessionJSON({baseURL,sessionCookie},path,{...init,headers,redirect:"error",signal:controller.signal},()=>current()&&!controller.signal.aborted),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(Error("RESERVATION_TIMEOUT"));},8000);})]);}finally{if(timeout!==undefined)clearTimeout(timeout);}
+  };
   try{
-   if(item){const result=await withdrawReservation(request,item);if(!current())return;setRows([result]);onChanged?.(result);}
+   if(item){const result=await withdrawReservation(request,item,current);if(!current())return;setRows([result]);onChanged?.(result);}
    else if(holdID){const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
    else{const page=await readReservationPage(request,expectedIdentity,after);if(current()){setRows(page.items);setNext(page.nextCursor);setIncomplete(!page.complete&&!page.nextCursor)}}
   }catch{if(current())setError("Не удалось подтвердить состояние. Проверьте резерв заново.")}
-  finally{clearTimeout(timeout);if(current()){lock.current=false;setBusy(false)}}
+  finally{if(current()){lock.current=false;setBusy(false)}}
  };
  return <View style={{gap:8}} accessibilityLabel="Управление резервом консультации">
   <Text accessibilityRole="header">{holdID?"Управление резервом":"Мои резервы консультаций"}</Text>

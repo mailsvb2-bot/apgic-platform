@@ -23,7 +23,11 @@ func registerClientReservationWithdrawal(mux *http.ServeMux, store specialist.St
 		if !ok {
 			return nil, "", false
 		}
-		if r.URL.Path != "/v1/client/reservations" && len(r.URL.Query()) != 0 {
+		if expected := r.Header.Get("X-Reservation-Identity"); expected != "" && expected != actor {
+			writeSpecialistError(w, r, 403, "RESERVATION_DENIED", "Сессия изменена.")
+			return nil, "", false
+		}
+		if r.URL.Path != "/v1/client/reservations" && r.Method != "GET" && r.URL.RawQuery != "" {
 			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
 			return nil, "", false
 		}
@@ -85,7 +89,25 @@ func registerClientReservationWithdrawal(mux *http.ServeMux, store specialist.St
 		if !ok {
 			return
 		}
-		result, err := owner.ReadClientReservationWithdrawal(r.Context(), actor, r.PathValue("id"))
+		q, queryErr := url.ParseQuery(r.URL.RawQuery)
+		if queryErr != nil || len(q) > 1 || len(q) > 0 && (len(q["receipt_revision"]) != 1 || q.Get("receipt_revision") == "") {
+			writeSpecialistError(w, r, 400, "RESERVATION_INVALID", "Неверные параметры.")
+			return
+		}
+		var result specialist.ReservationWithdrawal
+		var err error
+		if revision := q.Get("receipt_revision"); revision != "" {
+			reader, supported := owner.(interface {
+				ReadClientReservationWithdrawalReceipt(context.Context, string, string, string) (specialist.ReservationWithdrawal, error)
+			})
+			if !supported {
+				writeSpecialistError(w, r, 503, "RESERVATION_UNAVAILABLE", "Подтверждение недоступно.")
+				return
+			}
+			result, err = reader.ReadClientReservationWithdrawalReceipt(r.Context(), actor, r.PathValue("id"), revision)
+		} else {
+			result, err = owner.ReadClientReservationWithdrawal(r.Context(), actor, r.PathValue("id"))
+		}
 		if fail(w, r, err) {
 			return
 		}

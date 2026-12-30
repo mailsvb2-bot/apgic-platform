@@ -28,3 +28,29 @@ test("reservation continuation binds current owner and exact last item; legacy c
  await assert.rejects(readReservationPage(async()=>response({identity_id:booking,items:[rows[49]],next_cursor:""}),booking,cursor),/RESERVATION_INVALID/);
  assert.equal((await readReservationPage(async()=>response({identity_id:booking,items:rows}),booking)).complete,false);
 });
+
+test("lost committed withdrawal acknowledgement resolves through exact durable receipt, never retry",async()=>{
+ const terminal:ReservationWithdrawal={...row,state:"CANCELLED",can_withdraw:false,reason:"TERMINAL",revision:"b".repeat(64)};
+ let writes=0,reads=0,committed=false;
+ const result=await withdrawReservation(async(path,init)=>{
+  if(init?.method==="POST"){writes++;committed=true;throw Error("lost committed withdrawal response");}
+  if(path.includes("receipt_revision=")){reads++;assert.ok(committed);return {ok:true,status:200,value:terminal};}
+  return {ok:true,status:200,value:row};
+ },row);
+ assert.equal(result.state,"CANCELLED");assert.equal(writes,1);assert.equal(reads,1);
+});
+
+
+test("ordinary terminal state, foreign receipt and invalidated context cannot claim withdrawal",async()=>{
+ const terminal:ReservationWithdrawal={...row,state:"EXPIRED",can_withdraw:false,reason:"TERMINAL",revision:"b".repeat(64)};
+ for(const mode of ["foreign","unrelated","changed-booking","cancelled-context"]){
+  let current=true,writes=0,reads=0;
+  const operation=withdrawReservation(async(path,init)=>{
+   if(init?.method==="POST"){writes++;if(mode==="cancelled-context")current=false;throw Error("ambiguous write");}
+   assert.ok(path.includes("receipt_revision="));reads++;
+   if(mode==="foreign"||mode==="unrelated")return {ok:false,status:mode==="foreign"?404:409,value:null};
+   return {ok:true,status:200,value:{...terminal,booking_id:hold}};
+  },row,()=>current);
+  await assert.rejects(operation);assert.equal(writes,1);assert.equal(reads,mode==="cancelled-context"?0:1);
+ }
+});
