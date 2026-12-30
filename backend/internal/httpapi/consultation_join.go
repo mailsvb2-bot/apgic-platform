@@ -89,6 +89,7 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 		if current == nil || current.Decision.Decision != communication.Allow || current.Decision.CredentialRequest == nil ||
 			current.Role != decision.Role || current.EntitlementVersionID != decision.EntitlementVersionID ||
 			current.Decision.ProviderInstanceID != decision.Decision.ProviderInstanceID || current.Decision.PolicyVersion != decision.Decision.PolicyVersion ||
+			!current.Decision.CredentialRequest.RoomContext.Equal(providerRequest.RoomContext) ||
 			!grant.ExpiresAt.After(completedAt) || grant.ExpiresAt.After(decision.Decision.CredentialRequest.ExpiresAt) ||
 			grant.ExpiresAt.After(current.Decision.CredentialRequest.ExpiresAt) {
 			writeDemandError(w, r, http.StatusForbidden, "COMM_JOIN_AUTHORITY_CHANGED", "Доступ к консультации изменился. Проверьте запись и повторите вход.", false, nil)
@@ -100,6 +101,27 @@ func registerConsultationJoin(mux *http.ServeMux, config ConsultationJoinOptions
 		}
 		if _, ok := trustedClientIdentity(w, r, sessions, sessionErr, identity); !ok {
 			return
+		}
+		if activator, ok := config.Issuer.(communication.RoomAdmissionActivator); ok && current.Role == communication.RoleSpecialist {
+			if err := activator.ActivateRoomAdmission(r.Context(), providerRequest, grant); err != nil {
+				writeDemandError(w, r, http.StatusServiceUnavailable, "COMM_ROOM_ADMISSION_UNAVAILABLE", "Комната связи пока не открыта. Повторная оплата не нужна.", true, nil)
+				return
+			}
+			// Provider activation crossed another external boundary. A revoked
+			// entitlement or a changed schedule must still hide the credential.
+			if _, ok := trustedClientIdentity(w, r, sessions, sessionErr, identity); !ok {
+				return
+			}
+			admittedAt := now().UTC()
+			latest, err := config.Store.PrepareCommunicationJoin(r.Context(), r.PathValue("bookingID"), identity,
+				config.ProviderInstanceID, config.PolicyVersion, key, admittedAt)
+			if err != nil || latest == nil || latest.Decision.Decision != communication.Allow || latest.Decision.CredentialRequest == nil ||
+				latest.Role != current.Role || latest.EntitlementVersionID != current.EntitlementVersionID ||
+				latest.Decision.ProviderInstanceID != current.Decision.ProviderInstanceID || latest.Decision.PolicyVersion != current.Decision.PolicyVersion ||
+				!latest.Decision.CredentialRequest.RoomContext.Equal(providerRequest.RoomContext) || !grant.ExpiresAt.After(admittedAt) || grant.ExpiresAt.After(latest.Decision.CredentialRequest.ExpiresAt) {
+				writeDemandError(w, r, http.StatusForbidden, "COMM_JOIN_AUTHORITY_CHANGED", "Доступ к консультации изменился. Проверьте запись и повторите вход.", false, nil)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{

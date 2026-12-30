@@ -72,6 +72,29 @@ type JoinRequest struct {
 	Now            time.Time
 }
 
+// BookingRoomContext is copied only from the canonical booking and join
+// policy. Provider adapters must not accept client-supplied room or participant IDs.
+type BookingRoomContext struct {
+	TenantScope, ClientIdentityID, SpecialistIdentityID string
+	StartsAt, EndsAt, OpensAt, ClosesAt                 time.Time
+}
+
+func (c BookingRoomContext) Equal(other BookingRoomContext) bool {
+	return c.TenantScope == other.TenantScope &&
+		c.ClientIdentityID == other.ClientIdentityID && c.SpecialistIdentityID == other.SpecialistIdentityID &&
+		c.StartsAt.Equal(other.StartsAt) && c.EndsAt.Equal(other.EndsAt) &&
+		c.OpensAt.Equal(other.OpensAt) && c.ClosesAt.Equal(other.ClosesAt)
+}
+
+func (c BookingRoomContext) ValidFor(identity string, role ParticipantRole) bool {
+	return strings.TrimSpace(c.TenantScope) != "" && strings.TrimSpace(c.ClientIdentityID) != "" &&
+		strings.TrimSpace(c.SpecialistIdentityID) != "" && c.ClientIdentityID != c.SpecialistIdentityID &&
+		!c.StartsAt.IsZero() && !c.OpensAt.IsZero() && !c.ClosesAt.IsZero() &&
+		c.EndsAt.After(c.StartsAt) && !c.OpensAt.After(c.StartsAt) && !c.ClosesAt.Before(c.EndsAt) &&
+		((role == RoleClient && identity == c.ClientIdentityID) ||
+			(role == RoleSpecialist && identity == c.SpecialistIdentityID))
+}
+
 type CredentialRequest struct {
 	ProviderInstanceID string
 	BookingID          string
@@ -80,6 +103,7 @@ type CredentialRequest struct {
 	Scope              string
 	IdempotencyKey     string
 	ExpiresAt          time.Time
+	RoomContext        BookingRoomContext
 }
 
 type JoinDecision struct {

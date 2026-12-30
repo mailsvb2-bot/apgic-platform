@@ -30,6 +30,32 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
+// Duty requires a real 70-minute window within one local working day.
+// Choose a fixed IANA zone with the test instant near local noon; the
+// canonical UTC timestamps, pricing, schedule and overlap rules remain real.
+// Etc/GMT signs are reversed by the IANA naming convention.
+func dutyFixtureTimezone(now time.Time) string {
+	offset := 12 - now.UTC().Hour()
+	if offset == 0 {
+		return "UTC"
+	}
+	return fmt.Sprintf("Etc/GMT%+d", -offset)
+}
+
+func TestDutyFixtureTimezoneKeepsLocalWindowAcrossAllUTCHours(t *testing.T) {
+	for hour := 0; hour < 24; hour++ {
+		now := time.Date(2026, 12, 30, hour, 59, 59, 0, time.UTC)
+		location, err := time.LoadLocation(dutyFixtureTimezone(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, to := now.In(location), now.Add(70*time.Minute).In(location)
+		if from.Day() != to.Day() || from.Hour() != 12 {
+			t.Fatalf("UTC hour %d produced a cross-day duty fixture: %v–%v", hour, from, to)
+		}
+	}
+}
+
 // A signed synthetic provider is confined to this process. No real bank
 // request occurs. The live marketplace, checkout, capture, entitlement,
 // Duty handoff, original paid booking reconnect, and signed HTTP owners are real PostgreSQL.
@@ -122,7 +148,7 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: dutyFixtureTimezone(time.Now()), WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
 		t.Fatal(err)
 	}
 	// The canonical slot publisher needs strictly more than 15 minutes
@@ -130,13 +156,6 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 	// Use a real short wait (bounded) between the two legitimate operations.
 	start := time.Now().UTC().Add(15*time.Minute + 10*time.Second).Truncate(time.Second)
 	end := start.Add(5 * time.Minute)
-	if end.Day() != start.Day() {
-		end = time.Date(start.Year(), start.Month(), start.Day()+1, 0, 0, 0, 0, time.UTC).Add(-time.Second)
-		if !end.After(start) {
-			start = end.Add(time.Second)
-			end = start.Add(5 * time.Minute)
-		}
-	}
 	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, end)
 	if err != nil {
 		t.Fatal(err)

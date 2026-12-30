@@ -2,23 +2,28 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/liveevents/ucr"
 )
 
 type r9MediaDBStub struct {
 	LiveEventStore
-	event  liveevents.Event
-	room   liveevents.MediaRoom
-	actor  string
-	bound  bool
-	banned bool
-	saved  bool
+	event     liveevents.Event
+	room      liveevents.MediaRoom
+	actor     string
+	bound     bool
+	banned    bool
+	saved     bool
+	savedFact liveevents.MediaParticipantFact
 }
 
 func (s *r9MediaDBStub) LiveMediaSetupEvent(_ context.Context, actor, eventID string) (liveevents.Event, error) {
@@ -80,6 +85,7 @@ func (s *r9MediaDBStub) SaveLiveAttendance(_ context.Context, room liveevents.Me
 		return liveevents.ErrInvalid
 	}
 	s.saved = true
+	s.savedFact = fact
 	return nil
 }
 func (s *r9MediaDBStub) ChangeLiveEvent(_ context.Context, actor, eventID string, target liveevents.State, now time.Time) (liveevents.Event, error) {
@@ -253,5 +259,66 @@ func TestPaidLiveDraftDoesNotInvokeRemoteMedia(t *testing.T) {
 	}
 	if media.prepared != 0 || media.transitions != 0 || stub.bound || stub.event.State != liveevents.Draft {
 		t.Fatal("blocked paid draft triggered remote media or changed state")
+	}
+}
+
+func TestR9OwnerAttendanceSyncUsesExactUCRParticipantEvidence(t *testing.T) {
+	owner := "22222222-2222-4222-8222-222222222222"
+	participant := "11111111-1111-4111-8111-111111111111"
+	eventID := "33333333-3333-4333-8333-333333333333"
+	now := time.Now().UTC()
+	room := liveevents.MediaRoom{EventID: eventID, OrganizationID: "44444444-4444-8444-8444-444444444444", ProviderInstanceID: "connector",
+		ConferenceID: "ucr-room-accepted", IntegrationID: "ucr-integration", State: liveevents.Live}
+	db := &r9MediaDBStub{actor: owner, event: liveevents.Event{ID: eventID, OrganizationID: room.OrganizationID, State: liveevents.Live}, room: room, bound: true}
+	var calls atomic.Int32
+	var exact atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "POST" || r.URL.Path != "/v1/attendance" {
+			t.Errorf("unexpected provider call %s", r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["conference_id"] != room.ConferenceID || body["external_user_id_b64"] != base64.StdEncoding.EncodeToString([]byte(participant)) {
+			t.Errorf("wrong scope/participant binding")
+			w.WriteHeader(400)
+			return
+		}
+		id := "other-identity"
+		if exact.Load() {
+			id = participant
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"attendance": map[string]any{
+			"external_user_id_b64": base64.StdEncoding.EncodeToString([]byte(id)),
+			"join_count":           1, "reconnect_count": 1, "media_ready_count": 2, "total_connected_seconds": 10,
+			"current_connected_seconds": 10, "first_join_at_unix_ms": now.Add(-15 * time.Second).UnixMilli(),
+			"first_media_ready_at_unix_ms": now.Add(-14 * time.Second).UnixMilli(), "last_leave_at_unix_ms": nil, "connected": true,
+		}})
+	}))
+	defer server.Close()
+	media, err := ucr.NewClient(server.URL, "synthetic-machine", "ucr-integration", "connector", "https://join.example", server.Client(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(Options{LiveEventsEnabled: true, LiveEvents: db, LiveMedia: media, ClientSessionKey: []byte(strings.Repeat("s", 40))})
+	post := func(actor string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/live-events/"+eventID+"/attendance/sync", nil)
+		if actor != "" {
+			req.AddCookie(issueLiveCookie(t, actor))
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	if w := post(participant); w.Code != 403 || calls.Load() != 0 || db.saved {
+		t.Fatal("non-owner could sync attendance")
+	}
+	if w := post(owner); w.Code < 400 || db.saved || calls.Load() != 1 {
+		t.Fatalf("foreign provider response was accepted: %d %s", w.Code, w.Body.String())
+	}
+	exact.Store(true)
+	if w := post(owner); w.Code != 200 || !db.saved || calls.Load() != 2 || db.savedFact.JoinCount != 1 || db.savedFact.ReconnectCount != 1 || db.savedFact.MediaReadyCount != 2 {
+		t.Fatalf("valid exact transport evidence was not persisted: %d %s %+v", w.Code, w.Body.String(), db.savedFact)
 	}
 }

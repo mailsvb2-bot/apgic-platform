@@ -97,5 +97,46 @@ class DualPartyTests(unittest.TestCase):
    "APGIC_R0_R3_ACCEPTANCE_SESSION_COOKIE","APGIC_R0_R3_SPECIALIST_SESSION_COOKIE",
    "APGIC_R0_R3_STRANGER_SESSION_COOKIE"):
    self.assertIn(value,text)
+
+ def test_strict_provider_recovery_and_end_reference(self):
+  provider="00000000-0000-4000-8000-000000000701"
+  def fact(kind,role,ref,second):
+   return {"fact_type":kind,"role":role,"evidence_ref":ref,"occurred_at":f"2026-10-19T10:00:{second:02d}Z"}
+  facts=[fact("JOINED","CLIENT","j-c",0),fact("JOINED","SPECIALIST","j-s",1),
+         fact("STARTED","SYSTEM","st",2),fact("RECOVERY_STARTED","SYSTEM","rs",3),
+         fact("RECOVERY_SUCCEEDED","SYSTEM","rr",4),fact("ENDED","SYSTEM","end",5)]
+  r={**result(),"provider_instance_id":provider,"completion_evidence_ref":"end"}
+  t={"booking_id":B,"consultation_state":"COMPLETED","facts":facts}
+  self.assertEqual(mod.validate_pinned_provider_recovery(r,r,t,t,provider),[])
+  wrong={**r,"provider_instance_id":"00000000-0000-4000-8000-000000000702"}
+  errors=mod.validate_pinned_provider_recovery(wrong,wrong,t,t,provider)
+  self.assertIn("CLIENT_EXPECTED_PROVIDER_MISMATCH",errors)
+  self.assertIn("SPECIALIST_EXPECTED_PROVIDER_MISMATCH",errors)
+  for altered in ([x for x in facts if x["fact_type"]!="RECOVERY_SUCCEEDED"],
+                  [*facts[:-1],fact("ENDED","SYSTEM","unrelated",5)],
+                  [*facts[:3],fact("RECOVERY_STARTED","SYSTEM","rs",5),
+                   fact("RECOVERY_SUCCEEDED","SYSTEM","rr",3),facts[-1]],
+                  [x for x in facts if x["role"]!="SPECIALIST"],
+                  [*facts[:-1],{**facts[-1],"occurred_at":"bad clock"}]):
+   x={**t,"facts":altered}
+   with self.subTest(altered=altered):
+    self.assertIn("SPECIALIST_PINNED_RECOVERY_COMPLETION_NOT_PROVEN",
+                  mod.validate_pinned_provider_recovery(r,r,t,x,provider))
+  changed={**t,"facts":[{**x,"evidence_ref":"different"} if x["fact_type"]=="RECOVERY_STARTED" else x for x in facts]}
+  self.assertIn("CROSS_ROLE_PINNED_LIFECYCLE_MISMATCH",
+                mod.validate_pinned_provider_recovery(r,r,t,changed,provider))
+  dup={**t,"facts":[*facts,facts[0]]}
+  self.assertIn("SPECIALIST_LIFECYCLE_FACT_DUPLICATED",
+                mod.validate_pinned_provider_recovery(r,r,t,dup,provider))
+  failed={**t,"facts":[*facts,fact("TECHNICAL_FAILURE","SYSTEM","failed",6)]}
+  self.assertIn("SPECIALIST_TERMINAL_FAILURE_PRESENT",
+                mod.validate_pinned_provider_recovery(r,r,t,failed,provider))
+
+ def test_invalid_provider_pin_blocks_before_read(self):
+  with patch.object(mod.sys,"argv",["probe","--candidate-sha","a"*40,"--booking-id",B,
+                                   "--expected-provider-instance-id","not-a-provider"]):
+   with patch.object(mod.base,"fetch_json") as reader:
+    self.assertEqual(mod.main(),1)
+    reader.assert_not_called()
 if __name__=="__main__":
  unittest.main()

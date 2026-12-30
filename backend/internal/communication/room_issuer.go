@@ -52,6 +52,9 @@ func (p JoinPreparation) ProviderRequest() (CredentialRequest, error) {
 }
 
 type IssuedRoomGrant struct {
+	// Native adapters may bind the exact provider-owned room. Never expose it
+	// through a generic issuer JSON contract or return it as a credential.
+	ProviderRoomRef       string    `json:"-"`
 	ProviderCredentialRef string    `json:"provider_credential_ref"`
 	JoinURI               string    `json:"join_uri"`
 	ExpiresAt             time.Time `json:"expires_at"`
@@ -59,6 +62,13 @@ type IssuedRoomGrant struct {
 
 type RoomIssuer interface {
 	IssueRoomJoin(context.Context, CredentialRequest) (IssuedRoomGrant, error)
+}
+
+// RoomAdmissionActivator supports providers with a separate waiting-room gate.
+// APGIC calls it only after the specialist's canonical grant is committed.
+// Admission is not consultation attendance, start, completion or payment proof.
+type RoomAdmissionActivator interface {
+	ActivateRoomAdmission(context.Context, CredentialRequest, IssuedRoomGrant) error
 }
 
 // HTTPRoomIssuer connects to a replaceable trusted communication capability.

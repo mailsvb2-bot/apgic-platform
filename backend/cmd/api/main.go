@@ -199,7 +199,34 @@ func main() {
 	joinURL := strings.TrimSpace(os.Getenv("APGIC_COMM_ISSUER_URL"))
 	joinToken := os.Getenv("APGIC_COMM_ISSUER_TOKEN")
 	joinOrigin := strings.TrimSpace(os.Getenv("APGIC_COMM_JOIN_ORIGIN"))
-	if joinURL != "" || joinToken != "" || joinOrigin != "" {
+	if os.Getenv("APGIC_COMM_UCR_TEST_ENABLED") == "1" {
+		if environment != "STAGING" || storage == nil || joinURL != "" || joinToken != "" || joinOrigin != "" {
+			log.Fatal("R3 UCR consultation test adapter requires isolated staging, canonical PostgreSQL and no alternate issuer")
+		}
+		// Do not register another media engine or a second booking owner.
+		// Explicit staging opt-in allows the two-party acceptance harness to
+		// exercise real grant issuance; signed lifecycle remains a separate gate.
+		consultationUCR := ucrMedia
+		if consultationUCR == nil {
+			consultationUCR, err = ucr.NewFromEnvironment()
+			if err != nil || consultationUCR == nil {
+				log.Fatal("R3 UCR consultation transport configuration invalid")
+			}
+		}
+		roomIssuer, err = consultationUCR.ConsultationIssuer(strings.TrimSpace(os.Getenv("APGIC_COMM_JOIN_PROVIDER_INSTANCE_ID")))
+		if err != nil || strings.TrimSpace(os.Getenv("APGIC_COMM_JOIN_POLICY_VERSION")) == "" {
+			log.Fatal("R3 UCR consultation provider or policy configuration invalid")
+		}
+		if !liveEventsEnabled {
+			baseReady := readinessCheck
+			readinessCheck = func(ctx context.Context) error {
+				if err := baseReady(ctx); err != nil {
+					return err
+				}
+				return consultationUCR.TransportReady(ctx)
+			}
+		}
+	} else if joinURL != "" || joinToken != "" || joinOrigin != "" {
 		roomIssuerConfig, err := communication.NewHTTPRoomIssuer(joinURL, joinToken, joinOrigin)
 		if err != nil {
 			log.Fatalf("APGIC communication provider connector configuration invalid: %v", err)

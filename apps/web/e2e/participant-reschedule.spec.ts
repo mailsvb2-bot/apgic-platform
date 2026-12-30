@@ -1,9 +1,13 @@
 import {specialistWorkspaceFixture} from "./specialist-workspace-fixture";
 import {expect,test,type Page} from "@playwright/test";
 const booking="123e4567-e89b-42d3-a456-426614174001",identity="123e4567-e89b-42d3-a456-426614174000",key="123e4567-e89b-42d3-a456-426614174003";
-const local=(d:Date)=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
-for(const useRelative of [false,true])test(`client and specialist agree on exact minute (${useRelative?"relative":"absolute"}) without changing order or committing before approval`,async({page,context})=>{
- const start=new Date(Date.now()+48*3600000);start.setSeconds(0,0);
+test.use({timezoneId:"UTC"});
+const local=(d:Date)=>d.toISOString().slice(0,16);
+for(const useRelative of [false,true])for(const crossesMonth of [false,true])test(`client and specialist agree on exact minute (${useRelative?"relative":"absolute"}, ${crossesMonth?"across year boundary":"same month"}) without changing order or committing before approval`,async({page,context})=>{
+ // Keep the synthetic dates independent of CI execution time, and cover a real
+ // month/year transition in both directions rather than leaking rows across months.
+ const start=new Date(crossesMonth?(useRelative?"2030-12-31T23:59:00Z":"2030-12-31T23:57:00Z"):"2030-06-12T12:00:00Z");
+ const clockStart=new Date(start.getTime()-48*3600000);
  let actual=start.toISOString(),original=actual,proposal:string|null=null,proposalID=key,proposer="client",state="PENDING",conflict=false,loseDecision=false,loseProposal=false,proposalPosts=0,acceptances=0;
  const history:Array<{id:string;booking_id:string;original_start:string;original_end:string;proposed_start:string;created_at:string;mine:boolean;state:string}>=[];
  const ends=(s:string)=>new Date(Date.parse(s)+50*60000).toISOString();
@@ -15,7 +19,11 @@ for(const useRelative of [false,true])test(`client and specialist agree on exact
   });
   await p.route("**/v1/client/personal",r=>r.fulfill({json:{identity_id:identity,as_of:new Date().toISOString(),preferences:{display_name:"Тест",locale:"ru",time_zone:"Europe/Moscow"},upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),specialist_name:"Ирина",specialist_profession:"PSYCHOLOGIST"}],history:[],requests:[]}}));
   await p.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:identity,policy:null}}));
-  await p.route("**/v1/specialist/workspace?*",r=>r.fulfill({json:specialistWorkspaceFixture(r,[{slot_id:"123e4567-e89b-42d3-a456-426614174004",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}],identity)}));
+  await p.route("**/v1/specialist/workspace?*",r=>{
+   const search=new URL(r.request().url()).searchParams;
+   const inRange=Date.parse(actual)>=Date.parse(search.get("from")!)&&Date.parse(actual)<Date.parse(search.get("until")!);
+   return r.fulfill({json:specialistWorkspaceFixture(r,inRange?[{slot_id:"123e4567-e89b-42d3-a456-426614174004",booking_id:booking,booking_state:"CONFIRMED",starts_at:actual,ends_at:ends(actual),topic_id:"anxiety",editable:false,bookable:false,availability:"BOOKED"}]:[],identity)});
+  });
   const row=()=>({id:proposalID,booking_id:booking,original_start:original,original_end:ends(original),proposed_start:proposal,created_at:start.toISOString(),mine:role===proposer,state});
   await p.route(url=>url.pathname==="/v1/bookings/"+booking+"/reschedule-requests",r=>{
    if(r.request().method()==="POST"){
@@ -42,7 +50,7 @@ for(const useRelative of [false,true])test(`client and specialist agree on exact
    return r.fulfill({json:row()});
   });
  }
- const specialist=await context.newPage();await page.clock.install();await specialist.clock.install();await wire(page,"client");await wire(specialist,"specialist");
+ const specialist=await context.newPage();await page.clock.install({time:clockStart});await specialist.clock.install({time:clockStart});await wire(page,"client");await wire(specialist,"specialist");
  await page.goto("/personal");const toggle=page.getByRole("button",{name:/^Перенести консультацию \/ предложения: Ирина/});await expect(toggle).toHaveAttribute("aria-expanded","false");await toggle.focus();await page.keyboard.press("Enter");await expect(page.getByRole("button",{name:/^Скрыть предложения: Ирина/})).toHaveAttribute("aria-expanded","true");
  await expect(page.getByRole("link",{name:"Экспорт в календарь (.ics)"})).toHaveAttribute("href","/bookings/"+booking+"/calendar");
  if(!useRelative){
@@ -77,6 +85,13 @@ for(const useRelative of [false,true])test(`client and specialist agree on exact
  await page.clock.fastForward(61000);await expect(page.locator('time[datetime="'+first.toISOString()+'"]')).toBeVisible();
  // Specialist is now the initiator and the client accepts an earlier minute.
  const earlier=new Date(first.getTime()-7*60000-24*3600000);
+ await expect(section.getByLabel("Месяц")).toHaveValue(first.toISOString().slice(0,7));
+ if(crossesMonth){
+  // The old month is intentionally unmounted; reopen only the same booking
+  // after the exact new month/owner readback, not a stale control from December.
+  const reopen=section.getByRole("button",{name:"Перенести консультацию / предложения"});
+  await expect(reopen).toHaveAttribute("aria-expanded","false");await reopen.click();
+ }
  await expect(section.getByRole("button",{name:"Скрыть предложения"})).toBeVisible();
  if(useRelative){await section.getByLabel(/Направление переноса/).selectOption("earlier");await section.getByLabel(/Дней переноса/).fill("1");await section.getByLabel(/Минут переноса/).fill("7");await section.getByRole("button",{name:"Рассчитать новую дату"}).click();await section.getByRole("button",{name:"Предложить рассчитанный перенос"}).click();}
  else {await section.getByLabel("Новая дата и время").fill(local(earlier));await section.getByRole("button",{name:"Предложить перенос"}).click();}
@@ -88,6 +103,7 @@ for(const useRelative of [false,true])test(`client and specialist agree on exact
  // Specialist initiator also converges, rather than reverting to the
  // historical accepted row for the first move.
  await specialist.clock.fastForward(61000);
+ await expect(section.getByLabel("Месяц")).toHaveValue(earlier.toISOString().slice(0,7));
  await expect(section.getByText("UTC",{exact:true})).toBeVisible();
  const label=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"}).format(earlier);
  await expect(section.getByText(label,{exact:false})).toBeVisible();
