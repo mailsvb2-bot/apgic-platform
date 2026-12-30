@@ -1,5 +1,3 @@
-BEGIN;
-
 -- Native provider room identity belongs to the existing append-only grant.
 -- Previous reference issuers and historical grants remain nullable; no
 -- historical authorization is reinterpreted or backfilled.
@@ -35,5 +33,3 @@ $$;
 CREATE TRIGGER communication_join_provider_room_guard
 BEFORE INSERT ON communication_join_authorizations
 FOR EACH ROW EXECUTE FUNCTION apgic_communication_provider_room_guard();
-
-COMMIT;
