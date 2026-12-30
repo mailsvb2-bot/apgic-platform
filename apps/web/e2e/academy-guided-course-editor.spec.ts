@@ -4,7 +4,8 @@ const courseId="11111111-1111-4111-8111-111111111111";
 const versionId="22222222-2222-4222-8222-222222222222";
 const moduleId="33333333-3333-4333-8333-333333333333";
 const lessonId="44444444-4444-4444-8444-444444444444";
-const course={id:courseId,version_id:versionId,version_no:1,product_id:courseId,
+const signedAuthor="55555555-5555-4555-8555-555555555555";
+const course={id:courseId,version_id:versionId,version_no:1,product_id:courseId,author_id:signedAuthor,
  title:"Курс для проверки конструктора",description:"Настоящий редактор",state:"DRAFT"};
 
 test("guided course editor connects module, lesson, video, schedule, rights and publish to canonical APIs",async({page})=>{
@@ -13,6 +14,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
  let publishingApproved=false;
  let rightsConfirmed=false;
  let refreshUnavailableAfterPublish=false;
+ let policy={identity_id:signedAuthor,course_id:courseId,version_id:versionId,lesson_id:lessonId,kind:"VIDEO",state:"DRAFT",revision:"a".repeat(64),release_at:null as string|null,deadline_at:null,max_attempts:null,submission_deadline:null};
  let lessons:{id:string;module_id:string;title:string;ordinal:number;kind:string}[]=[];
  await page.route("**/v1/academy/**",async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
@@ -23,18 +25,19 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
     if(refreshUnavailableAfterPublish){status=503;data={code:"ACADEMY_UNAVAILABLE"};}
     else data={courses:[]};
    }
-   else if(path==="/v1/academy/my-courses")data={courses:[course]};
-   else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
-   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+   else if(path==="/v1/academy/my-courses")data={identity_id:signedAuthor,courses:[course]};
+   else if(path==="/v1/academy/my-enrollments")data={identity_id:signedAuthor,enrollments:[]};
+   else if(path==="/v1/academy/review/attempts")data={identity_id:signedAuthor,attempts:[]};
    else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
-   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
+   else if(path==="/v1/academy/author/cohorts")data={identity_id:signedAuthor,cohorts:[]};
    else if(path==="/v1/academy/author/eligible-products")data={products:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
-   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+   else if(path==="/v1/academy/me/certificates")data={identity_id:signedAuthor,certificates:[]};
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/outline`)
     data={state:"DRAFT",version_id:versionId,modules,lessons};
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`)
     data={confirmed:rightsConfirmed,provenance_ref:rightsConfirmed?"author-original-materials-reference":""};
+   else if(path===`/v1/academy/lessons/${lessonId}/policy/confirmed-owner`){expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data=policy;}
    else if(path==="/v1/academy/author/cloud-media")data={media:[]};
    else if(path===`/v1/academy/author/courses/${courseId}/versions/${versionId}/media`)
     data={assignments:[]};
@@ -47,7 +50,10 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
    }else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/${moduleId}/lessons`){
     lessons=[{id:lessonId,module_id:moduleId,title:(body as {title:string}).title,ordinal:1,kind:(body as {kind:string}).kind}];
     data=lessons[0];
-   }else if(path===`/v1/academy/lessons/${lessonId}/schedule`)data={state:"SAVED"};
+   }else if(path===`/v1/academy/lessons/${lessonId}/policy/confirmed-owner`){
+    expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);expect(body.expected_revision).toBe(policy.revision);
+    policy={...policy,release_at:body.release_at,revision:"b".repeat(64)};data=policy;
+   }
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`){
     rightsConfirmed=true;data={id:"rights-proof"};
    }
@@ -94,7 +100,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
  await page.getByRole("button",{name:"1. Уроки"}).click();
  await page.getByText("Расписание и ограничения уроков").click();
  const schedule=page.getByRole("group",{name:"Расписание и лимиты уроков"});
- await expect(schedule.getByRole("button",{name:"Сохранить расписание"})).toBeVisible();
+ await expect(schedule.getByRole("button",{name:"Сохранить расписание"})).toBeEnabled();
  await schedule.locator('input[name="release"]').fill("2026-12-04T10:00");
  await schedule.getByRole("button",{name:"Сохранить расписание"}).click();
  await expect(page.getByRole("status").filter({hasText:"Расписание урока сохранено."})).toBeVisible();
@@ -125,10 +131,11 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
  await expect(page.locator(".academy-publish-submit")).toHaveCount(0);
  await expect(page.getByRole("status").filter({hasText:"Курс опубликован"})).toBeVisible();
  const paths=calls.map(c=>c.path);
- for(const segment of ["/modules","/lessons","/schedule","/rights/original","/publish"]){
+ for(const segment of ["/modules","/lessons","/policy/confirmed-owner","/rights/original","/publish"]){
   expect(paths.filter(path=>path.endsWith(segment))).toHaveLength(segment==="/publish"?2:1);
  }
  expect(calls.find(c=>c.path.endsWith("/lessons"))?.body).toMatchObject({kind:"VIDEO",body:"",ordinal:1});
+ expect(calls.find(c=>c.path.endsWith("/policy/confirmed-owner"))?.body).toMatchObject({expected_revision:"a".repeat(64),max_attempts:null});
  expect(calls.find(c=>c.path.endsWith("/rights/original"))?.body).toMatchObject({acknowledged:true});
  const dims=await page.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth}));
  expect(dims.document).toBeLessThanOrEqual(dims.viewport+1);

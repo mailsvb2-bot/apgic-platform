@@ -114,6 +114,50 @@ paths:
         '404': {description: Appeal unavailable.}
         '409': {description: Attempt or state conflict.}
         '503': {description: Store unavailable.}
+  /v1/academy/lessons/{lessonID}/policy/confirmed-owner:
+    get:
+      operationId: readExactAuthorLessonPolicy
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: lessonID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current owner-bound draft or immutable published lesson rules
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorLessonPolicy'}
+        '403': {description: Identity mismatch}
+        '404': {description: Lesson not owned}
+    post:
+      operationId: saveExactAuthorLessonPolicy
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: lessonID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, release_at, deadline_at, max_attempts, submission_deadline]
+              properties:
+                expected_revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                release_at: {type: string, format: date-time, nullable: true}
+                deadline_at: {type: string, format: date-time, nullable: true}
+                max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
+                submission_deadline: {type: string, format: date-time, nullable: true}
+      responses:
+        '200':
+          description: Saved exact policy, read independently for confirmation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorLessonPolicy'}
+        '400': {description: Invalid rules or incomplete input}
+        '403': {description: Identity mismatch}
+        '404': {description: Lesson not owned}
+        '409': {description: Stale revision or immutable published rules}
   /v1/academy/enrollments/{enrollmentID}/cohorts:
     get:
       operationId: readMyAcademyCohortPage
@@ -4878,6 +4922,21 @@ components:
             members: {type: integer}
             starts_at: {type: string, format: date-time}
             enrollment_closes_at: {type: string, format: date-time}
+    AcademyAuthorLessonPolicy:
+      type: object
+      required: [identity_id, course_id, version_id, lesson_id, state, kind, revision, release_at, deadline_at, max_attempts, submission_deadline]
+      properties:
+        identity_id: {type: string, format: uuid}
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        lesson_id: {type: string, format: uuid}
+        state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        kind: {type: string, enum: [READING, VIDEO, ASSESSMENT]}
+        revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+        release_at: {type: string, format: date-time, nullable: true}
+        deadline_at: {type: string, format: date-time, nullable: true}
+        max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
+        submission_deadline: {type: string, format: date-time, nullable: true}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]

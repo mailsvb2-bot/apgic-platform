@@ -13,6 +13,7 @@ import {bankPaymentURL,bankUUID,requireBankStatus,confirmPurchasedEnrollment,typ
 import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import AcademyAuthorLessonPolicyEditor from "../../src/academy-author-lesson-policy";
 import {authorCohortIntent,confirmAuthorCohort,type AuthorCohortIntent} from "../../../../packages/contracts/src/academy-author-cohort";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
@@ -137,6 +138,7 @@ export default function AcademyPage(){
  const cohortCursor=useRef("");
  const [appealError,setAppealError]=useState(false);
  const [authorCohorts,setAuthorCohorts]=useState<Cohort[]>([]);
+ const [lessonPolicyOpen,setLessonPolicyOpen]=useState(false);
  const [cohortTitle,setCohortTitle]=useState("");
  const [cohortCapacity,setCohortCapacity]=useState(20);
  const [cohortStarts,setCohortStarts]=useState("");
@@ -209,7 +211,7 @@ export default function AcademyPage(){
  const refreshEpoch=useRef(0);
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
-  projectionEpoch.current++;projection.current=null;authorOutline.current=null;
+  projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);
   setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -1286,31 +1288,11 @@ export default function AcademyPage(){
     <div className="academy-extra-settings">
      <h2>Дополнительные настройки</h2>
      <p>Здесь можно настроить даты открытия уроков и правила пересдач. Права на материалы подтверждаются на шаге «Публикация».</p>
-     {course.state==="DRAFT"&&<details className="academy-advanced-details" aria-label="Расписание и лимиты уроков"><summary>Расписание и ограничения уроков</summary><section>
+     {course.state==="DRAFT"&&<details className="academy-advanced-details" aria-label="Расписание и лимиты уроков" onToggle={e=>setLessonPolicyOpen(e.currentTarget.open)}><summary>Расписание и ограничения уроков</summary><section>
       <h4>Расписание уроков и пересдачи</h4>
       {lessons.map(lesson=><div key={lesson.id}>
        <h5>{lesson.title}</h5>
-       <form onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);
-        const release=String(data.get("release")||"");
-        const due=String(data.get("deadline")||"");
-        void act(()=>api(`/v1/academy/lessons/${lesson.id}/schedule`,{
-         release_at:release?new Date(release).toISOString():null,
-         deadline_at:due?new Date(due).toISOString():null
-        }),()=>setNotice("Расписание урока сохранено."))}}>
-        <label>Открыть урок <input name="release" type="datetime-local" required/></label>
-        <label>Закрыть урок (необязательно) <input name="deadline" type="datetime-local"/></label>
-        <button disabled={busy}>Сохранить расписание</button>
-       </form>
-       {lesson.kind==="ASSESSMENT"&&<form onSubmit={event=>{event.preventDefault();
-        const data=new FormData(event.currentTarget);const due=String(data.get("deadline")||"");
-        void act(()=>api(`/v1/academy/lessons/${lesson.id}/assessment-limits`,{
-         max_attempts:Number(data.get("max_attempts")),
-         submission_deadline:due?new Date(due).toISOString():null
-        }),()=>setNotice("Ограничения экзамена сохранены."))}}>
-        <label>Максимум попыток <input name="max_attempts" type="number" min={1} max={100} defaultValue={1} required/></label>
-        <label>Последний срок сдачи <input name="deadline" type="datetime-local"/></label>
-        <button disabled={busy}>Сохранить правила экзамена</button>
-       </form>}
+       {authorOwner.current?<AcademyAuthorLessonPolicyEditor key={course.version_id+":"+lesson.id} scope={{owner:authorOwner.current,course:course.id,version:course.version_id,lesson:lesson.id,kind:lesson.kind}} enabled={lessonPolicyOpen} onSessionLost={invalidateIdentityViews} onNotice={setNotice}/>:<p>Сессия автора ещё не подтверждена.</p>}
       </div>)}
      </section></details>}
     </div>
