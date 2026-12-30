@@ -44,3 +44,74 @@ test("native never mutates a switched account or accepts a stale, foreign or pay
  assert.equal(liveSeatCanReserve(waiting.hold),false);
  assert.equal(liveSeatCanCancel(waiting.hold),false);
 });
+
+test("native seat verifies exact POST episode, recovers lost acknowledgement read-only, and never mutates changed basis",async()=>{
+ const basis=requireLiveSeatReadback(initial,event,actor);
+ for(const scenario of ["exact","wrong-receipt","missing-receipt","lost","changed-basis","stale-readback","session-loss"] as const){
+  let posts=0,reads=0,actual:unknown=scenario==="changed-basis"?active:initial;
+  const send:typeof fetch=async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   if(path==="/v1/client/personal")return reply(profile);
+   if(init?.method==="POST"){
+    posts++;
+    if(scenario==="session-loss")return reply({},403);
+    if(scenario!=="stale-readback")actual=active;
+    if(scenario==="lost")throw Error("lost ACK");
+    if(scenario==="missing-receipt")return reply({},201);
+    if(scenario==="wrong-receipt")return reply({...hold,id:other},201);
+    const {payment_status,refund_status,...receipt}=hold;
+    return reply(receipt,201); // real Go POST omits payment/refund
+   }
+   reads++;return reply(actual);
+  };
+  const result=readNativeLiveSeat(session,event,()=>true,{kind:"RESERVE",basis,key:nativeLiveSeatKey(event)},send);
+  if(scenario==="session-loss"){await assert.rejects(result,/LIVE_SEAT_SESSION_CHANGED/);assert.equal(reads,1);continue;}
+  const value=await result;
+  assert.equal(value.mutationConfirmed,scenario==="exact",scenario);
+  assert.equal(posts,scenario==="changed-basis"?0:1,scenario);
+  assert.equal(reads,scenario==="changed-basis"?1:2,scenario);
+  assert.equal(value.hold?.id,scenario==="stale-readback"?undefined:holdID,scenario);
+ }
+});
+test("native cancel exact hold readback cannot mistake a replacement or untouched hold for cancellation",async()=>{
+ const basis=requireLiveSeatReadback(active,event,actor);
+ for(const scenario of ["exact","lost","replacement","untouched","changed-basis"] as const){
+  let deletes=0,actual:unknown=scenario==="changed-basis"?{...active,hold:{...hold,id:other}}:active;
+  const send:typeof fetch=async(url,init)=>{
+   if(String(url).endsWith("/personal"))return reply(profile);
+   if(init?.method==="DELETE"){
+    deletes++;assert.equal(new Headers(init.headers).get("X-Live-Hold"),holdID);
+    if(scenario==="replacement")actual={...active,hold:{...hold,id:other}};
+    else if(scenario!=="untouched")actual=cancelled;
+    if(scenario==="lost")throw Error("lost ACK");
+    return reply(null,204);
+   }
+   return reply(actual);
+  };
+  const output=await readNativeLiveSeat(session,event,()=>true,{kind:"CANCEL",basis},send);
+  assert.equal(output.mutationConfirmed,scenario==="exact"||scenario==="lost",scenario);
+  assert.equal(deletes,scenario==="changed-basis"?0:1);
+ }
+});
+
+test("native reserve never writes when another device already owns a newer hold",async()=>{
+ const basis=requireLiveSeatReadback(initial,event,actor);
+ let writes=0;
+ const actual=await readNativeLiveSeat(session,event,()=>true,{kind:"RESERVE",basis,key:nativeLiveSeatKey(event)},async(url,init)=>{
+  if(String(url).endsWith("/personal"))return reply(profile);
+  if(init?.method==="POST"){writes++;return reply(hold,201)}
+  return reply(active);
+ });
+ assert.equal(actual.hold?.id,holdID);
+ assert.equal(writes,0);
+});
+test("native cancel lost ACK independently recovers exact current cancellation without repeated write",async()=>{
+ const basis=requireLiveSeatReadback(active,event,actor);
+ let writes=0,actual:unknown=active;
+ const result=await readNativeLiveSeat(session,event,()=>true,{kind:"CANCEL",basis},async(url,init)=>{
+  if(String(url).endsWith("/personal"))return reply(profile);
+  if(init?.method==="DELETE"){writes++;actual=cancelled;throw Error("lost ACK")}
+  return reply(actual);
+ });
+ assert.equal(result.hold?.state,"CANCELLED");assert.equal(result.hold?.id,holdID);assert.equal(writes,1);
+});

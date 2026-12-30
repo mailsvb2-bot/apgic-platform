@@ -15,6 +15,7 @@ export default function NativeLiveSeatPanel({baseURL,sessionCookie,eventID,canRe
    if(!current())return;
    if(fresh.hold?.state==="ACTIVE"||mutation?.kind==="CANCEL")key.current="";
    setPage(fresh);
+   if(mutation&&fresh.mutationConfirmed!==true)setError("Действие не подтверждено. Показан текущий резерв; повторная оплата недоступна.");
    expires.current=setTimeout(()=>{clear();void load();},liveSeatRefreshMS);
   }catch(cause){
    if(!current())return;

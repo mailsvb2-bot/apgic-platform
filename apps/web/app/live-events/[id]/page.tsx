@@ -9,7 +9,7 @@ import {openWebFreeLiveEvent} from "../../../src/free-live-entry";
 import {requireLiveEventNotices,liveEventNoticeLine} from "../../../../../packages/contracts/src/live-event-notices";
 import type {LiveRegistration} from "../../../../../packages/contracts/src/r9-live-events";
 import {changeFreeRegistration,freeRegistrationMutationPath,requireLiveRegistration,type FreeRegistrationScope} from "../../../../../packages/contracts/src/free-live-registration";
-import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLines,type LiveSeatHold} from "../../../../../packages/contracts/src/live-event-seat";
+import {requireLiveSeatReadback,liveSeatCanCancel,liveSeatCanReserve,liveSeatLines,changeLiveSeat,sameLiveSeatBasis,type LiveSeatHold,type LiveSeatReadback} from "../../../../../packages/contracts/src/live-event-seat";
 
 type LiveEvent={id:string;title:string;description:string;format:string;starts_at:string;ends_at:string;capacity:number;registered:number;state:string;price_minor:number;recording_available:boolean;commercial_status?:string;reserved?:number;paid_reservations_enabled?:boolean};
 
@@ -58,7 +58,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   setRegistrationState("CHECKING");setRegistration(null);setRegistrationIdentity("");setRegistrationConditional(false);setSeat(null);setSeatIdentity("");setSeatKnown(false);
   try {
    const e=await api<LiveEvent>(path);if(!active())return;setEvent(e);
-   let actor=expectedIdentity;
+   let actor=expectedIdentity,seatResult:LiveSeatReadback|undefined;
    if(e.price_minor===0){
     const scope=await readFreeScope(actor,active);if(!active())return;
     if(scope.registration?.event_state==="CANCELLED"&&e.state!=="CANCELLED")setEvent({...e,state:"CANCELLED"});
@@ -69,7 +69,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
     const response=await fetch(path+"/seat-hold",{credentials:"include",cache:"no-store",headers:expectedIdentity?{"X-Live-Identity":expectedIdentity}:{}});
     if(!response.ok)throw new Error("Состояние резерва не подтверждено.");
     const readback=requireLiveSeatReadback(await response.json(),id,expectedIdentity);if(!active())return;
-    setSeat(readback.hold);setSeatIdentity(readback.identity_id);actor=readback.identity_id;setSeatKnown(true);
+    setSeat(readback.hold);setSeatIdentity(readback.identity_id);actor=readback.identity_id;seatResult=readback;setSeatKnown(true);
    }
    const registrationResponse=await fetch(path+"/registration",{credentials:"include",cache:"no-store",headers:actor?{"X-Live-Identity":actor}:{}});
    if(!active())return;
@@ -93,7 +93,7 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
      ?"Для проверки регистрации требуется действующая сессия. Войдите в свой аккаунт."
      :"Состояние регистрации временно недоступно. Повторите проверку перед регистрацией.");
    }
-   setRegistrationState("KNOWN");
+   setRegistrationState("KNOWN");return seatResult;
   }catch(error){
    // Unknown server state must never masquerade as an unregistered visitor.
    if(!active())return;setRegistrationState("UNAVAILABLE");
@@ -134,15 +134,27 @@ export default function EventPage({params}:{params:Promise<{id:string}>}){
   finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
  async function changeSeat(cancel:boolean){
-  if(!seatKnown||!seatIdentity||(cancel?!liveSeatCanCancel(seat):!liveSeatCanReserve(seat)))return;
-  const expected=seatIdentity;
-  setBusy(true);setError("");setSeatKnown(false);
+  if(entryLock.current||document.visibilityState!=="visible"||!seatKnown||!seatIdentity||(cancel?!liveSeatCanCancel(seat):!liveSeatCanReserve(seat)))return;
+  const expected=seatIdentity,basis:LiveSeatReadback={identity_id:expected,event_id:id,hold:seat};
+  entryLock.current=true;const epoch=++entryEpoch.current,current=()=>epoch===entryEpoch.current&&document.visibilityState==="visible";
+  readEpoch.current++;setBusy(true);setError("");setNotice("");setSeatKnown(false);
   try{
-   const response=await fetch(path+"/seat-hold",{method:cancel?"DELETE":"POST",credentials:"include",cache:"no-store",headers:cancel?{"X-Live-Identity":expected,"X-Live-Hold":seat!.id}:{"X-Live-Identity":expected,"Idempotency-Key":crypto.randomUUID()}});
-   if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.message_safe||data.message||`Ошибка ${response.status}`)}
-   await reload(expected);
-   setNotice(cancel?"Исходный резерв обработан. Проверен текущий статус.":"Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены.");
-  }catch(e){setError(messageFromError(e));await reload(expected).catch(()=>{})}finally{setBusy(false)}
+   const read=async()=>{
+    if(!current())throw new Error("LIVE_SEAT_SESSION_CHANGED");
+    const response=await fetch(path+"/seat-hold",{credentials:"include",cache:"no-store",redirect:"error",headers:{"X-Live-Identity":expected}});
+    if(!response.ok)throw Object.assign(new Error("Состояние резерва не подтверждено."),{status:response.status});
+    return requireLiveSeatReadback(await response.json(),id,expected);
+   };
+   const result=await changeLiveSeat(basis,cancel?"CANCEL":"RESERVE",current,read,async()=>{
+    const response=await fetch(path+"/seat-hold",{method:cancel?"DELETE":"POST",credentials:"include",cache:"no-store",redirect:"error",headers:cancel?{"X-Live-Identity":expected,"X-Live-Hold":seat!.id}:{"X-Live-Identity":expected,"Idempotency-Key":crypto.randomUUID()}});
+    if(!response.ok)throw Object.assign(new Error("Действие недоступно."),{status:response.status});
+    return cancel?null:await response.json();
+   });
+   if(!current())return;
+   const latest=await reload(expected);if(!current())return;
+   setNotice(result.confirmed&&latest&&sameLiveSeatBasis(result.readback.hold,latest.hold)?(cancel?"Исходный резерв снят.":"Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены."):"Действие не подтверждено. Показан текущий резерв.");
+  }catch(e){if(current()){setError("Действие не подтверждено. Повторите проверку резерва.");setSeat(null);setSeatIdentity("");setSeatKnown(false);}}
+  finally{if(current()){entryLock.current=false;setBusy(false);}}
  }
  async function requestMediaGrant(){
   if(entryLock.current||document.visibilityState!=="visible"||!event||event.price_minor!==0||registrationState!=="KNOWN"||registration?.state!=="REGISTERED"||!["PUBLISHED","LIVE"].includes(registration.event_state??""))return;
