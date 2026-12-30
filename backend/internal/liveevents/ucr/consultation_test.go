@@ -30,6 +30,10 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 	extraParticipant := false
 	var grantExpiry any = now.Add(30 * time.Second).UnixMilli()
 	var malformedAdmissionCount any
+	var finalDrift string
+	var missingInitialEntry bool
+	var malformedMute string
+	runtimeSeen := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -55,6 +59,7 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 		case "/v1/capabilities":
 			result = map[string]any{"capabilities": map[string]any{"browser_realtime_gateway": true, "production_webrtc": true, "turn": true, "video": true, "max_participants": 2}}
 		case "/v1/conferences":
+			runtimeSeen = false
 			if canonical == nil {
 				canonicalBody = body
 				canonical = map[string]any{"scope": body["scope"], "integration_id": body["integration_id"], "conference_id": "room-r3", "external_conference_id_b64": body["external_conference_id_b64"],
@@ -73,16 +78,50 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 				}
 				copy["metadata"] = []map[string]string{{"key": "apgic_r3_booking_binding", "value_b64": "foreign"}}
 				result = map[string]any{"conference": copy}
+			} else if (runtimeSeen && finalDrift != "") || (!runtimeSeen && missingInitialEntry) {
+				copy := map[string]any{}
+				for k, v := range canonical {
+					copy[k] = v
+				}
+				switch {
+				case !runtimeSeen:
+					delete(copy, "entry_open")
+				case finalDrift == "mode":
+					copy["mode"] = "webinar"
+				case finalDrift == "schedule":
+					schedule := map[string]any{}
+					for k, v := range child(canonical, "schedule") {
+						schedule[k] = v
+					}
+					schedule["planned_end_unix_ms"] = roomContext.EndsAt.Add(time.Hour).UnixMilli()
+					copy["schedule"] = schedule
+				case finalDrift == "join-window":
+					schedule := map[string]any{}
+					for k, v := range child(canonical, "schedule") {
+						schedule[k] = v
+					}
+					schedule["join_after_seconds"] = 120
+					copy["schedule"] = schedule
+				}
+				result = map[string]any{"conference": copy}
 			} else {
 				result = map[string]any{"conference": canonical}
 			}
 		case "/v1/participants":
 			user := str(body, "external_user_id_b64")
 			roles[user] = str(body, "role")
-			result = map[string]any{"participant": map[string]any{"external_user_id_b64": user, "role": body["role"], "active": true, "publish_audio_allowed": true, "publish_video_allowed": true, "camera_allowed": true, "audio_muted": false}}
+			record := map[string]any{"external_user_id_b64": user, "role": body["role"], "active": true, "publish_audio_allowed": true, "publish_video_allowed": true, "camera_allowed": true, "audio_muted": false}
+			if malformedMute == "missing" {
+				delete(record, "audio_muted")
+			}
+			if malformedMute == "string" {
+				record["audio_muted"] = "false"
+			}
+			result = map[string]any{"participant": record}
 		case "/v1/participant-devices":
 			result = map[string]any{"device": map[string]any{"external_user_id_b64": body["external_user_id_b64"], "active": true}}
 		case "/v1/conferences/runtime":
+			runtimeSeen = true
 			var n any = 2
 			if extraParticipant {
 				n = 3
@@ -181,6 +220,29 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 	if _, err = issuer.IssueRoomJoin(context.Background(), foreign); !errors.Is(err, communication.ErrRoomGrantInvalid) || counts["/v1/conferences"] != before {
 		t.Fatalf("foreign identity reached room: %v", err)
 	}
+	for _, drift := range []string{"mode", "schedule", "join-window"} {
+		finalDrift = drift
+		before := counts["/v1/join-grants"]
+		if grant, err := issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomGrantConflict) || grant.JoinURI != "" || counts["/v1/join-grants"] != before {
+			t.Errorf("final provider room %s drift accepted, grant request delta %d, error %v", drift, counts["/v1/join-grants"]-before, err)
+		}
+	}
+	finalDrift = ""
+	missingInitialEntry = true
+	beforeParticipants := counts["/v1/participants"]
+	if _, err := issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomGrantConflict) || counts["/v1/participants"] != beforeParticipants {
+		t.Errorf("unknown initial entry policy reached enrollment: %v", err)
+	}
+	missingInitialEntry = false
+	for _, muted := range []string{"missing", "string"} {
+		malformedMute = muted
+		before := counts["/v1/join-grants"]
+		beforeDevice := counts["/v1/participant-devices"]
+		if _, err := issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomIssuerUnavailable) || counts["/v1/join-grants"] != before || counts["/v1/participant-devices"] != beforeDevice {
+			t.Errorf("unverified audio mute %s accepted: %v", muted, err)
+		}
+	}
+	malformedMute = ""
 	// Mutated binding or unexpected third admitted participant must fail before grant.
 	altered = true
 	if _, err = issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomGrantConflict) {

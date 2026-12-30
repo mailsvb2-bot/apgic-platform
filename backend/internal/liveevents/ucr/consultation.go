@@ -81,17 +81,9 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 		return communication.IssuedRoomGrant{}, communication.ErrRoomIssuerUnavailable
 	}
 	conf := child(resolved, "conference")
-	scheduleRef := child(conf, "schedule")
 	conferenceID := str(conf, "conference_id")
-	lifecycle := str(conf, "lifecycle")
-	if !validOpaqueRef(conferenceID) || conferenceID != createdID || !exactBindingMetadata(conf, bindingEncoded) || str(child(conf, "scope"), "tenant_id") != binding.TenantScope || child(conf, "scope")["namespace_id"] != nil ||
-		str(conf, "integration_id") != c.integrationID || str(conf, "external_conference_id_b64") != encodedRoom ||
-		str(conf, "mode") != "meeting" ||
-		!exactNumber(scheduleRef, "starts_at_unix_ms", binding.StartsAt.UnixMilli()) ||
-		!exactNumber(scheduleRef, "planned_end_unix_ms", binding.EndsAt.UnixMilli()) ||
-		!exactNumber(scheduleRef, "join_before_seconds", early) ||
-		!exactNumber(scheduleRef, "join_after_seconds", late) ||
-		(lifecycle != "scheduled" && lifecycle != "waiting" && lifecycle != "live") {
+	lifecycle, entryOpen, exact := c.consultationRoomState(conf, createdID, encodedRoom, bindingEncoded, binding, early, late)
+	if !exact {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantConflict
 	}
 	room := liveevents.MediaRoom{EventID: externalID, OrganizationID: binding.TenantScope,
@@ -118,7 +110,7 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 			return communication.IssuedRoomGrant{}, communication.ErrRoomIssuerUnavailable
 		}
 	}
-	if !yes(conf, "entry_open") {
+	if !entryOpen {
 		// Never reopen an intentionally closed live conference.
 		if lifecycle == "live" {
 			return communication.IssuedRoomGrant{}, communication.ErrRoomGrantConflict
@@ -137,15 +129,8 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 		"scope": c.scope(binding.TenantScope), "integration_id": c.integrationID,
 		"external_conference_id_b64": encodedRoom,
 	})
-	finalRoom := child(latest, "conference")
-	finalLifecycle := str(finalRoom, "lifecycle")
-	if err != nil || str(finalRoom, "conference_id") != conferenceID ||
-		str(child(finalRoom, "scope"), "tenant_id") != binding.TenantScope ||
-		child(finalRoom, "scope")["namespace_id"] != nil ||
-		str(finalRoom, "integration_id") != c.integrationID ||
-		str(finalRoom, "external_conference_id_b64") != encodedRoom ||
-		!exactBindingMetadata(finalRoom, bindingEncoded) || !yes(finalRoom, "entry_open") ||
-		(finalLifecycle != "waiting" && finalLifecycle != "live") {
+	finalLifecycle, finalEntry, exact := c.consultationRoomState(child(latest, "conference"), conferenceID, encodedRoom, bindingEncoded, binding, early, late)
+	if err != nil || !exact || !finalEntry || finalLifecycle == "scheduled" {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantConflict
 	}
 	// Reject a late/short lease rather than issue overlong credentials or
@@ -195,17 +180,8 @@ func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req commu
 		result, err := c.request(ctx, "POST", "/v1/conferences/resolve", map[string]any{
 			"scope": c.scope(binding.TenantScope), "integration_id": c.integrationID, "external_conference_id_b64": external,
 		})
-		conf := child(result, "conference")
-		state := str(conf, "lifecycle")
-		schedule := child(conf, "schedule")
-		if err != nil || str(conf, "conference_id") != grant.ProviderRoomRef || str(conf, "integration_id") != c.integrationID ||
-			str(child(conf, "scope"), "tenant_id") != binding.TenantScope || child(conf, "scope")["namespace_id"] != nil ||
-			str(conf, "external_conference_id_b64") != external || !exactBindingMetadata(conf, encoded) ||
-			str(conf, "mode") != "meeting" || !exactNumber(schedule, "starts_at_unix_ms", binding.StartsAt.UnixMilli()) ||
-			!exactNumber(schedule, "planned_end_unix_ms", binding.EndsAt.UnixMilli()) ||
-			!exactNumber(schedule, "join_before_seconds", early) ||
-			!exactNumber(schedule, "join_after_seconds", late) ||
-			!yes(conf, "entry_open") || (state != "waiting" && state != "live") {
+		state, entryOpen, exact := c.consultationRoomState(child(result, "conference"), grant.ProviderRoomRef, external, encoded, binding, early, late)
+		if err != nil || !exact || !entryOpen || state == "scheduled" {
 			return "", communication.ErrRoomGrantConflict
 		}
 		return state, nil
@@ -234,6 +210,26 @@ func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req commu
 		return communication.ErrRoomGrantConflict
 	}
 	return nil
+}
+
+// One exact room readback contract for the initial resolve, the final
+// pre-grant resolve, and both specialist activation resolves. Historical
+// mutation receipts may not stand in for the current provider state.
+func (c *Client) consultationRoomState(conf map[string]any, expectedID, external, encoded string, binding communication.BookingRoomContext, early, late int64) (string, bool, bool) {
+	state := str(conf, "lifecycle")
+	entryOpen, entryKnown := conf["entry_open"].(bool)
+	schedule := child(conf, "schedule")
+	if !entryKnown || !validOpaqueRef(expectedID) || str(conf, "conference_id") != expectedID ||
+		str(conf, "integration_id") != c.integrationID || str(child(conf, "scope"), "tenant_id") != binding.TenantScope ||
+		child(conf, "scope")["namespace_id"] != nil || str(conf, "external_conference_id_b64") != external ||
+		!exactBindingMetadata(conf, encoded) || str(conf, "mode") != "meeting" ||
+		!exactNumber(schedule, "starts_at_unix_ms", binding.StartsAt.UnixMilli()) ||
+		!exactNumber(schedule, "planned_end_unix_ms", binding.EndsAt.UnixMilli()) ||
+		!exactNumber(schedule, "join_before_seconds", early) || !exactNumber(schedule, "join_after_seconds", late) ||
+		(state != "scheduled" && state != "waiting" && state != "live") {
+		return "", false, false
+	}
+	return state, entryOpen, true
 }
 
 // UCR schedules are millisecond timestamps plus integral-second windows.

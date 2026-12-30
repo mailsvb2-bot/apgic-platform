@@ -85,3 +85,5 @@ authorization. Unrepresentable consultation schedule precision is rejected
 instead of being silently rounded. These are admission and transport
 validation rules, not a way to extend the active conference session, attest
 decoded media or create a commercial outcome.
+
+The same exact R3 room policy validator applies before enrollment, immediately before grant issuance, and before/after specialist activation. Unknown entry or microphone mute state cannot be treated as an affirmative room/participant policy. Provider JSON with duplicate object keys (including nested and escaped keys) is rejected without interpreting or exposing either conflicting value.

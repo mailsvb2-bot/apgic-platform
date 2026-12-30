@@ -536,6 +536,27 @@ func TestUCRRejectsNonIntegralCapacityAndTrailingProviderResponse(t *testing.T) 
 	}
 }
 
+func TestUCRProviderResponseRejectsConflictingDuplicateFields(t *testing.T) {
+	for _, raw := range []string{
+		`{"conference":{"entry_open":true,"entry_open":false}}`,
+		`{"conference":{"scope":{"tenant_id":"first","tenant_id":"second"}}}`,
+		`{"conference":{"schedule":{"starts_at_unix_ms":1,"starts_at_unix_ms":2}}}`,
+		`{"conference":{"metadata":[{"key":"binding","key":"other"}]}}`,
+		`{"grant":{"session_id":"one","session_id":"two"}}`,
+		`{"grant":{"expires_at_unix_ms":1,"expires_at_unix_ms":2}}`,
+		`{"conference":{},"conference":{}}`,
+		`{"conference":{"entry_open":true,"entry_\u006fpen":false}}`,
+	} {
+		if _, err := decodeProviderResponse(strings.NewReader(raw)); err != liveevents.ErrUnavailable {
+			t.Errorf("ambiguous response accepted: %s", raw)
+		}
+	}
+	good, err := decodeProviderResponse(strings.NewReader(`{"conference":{"entry_open":true,"schedule":{"starts_at_unix_ms":9007199254740991},"metadata":[{"key":"binding","value_b64":"abc"},null]}}`))
+	if err != nil || child(child(good, "conference"), "schedule")["starts_at_unix_ms"] != json.Number("9007199254740991") {
+		t.Fatal("valid exact response rejected", err)
+	}
+}
+
 func TestUCRRoomOperationsRequireConfiguredOwner(t *testing.T) {
 	hits := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(404) }))

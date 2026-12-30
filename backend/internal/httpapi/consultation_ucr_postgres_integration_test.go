@@ -82,6 +82,7 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 	grants := map[string]map[string]any{}
 	providerCalls := 0
 	activationCount := 0
+	driftFinalSchedule, runtimeSeen := false, false
 	// Requests are synchronous in this test. Each response reflects durable
 	// provider state for precisely the addressed room and intended identity.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +106,7 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 		case "/v1/capabilities":
 			result = map[string]any{"capabilities": map[string]any{"browser_realtime_gateway": true, "production_webrtc": true, "turn": true, "video": true, "max_participants": 2}}
 		case "/v1/conferences":
+			runtimeSeen = false
 			if str(body, "external_conference_id_b64") != expectedRoom {
 				reject("incorrect booking namespace")
 				return
@@ -123,7 +125,21 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 				reject("unexpected room resolution")
 				return
 			}
-			result = map[string]any{"conference": canonical}
+			if driftFinalSchedule && runtimeSeen {
+				copy := map[string]any{}
+				for k, v := range canonical {
+					copy[k] = v
+				}
+				schedule := map[string]any{}
+				for k, v := range child(canonical, "schedule") {
+					schedule[k] = v
+				}
+				schedule["join_after_seconds"] = 120
+				copy["schedule"] = schedule
+				result = map[string]any{"conference": copy}
+			} else {
+				result = map[string]any{"conference": canonical}
+			}
 		case "/v1/participants":
 			user, role := str(body, "external_user_id_b64"), str(body, "role")
 			if str(body, "conference_id") != "isolated-room" || expectedUserRole[user] != role || role == "" {
@@ -136,6 +152,7 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 		case "/v1/participant-devices":
 			result = map[string]any{"device": map[string]any{"external_user_id_b64": body["external_user_id_b64"], "active": true}}
 		case "/v1/conferences/runtime":
+			runtimeSeen = true
 			result = map[string]any{"runtime": map[string]any{"group_ready": true, "call_ready": true, "admitted_participant_count": len(roles)}}
 		case "/v1/conferences/lifecycle":
 			target := str(body, "target")
@@ -216,6 +233,20 @@ func TestConsultationJoinUCRAdapterPostgresTwoRoles(t *testing.T) {
 	hidden := request(foreign, "foreign-"+id())
 	if hidden.Code != http.StatusNotFound || callCount() != before || strings.Contains(hidden.Body.String(), "ucr_join") {
 		t.Fatalf("foreign identity reached provider: %d", hidden.Code)
+	}
+	// A provider state change between the initial resolve and final readback
+	// must not issue a bearer or persist a successful canonical grant.
+	mu.Lock()
+	driftFinalSchedule = true
+	mu.Unlock()
+	drifted := request(client, "drift-"+id())
+	mu.Lock()
+	issued := len(grants)
+	driftFinalSchedule = false
+	mu.Unlock()
+	var allowed int
+	if e := db.QueryRowContext(ctx, "SELECT count(*) FROM communication_join_authorizations WHERE booking_id=$1 AND decision='ALLOW'", booking).Scan(&allowed); e != nil || allowed != 0 || issued != 0 || drifted.Code == http.StatusOK || strings.Contains(drifted.Body.String(), "ucr_join") {
+		t.Fatalf("final schedule drift escaped canonical gate: status=%d issued=%d allowed=%d err=%v", drifted.Code, issued, allowed, e)
 	}
 	for _, identity := range []string{client, specialist} {
 		key := "join-" + id()

@@ -94,17 +94,74 @@ func decodeProviderResponse(reader io.Reader) (map[string]any, error) {
 	if err != nil || len(body) > 64*1024 {
 		return nil, liveevents.ErrUnavailable
 	}
-	var out map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
-	if dec.Decode(&out) != nil || out == nil {
+	value, err := decodeUniqueProviderValue(dec, 0)
+	out, ok := value.(map[string]any)
+	if err != nil || !ok || out == nil {
 		return nil, liveevents.ErrUnavailable
 	}
-	var extra any
-	if dec.Decode(&extra) != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, liveevents.ErrUnavailable
 	}
 	return out, nil
+}
+
+// Decoding directly to a map silently discards earlier duplicate fields.
+// Preserve the exact provider response contract at every nesting level,
+// including escaped spellings of the same key, without changing numbers.
+func decodeUniqueProviderValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > 64 {
+		return nil, liveevents.ErrUnavailable
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, isDelim := token.(json.Delim)
+	if !isDelim {
+		return token, nil
+	}
+	switch delim {
+	case '{':
+		obj := make(map[string]any)
+		for dec.More() {
+			rawKey, err := dec.Token()
+			key, ok := rawKey.(string)
+			if err != nil || !ok {
+				return nil, liveevents.ErrUnavailable
+			}
+			if _, exists := obj[key]; exists {
+				return nil, liveevents.ErrUnavailable
+			}
+			v, err := decodeUniqueProviderValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = v
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim('}') {
+			return nil, liveevents.ErrUnavailable
+		}
+		return obj, nil
+	case '[':
+		array := make([]any, 0)
+		for dec.More() {
+			v, err := decodeUniqueProviderValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			array = append(array, v)
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim(']') {
+			return nil, liveevents.ErrUnavailable
+		}
+		return array, nil
+	default:
+		return nil, liveevents.ErrUnavailable
+	}
 }
 
 func bytespkg(b []byte) io.Reader { return bytes.NewReader(b) }
@@ -301,8 +358,9 @@ func (c *Client) enrollScoped(ctx context.Context, room liveevents.MediaRoom, id
 		return err
 	}
 	record := child(result, "participant")
+	audioMuted, muteKnown := record["audio_muted"].(bool)
 	if !yes(record, "active") || str(record, "role") != role || str(record, "external_user_id_b64") != encoded ||
-		(strict && (!yes(record, "publish_audio_allowed") || !yes(record, "publish_video_allowed") || !yes(record, "camera_allowed") || yes(record, "audio_muted"))) {
+		(strict && (!yes(record, "publish_audio_allowed") || !yes(record, "publish_video_allowed") || !yes(record, "camera_allowed") || !muteKnown || audioMuted)) {
 		return liveevents.ErrUnavailable
 	}
 	device := c.context(room)
