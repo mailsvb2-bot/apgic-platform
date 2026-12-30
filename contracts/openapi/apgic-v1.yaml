@@ -135,6 +135,55 @@ paths:
         '402': { description: Entitlement inactive }
         '403': { description: Current identity mismatch }
         '404': { description: Enrollment or selected cohort not visible }
+  /v1/academy/versions/{versionID}/cohorts/confirmed-owner:
+    get:
+      operationId: readExactAuthorCohortCreation
+      description: Signed read-only receipt for the exact author and creation request. No new group is created by readback.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact persisted author cohort
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorCohortReceipt'}
+        '401': {description: Signed session required}
+        '403': {description: Expected author required}
+        '404': {description: Request not found for this author and version}
+    post:
+      operationId: createExactAuthorCohort
+      description: Creates one group via existing Academy owner; identical request key and normalized data replay the existing group.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, capacity, starts_at]
+              properties:
+                label: {type: string}
+                capacity: {type: integer, minimum: 1, maximum: 100000}
+                starts_at: {type: string, format: date-time}
+                enrollment_closes_at: {type: string, format: date-time, nullable: true}
+      responses:
+        '201':
+          description: Created or exactly replayed group
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorCohortReceipt'}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author required}
+        '404': {description: Version not owned}
+        '409': {description: Conflicting request or version state}
   /v1/academy/cohorts/{cohortID}/join:
     post:
       operationId: joinMyAcademyCohort
@@ -4812,6 +4861,23 @@ components:
             state: {type: string, enum: [UNDER_REVIEW, UPHELD, REJECTED]}
             evidence_ref: {type: string}
             resolved_at: {type: string, format: date-time}
+    AcademyAuthorCohortReceipt:
+      type: object
+      required: [identity_id, request_id, cohort]
+      properties:
+        identity_id: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        cohort:
+          type: object
+          required: [id, version_id, label, capacity, members, starts_at]
+          properties:
+            id: {type: string, format: uuid}
+            version_id: {type: string, format: uuid}
+            label: {type: string}
+            capacity: {type: integer}
+            members: {type: integer}
+            starts_at: {type: string, format: date-time}
+            enrollment_closes_at: {type: string, format: date-time}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]

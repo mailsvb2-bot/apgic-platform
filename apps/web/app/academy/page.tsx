@@ -13,6 +13,7 @@ import {bankPaymentURL,bankUUID,requireBankStatus,confirmPurchasedEnrollment,typ
 import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import {authorCohortIntent,confirmAuthorCohort,type AuthorCohortIntent} from "../../../../packages/contracts/src/academy-author-cohort";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../../packages/contracts/src/academy-review-confirmation";
@@ -140,6 +141,9 @@ export default function AcademyPage(){
  const [cohortCapacity,setCohortCapacity]=useState(20);
  const [cohortStarts,setCohortStarts]=useState("");
  const [cohortCloses,setCohortCloses]=useState("");
+ const [authorCohortPending,setAuthorCohortPending]=useState<AuthorCohortIntent|null>(null);
+ const authorCohortLock=useRef(false);
+
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  // A lost HTTP response must not lead to a second, non-idempotent draft POST.
@@ -206,7 +210,7 @@ export default function AcademyPage(){
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;
-  setCourse(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
+  setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
  },[]);
@@ -302,7 +306,9 @@ export default function AcademyPage(){
     }else{if((r.reason as {status?:number})?.status===403){invalidateIdentityViews();return;}setReviewNext("");setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");setReviewError(r.reason instanceof Error?r.reason.message:"Не удалось проверить работы");}
    }),
    read(api<AuthorReport>("/v1/academy/author/report"),r=>setAuthorReport(r.status==="fulfilled"?r.value:null)),
-   read(api<{cohorts:Cohort[]}>("/v1/academy/author/cohorts"),r=>setAuthorCohorts(r.status==="fulfilled"?r.value.cohorts:[])),
+   read(owned.then(()=>api<{identity_id?:string;cohorts:Cohort[]}>("/v1/academy/author/cohorts",undefined,authorOwner.current?{"X-Academy-Identity":authorOwner.current}:undefined)),r=>{
+    if(r.status==="fulfilled"&&r.value.identity_id&&r.value.identity_id===authorOwner.current)setAuthorCohorts(r.value.cohorts);else setAuthorCohorts([]);
+   }),
    read(api<{course_ids:string[]}>("/v1/academy/me/course-access"),r=>setVerifiedCourseIDs(r.status==="fulfilled"?r.value.course_ids:[])),
    read(api<unknown>(academyCertificatePagePath(certificateCursor),undefined,certificateExpectedOwner?{"X-Academy-Identity":certificateExpectedOwner}:undefined).then(value=>requireAcademyCertificatePage(value,certificateExpectedOwner,certificateCursor)),r=>{
     if(certificateReadEpoch!==certificateEpoch.current)return;
@@ -509,6 +515,31 @@ export default function AcademyPage(){
   catch(error){if(navigation===navigationEpoch.current)setNotice(error instanceof Error?error.message:"Операция не выполнена")}
   finally{setBusy(false)}
  }
+ async function submitAuthorCohort(readOnly=false,retry=false){
+  if(authorCohortLock.current||!course||course.state!=="PUBLISHED"||!authorOwner.current)return;
+  const owner=authorOwner.current,version=course.version_id,epoch=projectionEpoch.current,identity=identityEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&authorOwner.current===owner&&projection.current?.kind==="author"&&projection.current.version===version&&document.visibilityState==="visible";
+  let intent=authorCohortPending;
+  try{
+   if(!intent){if(readOnly||retry)return;intent=authorCohortIntent(owner,version,crypto.randomUUID(),{label:cohortTitle,capacity:cohortCapacity,starts_at:new Date(cohortStarts).toISOString(),enrollment_closes_at:cohortCloses?new Date(cohortCloses).toISOString():null});}
+   if(intent.owner!==owner||intent.version!==version||!current())return;
+  }catch(error){setNotice(error instanceof Error?error.message:"Проверьте даты потока.");return;}
+  if(authorCohortPending&&!readOnly&&!retry)return;
+  authorCohortLock.current=true;setBusy(true);setAuthorCohortPending(intent);setNotice("");
+  try{
+   const item=await confirmAuthorCohort(intent,(path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),current,readOnly);
+   if(!item||!current())return;
+   setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");
+   setAuthorCohorts(previous=>[...previous.filter(x=>x.id!==item.id),item]);setNotice("Учебный поток создан и подтверждён сервером.");
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentityViews();return;}
+   // Even a readback 404 is not proof that an ambiguous write never committed.
+   if(!readOnly&&(code===400||code===409||code===422)){setAuthorCohortPending(null);setNotice(error instanceof Error?error.message:"Создание отклонено.");return;}
+   setNotice("Создание потока пока не подтверждено. Проверьте то же создание либо повторите только тот же запрос.");
+  }finally{authorCohortLock.current=false;setBusy(false);}
+ }
  async function submitReview(){
   if(reviewLock.current)return;
   const item=pendingReviews.find(work=>work.attempt_id===attemptID);
@@ -542,7 +573,7 @@ export default function AcademyPage(){
   }finally{reviewLock.current=false;setBusy(false);}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
-  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;
+  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");
   setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
@@ -1452,23 +1483,20 @@ export default function AcademyPage(){
   </section>}
   {view==="courses"&&course&&course.state==="PUBLISHED"&&<section className="how-section">
    <h2>Учебные потоки преподавателя</h2>
-   <form className="panel specialist-form" onSubmit={e=>{e.preventDefault();void act(
-    ()=>api<Cohort>(`/v1/academy/versions/${course.version_id}/cohorts`,{
-     label:cohortTitle,capacity:cohortCapacity,starts_at:new Date(cohortStarts).toISOString(),
-     enrollment_closes_at:cohortCloses?new Date(cohortCloses).toISOString():null
-    }),async()=>{setCohortTitle("");setNotice("Учебный поток создан.")})}}>
+   <form className="panel specialist-form" onSubmit={e=>{e.preventDefault();void submitAuthorCohort();}}>
     <label htmlFor="r8-cohort-title">Название потока</label>
-    <input id="r8-cohort-title" value={cohortTitle} onChange={e=>setCohortTitle(e.target.value)} required/>
+    <input id="r8-cohort-title" value={cohortTitle} disabled={busy||authorCohortPending!==null} onChange={e=>setCohortTitle(e.target.value)} required/>
     <label htmlFor="r8-cohort-capacity">Количество мест</label>
-    <input id="r8-cohort-capacity" type="number" min={1} max={100000} value={cohortCapacity}
+    <input id="r8-cohort-capacity" type="number" min={1} max={100000} value={cohortCapacity} disabled={busy||authorCohortPending!==null}
      onChange={e=>setCohortCapacity(Number(e.target.value))} required/>
     <label htmlFor="r8-cohort-start">Начало занятий</label>
-    <input id="r8-cohort-start" type="datetime-local" value={cohortStarts}
+    <input id="r8-cohort-start" type="datetime-local" value={cohortStarts} disabled={busy||authorCohortPending!==null}
      onChange={e=>setCohortStarts(e.target.value)} required/>
     <label htmlFor="r8-cohort-close">Конец записи (необязательно)</label>
-    <input id="r8-cohort-close" type="datetime-local" value={cohortCloses}
+    <input id="r8-cohort-close" type="datetime-local" value={cohortCloses} disabled={busy||authorCohortPending!==null}
      onChange={e=>setCohortCloses(e.target.value)}/>
-    <button disabled={busy||!cohortStarts}>Создать поток</button>
+    <button disabled={busy||!cohortStarts||!authorOwner.current||authorCohortPending!==null}>Создать поток</button>
+    {authorCohortPending&&<div role="status"><p>Ожидает подтверждения: {authorCohortPending.input.label}</p><button type="button" disabled={busy} onClick={()=>void submitAuthorCohort(true)}>Проверить создание потока</button><button type="button" disabled={busy} onClick={()=>void submitAuthorCohort(false,true)}>Повторить тот же запрос</button></div>}
    </form>
    {authorCohorts.filter(h=>h.version_id===course.version_id).map(h=><p key={h.id}>{h.label}: {h.members} из {h.capacity} мест</p>)}
   </section>}
