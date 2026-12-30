@@ -2301,6 +2301,345 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/workspace-v1:
+    get:
+      operationId: listOrganizationsWorkspace
+      description: Lists organizations visible to the signed Identity through ACTIVE membership. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      responses:
+        '200':
+          description: Organizations visible to the signed Identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - organizations
+                properties:
+                  organizations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+      parameters:
+      - name: X-Organization-Identity
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+    post:
+      operationId: createOrganizationWorkspace
+      description: Creates an Organization and atomically attaches the signed Identity as ACTIVE member and explicit ACTIVE owner. Creates a signed client session when absent. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationRequest'
+      responses:
+        '201':
+          description: Organization created with explicit ownership and membership
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+      parameters:
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+        description: Expected signed identity. First-organization POST accepts bootstrap only when no signed session exists.
+  /v1/organizations/{organizationID}/workspace-v1:
+    get:
+      operationId: getOrganizationWorkspace
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Organization visible to an ACTIVE member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '404':
+          description: Organization is absent or not visible to the signed Identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Expected account or organization scope denied.
+      description: ' Versioned exact signed workspace identity; same canonical owner. No legacy fallback.'
+  /v1/organizations/{organizationID}/directions/workspace-v1:
+    post:
+      operationId: createOrganizationDirectionWorkspace
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationDirectionRequest'
+      responses:
+        '201':
+          description: Universal organization direction created by an ACTIVE owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      description: ' Versioned exact signed workspace identity; same canonical owner. No legacy fallback.'
+  /v1/organizations/{organizationID}/directions/{directionID}/archive/workspace-v1:
+    post:
+      operationId: archiveOrganizationDirectionWorkspace
+      description: Archives a direction without deleting canonical or historical truth. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: directionID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Direction archived and preserved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/{organizationID}/products/workspace-v1:
+    get:
+      operationId: listOrganizationProductsWorkspace
+      description: Lists canonical products owned by the Organization and visible through ACTIVE membership. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Organization products with explicit ownership and revenue roles
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - products
+                properties:
+                  products:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+    post:
+      operationId: createOrganizationProductWorkspace
+      description: Creates an Organization-owned DRAFT product. Commercial owner, authors and revenue beneficiary are explicit request fields and are not inferred from owner_id. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationProductRequest'
+      responses:
+        '201':
+          description: Product draft created by an ACTIVE Organization owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active Organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Direction is absent, archived, or belongs to another Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/{organizationID}/products/{productID}/publish/workspace-v1:
+    post:
+      operationId: publishOrganizationProductWorkspace
+      description: Publishes a product only after PostgreSQL validates explicit ownership/revenue roles and an ACTIVE direction owned by the same Organization. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: productID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Canonical PUBLISHED product with immutable publication audit evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active Organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Product is not owned by the Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Product is already published or fails publication invariants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/organizations/{organizationID}/private-profile:
     get:
       operationId: getPrivateOrganizationProfile

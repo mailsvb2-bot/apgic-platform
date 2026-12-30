@@ -3,16 +3,17 @@ import {useEffect,useRef,useState} from "react";
 import type {ConsultationPackageConfiguration,ConsultationPackageTermsInput} from "../../../packages/contracts/src/generated/apgic-v1";
 import {consultationPackageMessage,consultationPackagePresentation,consultationPackagePlanningLabel,validConsultationPackagePlan,requireConsultationPackageConfiguration,requireConsultationPackageTerms} from "../../../packages/contracts/src/consultation-package";
 const minor=(text:string)=>{const m=text.trim().match(/^(\d+)(?:[.,](\d{1,2}))?$/);return m?Number(m[1])*100+Number((m[2]??"").padEnd(2,"0")):NaN;};
-export function ConsultationPackageConfigurationPanel({organizationID,productID}:{organizationID:string;productID:string}){
+export function ConsultationPackageConfigurationPanel({organizationID,productID,expectedIdentity}:{organizationID:string;productID:string;expectedIdentity?:string}){
  const [config,setConfig]=useState<ConsultationPackageConfiguration|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [offer,setOffer]=useState(""),[units,setUnits]=useState(""),[days,setDays]=useState(""),[rub,setRub]=useState(""),[plan,setPlan]=useState("");
  const identity=useRef<string|null>(null),epoch=useRef(0),retry=useRef<{fingerprint:string;key:string}|null>(null),active=useRef<AbortController|null>(null);
  const samePlan=(a:number[]|undefined,b:number[]|undefined)=>JSON.stringify(a??null)===JSON.stringify(b??null);
  const path=`/v1/organizations/${organizationID}/products/${productID}/consultation-package-terms`;
- useEffect(()=>{const clear=()=>{epoch.current++;active.current?.abort();active.current=null;identity.current=null;retry.current=null;setConfig(null);setBusy(false);setError("");};window.addEventListener("apgic:client-session-established",clear);return()=>{window.removeEventListener("apgic:client-session-established",clear);epoch.current++;active.current?.abort();active.current=null;};},[path]);
+ useEffect(()=>{const clear=()=>{epoch.current++;active.current?.abort();active.current=null;identity.current=null;retry.current=null;setConfig(null);setBusy(false);setError("");};window.addEventListener("apgic:client-session-established",clear);return()=>{window.removeEventListener("apgic:client-session-established",clear);epoch.current++;active.current?.abort();active.current=null;};},[path,expectedIdentity]);
  const read=async(controller:AbortController)=>{
-  const r=await fetch(path,{headers:identity.current?{"X-Checkout-Identity":identity.current}:{},credentials:"same-origin",cache:"no-store",signal:controller.signal});if(!r.ok)throw new Error("CONSULTATION_PACKAGE_CONFIGURATION_UNAVAILABLE");
-  return requireConsultationPackageConfiguration(await r.json(),productID,identity.current??undefined);
+  const expected=identity.current??expectedIdentity;
+  const r=await fetch(path,{headers:expected?{"X-Checkout-Identity":expected}:{},credentials:"same-origin",cache:"no-store",signal:controller.signal});if(!r.ok)throw new Error("CONSULTATION_PACKAGE_CONFIGURATION_UNAVAILABLE");
+  return requireConsultationPackageConfiguration(await r.json(),productID,expected);
  };
  async function load(input?:ConsultationPackageTermsInput){
   if(active.current)return;const controller=new AbortController();active.current=controller;const e=++epoch.current,current=()=>e===epoch.current&&!controller.signal.aborted;

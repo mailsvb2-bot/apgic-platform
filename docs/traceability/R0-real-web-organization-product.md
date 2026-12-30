@@ -105,3 +105,32 @@ Candidate `bc5f9b0e657a2d64c5090d4d89cb1a6ac5522c60` adds the same canonical Org
 The native client owns no parallel Organization/Product business truth. It calls the canonical HTTP owners, and the installed-app proof requires create -> publish -> archive -> readback with explicit ownership/revenue fields preserved.
 
 With WEB, deployed staging, IOS and ANDROID evidence now attached, APGIC-ORG-001, APGIC-ORG-002 and APGIC-PROD-001 are promoted to `VERIFIED`.
+
+### Signed current account and organization workspace
+
+The Web organization workspace uses versioned aliases of the same R0
+organization, direction and product handlers. Each private response identifies
+its exact signed account; each write and scoped read requires that account
+again. The bootstrap first-organization write permits the special bootstrap
+expectation only for a genuinely absent session. Legacy endpoints and the
+existing authorization owners remain present; the new Web path never falls
+back to them. Strict product inventory checks active membership even when the
+organization has no products, so a foreign scope cannot be mistaken for an
+authoritative empty list.
+
+The account/session epoch, cancellation signal and selected organization
+invalidate all private rows, form inputs and nested panels on session change
+or backgrounding. A response authorized for account A cannot repopulate the
+workspace after account B becomes current. Ambiguous publication or archive
+uses an independent exact canonical read, not a second write. Other ambiguous
+creations require inspecting the current inventory; this does not assert an
+idempotency guarantee for their legacy writers.
+
+The isolated signed PostgreSQL/production Next browser acceptance proves
+account switching, delayed authorized read retirement, expected identity
+mismatch denial, scoped publication and archive readback, and the independent
+learner journey: existing free enrollment retains learning access; archiving
+the direction prevents a new enrollment without removing the historical
+published product. No real payment, media provider, device or production
+acceptance is claimed. Native organization lifecycle remains a debug-only
+synthetic harness, not a production mobile organization workspace.

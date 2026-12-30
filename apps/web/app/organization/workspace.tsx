@@ -1,47 +1,22 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {ConsultationPackageConfigurationPanel} from "../../src/consultation-package-configuration";
+import {organizationWorkspaceBootstrap,organizationWorkspaceIdentity,OrganizationWorkspaceScopeError,requireOrganizationWorkspaceIdentity,requireWorkspaceOrganization,requireWorkspaceOrganizations,requireWorkspaceProduct,requireWorkspaceProducts,workspacePath,type WorkspaceDirection as Direction,type WorkspaceOrganization as Organization,type WorkspaceProduct as Product} from "../../../../packages/contracts/src/organization-workspace";
 
-type Direction = {
-  id: string;
-  organization_id: string;
-  name: string;
-  direction_type: string;
-  status: string;
-};
-
-type Organization = {
-  id: string;
-  name: string;
-  status: string;
-  directions: Direction[];
-};
-
-type Product = {
-  id: string;
-  name: string;
-  status: "DRAFT" | "PUBLISHED";
-  owner_type: "ORGANIZATION";
-  owner_id: string;
-  commercial_owner_ref: string;
-  author_refs: string[];
-  revenue_beneficiary_ref: string;
-  organization_direction_id: string;
-  published_at?: string;
-};
-
-async function requestJSON<T>(path: string, init: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init.headers || {}) },
-  });
-  const payload = await response.json();
-  if (!response.ok) {
-    throw new Error(payload?.message_safe || "Не удалось выполнить действие.");
-  }
-  return payload as T;
+class RequestFailure extends Error{
+ constructor(message:string,readonly status:number,readonly code?:string){super(message);}
 }
+async function requestJSON(path:string,signal:AbortSignal,expected?:string,init:RequestInit={}){
+ const response=await fetch(path,{...init,cache:"no-store",credentials:"same-origin",redirect:"error",signal,
+   headers:{"content-type":"application/json",...(expected?{[organizationWorkspaceIdentity]:expected}:{})}});
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok)throw new RequestFailure(payload?.message_safe||"Не удалось выполнить действие.",response.status,payload?.code);
+ return {payload,identity:requireOrganizationWorkspaceIdentity(response.headers.get(organizationWorkspaceIdentity),expected)};
+}
+const uncertain=(e:unknown)=>!(e instanceof RequestFailure)||e.status===408||e.status>=500;
+const denied=(e:unknown)=>e instanceof OrganizationWorkspaceScopeError||e instanceof RequestFailure&&(e.status===401||e.status===403);
 
 export function OrganizationWorkspace() {
   const [organization, setOrganization] = useState<Organization | null>(null);
@@ -59,210 +34,156 @@ export function OrganizationWorkspace() {
   const [commercialOwnerRef, setCommercialOwnerRef] = useState("");
   const [authorRefs, setAuthorRefs] = useState("");
   const [revenueBeneficiaryRef, setRevenueBeneficiaryRef] = useState("");
-
-  useEffect(() => {
+  const owner=useRef<string|null>(null),selected=useRef<string|null>(null),generation=useRef(0),working=useRef(false),activeRequest=useRef<AbortController|null>(null);
+  function resetFields(next:Organization|null){
+    selected.current=next?.id??null;setOrganization(next);setProducts([]);setProductsReady(false);
+    setDirectionName("");setDirectionType("SERVICE");setProductName("");setProductDirectionID("");
+    setCommercialOwnerRef(next?"organization/"+next.id:"");setAuthorRefs("");setRevenueBeneficiaryRef("");
+  }
+  function invalidate(message="Подтверждаем текущую сессию…"){
+    generation.current++;activeRequest.current?.abort();activeRequest.current=null;working.current=false;owner.current=null;
+    setOrganizations([]);setOrganizationsReady(false);setOrganizationName("");resetFields(null);setBusy(false);setNotice(message);
+  }
+  function begin(){
+    if(working.current||document.visibilityState!=="visible")return null;
+    working.current=true;const epoch=generation.current,controller=new AbortController();activeRequest.current=controller;setBusy(true);
+    const current=()=>epoch===generation.current&&activeRequest.current===controller&&document.visibilityState==="visible";
+    let timer:number|undefined;
+    const call=async(path:string,expected?:string,init:RequestInit={})=>{
+      if(!current())throw new OrganizationWorkspaceScopeError();
+      // Keep session/navigation cancellation separate from an ordinary
+      // request timeout: the current account may still reconcile a write.
+      const requestController=new AbortController(),abort=()=>requestController.abort();
+      controller.signal.addEventListener("abort",abort,{once:true});timer=window.setTimeout(abort,15000);
+      try{return await requestJSON(path,requestController.signal,expected,init);}
+      finally{clearTimeout(timer);controller.signal.removeEventListener("abort",abort);}
+    };
+    return {current,call,done:()=>{if(current()){activeRequest.current=null;working.current=false;setBusy(false);}}};
+  }
+  type Operation=NonNullable<ReturnType<typeof begin>>;
+  function fail(op:Operation,e:unknown,fallback:string){
+    if(!op.current())return;
+    if(denied(e)){invalidate("Сессия или организация изменилась. Повторите загрузку организаций.");return;}
+    setNotice(e instanceof RequestFailure?e.message:fallback);
+  }
+  async function loadProducts(op:Operation,identity:string,organizationID:string){
+    if(!op.current()||owner.current!==identity||selected.current!==organizationID)return false;
+    setProducts([]);setProductsReady(false);
+    try{
+      const data=await op.call(workspacePath(organizationID,"products"),identity);
+      const rows=requireWorkspaceProducts(data.payload,organizationID);
+      if(!op.current()||owner.current!==identity||selected.current!==organizationID)return false;
+      setProducts(rows);setProductsReady(true);return true;
+    }catch(error){fail(op,error,"Продукты пока не удалось загрузить.");return false;}
+  }
+  async function loadOrganizations(){
+    invalidate("Загружаем организации…");const op=begin();if(!op)return;
+    try{
+      const response=await op.call(workspacePath());
+      const rows=requireWorkspaceOrganizations(response.payload);
+      if(!op.current())return;
+      owner.current=response.identity;setOrganizations(rows);setOrganizationsReady(true);
+      if(rows.length){resetFields(rows[0]);if(await loadProducts(op,response.identity,rows[0].id)&&op.current())setNotice("Организации загружены.");}
+      else setNotice("Создайте организацию, чтобы открыть рабочее пространство.");
+    }catch(error){
+      if(!op.current())return;
+      if(error instanceof RequestFailure&&error.status===401&&error.code==="CLIENT_SESSION_REQUIRED"){
+        owner.current=organizationWorkspaceBootstrap;setOrganizationsReady(true);setNotice("Создайте организацию, чтобы открыть рабочее пространство.");return;
+      }
+      fail(op,error,"Организации пока не удалось загрузить.");
+    }finally{op.done();}
+  }
+  useEffect(()=>{
     void loadOrganizations();
-  }, []);
-
-  async function loadOrganizations() {
-    setBusy(true);
-    setOrganizationsReady(false);
-    setNotice("Загружаем организации…");
-    try {
-      const response = await fetch("/v1/organizations", { cache: "no-store" });
-      const payload = await response.json();
-      if (response.status === 401 && payload?.code === "CLIENT_SESSION_REQUIRED") {
-        // The existing first-organization POST is the canonical bootstrap:
-        // it issues a signed Identity only for an absent session. An invalid
-        // or revoked session must not be treated as a fresh workspace.
-        setOrganizationsReady(true);
-        setNotice("Создайте организацию, чтобы открыть рабочее пространство.");
-        return;
+    const session=()=>void loadOrganizations();
+    const visibility=()=>{if(document.visibilityState==="visible")void loadOrganizations();else invalidate();};
+    const restore=(event:PageTransitionEvent)=>{if(event.persisted)void loadOrganizations();};
+    const hide=()=>invalidate();
+    window.addEventListener("apgic:client-session-established",session);document.addEventListener("visibilitychange",visibility);window.addEventListener("pageshow",restore);window.addEventListener("pagehide",hide);
+    return()=>{generation.current++;activeRequest.current?.abort();working.current=false;window.removeEventListener("apgic:client-session-established",session);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pageshow",restore);window.removeEventListener("pagehide",hide);};
+  },[]);
+  async function openOrganization(next:Organization){
+    const identity=owner.current;if(!identity||identity===organizationWorkspaceBootstrap||selected.current===next.id)return;
+    const op=begin();if(!op)return;resetFields(next);setNotice(`Загружаем продукты организации «${next.name}»…`);
+    try{if(await loadProducts(op,identity,next.id)&&op.current())setNotice(`Открыта организация «${next.name}».`);}finally{op.done();}
+  }
+  async function retryProductRead(){
+    const identity=owner.current;if(!organization||!identity||identity===organizationWorkspaceBootstrap)return;
+    const op=begin();if(!op)return;const id=organization.id;setNotice(`Загружаем продукты организации «${organization.name}»…`);
+    try{if(await loadProducts(op,identity,id)&&op.current())setNotice(`Открыта организация «${organization.name}».`);}finally{op.done();}
+  }
+  function applyOrganization(next:Organization){
+    setOrganization(next);setOrganizations(current=>current.map(item=>item.id===next.id?next:item));
+  }
+  async function createOrganization(event:FormEvent){
+    event.preventDefault();const identity=owner.current;if(!identity||!organizationsReady)return;
+    const op=begin();if(!op)return;
+    try{
+      const result=await op.call(workspacePath(),identity,{method:"POST",body:JSON.stringify({name:organizationName})});
+      const created=requireWorkspaceOrganization(result.payload);
+      if(!op.current())return;
+      owner.current=result.identity;resetFields(created);setOrganizations(current=>[...current.filter(item=>item.id!==created.id),created]);setOrganizationName(created.name);
+      if(await loadProducts(op,result.identity,created.id)&&op.current())setNotice("Организация создана. Вы добавлены как активный владелец.");
+    }catch(e){if(op.current()&&uncertain(e)&&!denied(e)){invalidate("Создание организации не подтверждено. Повторите загрузку, не создавая новую организацию вслепую.");}else fail(op,e,"Не удалось создать организацию.");}
+    finally{op.done();}
+  }
+  async function createDirection(event:FormEvent){
+    event.preventDefault();const identity=owner.current,id=selected.current;if(!identity||!id||!organization)return;
+    const op=begin();if(!op)return;const name=directionName;
+    try{
+      const result=await op.call(workspacePath(id,"directions"),identity,{method:"POST",body:JSON.stringify({name,direction_type:directionType})});
+      const updated=requireWorkspaceOrganization(result.payload,id);if(!op.current())return;
+      applyOrganization(updated);setDirectionName("");const created=updated.directions.find(d=>d.status==="ACTIVE"&&d.name===name.trim());
+      if(created&&!productDirectionID)setProductDirectionID(created.id);setNotice("Направление создано.");
+    }catch(e){if(op.current()&&uncertain(e)&&!denied(e)){invalidate("Создание направления не подтверждено. Повторите загрузку организаций и проверьте список.");}else fail(op,e,"Не удалось создать направление.");}
+    finally{op.done();}
+  }
+  async function createProduct(event:FormEvent){
+    event.preventDefault();const identity=owner.current,id=selected.current;if(!identity||!id||!organization||!productsReady)return;
+    const op=begin();if(!op)return;
+    try{
+      const result=await op.call(workspacePath(id,"products"),identity,{method:"POST",body:JSON.stringify({name:productName,direction_id:productDirectionID,commercial_owner_ref:commercialOwnerRef,author_refs:authorRefs.split(",").map(item=>item.trim()).filter(Boolean),revenue_beneficiary_ref:revenueBeneficiaryRef})});
+      const created=requireWorkspaceProduct(result.payload,id);if(!op.current())return;
+      if(created.status!=="DRAFT")throw new OrganizationWorkspaceScopeError();
+      setProducts(current=>[...current.filter(item=>item.id!==created.id),created]);setProductName("");setNotice(`Продукт «${created.name}» создан как черновик.`);
+    }catch(e){
+      if(op.current()&&uncertain(e)&&!denied(e)){setProducts([]);setProductsReady(false);setProductName("");setNotice("Создание продукта не подтверждено. Повторите загрузку продуктов и проверьте список.");}
+      else fail(op,e,"Не удалось создать продукт.");
+    }finally{op.done();}
+  }
+  async function publishProduct(product:Product){
+    const identity=owner.current,id=selected.current;if(!identity||!id||!organization||!productsReady||product.owner_id!==id)return;
+    const op=begin();if(!op)return;
+    try{
+      let published:Product|undefined;
+      try{
+        published=requireWorkspaceProduct((await op.call(workspacePath(id,"products",product.id,"publish"),identity,{method:"POST"})).payload,id,product.id);
+        if(published.status!=="PUBLISHED")throw new OrganizationWorkspaceScopeError();
+      }catch(e){
+        if(!op.current())return;
+        if(!uncertain(e)||denied(e))throw e;
+        const rows=requireWorkspaceProducts((await op.call(workspacePath(id,"products"),identity)).payload,id);
+        if(!op.current())return;published=rows.find(p=>p.id===product.id&&p.status==="PUBLISHED");
+        if(!published){setProducts(rows);setNotice("Публикация пока не подтверждена сервером.");return;}
       }
-      if (response.status === 401) {
-        setNotice("Войдите в аккаунт, чтобы открыть рабочее пространство.");
-        return;
-      }
-      if (!response.ok) {
-        setNotice(payload?.message_safe || "Организации пока не удалось загрузить.");
-        return;
-      }
-      const loaded = (payload.organizations || []) as Organization[];
-      setOrganizations(loaded);
-      setOrganizationsReady(true);
-      if (loaded.length) {
-        resetOrganizationWorkspace(loaded[0]);
-        if (await loadProducts(loaded[0].id)) setNotice("Организации загружены.");
-      } else {
-        setProducts([]);
-        setNotice("Создайте организацию, чтобы открыть рабочее пространство.");
-      }
-    } catch {
-      setNotice("Организации пока не удалось загрузить.");
-    } finally {
-      setBusy(false);
-    }
+      if(!op.current())return;
+      setProducts(current=>current.map(item=>item.id===published!.id?published!:item));setNotice(`Продукт «${published.name}» опубликован.`);
+    }catch(e){if(op.current()&&uncertain(e)&&!denied(e)){setProducts([]);setProductsReady(false);setNotice("Публикация не подтверждена. Повторите загрузку продуктов.");}else fail(op,e,"Не удалось опубликовать продукт.");}
+    finally{op.done();}
   }
-
-  function resetOrganizationWorkspace(selected: Organization) {
-    setOrganization(selected);
-    setProducts([]);
-    setProductsReady(false);
-    setDirectionName("");
-    setDirectionType("SERVICE");
-    setProductName("");
-    setProductDirectionID("");
-    setCommercialOwnerRef(`organization/${selected.id}`);
-    setAuthorRefs("");
-    setRevenueBeneficiaryRef("");
-  }
-
-  async function openOrganization(selected: Organization) {
-    if (busy || selected.id === organization?.id) return;
-    setBusy(true);
-    resetOrganizationWorkspace(selected);
-    setNotice(`Загружаем продукты организации «${selected.name}»…`);
-    try {
-      if (await loadProducts(selected.id)) setNotice(`Открыта организация «${selected.name}».`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function loadProducts(organizationID: string): Promise<boolean> {
-    setProductsReady(false);
-    try {
-      const response = await fetch(`/v1/organizations/${organizationID}/products`, { cache: "no-store" });
-      if (response.status === 401) {
-        setNotice("Войдите в аккаунт, чтобы открыть продукты.");
-        return false;
-      }
-      const payload = await response.json();
-      if (!response.ok) {
-        setNotice(payload?.message_safe || "Продукты пока не удалось загрузить.");
-        return false;
-      }
-      setProducts((payload.products || []) as Product[]);
-      setProductsReady(true);
-      return true;
-    } catch {
-      setNotice("Продукты пока не удалось загрузить.");
-      return false;
-    }
-  }
-
-  async function retryProductRead() {
-    if (busy || !organization) return;
-    setBusy(true);
-    setNotice(`Загружаем продукты организации «${organization.name}»…`);
-    try {
-      if (await loadProducts(organization.id)) setNotice(`Открыта организация «${organization.name}».`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function createOrganization(event: FormEvent) {
-    event.preventDefault();
-    if (busy || !organizationsReady) return;
-    setBusy(true);
-    try {
-      const created = await requestJSON<Organization>("/v1/organizations", {
-        method: "POST",
-        body: JSON.stringify({ name: organizationName }),
-      });
-      resetOrganizationWorkspace(created);
-      setProductsReady(true);
-      setOrganizations((current) => [...current.filter((item) => item.id !== created.id), created]);
-      setOrganizationName(created.name);
-      setNotice("Организация создана. Вы добавлены как активный владелец.");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Не удалось создать организацию.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function createDirection(event: FormEvent) {
-    event.preventDefault();
-    if (busy || !organization) return;
-    setBusy(true);
-    try {
-      const updated = await requestJSON<Organization>(`/v1/organizations/${organization.id}/directions`, {
-        method: "POST",
-        body: JSON.stringify({ name: directionName, direction_type: directionType }),
-      });
-      setOrganization(updated);
-      setOrganizations((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setDirectionName("");
-      const createdDirection = updated.directions.find((item) => item.status === "ACTIVE" && item.name === directionName);
-      if (createdDirection && !productDirectionID) setProductDirectionID(createdDirection.id);
-      setNotice("Направление создано.");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Не удалось создать направление.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function createProduct(event: FormEvent) {
-    event.preventDefault();
-    if (busy || !organization || !productsReady) return;
-    setBusy(true);
-    try {
-      const created = await requestJSON<Product>(`/v1/organizations/${organization.id}/products`, {
-        method: "POST",
-        body: JSON.stringify({
-          name: productName,
-          direction_id: productDirectionID,
-          commercial_owner_ref: commercialOwnerRef,
-          author_refs: authorRefs.split(",").map((item) => item.trim()).filter(Boolean),
-          revenue_beneficiary_ref: revenueBeneficiaryRef,
-        }),
-      });
-      setProducts((current) => [...current.filter((item) => item.id !== created.id), created]);
-      setProductName("");
-      setNotice(`Продукт «${created.name}» создан как черновик.`);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Не удалось создать продукт.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function publishProduct(product: Product) {
-    if (busy || !organization || !productsReady || product.owner_id !== organization.id) return;
-    setBusy(true);
-    try {
-      const published = await requestJSON<Product>(
-        `/v1/organizations/${organization.id}/products/${product.id}/publish`,
-        { method: "POST" },
-      );
-      setProducts((current) => current.map((item) => item.id === published.id ? published : item));
-      setNotice(`Продукт «${published.name}» опубликован.`);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Не удалось опубликовать продукт.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function archiveDirection(direction: Direction) {
-    if (busy || !organization) return;
-    setBusy(true);
-    try {
-      const updated = await requestJSON<Organization>(
-        `/v1/organizations/${organization.id}/directions/${direction.id}/archive`,
-        { method: "POST" },
-      );
-      setOrganization(updated);
-      setOrganizations((current) => current.map((item) => item.id === updated.id ? updated : item));
+  async function archiveDirection(direction:Direction){
+    const identity=owner.current,id=selected.current;if(!identity||!id||!organization||direction.organization_id!==id)return;
+    const op=begin();if(!op)return;
+    try{
+      let updated:Organization;
+      try{updated=requireWorkspaceOrganization((await op.call(workspacePath(id,"directions",direction.id,"archive"),identity,{method:"POST"})).payload,id);}
+      catch(e){if(!op.current())return;if(!uncertain(e)||denied(e))throw e;updated=requireWorkspaceOrganization((await op.call(workspacePath(id),identity)).payload,id);}
+      if(!op.current())return;
+      applyOrganization(updated);if(productDirectionID===direction.id)setProductDirectionID("");
+      if(!updated.directions.some(d=>d.id===direction.id&&d.status==="ARCHIVED")){setNotice("Архивация направления пока не подтверждена.");return;}
       setNotice(`Направление «${direction.name}» архивировано. История сохранена.`);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Не удалось архивировать направление.");
-    } finally {
-      setBusy(false);
-    }
+    }catch(e){if(op.current()&&uncertain(e)&&!denied(e)){invalidate("Архивация не подтверждена. Повторите загрузку организаций и проверьте состояние направления.");}else fail(op,e,"Не удалось архивировать направление.");}
+    finally{op.done();}
   }
 
   const active = organization?.directions.filter((item) => item.status === "ACTIVE") ?? [];
@@ -422,7 +343,7 @@ export function OrganizationWorkspace() {
                           Опубликовать
                         </button>
                       ) : (
-                        <><span className="product-published">Опубликован</span><ConsultationPackageConfigurationPanel key={organization.id+":"+product.id} organizationID={organization.id} productID={product.id}/></>
+                        <><span className="product-published">Опубликован</span><ConsultationPackageConfigurationPanel key={organization.id+":"+product.id} organizationID={organization.id} productID={product.id} expectedIdentity={owner.current??undefined}/></>
                       )}
                     </li>
                   ))}

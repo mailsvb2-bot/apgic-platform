@@ -37,3 +37,13 @@ export function specialistSlotProxyPatch(method:string,path:string[]):boolean{
 export function academyPurchaseEnrollmentProxyMutation(method:string,path:string[]):boolean{
  return method==="POST"&&path.length===4&&path[0]==="academy"&&path[1]==="courses"&&packageUUID.test(path[2])&&path[3]==="enroll-purchase";
 }
+
+// Organization workspace versioned aliases share the canonical owner, and
+// require the same-origin browser normalization before a signed mutation.
+export function organizationWorkspaceProxyMutation(method:string,path:string[]):boolean{
+ if(method!=="POST"||path[0]!=="organizations"||path.at(-1)!=="workspace-v1")return false;
+ if(path.length===2)return true;
+ if(!packageUUID.test(path[1]))return false;
+ if(path.length===4)return path[2]==="directions"||path[2]==="products";
+ return path.length===6&&packageUUID.test(path[3])&&((path[2]==="directions"&&path[4]==="archive")||(path[2]==="products"&&path[4]==="publish"));
+}
