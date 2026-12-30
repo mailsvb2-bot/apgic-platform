@@ -331,6 +331,54 @@ paths:
         '403': {description: Identity mismatch}
         '404': {description: Lesson not owned}
         '409': {description: Stale revision or immutable published rules}
+  /v1/academy/versions/{versionID}/prerequisites/confirmed-owner:
+    get:
+      operationId: readAuthorPrerequisites
+      description: Signed current author version rule and bounded own published free-course choices.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current version prerequisites and bounded choices
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorPrerequisites'}
+        '401': {description: Signed session required}
+        '403': {description: Author mismatch}
+        '404': {description: Version not owned}
+        '409': {description: Continuation no longer available}
+    post:
+      operationId: changeAuthorPrerequisite
+      description: Exact expected revision of the existing draft prerequisite set; published rules are immutable.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, prerequisite_version_id, action]
+              properties:
+                expected_revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                prerequisite_version_id: {type: string, format: uuid}
+                action: {type: string, enum: [ADD, REMOVE]}
+      responses:
+        '200':
+          description: Current committed prerequisite rules
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorPrerequisites'}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Author mismatch}
+        '404': {description: Version or eligible prerequisite not found}
+        '409': {description: Published rule, cycle, or stale revision}
   /v1/academy/enrollments/{enrollmentID}/cohorts:
     get:
       operationId: readMyAcademyCohortPage
@@ -5271,6 +5319,26 @@ components:
         deadline_at: {type: string, format: date-time, nullable: true}
         max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
         submission_deadline: {type: string, format: date-time, nullable: true}
+    AcademyVersionPrerequisite:
+      type: object
+      required: [course_id, version_id, title, version_no]
+      properties:
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        title: {type: string}
+        version_no: {type: integer, minimum: 1}
+    AcademyAuthorPrerequisites:
+      type: object
+      required: [identity_id, course_id, version_id, state, revision, required, options]
+      properties:
+        identity_id: {type: string, format: uuid}
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+        required: {type: array, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
+        options: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
+        next_cursor: {type: string, format: uuid}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]
@@ -5294,6 +5362,7 @@ components:
         members: { type: integer, minimum: 0 }
         is_member: { type: boolean }
         can_join: { type: boolean }
+        unmet_prerequisites: {type: array, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
         starts_at: { type: string, format: date-time }
         enrollment_closes_at: { type: string, format: date-time }
     SpecialistWorkspaceView:

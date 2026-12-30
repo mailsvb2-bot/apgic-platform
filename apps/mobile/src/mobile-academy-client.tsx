@@ -8,7 +8,7 @@ import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath
 import {confirmAcademyLesson} from "../../../packages/contracts/src/academy-lesson-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
-import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../packages/contracts/src/academy-cohort-readback.ts";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin,academyCohortPrerequisiteLabels,type AcademyLearnerCohort} from "../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../packages/contracts/src/academy-assessment-readback.ts";
 import {readNativeAcademyEnrollmentPage} from "./mobile-academy-resume.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
@@ -32,7 +32,7 @@ export type NativeAcademyLesson={
 export type NativeAcademyCertificate=AcademyLearnerCertificate;
 export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
-export type NativeAcademyCohort={id:string;version_id:string;label:string;capacity:number;members:number;starts_at?:string;enrollment_closes_at?:string;is_member?:boolean;can_join?:boolean};
+export type NativeAcademyCohort=AcademyLearnerCohort;
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
 import {readAcademyCatalogPage} from "../../../packages/contracts/src/academy-public-catalog.ts";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../packages/contracts/src/academy-author-course-page.ts";
@@ -690,6 +690,7 @@ export function AcademySurface(){
    {cohorts.length===0&&<Text>Для этой версии курса потоки не объявлены.</Text>}
    {cohorts.map(cohort=><View key={cohort.id} style={{gap:5}}>
     <Text>{cohort.label} · {cohort.members} из {cohort.capacity} мест</Text>
+    {academyCohortPrerequisiteLabels(cohort).length>0&&<View><Text>Для записи в поток завершите предварительные курсы:</Text>{academyCohortPrerequisiteLabels(cohort).map((label,i)=><Text key={cohort.unmet_prerequisites![i].version_id}>{label}</Text>)}</View>}
     {cohort.is_member?<Text>Вы уже записаны</Text>:<Pressable accessibilityRole="button"
      disabled={busy||!cohortPending.includes(cohort.id)&&!academyCohortCanJoin(cohort)}
      onPress={()=>void act(async()=>joinExactCohort(selected,cohort.id))}><Text>{cohortPending.includes(cohort.id)?"Проверить запись в поток":"Записаться в поток"}</Text></Pressable>}

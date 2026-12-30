@@ -14,10 +14,11 @@ import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
 import {readAcademyPublication,confirmAcademyPublication,type AcademyPublicationScope} from "../../../../packages/contracts/src/academy-publication";
+import AcademyAuthorPrerequisitesEditor from "../../src/academy-author-prerequisites";
 import AcademyAuthorLessonPolicyEditor from "../../src/academy-author-lesson-policy";
 import {curriculumIntent,confirmCurriculum,type CurriculumIntent,type CurriculumInput} from "../../../../packages/contracts/src/academy-curriculum-request";
 import {authorCohortIntent,confirmAuthorCohort,type AuthorCohortIntent} from "../../../../packages/contracts/src/academy-author-cohort";
-import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin,academyCohortPrerequisiteLabels,type AcademyLearnerCohort} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../../packages/contracts/src/academy-review-confirmation";
 import {confirmAcademyLesson} from "../../../../packages/contracts/src/academy-lesson-completion";
@@ -53,7 +54,7 @@ type Lesson = {id:string;module_id:string;title:string;kind:"READING"|"VIDEO"|"A
 type AuthorOutline = {state:string;version_id:string;modules:Module[];lessons:Lesson[]};
 type Enrollment = {id:string;identity_id?:string;version_id:string;course_id?:string;course_title?:string;version_no?:number;state:string;access_state?:"ACTIVE"|"REVOKED"};
 
-type Cohort = {id:string;version_id:string;label:string;capacity:number;members:number;is_member?:boolean;can_join?:boolean;starts_at?:string;enrollment_closes_at?:string};
+type Cohort = AcademyLearnerCohort;
 type LearnerAppeal = {id:string;attempt_id:string;state:string;reason:string;submitted_at:string};
 type LearnerAttempt = {id:string;lesson_id:string;attempt_no:number;result:"PENDING"|"PASSED"|"FAILED";score?:number;submitted_at:string;evaluated_at?:string};
 type ReviewAttempt=AcademyReviewAttempt;
@@ -1219,6 +1220,7 @@ export default function AcademyPage(){
    <p className="academy-overline">Версия {course.version_no} · {course.state==="DRAFT"?"Черновик":"Опубликован"}</p>
    <h1>{course.title}</h1>
    <div className="academy-action-buttons"><button type="button" className="academy-blue-button" disabled={busy} onClick={()=>void openAuthorPreview(course)}>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>{editorStep==="preview"&&<button type="button" onClick={()=>setEditorStep("structure")}>Вернуться к редактированию</button>}</div>
+   {authorOwner.current&&<AcademyAuthorPrerequisitesEditor key={course.version_id+":"+course.state+":"+authorOwner.current} scope={{owner:authorOwner.current,course:course.id,version:course.version_id}} onSessionLost={invalidateIdentityViews}/>}
    <nav className="academy-steps" aria-label="Редактирование курса">
     <button type="button" aria-current={editorStep==="structure"?"step":undefined} onClick={()=>setEditorStep("structure")}>1. Уроки</button>
     <button type="button" aria-current={editorStep==="media"?"step":undefined} disabled={!modules.length||course.state!=="DRAFT"} onClick={()=>setEditorStep("media")}>2. Видео</button>
@@ -1494,6 +1496,7 @@ export default function AcademyPage(){
    <h3>Доступные учебные потоки</h3>
    {cohortError?<p role="alert">Список потоков временно недоступен; обучение продолжается.</p>:cohorts.length===0?<p>Потоки для этой версии курса ещё не объявлены.</p>:cohorts.map(h=><article className="panel" key={h.id}>
     <strong>{h.label}</strong><p>Мест: {h.members} из {h.capacity}; начало: {h.starts_at?new Date(h.starts_at).toLocaleString("ru-RU"):"не задано"}</p>
+    {academyCohortPrerequisiteLabels(h).length>0&&<div role="status"><p>Для записи в поток завершите предварительные курсы:</p><ul>{academyCohortPrerequisiteLabels(h).map((label,i)=><li key={h.unmet_prerequisites![i].version_id}>{label}</li>)}</ul></div>}
     <button disabled={busy||h.is_member||!cohortPending.includes(h.id)&&!academyCohortCanJoin(h)} onClick={()=>void joinExactCohort(activeEnrollment,h.id)}>{h.is_member?"Вы уже записаны":cohortPending.includes(h.id)?"Проверить запись в поток":"Записаться в поток"}</button>
    </article>)}
    {cohortPrevious.length>0&&<button disabled={busy} onClick={()=>void changeCohortPage(activeEnrollment,cohortPrevious.at(-1)??"",cohortPrevious.slice(0,-1))}>Предыдущие потоки</button>}

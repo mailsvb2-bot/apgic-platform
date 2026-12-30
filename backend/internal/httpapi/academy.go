@@ -49,6 +49,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	registerAcademyAppeals(mux, store, sessions, sessionConfigErr)
 	registerAcademyEducationalOutcomes(mux, store, sessions, sessionConfigErr)
 	registerAcademySchedules(mux, store, sessions, sessionConfigErr)
+	registerAcademyPrerequisites(mux, store, sessions, sessionConfigErr)
 	registerAcademyCurriculumRequests(mux, store, sessions, sessionConfigErr)
 	registerAcademyPublicationReadback(mux, store, sessions, sessionConfigErr)
 	registerAcademyLearnerAttempts(mux, store, sessions, sessionConfigErr)

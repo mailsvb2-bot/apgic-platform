@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {requireAuthorPrerequisites,prerequisiteIntent,confirmAuthorPrerequisite,type AuthorPrerequisitePage} from "../../../packages/contracts/src/academy-author-prerequisites.ts";
+import {requireAcademyCohortPage,academyCohortCanJoin,academyCohortPrerequisiteLabels} from "../../../packages/contracts/src/academy-cohort-readback.ts";
+const ids=Array.from({length:7},(_,i)=>"00000000-0000-0000-0000-"+String(i+1).padStart(12,"0"));
+const [owner,course,version,priorCourse,priorVersion,enrollment,cohort]=ids;
+const scope={owner,course,version};
+const item={course_id:priorCourse,version_id:priorVersion,title:"Foundation",version_no:1};
+const base:AuthorPrerequisitePage={identity_id:owner,course_id:course,version_id:version,state:"DRAFT",revision:"0".repeat(64),required:[],options:[item]};
+test("author exact rule recovery performs one write, verifies exact set, rejects stale identity",async()=>{
+ const intent=prerequisiteIntent(base,priorVersion,"ADD"),saved={...base,revision:"1".repeat(64),required:[item]};
+ let writes=0,reads=0;
+ const result=await confirmAuthorPrerequisite(scope,intent,async(path,body,expected)=>{assert.equal(expected,owner);assert.match(path,/prerequisites\/confirmed-owner$/);if(body){writes++;assert.deepEqual(body,intent.command);throw Error("lost ACK")}reads++;return saved},()=>true);
+ assert.equal(result?.confirmed,true);assert.equal(writes,1);assert.equal(reads,1);
+ const mismatch=await confirmAuthorPrerequisite(scope,intent,async()=>base,()=>true,true);assert.equal(mismatch?.confirmed,false);
+ await assert.rejects(confirmAuthorPrerequisite(scope,intent,async()=>{throw Object.assign(Error("stale"),{status:409})},()=>true),{status:409});
+ assert.throws(()=>requireAuthorPrerequisites({...base,identity_id:priorCourse},scope),{status:403});
+ assert.throws(()=>requireAuthorPrerequisites({...base,options:[{...item,course_id:course}]},scope));
+ assert.throws(()=>requireAuthorPrerequisites({...base,options:[item,item]},scope));
+ assert.throws(()=>prerequisiteIntent({...base,state:"PUBLISHED"},priorVersion,"ADD"));
+});
+test("learner unmet exact version blocks join and displays only canonical prerequisites",()=>{
+ const row={id:cohort,version_id:version,label:"Group",capacity:3,members:0,can_join:false,starts_at:new Date(Date.now()+3600000).toISOString(),unmet_prerequisites:[item]};
+ const page={identity_id:owner,enrollment_id:enrollment,version_id:version,cohorts:[row]},learner={owner,enrollment,version};
+ assert.equal(academyCohortCanJoin(requireAcademyCohortPage(page,learner).cohorts[0]),false);
+ assert.deepEqual(academyCohortPrerequisiteLabels(row),["Foundation · версия 1"]);
+ assert.throws(()=>requireAcademyCohortPage({...page,cohorts:[{...row,can_join:true}]},learner));
+ assert.throws(()=>requireAcademyCohortPage({...page,cohorts:[{...row,unmet_prerequisites:[{...item,version_id:version}]}]},learner));
+ assert.equal(academyCohortCanJoin({...row,can_join:true,unmet_prerequisites:[]}),true);
+});
