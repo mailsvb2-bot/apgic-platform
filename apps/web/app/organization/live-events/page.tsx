@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {requireLiveEntryGrant} from "../../../../../packages/contracts/src/free-live-entry";
-import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
+import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
 import type {LiveAttendanceSummary} from "../../../../../packages/contracts/src/r9-live-events";
 
 type MediaGrant={join_url:string;expires_at:string;role:string};
@@ -13,6 +13,7 @@ function ownerPath(organization:string){return `/v1/organizations/${encodeURICom
 function eventAction(id:string,action:string){return `/v1/live-events/${encodeURIComponent(id)}/${action}/owner-v1`;}
 function ownerHeaders(scope:OrganizerScope){return {"X-Live-Identity":scope.identity,"X-Live-Organization":scope.organization};}
 function validateGrant(grant:MediaGrant){try{requireLiveEntryGrant(grant,"host");return true;}catch{return false;}}
+type LifecycleAttempt={scope:OrganizerScope;event:LiveEvent;target:string};
 type Organization = { id: string; name: string };
 type Product = { id: string; name: string; status: string };
 type EventState = "DRAFT" | "PUBLISHED" | "LIVE" | "COMPLETED" | "CANCELLED";
@@ -75,9 +76,11 @@ export default function ManageLiveEvents() {
   const positionRef=useRef<OrganizerPosition>(firstOrganizerPosition()),readEpoch=useRef(0);
   const [position,setPosition]=useState<OrganizerPosition>(firstOrganizerPosition),[nextCursor,setNextCursor]=useState("");
   const scopeRef=useRef<OrganizerScope|null>(null),generation=useRef(0),activeOrg=useRef(""),working=useRef(false);
+  const pendingLifecycle=useRef<LifecycleAttempt|null>(null);
+  const [unconfirmedLifecycle,setUnconfirmedLifecycle]=useState<LifecycleAttempt|null>(null);
   const pendingCreate=useRef<{scope:OrganizerScope;body:string;key:string}|null>(null);
   const clearPrivate=useCallback(()=>{
-    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
+    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;pendingLifecycle.current=null;setUnconfirmedLifecycle(null);positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
     setScope(null);setBusy(false);setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});setProducts([]);setProduct("");setProductOrg("");setNotice("");setError("");
     setTitle("");setDescription("");setStart("");setDuration(60);setCapacity(25);setPaid(false);setPrice("");
   },[]);
@@ -135,9 +138,9 @@ export default function ManageLiveEvents() {
     const timer=window.setInterval(()=>setHostGrants(old=>Object.fromEntries(Object.entries(old).filter(([,grant])=>validateGrant(grant)))),1000);
     return()=>window.clearInterval(timer);
   },[hostGrants]);
-  function begin(item?:LiveEvent){
+  function begin(item?:LiveEvent,verifyPending=false){
     const known=scopeRef.current;
-    if(!known||known.organization!==org||working.current||document.visibilityState!=="visible"||(item&&item.organization_id!==known.organization))return null;
+    if(!known||known.organization!==org||working.current||(pendingLifecycle.current&&!verifyPending)||document.visibilityState!=="visible"||(item&&item.organization_id!==known.organization))return null;
     working.current=true;setBusy(true);setError("");setNotice("");
     const current=()=>scopeRef.current===known&&generation.current===known.generation&&document.visibilityState==="visible";
     const read=<T,>(path:string,init:RequestInit={})=>request<T>(path,{...init,headers:{...init.headers,...ownerHeaders(known)}});
@@ -240,13 +243,58 @@ export default function ManageLiveEvents() {
       if(op.current()){if(stats.event_id!==item.id)throw Error("Посещаемость не подтверждена.");setAttendance(x=>({...x,[item.id]:stats}));}
     }catch(e){op.fail(e)}finally{op.done()}
   }
+  function clearEventCapabilities(){
+    setHostGrants({});setParticipants({});setMediaPrepared({});setAttendance({});
+  }
+  async function changeFreeLifecycle(item:LiveEvent,action:string,readOnly=false){
+    const op=begin(item,readOnly);if(!op)return;
+    const existing=pendingLifecycle.current;
+    try{
+      const target=freeOrganizerTarget(item,action);
+      if(!readOnly&&(existing||!target))return;
+      const attempt=readOnly?existing:{scope:op.known,event:item,target:target!};
+      if(!attempt||attempt.scope!==op.known||attempt.event.id!==item.id||!op.current())return;
+      // Suppress stale media capabilities as soon as the mutation is in doubt.
+      // No automatic repeat of the POST or external media lifecycle.
+      pendingLifecycle.current=attempt;setUnconfirmedLifecycle(attempt);clearEventCapabilities();
+      let updated:LiveEvent|undefined;
+      if(!readOnly){
+        try{
+          updated=requireFreeOrganizerTransition(await op.read<unknown>(eventAction(item.id,action),{method:"POST",signal:AbortSignal.timeout(15000)}),attempt.event,attempt.target);
+        }catch(error){
+          if(!op.current())return;
+          if(!uncertainOrganizerTransition(error)){
+            pendingLifecycle.current=null;setUnconfirmedLifecycle(null);throw error;
+          }
+        }
+      }
+      if(!op.current())return;
+      if(!updated){
+        const selected=organizerPagePath(op.known.organization,{after:"",previous:[],selected:item.id});
+        updated=readFreeOrganizerTransition(await op.read<unknown>(selected,{signal:AbortSignal.timeout(15000)}),attempt.event,op.known.identity,attempt.target);
+      }
+      if(!op.current())return;
+      pendingLifecycle.current=null;setUnconfirmedLifecycle(null);
+      setItems(previous=>previous.map(row=>row.id===updated!.id?updated!:row));
+      setNotice(`«${updated.title}»: состояние ${updated.state} подтверждено сервером.`);
+    }catch(error){
+      if(!op.current())return;
+      if(pendingLifecycle.current){
+        const status=(error as {status?:number})?.status;
+        if(status===401||status===403||status===404){op.fail(error);return;}
+        setError("Изменение мероприятия не подтверждено. Проверьте состояние того же мероприятия, не повторяя действие.");
+      }else op.fail(error);
+    }finally{op.done()}
+  }
   async function change(item:LiveEvent,action:string){
+    if(pendingLifecycle.current)return;
+    if(freeOrganizerTarget(item,action))return changeFreeLifecycle(item,action);
     const op=begin(item);if(!op)return;
     try{
       const updated=await op.read<LiveEvent>(eventAction(item.id,action),{method:"POST"});
       if(!op.current())return;
       if(updated.id!==item.id||updated.organization_id!==org)throw Error("Изменение мероприятия не подтверждено.");
-      setHostGrants({});setParticipants({});setMediaPrepared({});setAttendance({});
+      clearEventCapabilities();
       setNotice(`«${updated.title}»: состояние ${updated.state} подтверждено сервером.`);
       await refresh(op.known);
     }catch(e){op.fail(e)}finally{op.done()}
@@ -272,10 +320,10 @@ export default function ManageLiveEvents() {
       </label>}
       <h2>Ваши мероприятия</h2>
       {scope&&(position.selected||position.previous.length>0||nextCursor)&&<nav aria-label="Страницы мероприятий" className="live-action-row">
-       {position.selected?<button type="button" disabled={busy} onClick={()=>void movePage(firstOrganizerPosition())}>Вернуться к списку мероприятий</button>:<>
+       {position.selected?<button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void movePage(firstOrganizerPosition())}>Вернуться к списку мероприятий</button>:<>
         <span>Страница {position.previous.length+1}</span>
-        {position.previous.length>0&&<button type="button" disabled={busy} onClick={()=>void movePage({after:position.previous.at(-1)??"",previous:position.previous.slice(0,-1),selected:""})}>Предыдущие мероприятия</button>}
-        {nextCursor&&<button type="button" disabled={busy} onClick={()=>void movePage({after:nextCursor,previous:[...position.previous,position.after],selected:""})}>Следующие мероприятия</button>}
+        {position.previous.length>0&&<button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void movePage({after:position.previous.at(-1)??"",previous:position.previous.slice(0,-1),selected:""})}>Предыдущие мероприятия</button>}
+        {nextCursor&&<button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void movePage({after:nextCursor,previous:[...position.previous,position.after],selected:""})}>Следующие мероприятия</button>}
        </>}
       </nav>}
 
@@ -289,23 +337,25 @@ export default function ManageLiveEvents() {
         return <li key={item.id} className="live-event-card">
           <h3><Link href={`/live-events/${encodeURIComponent(item.id)}`}>{item.title}</Link></h3>
           <p>Состояние: <strong>{item.state}</strong></p>
+          {unconfirmedLifecycle?.event.id===item.id&&<div role="status"><p>Последнее сохранённое состояние. Новое пока не подтверждено.</p>
+            <button type="button" disabled={busy} onClick={()=>void changeFreeLifecycle(item,"",true)}>Проверить состояние мероприятия</button></div>}
           <p>Начало: {new Date(item.starts_at).toLocaleString("ru-RU")}</p>
           <p>Зарегистрировано: {item.registered} из {item.capacity}</p>
           {paidEvent && <p role="status">Стоимость: {new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(item.price_minor/100)}. {blocked?"Оплата и резервирование недоступны.":"Только временное резервирование мест; оплата, регистрация и эфир недоступны."} Резервов: {item.reserved||0}.</p>}
           <div className="live-action-row">
-            {blocked && item.state==="DRAFT" && item.reservation_release_available && <button type="button" disabled={busy} onClick={()=>void change(item,"enable-reservation-only")}>Разрешить только временное резервирование (без оплаты)</button>}
+            {blocked && item.state==="DRAFT" && item.reservation_release_available && <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void change(item,"enable-reservation-only")}>Разрешить только временное резервирование (без оплаты)</button>}
             {!blocked && (item.state==="DRAFT"||item.state==="PUBLISHED"||item.state==="LIVE") &&
-             <button type="button" disabled={busy} onClick={()=>void prepareMedia(item)}>Проверить и привязать UCR-комнату</button>}
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void prepareMedia(item)}>Проверить и привязать UCR-комнату</button>}
             {!paidEvent && (item.state==="PUBLISHED"||item.state==="LIVE") &&
-             <button type="button" disabled={busy} onClick={()=>void hostJoin(item)}>Войти ведущим</button>}
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void hostJoin(item)}>Войти ведущим</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE"||item.state==="COMPLETED") &&
-             <button type="button" disabled={busy} onClick={()=>void inspectAttendance(item,true)}>Обновить посещаемость из UCR</button>}
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void inspectAttendance(item,true)}>Обновить посещаемость из UCR</button>}
             {(item.state==="PUBLISHED"||item.state==="LIVE") &&
-             <button type="button" disabled={busy} onClick={()=>void loadParticipants(item)}>Управление участниками</button>}
-            {next && <button type="button" disabled={busy} onClick={() => void change(item, next.action)}>{next.label}</button>}
-            <button type="button" disabled={busy} onClick={() => void inspectAttendance(item)}>Посещаемость</button>
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void loadParticipants(item)}>Управление участниками</button>}
+            {next && <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={() => void change(item, next.action)}>{next.label}</button>}
+            <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={() => void inspectAttendance(item)}>Посещаемость</button>
             {(item.state === "DRAFT" || item.state === "PUBLISHED" || item.state === "LIVE") &&
-              <button type="button" disabled={busy||(paidEvent&&item.registered>0&&!item.paid_cancel_available)} onClick={() => void change(item, "cancel")}>Отменить мероприятие</button>}
+              <button type="button" disabled={busy||!!unconfirmedLifecycle||(paidEvent&&item.registered>0&&!item.paid_cancel_available)} onClick={() => void change(item, "cancel")}>Отменить мероприятие</button>}
           </div>
           {paidEvent&&item.registered>0&&item.state==="PUBLISHED"&&<p>Отмена оплаченного мероприятия возможна только до окна подключения (за 15 минут до начала) при отсутствии подтверждённого участия. {item.paid_cancel_available?"При отмене будут запрошены полные возвраты по исходным платежам.":"Автоматическая отмена пока недоступна."}</p>}
           {paidEvent&&item.state==="CANCELLED"&&<div role="status"><p>Мероприятие отменено в APGIC. Закрытие внешней медиакомнаты отдельно не подтверждено.</p>
@@ -314,13 +364,13 @@ export default function ManageLiveEvents() {
             <p>Регистраций в списке: {participants[item.id].length}</p>
             {participants[item.id].map(identity=><div key={identity} className="live-action-row">
              <code>{identity}</code>
-             <button type="button" disabled={busy} onClick={()=>void moderate(item,identity,"mute")}>Отключить микрофон</button>
-             <button type="button" disabled={busy} onClick={()=>void moderate(item,identity,"remove")}>Удалить из эфира</button>
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void moderate(item,identity,"mute")}>Отключить микрофон</button>
+             <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void moderate(item,identity,"remove")}>Удалить из эфира</button>
             </div>)}
            </div>}
           {mediaPrepared[item.id]&&<p role="status">UCR-медиасервис подтвердил комнату.</p>}
           {hostGrants[item.id]&&validateGrant(hostGrants[item.id])&&<p role="status">
-            <button type="button" disabled={busy} onClick={()=>void openHostMedia(item,hostGrants[item.id])}>
+            <button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void openHostMedia(item,hostGrants[item.id])}>
               Открыть групповую медиасессию ведущего
             </button>
           </p>}
@@ -349,7 +399,7 @@ export default function ManageLiveEvents() {
           <label>Стоимость участия, ₽<input required inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
           <p>Используйте отдельный продукт, не связанный с курсом, консультацией или другим активным мероприятием. Цена закрепляется за этим черновиком. Деньги не списываются, место не резервируется, публикация недоступна.</p>
         </>}
-        <button disabled={busy || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
+        <button disabled={busy || !!unconfirmedLifecycle || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
       </form>
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}

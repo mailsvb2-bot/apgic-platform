@@ -22,3 +22,30 @@ export function requireOrganizerPage<T extends OrganizerEventIdentity>(data:unkn
  if(row.next_cursor!==undefined&&(row.events.length!==organizerPageLimit||row.next_cursor!==row.events.at(-1)?.id))throw Error("Продолжение списка не подтверждено.");
  return row;
 }
+
+// A confirmed free-event episode is local APGIC business state, not proof of
+// an actual media session. The immutable event ID and time range bind recovery
+// to the same event; a different/successor state never substitutes for the target.
+export type OrganizerLifecycleEvent=OrganizerEventIdentity&{ends_at:string;price_minor:number;state:string};
+const freeTargets:Record<string,string>={publish:"PUBLISHED",start:"LIVE",complete:"COMPLETED",cancel:"CANCELLED"};
+export function freeOrganizerTarget(event:OrganizerLifecycleEvent,action:string):string|undefined{
+ if(event.price_minor!==0)return undefined;
+ if(action==="cancel"&&["DRAFT","PUBLISHED","LIVE"].includes(event.state))return freeTargets.cancel;
+ if(action==="publish"&&event.state==="DRAFT"||action==="start"&&event.state==="PUBLISHED"||action==="complete"&&event.state==="LIVE")return freeTargets[action];
+}
+export function uncertainOrganizerTransition(error:unknown):boolean{
+ const status=(error as {status?:number}|null)?.status;
+ return status===undefined||status===408||status>=500&&status<=599;
+}
+export function requireFreeOrganizerTransition<T extends OrganizerLifecycleEvent>(data:unknown,event:T,target:string):T{
+ const row=data as T|null;
+ if(!row||row.id!==event.id||row.organization_id!==event.organization_id||row.price_minor!==0||row.state!==target||
+ !Number.isFinite(Date.parse(event.starts_at))||!Number.isFinite(Date.parse(event.ends_at))||
+ Date.parse(row.starts_at)!==Date.parse(event.starts_at)||Date.parse(row.ends_at)!==Date.parse(event.ends_at))throw Error("Новое состояние этого мероприятия не подтверждено.");
+ return row;
+}
+export function readFreeOrganizerTransition<T extends OrganizerLifecycleEvent>(data:unknown,event:T,identity:string,target:string):T{
+ if(!uuid.test(identity)||event.price_minor!==0)throw Error("Владелец и мероприятие не подтверждены.");
+ const page=requireOrganizerPage<T>(data,event.organization_id,identity,event.id);
+ return requireFreeOrganizerTransition(page.events[0],event,target);
+}
