@@ -772,6 +772,27 @@ paths:
         '403': { description: Expected owner changed or continuation lacks owner fence }
         '404': { description: Course or cursor not visible to current author }
         '503': { description: Canonical owner unavailable }
+  /v1/academy/author/report:
+    get:
+      operationId: readAcademyAuthorReportPage
+      summary: Read bounded results and exact all-course teaching totals for the signed author
+      description: One read-only repeatable-read Academy snapshot. Continuation requires exact expected owner. Gross capture evidence remains the existing verified historical projection and is not net income, refunds, commissions or payout.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+        - {name: X-Academy-Identity, in: header, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Private no-store author report with all-owned-course totals and bounded continuation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorReportPage'}
+        '400': {description: Invalid query}
+        '401': {description: Session required}
+        '403': {description: Author or expected owner denied}
+        '404': {description: Cursor not visible to signed author}
+        '503': {description: Owner unavailable}
   /v1/academy/my-enrollments:
     get:
       operationId: readAcademyEnrollmentPage
@@ -6000,6 +6021,49 @@ components:
               access_mode: { type: string, enum: [FREE, PAID] }
               price_minor: { type: integer }
               currency: { type: string, enum: [RUB] }
+    AcademyAuthorReportPage:
+      type: object
+      required: [identity_id, totals, courses, gross_captures, revenue_state]
+      properties:
+        identity_id: {type: string, format: uuid}
+        next_cursor: {type: string, format: uuid}
+        totals:
+          type: object
+          required: [course_count, enrollments, completed, active_access, pending_assessments, passed_assessments]
+          properties:
+            course_count: {type: integer, minimum: 0}
+            enrollments: {type: integer, minimum: 0}
+            completed: {type: integer, minimum: 0}
+            active_access: {type: integer, minimum: 0}
+            pending_assessments: {type: integer, minimum: 0}
+            passed_assessments: {type: integer, minimum: 0}
+        courses:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [course_id, title, enrollments, completed, active_access, pending_assessments, passed_assessments]
+            properties:
+              course_id: {type: string, format: uuid}
+              title: {type: string}
+              enrollments: {type: integer, minimum: 0}
+              completed: {type: integer, minimum: 0}
+              active_access: {type: integer, minimum: 0}
+              pending_assessments: {type: integer, minimum: 0}
+              passed_assessments: {type: integer, minimum: 0}
+        gross_captures:
+          type: array
+          items:
+            type: object
+            required: [course_id, currency, captured_count, captured_gross_minor, active_count, active_gross_minor]
+            properties:
+              course_id: {type: string, format: uuid}
+              currency: {type: string}
+              captured_count: {type: integer, minimum: 0}
+              captured_gross_minor: {type: integer, minimum: 0}
+              active_count: {type: integer, minimum: 0}
+              active_gross_minor: {type: integer, minimum: 0}
+        revenue_state: {type: string}
     AcademyAuthorCoursePage:
       type: object
       required: [identity_id, courses]

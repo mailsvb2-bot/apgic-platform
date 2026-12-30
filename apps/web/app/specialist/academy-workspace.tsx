@@ -1,11 +1,12 @@
 "use client";
 
 import {useCallback,useEffect,useRef,useState} from "react";
+import {requireAcademyAuthorReport,type AcademyAuthorReport} from "../../../../packages/contracts/src/academy-author-report";
 
 type Course={id:string;title:string;state:string;version_id?:string;version_no:number};
 const courseStatus=(state:string)=>state==="PUBLISHED"?"Опубликован":state==="DRAFT"?"Черновик":state;
 const academyCourseURL=(course:Course)=>course.version_id?`/academy?tab=courses&course_id=${encodeURIComponent(course.id)}&version_id=${encodeURIComponent(course.version_id)}`:"/academy?tab=courses";
-type Report={courses:Array<{course_id:string;title:string;enrollments:number;completed:number;pending_assessments:number;passed_assessments:number}>;gross_captures:Array<{course_id:string;currency:string;captured_count:number;captured_gross_minor:number;active_count:number;active_gross_minor:number}>;revenue_state:string};
+
 
 async function getAcademy<T>(path:string,signal:AbortSignal):Promise<T>{
  const response=await fetch(path,{credentials:"same-origin",cache:"no-store",signal,headers:{"Accept":"application/json"}});
@@ -18,7 +19,7 @@ async function getAcademy<T>(path:string,signal:AbortSignal):Promise<T>{
 // existing owners; this is a read-only navigation and status surface.
 export function SpecialistAcademyWorkspace(){
  const [courses,setCourses]=useState<Course[]>([]);
- const [report,setReport]=useState<Report|null>(null);
+ const [report,setReport]=useState<AcademyAuthorReport|null>(null);
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  // Account/session changes must never leave the previous specialist's course,
@@ -34,12 +35,12 @@ export function SpecialistAcademyWorkspace(){
   setNotice("");
   try{
    const [owned,summary]=await Promise.all([
-    getAcademy<{courses:Course[]}>("/v1/academy/my-courses",request.signal),
-    getAcademy<Report>("/v1/academy/author/report",request.signal)
+    getAcademy<{courses:Course[];identity_id?:string}>("/v1/academy/my-courses",request.signal),
+    getAcademy<unknown>("/v1/academy/author/report",request.signal)
    ]);
    if(request.signal.aborted)return;
    setCourses(owned.courses);
-   setReport(summary);
+   setReport(requireAcademyAuthorReport(summary,owned.identity_id));
   }catch(error){
    if(request.signal.aborted)return;
    setCourses([]);
@@ -51,9 +52,12 @@ export function SpecialistAcademyWorkspace(){
  },[]);
  useEffect(()=>{
   void refresh();
-  return ()=>{activeRequest.current?.abort();activeRequest.current=null};
+  const changed=()=>void refresh();
+  const visibility=()=>{if(document.visibilityState==="visible")void refresh();else{activeRequest.current?.abort();setCourses([]);setReport(null);}};
+  window.addEventListener("apgic:client-session-established",changed);document.addEventListener("visibilitychange",visibility);
+  return ()=>{activeRequest.current?.abort();activeRequest.current=null;window.removeEventListener("apgic:client-session-established",changed);document.removeEventListener("visibilitychange",visibility);};
  },[refresh]);
- const pending=report?.courses.reduce((sum,c)=>sum+c.pending_assessments,0)??0;
+ const pending=report?.totals?.pending_assessments??report?.courses.reduce((sum,c)=>sum+c.pending_assessments,0)??0;
  return <section className="how-section" id="specialist-academy" aria-labelledby="specialist-academy-title">
   <p className="section-kicker">Academy · Преподавание</p>
   <h2 id="specialist-academy-title">Мои курсы и ученики</h2>
@@ -65,16 +69,18 @@ export function SpecialistAcademyWorkspace(){
    <button type="button" onClick={()=>void refresh()} disabled={busy}>Обновить данные</button>
   </div>
   <div className="how-grid specialist-grid">
-   <article className="panel specialist-academy-course-panel"><h3>Мои курсы <small>{report===null?"—":courses.length}</small></h3>
+   <article className="panel specialist-academy-course-panel"><h3>Мои курсы <small>{report===null?"—":report.totals?.course_count??courses.length}</small></h3>
     <ul className="specialist-academy-course-list">{courses.map(c=><li key={c.id}>
       <div><strong>{c.title}</strong><span>Версия {c.version_no} · {courseStatus(c.state)}</span></div>
       <a href={academyCourseURL(c)} aria-label={`Открыть курс ${c.title}, версия ${c.version_no}`}>Открыть →</a>
     </li>)}</ul>
     {report!==null&&courses.length===0&&<p>Курсы пока не созданы.</p>}
+    {report?.totals&&report.totals.course_count>courses.length&&<p>Показана первая страница. <a href="/academy?tab=courses">Открыть все курсы →</a></p>}
    </article>
    <article className="panel specialist-academy-summary"><h3>Мои ученики</h3>
-    <p>Зачислено: {report?.courses.reduce((s,c)=>s+c.enrollments,0)??"—"}</p>
-    <p>Завершили: {report?.courses.reduce((s,c)=>s+c.completed,0)??"—"}</p>
+    <p>Зачислено: {report?.totals?.enrollments??report?.courses.reduce((s,c)=>s+c.enrollments,0)??"—"}</p>
+    <p>Завершили: {report?.totals?.completed??report?.courses.reduce((s,c)=>s+c.completed,0)??"—"}</p>
+    {report&&!report.totals&&<p>Только доступная страница, общий итог не подтверждён.</p>}
     <a href="/academy?tab=reports">Ученики и результаты →</a>
    </article>
    <article className="panel specialist-academy-summary"><h3>Проверки и оплаты</h3>

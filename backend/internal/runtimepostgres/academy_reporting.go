@@ -13,22 +13,22 @@ import (
 // remain counted, but revoked enrollment cannot inflate active access or the
 // instructor's pending grading queue.
 const academyAuthorCourseMetricsQuery = `SELECT c.id::text, c.title,
- COUNT(DISTINCT e.id),
- COUNT(DISTINCT e.id) FILTER (WHERE e.state='COMPLETED'),
+ COUNT(DISTINCT e.id) AS enrollments,
+ COUNT(DISTINCT e.id) FILTER (WHERE e.state='COMPLETED') AS completed,
  COUNT(DISTINCT e.id) FILTER (
    WHERE e.state IN ('ACTIVE','COMPLETED')
-     AND academy_entitlement_is_active(e.entitlement_id)),
+     AND academy_entitlement_is_active(e.entitlement_id)) AS active_access,
  COUNT(DISTINCT a.id) FILTER (
    WHERE a.result='PENDING' AND e.state='ACTIVE'
-     AND academy_entitlement_is_active(e.entitlement_id)),
- COUNT(DISTINCT a.id) FILTER (WHERE a.result='PASSED')
+     AND academy_entitlement_is_active(e.entitlement_id)) AS pending_assessments,
+ COUNT(DISTINCT a.id) FILTER (WHERE a.result='PASSED') AS passed_assessments
  FROM academy_courses c
  LEFT JOIN academy_course_versions v ON v.course_id=c.id
  LEFT JOIN academy_enrollments e ON e.version_id=v.id
  LEFT JOIN academy_attempts a ON a.enrollment_id=e.id
- WHERE c.author_id=$1::uuid
- GROUP BY c.id,c.title,c.created_at
- ORDER BY c.created_at DESC LIMIT 100`
+ WHERE c.author_id=$1::uuid`
+
+const academyAuthorCourseMetricsGroup = ` GROUP BY c.id,c.title,c.created_at`
 
 // Captured payments and current enrolled access are distinct. A terminal
 // Academy enrollment must not appear actionable merely because its original
@@ -69,11 +69,17 @@ const academyAuthorCapturedGrossQuery = `SELECT c.id::text, o.currency,
 // amounts are verified gross captures for the exact order product, not income.
 // A read-only repeatable-read transaction keeps metrics and captures coherent.
 func (c *Checker) AcademyAuthorReport(author string) (academy.AuthorReport, error) {
+	return c.AcademyAuthorReportPage(author, "", 100)
+}
+
+// AcademyAuthorReportPage returns exact full teaching totals and a bounded course page.
+// Both are derived from the same existing author-owned metric projection and snapshot.
+func (c *Checker) AcademyAuthorReportPage(author, after string, limit int) (academy.AuthorReport, error) {
 	if c == nil || c.db == nil {
 		return academy.AuthorReport{}, academy.ErrUnavailable
 	}
-	if author == "" {
-		return academy.AuthorReport{}, academy.ErrDenied
+	if !academyMediaUUID(author) || (after != "" && !academyMediaUUID(after)) || limit < 1 || limit > 100 {
+		return academy.AuthorReport{}, academy.ErrInvalid
 	}
 	ctx, cancel := academyContext()
 	defer cancel()
@@ -83,12 +89,34 @@ func (c *Checker) AcademyAuthorReport(author string) (academy.AuthorReport, erro
 	}
 	defer tx.Rollback()
 
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities i WHERE id=$1::uuid AND NOT apgic_account_restricted(i.id) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))`, author).Scan(&allowed)
+	if err != nil {
+		return academy.AuthorReport{}, err
+	}
+	if !allowed {
+		return academy.AuthorReport{}, academy.ErrDenied
+	}
+	if after != "" {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_courses WHERE id=$2::uuid AND author_id=$1::uuid)`, author, after).Scan(&allowed); err != nil {
+			return academy.AuthorReport{}, err
+		}
+		if !allowed {
+			return academy.AuthorReport{}, academy.ErrNotFound
+		}
+	}
+	totals := academy.AuthorReportTotals{}
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(enrollments),0),coalesce(sum(completed),0),coalesce(sum(active_access),0),coalesce(sum(pending_assessments),0),coalesce(sum(passed_assessments),0) FROM (`+academyAuthorCourseMetricsQuery+academyAuthorCourseMetricsGroup+`) all_owned`, author).Scan(&totals.CourseCount, &totals.Enrollments, &totals.Completed, &totals.ActiveAccess, &totals.PendingAssessments, &totals.PassedAssessments)
+	if err != nil {
+		return academy.AuthorReport{}, err
+	}
 	report := academy.AuthorReport{
+		IdentityID: author, Totals: &totals,
 		Courses:       []academy.CourseReport{},
 		GrossCaptures: []academy.CapturedGrossEvidence{},
 		RevenueState:  academy.RevenueGrossOnly,
 	}
-	rows, err := tx.QueryContext(ctx, academyAuthorCourseMetricsQuery, author)
+	rows, err := tx.QueryContext(ctx, academyAuthorCourseMetricsQuery+` AND ($2='' OR (c.created_at,c.id)<(SELECT a.created_at,a.id FROM academy_courses a WHERE a.id=NULLIF($2,'')::uuid AND a.author_id=$1::uuid))`+academyAuthorCourseMetricsGroup+` ORDER BY c.created_at DESC,c.id DESC LIMIT $3`, author, after, limit+1)
 	if err != nil {
 		return academy.AuthorReport{}, err
 	}
@@ -107,6 +135,10 @@ func (c *Checker) AcademyAuthorReport(author string) (academy.AuthorReport, erro
 		return academy.AuthorReport{}, err
 	}
 	rows.Close()
+	if len(report.Courses) > limit {
+		report.Courses = report.Courses[:limit]
+		report.NextCursor = report.Courses[limit-1].CourseID
+	}
 
 	// An entitlement product_ref alone is not proof of a course sale. Require
 	// the immutable canonical order's product_id to match the course product.

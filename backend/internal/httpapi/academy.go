@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 )
 
 type academyStore interface {
@@ -728,6 +729,54 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		author, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		expected := r.Header.Values("X-Academy-Identity")
+		if len(expected) > 1 || (len(expected) == 1 && expected[0] != author) {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		for k, v := range query {
+			if (k != "after" && k != "limit") || len(v) != 1 || v[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		after, limit := query.Get("after"), 100
+		if raw := query.Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if after != "" && len(expected) != 1 {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		if limit < 1 || limit > 100 || (after != "" && !academyUUID(after)) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if reporter, ok := store.(interface {
+			AcademyAuthorReportPage(string, string, int) (academy.AuthorReport, error)
+		}); ok {
+			report, e := reporter.AcademyAuthorReportPage(author, after, limit)
+			if e != nil {
+				academyHTTPError(w, r, e)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			writeJSON(w, http.StatusOK, report)
+			return
+		}
+		if len(query) > 0 {
+			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
 		reporter, ok := store.(interface {
