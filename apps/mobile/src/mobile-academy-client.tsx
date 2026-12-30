@@ -3,7 +3,8 @@ import {openNativeAcademyHistoryExport} from "./native-academy-history-export.ts
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
-import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
+import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback} from "./mobile-academy-session.ts";
+import {confirmAcademyLesson} from "../../../packages/contracts/src/academy-lesson-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../packages/contracts/src/academy-cohort-readback.ts";
@@ -415,6 +416,16 @@ export function AcademySurface(){
    closeChangedLearning(error);throw error;
   }
  };
+ const completeLesson=async(enrolled:NativeAcademyEnrollment,lesson:NativeAcademyLesson)=>{
+  const owner=enrollmentOwner.current;if(!owner||!(lesson.kind==="READING"||lesson.kind==="VIDEO"))return;
+  const epoch=projectionEpoch.current,current=()=>epoch===projectionEpoch.current&&AppState.currentState==="active";
+  try{
+   const result=await confirmAcademyLesson(owner,enrolled,{id:lesson.id,kind:lesson.kind},current,()=>readLearning(enrolled),(path,expected)=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,"POST",fetch,canonicalAPGICOrigin,undefined,signal,{"X-Academy-Identity":expected},"error"),15000));
+   if(!result||!current())return;
+   applyLearning(result.projection);
+   setStatus(result.confirmed?(lesson.kind==="VIDEO"?"Изучение видеоматериалов подтверждено.":"Чтение подтверждено."):"Завершение урока ещё не подтверждено сервером.");
+  }catch(error){if(current()){closeChangedLearning(error);throw error;}}
+ };
  const finishCourse=async(enrolled:NativeAcademyEnrollment,readOnly=false)=>{
   if(!enrollmentOwner.current)return;
   const epoch=projectionEpoch.current;
@@ -733,19 +744,8 @@ export function AcademySurface(){
      </View>}
     {(lesson.kind==="READING"||lesson.kind==="VIDEO")&&lesson.available!==false&&!lesson.completed&&<View style={{gap:6}}>
      {lesson.kind==="VIDEO"&&<Text>После полного получения всех видео подтвердите изучение. Перемотка сама по себе не засчитывает недоставленные фрагменты.</Text>}
-     <Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
-      onPress={()=>void act(()=>mutateLearning(selected,signal=>academyRequest<{state:string}>(
-       nativeAcademyLessonCompletionPath(selected.id,lesson.id),"POST",fetch,canonicalAPGICOrigin,undefined,signal),(_,projection)=>{
-       const confirmed=projection.lessons.some(item=>item.id===lesson.id&&item.completed===true);
-       setStatus(confirmed?(lesson.kind==="VIDEO"?"Изучение видеоматериалов подтверждено.":"Чтение подтверждено."):"Завершение урока ещё не подтверждено сервером.");
-      },(error,projection)=>{
-       if(projection.lessons.some(item=>item.id===lesson.id&&item.completed===true)){
-        setStatus(lesson.kind==="VIDEO"?"Изучение видеоматериалов подтверждено.":"Чтение подтверждено.");return;
-       }
-       setStatus(lesson.kind==="VIDEO"&&error instanceof AcademyAccessError&&error.status===403
-        ?"Изучение не подтверждено. Убедитесь, что все видео урока полностью получены, и повторите проверку."
-        :error instanceof Error?error.message:"Завершение урока не подтверждено.");
-      }))}><Text>{lesson.kind==="VIDEO"?"Подтвердить изучение видео":"Отметить прочитанным"}</Text></Pressable>
+     <Pressable accessibilityRole="button" disabled={busy||!enrollmentOwner.current} style={{minHeight:48,justifyContent:"center"}}
+      onPress={()=>void act(()=>completeLesson(selected,lesson))}><Text>{lesson.kind==="VIDEO"?"Подтвердить изучение видео":"Отметить прочитанным"}</Text></Pressable>
      </View>}
    </View>)}
    <Text>Выполнено уроков: {enrollmentProgress?.completed??lessons.filter(lesson=>lesson.completed===true).length} из {enrollmentProgress?.total??lessons.length}.</Text>{enrollmentProgress&&<Text>{academyProgressLabel(enrollmentProgress)}</Text>}

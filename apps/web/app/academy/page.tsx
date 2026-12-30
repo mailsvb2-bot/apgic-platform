@@ -15,6 +15,7 @@ import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyO
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
+import {confirmAcademyLesson} from "../../../../packages/contracts/src/academy-lesson-completion";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,academyReviewReceiptMatches,academyReviewPath,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
 import {readAcademyCatalogPage,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
@@ -764,6 +765,19 @@ export default function AcademyPage(){
   }
   return result;
  }
+ async function completeLesson(item:Enrollment,lesson:Lesson){
+  const owner=enrollmentOwner.current;if(!owner||completionLock.current||!(lesson.kind==="READING"||lesson.kind==="VIDEO"))return;
+  completionLock.current=true;setBusy(true);setNotice("");
+  const epoch=projectionEpoch.current,identity=identityEpoch.current,navigation=navigationEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&navigation===navigationEpoch.current&&projection.current?.kind==="learner"&&projection.current.id===item.id&&projection.current.version===item.version_id;
+  try{
+   const result=await confirmAcademyLesson(owner,item,{id:lesson.id,kind:lesson.kind},current,()=>readLearningProjection(item),(path,expected)=>api<unknown>(path,{},{"X-Academy-Identity":expected},AbortSignal.timeout(15000),"error"));
+   if(!result||!current())return;
+   applyLearning(result.projection);
+   setNotice(result.confirmed?(lesson.kind==="VIDEO"?"Изучение видеоматериалов подтверждено.":"Чтение подтверждено."):"Завершение урока ещё не подтверждено сервером.");
+  }catch(error){if(current()){closeChangedLearning(error);setNotice("Не удалось подтвердить урок. Откройте актуальное обучение повторно.");}}
+  finally{completionLock.current=false;setBusy(false);}
+ }
  async function finishCourse(item:Enrollment,readOnly=false){
   if(completionLock.current||!enrollmentOwner.current)return;
   completionLock.current=true;setBusy(true);setNotice("");setCertificate(null);
@@ -1465,9 +1479,7 @@ export default function AcademyPage(){
      {l.kind==="VIDEO"&&<AcademyLessonVideos enrollmentId={activeEnrollment.id} lessonId={l.id} available={l.available!==false}/>}
      {l.kind==="VIDEO"&&l.available!==false&&!l.completed&&<div>
       <p>После полного получения всех видео этого урока подтвердите изучение. Перемотка сама по себе не засчитывает недоставленные фрагменты.</p>
-      <button disabled={busy} onClick={()=>void act(
-       ()=>api(`/v1/academy/enrollments/${activeEnrollment.id}/lessons/${l.id}/complete`,{}),
-       async()=>{const current=await loadLearning(activeEnrollment);if(current)setNotice(current.lessons.some(lesson=>lesson.id===l.id&&lesson.completed===true)?"Изучение видеоматериалов подтверждено.":"Завершение урока ещё не подтверждено сервером.")})}>
+      <button disabled={busy||!enrollmentOwner.current} onClick={()=>void completeLesson(activeEnrollment,l)}>
        Подтвердить изучение видео
       </button>
      </div>}
@@ -1509,9 +1521,7 @@ export default function AcademyPage(){
        </form>}
       </>}
      </section>}
-     {l.available!==false&&l.kind==="READING"&&<button disabled={busy||l.completed} onClick={()=>void act(
-      ()=>api(`/v1/academy/enrollments/${activeEnrollment.id}/lessons/${l.id}/complete`,{}),
-      async()=>{await loadLearning(activeEnrollment)})}>Отметить выполнение</button>}
+     {l.available!==false&&l.kind==="READING"&&<button disabled={busy||l.completed||!enrollmentOwner.current} onClick={()=>void completeLesson(activeEnrollment,l)}>Отметить выполнение</button>}
     </article>)}
    </div>
    {activeEnrollment.state==="COMPLETED"?<button disabled={busy} onClick={()=>void finishCourse(activeEnrollment,true)}>Проверить сертификат</button>:

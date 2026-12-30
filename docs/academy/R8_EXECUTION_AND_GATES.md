@@ -44,7 +44,7 @@ All EdTech entities are scoped to the **same APGIC Identity** as Client/Speciali
 | Enroll | POST /v1/academy/courses/{courseID}/enroll | Signed learner, verified ACTIVE matching entitlement |
 | Resume enrollments | GET /v1/academy/my-enrollments | Signed learner |
 | Read lessons | GET /v1/academy/enrollments/{enrollmentID}/learn | Signed learner, active entitlement |
-| Confirm reading | POST /v1/academy/enrollments/{enrollmentID}/lessons/{lessonID}/complete | Signed enrolled learner; assessments require reviewed pass; video self-attestation forbidden |
+| Confirm reading | POST /v1/academy/enrollments/{enrollmentID}/lessons/{lessonID}/complete/confirmed-owner | Signed enrolled learner, exact X-Academy-Identity and current progress readback; legacy route remains compatible; assessments require reviewed pass; video self-attestation forbidden |
 | Submit assessment | POST /v1/academy/enrollments/{enrollmentID}/assessments/{lessonID}/attempts | Signed enrolled learner |
 | Learner attempt outcomes | GET /v1/academy/enrollments/{enrollmentID}/attempts | Signed owner of enrollment; grading status/score only; no instructor evidence |
 | Instructor review queue | GET /v1/academy/review/attempts | Signed course author; raw student answers stay private |
