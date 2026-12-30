@@ -50,6 +50,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	registerAcademyEducationalOutcomes(mux, store, sessions, sessionConfigErr)
 	registerAcademySchedules(mux, store, sessions, sessionConfigErr)
 	registerAcademyCurriculumRequests(mux, store, sessions, sessionConfigErr)
+	registerAcademyPublicationReadback(mux, store, sessions, sessionConfigErr)
 	registerAcademyLearnerAttempts(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/academy/courses", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
@@ -225,6 +226,10 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		reader, ok := store.(interface {
 			AcademyOriginalRightsStatus(string, string, string) (bool, string, error)
 		})
@@ -247,6 +252,10 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		var input struct {

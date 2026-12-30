@@ -9,15 +9,17 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readNativeConsultationPurchases} from "../../mobile/src/native-consultation-purchases.ts";
-import {consultationPurchaseMayOpen,parseClientPersonalView,mergeUpcomingPage} from "../../../packages/contracts/src/client-personal.ts";
-import {readPersonalSessionJSON,readPersonalUpcomingPage,resolvePersonalUpcomingFocus} from "../../mobile/src/client-personal-session.ts";
+import {consultationPurchaseMayOpen,parseClientPersonalView,mergeUpcomingPage,mergeHistoryPage} from "../../../packages/contracts/src/client-personal.ts";
+import {readPersonalSessionJSON,readPersonalUpcomingPage,resolvePersonalUpcomingFocus,readPersonalHistoryPage} from "../../mobile/src/client-personal-session.ts";
 const api=process.env.APGIC_PURCHASE_HISTORY_TEST_ORIGIN, buyers=JSON.parse(process.env.APGIC_PURCHASE_HISTORY_TEST_BUYERS||"[]"),order=process.env.APGIC_PURCHASE_HISTORY_TEST_ORDER,booking=process.env.APGIC_PURCHASE_HISTORY_TEST_BOOKING;
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(buyers.length,2);
-const port=43378,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43379";
+const port=Number(process.env.APGIC_PURCHASE_HISTORY_WEB_PORT||43378),tlsPort=Number(process.env.APGIC_PURCHASE_HISTORY_TLS_PORT||43379);
+assert.ok(Number.isInteger(port)&&port>1024&&port<65536&&Number.isInteger(tlsPort)&&tlsPort>1024&&tlsPort<65536&&port!==tlsPort);
+const base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:"+tlsPort;
 const temp=mkdtempSync(join(tmpdir(),"apg-purchase-history-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
 execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
 const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(resolve=>proxy.listen(43379,"127.0.0.1",resolve));
+await new Promise(resolve=>proxy.listen(tlsPort,"127.0.0.1",resolve));
 const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
 try{
  let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
@@ -27,6 +29,7 @@ try{
   for(const [index,buyer] of buyers.entries()){
    const native=await readNativeConsultationPurchases({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"",()=>true);
    assert.equal(native.identity_id,buyer.identity);
+   let historyTail=null;
    if(index===0){
     assert.equal(native.items.length,2);const paid=native.items.find(row=>row.order_id===order);
     assert.ok(paid);assert.equal(paid.booking_id,booking);assert.equal(paid.consultation_purchase.payment_verified,true);assert.equal(consultationPurchaseMayOpen(paid),"ACTIVE");
@@ -39,6 +42,10 @@ try{
     assert.equal(focused.item.booking_id,booking);assert.equal(focused.item.consultation_purchase.payment_verified,true);
     const continued=await readPersonalUpcomingPage(session,buyer.identity,snapshot.next_upcoming_cursor,()=>true);
     assert.ok(mergeUpcomingPage(snapshot,continued).upcoming.some(x=>x.booking_id===booking));
+    assert.equal(snapshot.history.length,20);assert.ok(snapshot.next_history_cursor);
+    const history=await readPersonalHistoryPage(session,buyer.identity,snapshot.next_history_cursor,()=>true);
+    const allHistory=mergeHistoryPage(snapshot,history,snapshot.next_history_cursor);
+    assert.ok(allHistory.history.length>20);historyTail=history.history[0].booking_id;
    }else assert.equal(native.items.length,0);
    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
     const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
@@ -47,6 +54,13 @@ try{
      await install(buyer);const page=await context.newPage();
      await page.route("**/*",route=>new URL(route.request().url()).hostname==="127.0.0.1"?route.continue():route.abort());
      await page.goto(tlsBase+"/personal");
+     if(index===0){
+      const history=page.locator("section#personal-history");
+      assert.equal(await history.locator(`a[href="/bookings/${historyTail}"]`).count(),0);
+      await history.getByRole("button",{name:"Показать более ранние записи"}).click();
+      await history.locator(`a[href="/bookings/${historyTail}"]`).waitFor();
+      console.log("REAL_WEB_PERSONAL_HISTORY_CONTINUATION_OK",viewport.width);
+     }
      const hub=page.getByRole("region",{name:"Мои покупки"});
      const panel=hub.getByRole("region",{name:"Мои заказы консультаций"});
      await panel.getByRole("button",{name:"Проверить заказы консультаций"}).click();

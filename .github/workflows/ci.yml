@@ -544,7 +544,7 @@ jobs:
           for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
             psql -h 127.0.0.1 -U apgic -d apgic_curriculum_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
-          (cd backend && go test ./internal/httpapi -run '^TestAcademyAuthorCurriculumRecoveryPostgres$' -count=1 -v)
+          (cd backend && go test ./internal/httpapi -run '^TestAcademyAuthor(Curriculum|Publication)RecoveryPostgres$' -count=1 -v)
       - name: Prove signed Academy author cohort creation and learner join recovery
         shell: bash
         env:

@@ -12,7 +12,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
  const calls:{method:string;path:string;body:unknown}[]=[];
  let moduleKey="",lessonKey="";
  let modules:{id:string;version_id:string;ordinal:number;title:string}[]=[];
- let publishingApproved=false;
+ let publishingApproved=false,published=false;
  let rightsConfirmed=false;
  let refreshUnavailableAfterPublish=false;
  let policy={identity_id:signedAuthor,course_id:courseId,version_id:versionId,lesson_id:lessonId,kind:"VIDEO",state:"DRAFT",revision:"a".repeat(64),release_at:null as string|null,deadline_at:null,max_attempts:null,submission_deadline:null};
@@ -38,6 +38,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/${moduleId}/lessons/confirmed-owner`){expect(new URL(req.url()).searchParams.get("request_id")).toBe(lessonKey);expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,request_id:lessonKey,item:lessons[0]};}
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/outline`)
     data={state:"DRAFT",version_id:versionId,modules,lessons};
+   else if(path.endsWith("/publish/confirmed-owner")){expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:published?"PUBLISHED":"DRAFT"};}
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`)
     data={confirmed:rightsConfirmed,provenance_ref:rightsConfirmed?"author-original-materials-reference":""};
    else if(path===`/v1/academy/lessons/${lessonId}/policy/confirmed-owner`){expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data=policy;}
@@ -46,7 +47,7 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
     data={assignments:[]};
    else{status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){
-   calls.push({method,path:path.endsWith("/modules/confirmed-owner")||path.endsWith("/lessons/confirmed-owner")?path.replace(/\/confirmed-owner$/,""):path,body});
+   calls.push({method,path:path.endsWith("/modules/confirmed-owner")||path.endsWith("/lessons/confirmed-owner")||path.endsWith("/publish/confirmed-owner")?path.replace(/\/confirmed-owner$/,""):path,body});
    if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/confirmed-owner`){
     moduleKey=req.headers()["idempotency-key"];expect(moduleKey).toBeTruthy();expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);
     modules=[{id:moduleId,version_id:versionId,title:(body as {title:string}).title,ordinal:1}];
@@ -62,9 +63,9 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`){
     rightsConfirmed=true;data={id:"rights-proof"};
    }
-   else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/publish`){
+   else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/publish/confirmed-owner`){
     if(!publishingApproved){status=409;data={code:"ACADEMY_STATE_CONFLICT",message_safe:"Содержание изменилось после подтверждения прав"};}
-    else data={...course,state:"PUBLISHED"};
+    else {published=true;data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:"PUBLISHED"};}
    }
    else{status=501;data={code:"UNMOCKED_MUTATION",path};}
   }
@@ -148,27 +149,28 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
 
 test("publishing accepts short rights source and saves explicit consent through canonical readback",async({page})=>{
  const calls:string[]=[];
- let stored=false;
+ let stored=false,published=false;
  const lesson={id:lessonId,module_id:moduleId,title:"Введение",kind:"READING",ordinal:1};
  await page.route("**/v1/academy/**",async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
   let status=200;let data:unknown={};
   if(method==="GET"){
    if(path==="/v1/academy/courses")data={courses:[]};
-   else if(path==="/v1/academy/my-courses")data={courses:[course]};
-   else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
-   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+   else if(path==="/v1/academy/my-courses")data={identity_id:signedAuthor,courses:[course]};
+   else if(path==="/v1/academy/my-enrollments")data={identity_id:signedAuthor,enrollments:[]};
+   else if(path==="/v1/academy/review/attempts")data={identity_id:signedAuthor,attempts:[]};
    else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
-   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
+   else if(path==="/v1/academy/author/cohorts")data={identity_id:signedAuthor,cohorts:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
-   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+   else if(path==="/v1/academy/me/certificates")data={identity_id:signedAuthor,certificates:[]};
    else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,ordinal:1,title:"Основы"}],lessons:[lesson]};
+   else if(path.endsWith("/publish/confirmed-owner")){expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:published?"PUBLISHED":"DRAFT"};}
    else if(path.endsWith("/rights/original"))data={confirmed:stored,provenance_ref:stored?"№1":""};
    else{status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){
-   calls.push(path);
+   calls.push(path.replace(/\/publish\/confirmed-owner$/,"/publish"));
    if(path.endsWith("/rights/original")){stored=true;data={id:"rights-attestation"};}
-   else if(path.endsWith("/publish"))data={...course,state:"PUBLISHED"};
+   else if(path.endsWith("/publish/confirmed-owner")){published=true;data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:"PUBLISHED"};}
    else{status=501;data={code:"UNMOCKED_MUTATION",path};}
   }
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
@@ -193,7 +195,7 @@ test("publishing accepts short rights source and saves explicit consent through 
 
 test("reconfirming an already signed source uses immutable server evidence and publishes",async({page})=>{
  const immutableSource="исходные материалы";
- let rightsPosts=0,publicationPosts=0;
+ let rightsPosts=0,publicationPosts=0,published=false;
  const fixture={...course};
  const lesson={id:lessonId,module_id:moduleId,title:"Содержание",kind:"READING",ordinal:1};
  await page.route("**/v1/academy/**",async route=>{
@@ -201,19 +203,20 @@ test("reconfirming an already signed source uses immutable server evidence and p
   let status=200;let data:unknown={};
   if(method==="GET"){
    if(path==="/v1/academy/courses")data={courses:[]};
-   else if(path==="/v1/academy/my-courses")data={courses:[fixture]};
-   else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
-   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
+   else if(path==="/v1/academy/my-courses")data={identity_id:signedAuthor,courses:[fixture]};
+   else if(path==="/v1/academy/my-enrollments")data={identity_id:signedAuthor,enrollments:[]};
+   else if(path==="/v1/academy/review/attempts")data={identity_id:signedAuthor,attempts:[]};
    else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
-   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
+   else if(path==="/v1/academy/author/cohorts")data={identity_id:signedAuthor,cohorts:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
-   else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+   else if(path==="/v1/academy/me/certificates")data={identity_id:signedAuthor,certificates:[]};
    else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[{id:moduleId,version_id:versionId,title:"Первый модуль",ordinal:1}],lessons:[lesson]};
+   else if(path.endsWith("/publish/confirmed-owner")){expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:published?"PUBLISHED":"DRAFT"};}
    else if(path.endsWith("/rights/original"))data={confirmed:true,provenance_ref:immutableSource};
    else {status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){
    if(path.endsWith("/rights/original")){rightsPosts++;data={id:"already-signed",provenance_ref:immutableSource};}
-   else if(path.endsWith("/publish")){publicationPosts++;data={...fixture,state:"PUBLISHED"};}
+   else if(path.endsWith("/publish/confirmed-owner")){publicationPosts++;published=true;data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,state:"PUBLISHED"};}
    else {status=501;data={code:"UNMOCKED_POST",path};}
   }
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});

@@ -37,3 +37,16 @@ test("native personal history distinguishes verified refund notice from provider
  assert.match(consultationPurchaseSummary(purchase).join(" "),/внешняя доставка не подключена/);
  assert.throws(()=>parseClientPersonalView({...view,history:[{...row,consultation_purchase:{...row.consultation_purchase,refund_notification_state:"DELIVERED"}}]}),/INVALID/);
 });
+
+ test("history pagination shares exact owner, cursor and ordering; stale pages cannot replace facts",async()=>{
+ const {mergeHistoryPage}=await import("../../../packages/contracts/src/client-personal.ts");
+ const owner="123e4567-e89b-42d3-a456-426614174000";
+ const row=(id:string,day:string)=>({booking_id:id,state:"CANCELLED" as const,starts_at:day+"T10:00:00Z",ends_at:day+"T11:00:00Z",specialist_name:"Synthetic",specialist_profession:"PSYCHOLOGIST"});
+ const a=row("123e4567-e89b-42d3-a456-426614174010","2026-10-10"),b=row("123e4567-e89b-42d3-a456-426614174009","2026-10-09"),c=row("123e4567-e89b-42d3-a456-426614174008","2026-10-09");
+ const first=parseClientPersonalView({identity_id:owner,as_of:"2026-10-12T10:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[a],requests:[],next_history_cursor:"old"});
+ const page={...first,history:[b,c],next_history_cursor:undefined};
+ assert.deepEqual(mergeHistoryPage(first,page,"old").history,[a,b,c]);
+ for(const invalid of [{...page,history:[a]},{...page,history:[c,b]},{...page,history:[b,b]},{...page,next_history_cursor:"old"},{...page,history:[],next_history_cursor:"new"}])assert.throws(()=>mergeHistoryPage(first,invalid,"old"),/PERSONAL_HISTORY_CHANGED/);
+ assert.throws(()=>mergeHistoryPage(first,page,"other"),/PERSONAL_HISTORY_CHANGED/);
+ assert.throws(()=>mergeHistoryPage(first,{...page,identity_id:"123e4567-e89b-42d3-a456-426614174099"},"old"),/SESSION_CHANGED/);
+});

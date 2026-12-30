@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -194,28 +194,25 @@ export default function ClientPersonalView(){
   };
   const loadMore=async()=>{
     if(!data?.next_history_cursor||loadingMore)return;
-    const cursor=data.next_history_cursor;
-    const current=epoch.current;setLoadingMore(true);
+    const cursor=data.next_history_cursor,identity=data.identity_id,current=epoch.current;
+    setLoadingMore(true);setError("");
     try{
-      const value=await loadClientPersonal(cursor);
+      const value=await loadClientPersonal(cursor,AbortSignal.timeout(8000),identity);
       if(current!==epoch.current)return;
-      if(value.identity_id!==data.identity_id){revokeSession();return;}
-      setData(previous=>{
-        if(!previous||previous.identity_id!==value.identity_id)return previous;
-        const existing=new Set(previous.history.map(x=>x.booking_id));
-        return {...previous,
-          history:[...previous.history,...value.history.filter(x=>!existing.has(x.booking_id))],
-          next_history_cursor:value.next_history_cursor};
-      });
+      const merged=mergeHistoryPage(data,value,cursor);
+      setData(previous=>previous?.identity_id===identity&&previous.next_history_cursor===cursor?
+        {...previous,history:merged.history,next_history_cursor:merged.next_history_cursor}:previous);
     }catch(e){
-      if(current===epoch.current){
-        if(e instanceof PersonalAPIError&&e.reason==="SESSION"){
-          epoch.current++;setData(null);setDraft(null);setStatus("unauthorized");
-        }
-        setError(e instanceof Error?e.message:"Не удалось загрузить историю.");
+      if(current!==epoch.current)return;
+      if(e instanceof PersonalAPIError&&e.reason==="SESSION"||(e as {status?:number})?.status===403){revokeSession();return;}
+      if(e instanceof PersonalAPIError&&e.reason==="STALE"||(e as {status?:number})?.status===409){
+        try{const fresh=await loadClientPersonal("",AbortSignal.timeout(8000),identity);if(current===epoch.current){
+          setData(previous=>previous?.identity_id===identity?{...previous,history:fresh.history,next_history_cursor:fresh.next_history_cursor}:previous);
+          setError("История изменилась. Список обновлён с начала.");}}
+        catch(cause){if(current===epoch.current){if(cause instanceof PersonalAPIError&&cause.reason==="SESSION")revokeSession();else setError("Не удалось обновить историю.");}}return;
       }
-    }
-    finally{if(current===epoch.current)setLoadingMore(false);}
+      setError(e instanceof Error?e.message:"Не удалось загрузить историю.");
+    }finally{if(current===epoch.current)setLoadingMore(false);}
   };
   const save=async(e:React.FormEvent)=>{
     e.preventDefault();

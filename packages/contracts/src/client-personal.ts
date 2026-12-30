@@ -212,6 +212,20 @@ function compareUpcoming(a:ClientPersonalBooking,b:ClientPersonalBooking):number
  if(x!==y)return x<y?-1:1;
  return a.booking_id===b.booking_id?0:a.booking_id<b.booking_id?-1:1;
 }
+// A continuation is a read of the existing personal owner, never a new
+// history store. Reject inconsistent pages instead of silently hiding or
+// duplicating bookings after a reschedule or an out-of-order response.
+export function mergeHistoryPage(view:ClientPersonalView,page:ClientPersonalView,after:string):ClientPersonalView{
+ if(view.identity_id!==page.identity_id)throw Object.assign(Error("PERSONAL_HISTORY_SESSION_CHANGED"),{status:403});
+ if(!after||!view.history.length||after!==view.next_history_cursor||page.next_history_cursor===after||
+  (page.next_history_cursor!==undefined&&(!page.next_history_cursor||page.next_history_cursor.length>200||!page.history.length)))throw Object.assign(Error("PERSONAL_HISTORY_CHANGED"),{status:409});
+ const priorIDs=new Set(view.history.map(row=>row.booking_id));
+ const last=view.history.at(-1),first=page.history[0];
+ if((last&&first&&compareUpcoming(last,first)<=0)||page.history.some((row,i)=>
+  !validConsultationBookingID(row.booking_id)||priorIDs.has(row.booking_id)||(i>0&&compareUpcoming(page.history[i-1],row)<=0))||
+  new Set(page.history.map(row=>row.booking_id)).size!==page.history.length)throw Object.assign(Error("PERSONAL_HISTORY_CHANGED"),{status:409});
+ return {...view,history:[...view.history,...page.history],next_history_cursor:page.next_history_cursor};
+}
 function upcomingActive(value:unknown,at:string):value is ClientPersonalBooking{
  return validBooking(value)&&validConsultationBookingID(value.booking_id)&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(value.state)&&
  (Date.parse(value.starts_at)>Date.parse(at)||Date.parse(value.starts_at)===Date.parse(at)&&micros(value.starts_at)>=micros(at));

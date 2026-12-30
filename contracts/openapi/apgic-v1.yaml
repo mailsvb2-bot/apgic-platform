@@ -227,6 +227,66 @@ paths:
         '404': {description: Appeal unavailable.}
         '409': {description: Attempt or state conflict.}
         '503': {description: Store unavailable.}
+  /v1/academy/courses/{courseID}/versions/{versionID}/publish/confirmed-owner:
+    get:
+      operationId: readExactAcademyPublication
+      description: Exact signed author version receipt from the existing Academy publication owner. Never implies Commerce publication or learner admission.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact persisted author, course, version and state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, course_id, version_id, state]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access rejected}
+        '404': {description: Unavailable exact author version}
+        '409': {description: Current publication state does not permit this operation}
+        '503': {description: Store unavailable}
+    post:
+      operationId: publishExactAcademyVersion
+      description: Exact signed author version receipt from the existing Academy publication owner. Never implies Commerce publication or learner admission.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Exact persisted author, course, version and state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, course_id, version_id, state]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access rejected}
+        '404': {description: Unavailable exact author version}
+        '409': {description: Current publication state does not permit this operation}
+        '503': {description: Store unavailable}
   /v1/academy/lessons/{lessonID}/policy/confirmed-owner:
     get:
       operationId: readExactAuthorLessonPolicy
@@ -1116,6 +1176,11 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '403':
           description: Supplied expected owner does not match the current signed session.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '409':
+          description: The exact cursor no longer identifies a visible booking in the signed owner's history; reload the first page.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }

@@ -6,14 +6,14 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
 
-const academyAuthorCourseProjection = `SELECT c.id::text,c.product_id::text,c.title,c.description,c.state,
+const academyAuthorCourseProjection = `SELECT c.id::text,c.product_id::text,c.title,c.description,CASE WHEN c.state='ARCHIVED' THEN c.state ELSE COALESCE(v.state,c.state) END,
  COALESCE(v.id::text,''),COALESCE(v.version_no,0),
  COALESCE(terms.access_mode,'UNLISTED'),
  COALESCE(terms.price_minor,0),'RUB'
  FROM academy_courses c
  JOIN products p ON p.id=c.product_id
  LEFT JOIN commerce_product_access_terms terms ON terms.product_id=c.product_id
- LEFT JOIN LATERAL(SELECT id,version_no FROM academy_course_versions
+ LEFT JOIN LATERAL(SELECT id,version_no,state FROM academy_course_versions
    WHERE course_id=c.id ORDER BY (state='DRAFT') DESC,version_no DESC LIMIT 1)v ON true
  WHERE c.author_id=$1::uuid`
 

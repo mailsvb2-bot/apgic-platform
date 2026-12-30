@@ -17,10 +17,10 @@ import NativeBookingNotices from "./native-booking-notices.tsx";
 import NativeConsultationPurchaseHistory from "./native-consultation-purchase-history.tsx";
 import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
-import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
+import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalHistoryPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
+  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
@@ -159,33 +159,24 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const loadMore=async()=>{
     if(status!=="ready"||busy||paging||pagingInFlight.current||!view?.next_history_cursor)return;
     pagingInFlight.current=true;
-    const generation=epoch.current;
-    const originalID=view.identity_id;
-    const cursor=view.next_history_cursor;
-    setPaging(true);setMessage("");
+    const generation=epoch.current,identity=view.identity_id,cursor=view.next_history_cursor,current=()=>generation===epoch.current;
+    const session={baseURL,sessionCookie};setPaging(true);setMessage("");
     try{
-      const query=new URLSearchParams({history_cursor:cursor});
-      const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal?"+query,{},()=>generation===epoch.current);
-      if(response.status===401||response.status===403){
-        await load();return;
+      const page=await readPersonalHistoryPage(session,identity,cursor,current);
+      if(!current())return;const merged=mergeHistoryPage(view,page,cursor);
+      setView(previous=>previous?.identity_id===identity&&previous.next_history_cursor===cursor?
+        {...previous,history:merged.history,next_history_cursor:merged.next_history_cursor}:previous);
+    }catch(e){
+      if(!current())return;
+      if((e as {status?:number})?.status===403){revokeSession();return;}
+      if((e as {status?:number})?.status===409){
+        try{const fresh=await readPersonalHistoryPage(session,identity,"",current);if(current()){
+          setView(previous=>previous?.identity_id===identity?{...previous,history:fresh.history,next_history_cursor:fresh.next_history_cursor}:previous);
+          setMessage("История изменилась. Список обновлён с начала.");}}
+        catch(cause){if(current()){if((cause as {status?:number})?.status===403)revokeSession();else setMessage("Не удалось обновить историю.");}}return;
       }
-      if(!response.ok)throw new Error("История недоступна.");
-      const next=parseClientPersonalView(response.value);
-      if(generation!==epoch.current)return;
-      if(next.identity_id!==originalID){
-        await load();return;
-      }
-      setView(previous=>{
-        if(!previous||previous.identity_id!==originalID)return previous;
-        const existing=new Set(previous.history.map(x=>x.booking_id));
-        return {...previous,history:[...previous.history,...next.history.filter(x=>!existing.has(x.booking_id))],
-          next_history_cursor:next.next_history_cursor};
-      });
-    }catch{
-      if(generation===epoch.current)setMessage("Не удалось загрузить следующую страницу истории.");
-    }finally{
-      if(generation===epoch.current){pagingInFlight.current=false;setPaging(false);}
-    }
+      setMessage("Не удалось загрузить следующую страницу истории.");
+    }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const save=async()=>{
     if(status!=="ready"||!view||!editing||busy||mutationInFlight.current)return;

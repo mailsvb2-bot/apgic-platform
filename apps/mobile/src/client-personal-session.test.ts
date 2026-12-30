@@ -114,3 +114,16 @@ test("personal Academy history allows only exact signed GET surfaces",async()=>{
  for(const [path,init] of [[base,{method:"POST"}],[base+"/"+id,{method:"POST"}],[base,{body:"{}"}],[base+"/../orders",{}],[base+"?cursor="+id+"&extra=1",{}],["/v1/academy/courses/"+id+"/checkout",{}]] as const)
   await assert.rejects(readPersonalSessionJSON(session,path,init,()=>true,denied),/PERSONAL_REQUEST_INVALID/);
 });
+
+ test("native history continuation binds signed expected owner and handles stale anchor",async()=>{
+ const {readPersonalHistoryPage}=await import("./client-personal-session.ts");
+ const owner="123e4567-e89b-42d3-a456-426614174000";
+ const view={identity_id:owner,as_of:"2026-10-12T10:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]};
+ let calls=0;
+ const ok=await readPersonalHistoryPage(session,owner,"opaque cursor",()=>true,async(url,init)=>{
+  calls++;assert.equal(url,session.baseURL+"/v1/client/personal?history_cursor=opaque%20cursor");assert.equal(new Headers(init?.headers).get("X-Client-Personal-Identity"),owner);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);assert.equal(init?.cache,"no-store");return Response.json(view);
+ });assert.equal(ok.identity_id,owner);assert.equal(calls,1);
+ await assert.rejects(readPersonalHistoryPage(session,owner,"old",()=>true,async()=>new Response(null,{status:409})),{status:409});
+ await assert.rejects(readPersonalHistoryPage(session,owner,"old",()=>true,async()=>new Response(null,{status:403})),{status:403});
+ await assert.rejects(readPersonalHistoryPage(session,owner,"old",()=>true,async()=>Response.json({...view,identity_id:"123e4567-e89b-42d3-a456-426614174099"})),{status:403});
+});
