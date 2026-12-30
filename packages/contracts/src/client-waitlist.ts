@@ -1,4 +1,4 @@
-export type Hold = {id:string;booking_id:string;booking_state:string;expires_at:string;slot_id?:string};
+export type Hold = {id:string;booking_id:string;booking_state:string;expires_at:string;slot_id?:string;client_identity_id?:string};
 export type WaitlistStatus = "WAITING"|"AVAILABLE"|"UNAVAILABLE"|"EXPIRED"|"RESERVED"|"TRANSFERRED";
 export const waitlistNoticeLabels={
  REGISTERED:"Уведомление зарегистрировано, отправка не подтверждена.",
@@ -23,7 +23,8 @@ export function validHold(h:unknown):h is Hold{
   const v=h as Hold;
   return typeof v.id==="string"&&!!v.id&&typeof v.booking_id==="string"&&!!v.booking_id&&
     ["HELD","PENDING_PAYMENT","CONFIRMED"].includes(v.booking_state)&&Number.isFinite(Date.parse(v.expires_at))&&
-    (v.slot_id===undefined||(typeof v.slot_id==="string"&&!!v.slot_id));
+    (v.slot_id===undefined||(typeof v.slot_id==="string"&&!!v.slot_id))&&
+    (v.client_identity_id===undefined||(typeof v.client_identity_id==="string"&&!!v.client_identity_id));
 }
 
 function validAvailabilityNotice(request:Entry["request"]):boolean{
@@ -180,7 +181,22 @@ export async function readSpecificWaitlistHold(request:WaitlistRequest, waitlist
 
 export async function confirmSpecificWaitlistHold(request:WaitlistRequest,waitlistID:string,slotID:string,current:()=>boolean,expectedIdentity?:string){
   if(!current()||!waitlistID||!slotID)throw new Error("WAITLIST_CONTEXT_CHANGED");
-  const receipt=await request("/v1/client/waitlist/"+encodeURIComponent(waitlistID)+"/accept","POST",{slot_id:slotID});
+  let receipt:unknown;
+  try {
+    receipt=await request("/v1/client/waitlist/"+encodeURIComponent(waitlistID)+"/accept","POST",{slot_id:slotID});
+  } catch(error) {
+    if(!current())throw new Error("WAITLIST_CONTEXT_CHANGED");
+    // Only an uncertain response may have committed; never recover a
+    // definite rejection or an old unsigned projection. The existing
+    // Waitlist owner binds a hold to this exact request, identity and slot.
+    if(!expectedIdentity||(!uncertainWaitlistFailure(error)&&(error as {status?:number})?.status!==408))throw error;
+    const entries=await exactWaitlistRead(request,current,expectedIdentity);
+    const entry=entries.find(e=>e.request.id===waitlistID&&e.request.mode==="SPECIFIC");
+    const fresh=entry?.hold;
+    if(entry?.status!=="RESERVED"||!specificReceipt(fresh,slotID)||fresh.client_identity_id!==expectedIdentity||
+      (fresh.booking_state==="HELD"&&Date.parse(fresh.expires_at)<=Date.now()))throw new Error("WAITLIST_READBACK_INVALID");
+    return {hold:fresh,entries};
+  }
   if(!current())throw new Error("WAITLIST_CONTEXT_CHANGED");
   if(!specificReceipt(receipt,slotID))throw new Error("WAITLIST_RECEIPT_INVALID");
   return readSpecificWaitlistHold(request,waitlistID,receipt,current,expectedIdentity);

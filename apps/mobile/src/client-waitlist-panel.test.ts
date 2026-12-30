@@ -63,6 +63,52 @@ test("ambiguous/stale/mismatched acceptance cannot start checkout or automatical
  await assert.rejects(confirmSpecificWaitlistHold(async()=>{current=false;return hold;},waitID,slotID,()=>current),/WAITLIST_CONTEXT_CHANGED/);
 });
 
+test("lost signed acceptance acknowledgement recovers only exact owned current hold without another POST",async()=>{
+ const owner="123e4567-e89b-42d3-a456-426614174000";
+ const recovered={...entry,hold:{...hold,client_identity_id:owner}};
+ const calls:string[]=[];
+ const verified=await confirmSpecificWaitlistHold(async(path,method,body)=>{
+  calls.push(path);
+  if(method==="POST"){assert.deepEqual(body,{slot_id:slotID});throw new Error("lost reply after commit");}
+  return {identity_id:owner,entries:[recovered]};
+ },waitID,slotID,()=>true,owner);
+ assert.equal(verified.hold.id,hold.id);
+ assert.deepEqual(calls,["/v1/client/waitlist/specific-wait/accept","/v1/client/waitlist"]);
+ // The owner projection must explicitly identify the reserved episode and
+ // hold's actual owner; no unbound legacy or expired hold is enough.
+ for(const bad of [
+  {identity_id:"foreign",entries:[recovered]},
+  {identity_id:owner,entries:[]},
+  {identity_id:owner,entries:[{...recovered,request:{...request,id:"other"}}]},
+  {identity_id:owner,entries:[{...recovered,request:{...request,mode:"EARLIER"}}]},
+  {identity_id:owner,entries:[{...recovered,status:undefined}]},
+  {identity_id:owner,entries:[{...recovered,hold:{...hold}}]},
+  {identity_id:owner,entries:[{...recovered,hold:{...recovered.hold,client_identity_id:"foreign"}}]},
+  {identity_id:owner,entries:[{...recovered,hold:{...recovered.hold,slot_id:"other"}}]},
+  {identity_id:owner,entries:[{...recovered,hold:{...recovered.hold,expires_at:"2000-01-01"}}]},
+  {identity_id:owner,entries:[recovered,recovered]},
+ ]){
+  let posts=0,reads=0;
+  await assert.rejects(confirmSpecificWaitlistHold(async(_,method)=>{
+   if(method==="POST"){posts++;throw Object.assign(Error("upstream unavailable"),{status:503});}
+   reads++;return bad;
+  },waitID,slotID,()=>true,owner),/WAITLIST_READBACK_INVALID/);
+  assert.equal(posts,1);assert.equal(reads,1);
+ }
+ for(const status of [400,401,403,404,409]){
+  let reads=0;
+  await assert.rejects(confirmSpecificWaitlistHold(async(_,method)=>{
+   if(method==="POST")throw Object.assign(Error("definite rejection"),{status});reads++;return {};
+  },waitID,slotID,()=>true,owner),/definite rejection/);
+  assert.equal(reads,0);
+ }
+ let current=true,reads=0;
+ await assert.rejects(confirmSpecificWaitlistHold(async(_,method)=>{
+  if(method==="POST")throw Error("lost reply");reads++;current=false;return {identity_id:owner,entries:[recovered]};
+ },waitID,slotID,()=>current,owner),/WAITLIST_CONTEXT_CHANGED/);
+ assert.equal(reads,1);
+});
+
 test("waitlist terminal/unavailable states do not present selectable offers",()=>{
  assert.equal(waitlistStatus({...entry,hold:undefined,status:"UNAVAILABLE"}),"UNAVAILABLE");
  assert.equal(waitlistStatus({...entry,hold:undefined,status:"WAITING",request:{...request,before:"2000-01-01"}}),"EXPIRED");
