@@ -6,11 +6,13 @@ import (
 )
 
 var (
-	ErrOfferInvalid       = errors.New("priced offer must have a valid price, topic and published product")
-	ErrOfferNotAuthorized = errors.New("specialist does not own this product or live offer")
-	ErrOfferNotEligible   = errors.New("specialist or product is not eligible for publication")
-	ErrSlotInvalid        = errors.New("exclusive consultation slot must be future and have valid bounds")
-	ErrSlotConflict       = errors.New("a live specialist slot overlaps another live slot")
+	ErrOfferInvalid         = errors.New("priced offer must have a valid price, topic and published product")
+	ErrOfferNotAuthorized   = errors.New("specialist does not own this product or live offer")
+	ErrOfferReceiptNotFound = errors.New("exact specialist offer not found")
+	ErrOfferRequestConflict = errors.New("specialist offer command payload conflicts")
+	ErrOfferNotEligible     = errors.New("specialist or product is not eligible for publication")
+	ErrSlotInvalid          = errors.New("exclusive consultation slot must be future and have valid bounds")
+	ErrSlotConflict         = errors.New("a live specialist slot overlaps another live slot")
 )
 
 type BookableOffer struct {

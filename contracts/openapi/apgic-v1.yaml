@@ -2439,6 +2439,119 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/specialist/offers/confirmed-owner:
+    get:
+      operationId: readSpecialistOfferRequest
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+    post:
+      operationId: createExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistBookableOfferCreateRequest' }
+      responses:
+        '201':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+  /v1/specialist/offers/{id}/confirmed-owner:
+    get:
+      operationId: readExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+  /v1/specialist/offers/{id}/pause/confirmed-owner:
+    post:
+      operationId: pauseExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
   /v1/specialist/offers/readiness:
     get:
       operationId: readMyConsultationCheckoutReadiness

@@ -1,6 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import {confirmSpecialistOffer,confirmSpecialistOfferPause,specializeOfferIntent,type SpecialistOffer,type SpecialistOfferIntent} from "../../../../packages/contracts/src/specialist-offer-receipt";
+import {parseSchedulePolicy,SPECIALIST_SCHEDULE_IDENTITY_HEADER} from "../../../../packages/contracts/src/specialist-calendar";
 import { SpecialistPublicEditor } from "./public-editor";
 
 type Capability = {
@@ -37,15 +39,7 @@ type PublishResult = {
   policy_version: string;
 };
 
-type BookableOffer = {
-  id: string;
-  product_id: string;
-  topic_id: string;
-  price_minor: number;
-  currency: string;
-  state: string;
-};
-
+type BookableOffer = SpecialistOffer;
 type OwnedProduct = {
   id: string;
   name: string;
@@ -80,9 +74,10 @@ function safeMessage(code?: string) {
 }
 
 export type SpecialistOnboardingSection = "profile" | "about" | "topics" | "documents" | "publication" | "offers";
-export function SpecialistOnboarding({activeSection,onNavigate}:{
+export function SpecialistOnboarding({activeSection,onNavigate,onOpenCalendar}:{
  activeSection:SpecialistOnboardingSection;
  onNavigate:(section:SpecialistOnboardingSection)=>void;
+ onOpenCalendar:(offer:string)=>void;
 }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [displayName, setDisplayName] = useState("");
@@ -103,19 +98,29 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
   const [selectedProductID, setSelectedProductID] = useState("");
   const [selectedOfferID, setSelectedOfferID] = useState("");
   const [priceRub, setPriceRub] = useState("");
-  const [slotStart, setSlotStart] = useState("");
-  const [slotEnd, setSlotEnd] = useState("");
+  const [offerTopic,setOfferTopic]=useState("");
+  const [offerOwner,setOfferOwner]=useState("");
+  const [pendingOffer,setPendingOffer]=useState<SpecialistOfferIntent|null>(null);
+  const [pendingPause,setPendingPause]=useState<SpecialistOffer|null>(null);
+  const offerEpoch=useRef(0),offerLock=useRef(false);
+  const ownerRef=useRef("");
+  const clearOffers=(forget=true)=>{offerEpoch.current++;ownerRef.current="";setOfferOwner("");setOwnedProducts([]);setBookableOffers([]);if(forget){setSelectedProductID("");setSelectedOfferID("");setPendingOffer(null);setPendingPause(null);setOfferTopic("");setPriceRub("");}};
   const profileUnsaved=profile!==null&&(displayName!==profile.display_name||professionCode!==profile.profession_code);
 
   useEffect(() => {
     void loadProfile();
+    const session=()=>{clearOffers();setProfile(null);void loadProfile()};
+    window.addEventListener("apgic:client-session-established",session);
+    return()=>{offerEpoch.current++;window.removeEventListener("apgic:client-session-established",session);};
   }, []);
 
   useEffect(() => {
-    if (profile) {
-      void loadBookableWorkspace();
-    }
-  }, [profile?.id]);
+    if(!profile||activeSection!=="offers")return;
+    const visibility=()=>{if(document.visibilityState==="visible")void loadBookableWorkspace();else clearOffers(false);};
+    void loadBookableWorkspace();
+    document.addEventListener("visibilitychange",visibility);
+    return()=>{offerEpoch.current++;document.removeEventListener("visibilitychange",visibility);};
+  }, [profile?.id,profile?.identity_id,activeSection]);
 
   async function loadProfile() {
     try {
@@ -250,112 +255,78 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
     }
   }
 
+  async function offerRequest(path:string,body:unknown|undefined,headers:Record<string,string>){
+    const res=await fetch(path,{method:body===undefined?"GET":"POST",credentials:"include",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json",...headers},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+    const value=await res.json().catch(()=>({}));if(!res.ok)throw Object.assign(Error(value.message_safe||"Не удалось подтвердить предложение."),{status:res.status});return value;
+  }
   async function loadBookableWorkspace() {
-    // No invented product or price: discover only authenticated existing
-    // Organization-owned PUBLISHED products through the canonical API.
-    const [offersReply, organizationsReply] = await Promise.all([
-      fetch("/v1/specialist/offers", { cache: "no-store" }),
-      fetch("/v1/organizations", { cache: "no-store" }),
-    ]);
-    if (offersReply.ok) {
-      const body = await offersReply.json() as { offers: BookableOffer[] };
-      const offers = body.offers ?? [];
-      setBookableOffers(offers);
-      setSelectedOfferID((current) => current || offers.find((offer) => offer.state === "ACTIVE")?.id || "");
-    }
-    if (!organizationsReply.ok) return;
-    const body = await organizationsReply.json() as { organizations: OwnedOrganization[] };
-    const orgs = body.organizations ?? [];
-    const responses = await Promise.all(orgs.map(async (org) => {
-      const result = await fetch(`/v1/organizations/${encodeURIComponent(org.id)}/products`, { cache: "no-store" });
-      if (!result.ok) return [] as OwnedProduct[];
-      const values = await result.json() as { products: OwnedProduct[] };
-      return (values.products ?? []).filter((product) => product.status === "PUBLISHED");
-    }));
-    const published = responses.flat();
-    setOwnedProducts(published);
-    setSelectedProductID((current) => current || published[0]?.id || "");
+    const owner=profile?.identity_id;if(!owner)return;
+    const generation=++offerEpoch.current;
+    const current=()=>generation===offerEpoch.current&&document.visibilityState==="visible";
+    try{
+      const headers={[SPECIALIST_SCHEDULE_IDENTITY_HEADER]:owner};
+      const response=await fetch("/v1/specialist/offers",{cache:"no-store",credentials:"include",headers});
+      if(!response.ok)throw Error("Не удалось подтвердить предложения специалиста.");
+      const body=await response.json() as {offers:BookableOffer[]};
+      if(!Array.isArray(body.offers))throw Error("Не удалось подтвердить предложения специалиста.");
+      const orgResponse=await fetch("/v1/organizations",{cache:"no-store",credentials:"include"});
+      const orgs=orgResponse.ok?(await orgResponse.json() as {organizations:OwnedOrganization[]}).organizations??[]:[];
+      const responses=await Promise.all(orgs.map(async org=>{
+       const result=await fetch(`/v1/organizations/${encodeURIComponent(org.id)}/products`,{cache:"no-store",credentials:"include"});
+       if(!result.ok)return [];
+       const values=await result.json() as {products:OwnedProduct[]};
+       return (values.products??[]).filter(product=>product.status==="PUBLISHED");
+      }));
+      const policyReply=await fetch("/v1/specialist/schedule-policy",{cache:"no-store",credentials:"include",headers});
+      if(!policyReply.ok||!parseSchedulePolicy(await policyReply.json(),owner))throw Error("Сессия специалиста изменилась.");
+      if(!current())return;
+      ownerRef.current=owner;setOfferOwner(owner);setBookableOffers(body.offers);
+      setSelectedOfferID(previous=>body.offers.some(o=>o.id===previous&&o.state==="ACTIVE")?previous:body.offers.find(o=>o.state==="ACTIVE")?.id??"");
+      const published=responses.flat();setOwnedProducts(published);
+      setSelectedProductID(previous=>published.some(p=>p.id===previous)?previous:published[0]?.id??"");
+      setOfferTopic(previous=>profile.published_topics.includes(previous)?previous:profile.published_topics[0]??"");
+    }catch(error){if(current()){clearOffers();setNotice(error instanceof Error?error.message:"Не удалось загрузить предложения.");}}
   }
-
-  async function createPricedOffer(event: FormEvent) {
-    event.preventDefault();
-    const major = Number(priceRub.replace(",", ".").trim());
-    if (!Number.isFinite(major) || major <= 0) {
-      setNotice("Введите положительную цену консультации.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const response = await fetch("/v1/specialist/offers", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          topic_id: topicID,
-          product_id: selectedProductID,
-          price_minor: Math.round(major * 100),
-        }),
-      });
-      const body = await response.json() as BookableOffer & { message_safe?: string };
-      if (!response.ok) {
-        setNotice(body.message_safe || "Не удалось опубликовать платное предложение.");
-        return;
-      }
-      setBookableOffers((current) => [...current, body]);
-      setSelectedOfferID(body.id);
-      setNotice("Цена и направление сохранены в PostgreSQL. Добавьте свободное время — только тогда предложение станет доступным в подборе.");
-    } finally {
-      setBusy(false);
-    }
+  function applyOffer(item:BookableOffer){
+    setBookableOffers(previous=>[...previous.filter(o=>o.id!==item.id),item]);setSelectedOfferID(item.state==="ACTIVE"?item.id:"");
   }
-
-  async function pausePricedOffer() {
-    if (!selectedOfferID) return;
-    setBusy(true);
-    try {
-      const response = await fetch(`/v1/specialist/offers/${encodeURIComponent(selectedOfferID)}/pause`, {
-        method: "POST",
-      });
-      const body = await response.json() as BookableOffer & { message_safe?: string };
-      if (!response.ok) {
-        setNotice(body.message_safe || "Не удалось остановить предложение.");
-        return;
-      }
-      setBookableOffers((current) => current.map((offer) => (
-        offer.id === body.id ? body : offer
-      )));
-      setSelectedOfferID("");
-      setNotice("Старая цена снята с публикации без удаления записей. Теперь можно создать новое предложение с другой ценой.");
-    } finally {
-      setBusy(false);
+  async function recoverOffer(event?:FormEvent,readOnly=false,retry=false){
+    event?.preventDefault();
+    const owner=offerOwner;if(!owner||owner!==profile?.identity_id||offerLock.current)return;
+    let intent=pendingOffer;
+    if(!intent){
+      if(readOnly||retry)return;
+      const major=Number(priceRub.replace(",",".").trim());
+      try{intent=specializeOfferIntent(owner,crypto.randomUUID(),selectedProductID,offerTopic,Math.round(major*100));}
+      catch(error){setNotice(error instanceof Error?error.message:"Проверьте цену.");return;}
     }
+    if(intent.owner!==owner||(pendingOffer&&!readOnly&&!retry))return;
+    const generation=offerEpoch.current,current=()=>generation===offerEpoch.current&&ownerRef.current===owner&&document.visibilityState==="visible";
+    offerLock.current=true;setBusy(true);setPendingOffer(intent);
+    try{
+      const item=await confirmSpecialistOffer(offerRequest,intent,current,readOnly);
+      if(!item||!current())return;
+      applyOffer(item);setPendingOffer(null);
+      setNotice(item.state==="ACTIVE"?"Предложение подтверждено сервером. Добавьте свободное время в расписании.":"Запрос подтверждён, но предложение уже остановлено. Новую версию необходимо создать явно.");
+    }catch(error){if(!current())return;const status=(error as {status?:number})?.status;
+     if(status===401||status===403){clearOffers();setNotice("Сессия специалиста изменилась.");return;}
+     if([400,409,422].includes(status??0)&&!readOnly){setPendingOffer(null);setNotice(error instanceof Error?error.message:"Предложение отклонено.");return;}
+     setNotice("Сохранение не подтверждено. Проверьте этот запрос без повторной записи или повторите только тот же запрос.");
+    }finally{offerLock.current=false;setBusy(false)}
   }
-
-  async function createBookableSlot(event: FormEvent) {
-    event.preventDefault();
-    const start = new Date(slotStart);
-    const end = new Date(slotEnd);
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
-      setNotice("Укажите корректное начало и окончание консультации.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const response = await fetch(`/v1/specialist/offers/${encodeURIComponent(selectedOfferID)}/slots`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ starts_at: start.toISOString(), ends_at: end.toISOString() }),
-      });
-      const body = await response.json() as { message_safe?: string };
-      if (!response.ok) {
-        setNotice(body.message_safe || "Не удалось сохранить время консультации.");
-        return;
-      }
-      setSlotStart("");
-      setSlotEnd("");
-      setNotice("Свободное время сохранено в PostgreSQL. Теперь клиент может увидеть цену и удержать этот слот для записи. Реальная оплата остаётся закрыта до подключения PSP.");
-    } finally {
-      setBusy(false);
-    }
+  async function pausePricedOffer(readOnly=false){
+    const owner=offerOwner,item=pendingPause??bookableOffers.find(o=>o.id===selectedOfferID&&o.state==="ACTIVE");
+    if(!owner||owner!==profile?.identity_id||!item||offerLock.current||pendingOffer)return;
+    const generation=offerEpoch.current,current=()=>generation===offerEpoch.current&&ownerRef.current===owner&&document.visibilityState==="visible";
+    offerLock.current=true;setBusy(true);setPendingPause(item);
+    try{const actual=await confirmSpecialistOfferPause(offerRequest,owner,item,current,readOnly);
+      if(!actual||!current())return;
+      applyOffer(actual);setPendingPause(null);
+      setNotice(actual.state==="PAUSED"?"Предложение остановлено. Исторические записи и цены сохранены.":"Остановка пока не подтверждена: предложение активно. Можно повторить явно.");
+    }catch(error){if(!current())return;
+      if([401,403].includes((error as {status?:number})?.status??0)){clearOffers();setNotice("Сессия специалиста изменилась.");return;}
+      setNotice("Остановка не подтверждена. Проверьте состояние точного предложения без повторной записи.");
+    }finally{offerLock.current=false;setBusy(false)}
   }
 
   return (
@@ -495,24 +466,27 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
               {ownedProducts.length === 0 ? (
                 <p>Опубликованных продуктов пока нет. <a href="/organization">Создать и опубликовать продукт в кабинете организации</a>.</p>
               ) : (
-                <form onSubmit={createPricedOffer}>
+                <form onSubmit={event=>void recoverOffer(event)}>
                   <label htmlFor="specialist-owned-product">Опубликованный продукт</label>
-                  <select id="specialist-owned-product" value={selectedProductID}
+                  <select id="specialist-owned-product" disabled={busy||!!pendingOffer||!!pendingPause} value={selectedProductID}
                     onChange={(event) => setSelectedProductID(event.target.value)}>
                     {ownedProducts.map((product) => (
                       <option key={product.id} value={product.id}>{product.name}</option>
                     ))}
                   </select>
+                  <label htmlFor="specialist-offer-topic">Направление консультации</label>
+                  <select id="specialist-offer-topic" value={offerTopic} disabled={busy||!!pendingOffer||!!pendingPause} onChange={event=>setOfferTopic(event.target.value)}>{profile.published_topics.map(topic=><option key={topic} value={topic}>{topicNames[topic]??topic}</option>)}</select>
                   <label htmlFor="specialist-priced-amount">Цена консультации, ₽</label>
-                  <input id="specialist-priced-amount" value={priceRub} inputMode="decimal"
+                  <input id="specialist-priced-amount" value={priceRub} disabled={busy||!!pendingOffer||!!pendingPause} inputMode="decimal"
                     onChange={(event) => setPriceRub(event.target.value)} placeholder="Например, 2500"
                     required />
-                  <button type="submit" disabled={busy || !selectedProductID ||
-                    !profile.published_topics.includes(topicID)}>Сохранить платное предложение</button>
+                  <button type="submit" disabled={busy || !offerOwner || !!pendingOffer || !!pendingPause || !selectedProductID ||
+                    !profile.published_topics.includes(offerTopic)}>Сохранить платное предложение</button>
                 </form>
               )}
+              {pendingOffer&&<div role="status"><p>Состояние создания требует подтверждения.</p><button disabled={busy} onClick={()=>void recoverOffer(undefined,true)}>Проверить сохранение предложения</button><button disabled={busy} onClick={()=>void recoverOffer(undefined,false,true)}>Повторить тот же запрос предложения</button></div>}
               <label htmlFor="specialist-bookable-offer">Предложение для свободного времени</label>
-              <select id="specialist-bookable-offer" value={selectedOfferID}
+              <select id="specialist-bookable-offer" value={selectedOfferID} disabled={busy||!!pendingOffer||!!pendingPause}
                 onChange={(event) => setSelectedOfferID(event.target.value)}>
                 <option value="">Выберите опубликованное предложение</option>
                 {bookableOffers.filter((offer) => offer.state === "ACTIVE").map((offer) => (
@@ -522,19 +496,12 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
                   </option>
                 ))}
               </select>
-              <button type="button" className="secondary-panel-action" onClick={pausePricedOffer}
-                disabled={busy || !selectedOfferID}>
-                Остановить предложение и изменить цену
+              <button type="button" className="secondary-panel-action" onClick={()=>void pausePricedOffer(pendingPause!==null)}
+                disabled={busy || !offerOwner || !!pendingOffer || (!selectedOfferID&&!pendingPause)}>
+                {pendingPause?"Проверить остановку предложения":"Остановить предложение и изменить цену"}
               </button>
-              <form onSubmit={createBookableSlot}>
-                <label htmlFor="specialist-slot-start">Начало (местное время)</label>
-                <input id="specialist-slot-start" type="datetime-local" value={slotStart}
-                  onChange={(event) => setSlotStart(event.target.value)} required />
-                <label htmlFor="specialist-slot-end">Окончание (местное время)</label>
-                <input id="specialist-slot-end" type="datetime-local" value={slotEnd}
-                  onChange={(event) => setSlotEnd(event.target.value)} required />
-                <button type="submit" disabled={busy || !selectedOfferID}>Добавить доступное время</button>
-              </form>
+              <button type="button" disabled={busy||!offerOwner||!!pendingOffer||!!pendingPause||!selectedOfferID} onClick={()=>onOpenCalendar(selectedOfferID)}>Добавить доступное время в расписании</button>
+              <p>Часовой пояс и проверка свободного времени принадлежат единому календарю специалиста.</p>
             </section>
           </>
         )}
