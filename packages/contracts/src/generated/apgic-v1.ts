@@ -1350,7 +1350,9 @@ export interface LiveOrganizerRoster {
 export interface LiveOrganizerScopePage {
   events: Array<LiveOrganizerEvent>;
   identity_id: string;
+  next_cursor?: string;
   organization_id: string;
+  page_limit?: number;
 }
 
 export interface MatchCard {

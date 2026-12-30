@@ -3719,13 +3719,16 @@ paths:
   /v1/organizations/{organizationID}/live-events/owner-v1:
     get:
       operationId: readLiveOrganizerScope
-      summary: Read confirmed signed organizer identity and private event list
+      summary: Read confirmed signed organizer identity and private event page or exact selected event
       security:
         - ClientSession: []
       parameters:
         - { name: organizationID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: X-Live-Identity, in: header, required: false, schema: { type: string, format: uuid } }
         - { name: X-Live-Organization, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: after, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: selected, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Confirmed owner-scoped response
@@ -7473,6 +7476,8 @@ components:
       properties:
         identity_id: { type: string, format: uuid }
         organization_id: { type: string, format: uuid }
+        page_limit: { type: integer, minimum: 1, maximum: 100 }
+        next_cursor: { type: string, format: uuid }
         events: { type: array, items: { $ref: '#/components/schemas/LiveOrganizerEvent' } }
     LiveOrganizerDraftInput:
       type: object
