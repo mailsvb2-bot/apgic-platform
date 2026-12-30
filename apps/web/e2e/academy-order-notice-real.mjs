@@ -59,6 +59,15 @@ if(refund){
  assert.equal(opened.identity_id,fixture.ownerID);assert.equal(opened.entitlement_id,exact.entitlement_id);
  const replay=await openNativePurchasedCourse(nativePurchaseRequest(fixture.owner),fixture.order,fixture.courseID,fixture.ownerID,()=>true);
  assert.equal(replay.id,opened.id);assert.equal(enrollmentWrites,2);
+ let lostReads=0;
+ const lost=await openNativePurchasedCourse(async(path,method,body,headers,signal)=>{
+  const value=await nativePurchaseRequest(fixture.owner)(path,method,body,headers,signal);
+  if(method==="POST")throw Error("discarded committed enrollment acknowledgement");
+  if(path.includes("/enroll-purchase?"))lostReads++;
+  return value;
+ },fixture.order,fixture.courseID,fixture.ownerID,()=>true);
+ assert.equal(lost.id,opened.id);assert.equal(enrollmentWrites,3);assert.equal(lostReads,1);
+ console.log("REAL_SIGNED_NATIVE_PURCHASE_LOST_ACK_READBACK_OK");
  const lesson=await nativePurchaseRequest(fixture.owner)("/v1/academy/enrollments/"+opened.id+"/learn","GET");
  assert.ok(lesson.lessons.some(l=>l.body==="Synthetic test lesson"));
 }
@@ -107,12 +116,19 @@ try{
     await card.getByRole("button",{name:"Начать обучение"}).waitFor();
     // Learning is a synthetic fixture only; exact signed enroll is covered
     // by the already existing Academy route and its entitlement boundary.
-    const responsePromise=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+fixture.courseID+"/enroll-purchase");
+    let writes=0,reads=0;
+    await page.route("**/v1/academy/courses/*/enroll-purchase*",async route=>{
+     const req=route.request();assert.equal(req.headers()["x-checkout-identity"],fixture.ownerID);
+     if(req.method()==="POST"){
+      writes++;assert.deepEqual(req.postDataJSON(),{order_id:fixture.order,entitlement_id:exact.entitlement_id});
+      const completed=await route.fetch();assert.ok(completed.ok());await route.abort();return;
+     }
+     reads++;const u=new URL(req.url());assert.equal(u.searchParams.get("order_id"),fixture.order);assert.equal(u.searchParams.get("entitlement_id"),exact.entitlement_id);await route.continue();
+    });
     await card.getByRole("button",{name:"Начать обучение"}).click();
-    const enrollment=await responsePromise;
-    assert.equal(enrollment.request().headers()["x-checkout-identity"],fixture.ownerID);
-    assert.deepEqual(enrollment.request().postDataJSON(),{order_id:fixture.order,entitlement_id:exact.entitlement_id});
-    assert.ok(enrollment.ok());
+    await page.getByText("Право на обучение подтверждено.",{exact:true}).waitFor();
+    assert.equal(writes,1);assert.equal(reads,1);
+    console.log("REAL_SIGNED_WEB_PURCHASE_LOST_ACK_READBACK_OK",viewport.width);
     await page.goto(tlsBase+"/personal?course-order="+fixture.order+"#course-purchase-detail");
     await page.getByRole("region",{name:"Детали покупки курса"}).getByText(fixture.courseTitle,{exact:true}).waitFor();
    }

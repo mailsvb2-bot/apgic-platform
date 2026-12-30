@@ -609,6 +609,29 @@ paths:
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
   /v1/academy/courses/{courseID}/enroll-purchase:
+    get:
+      operationId: readAcademyExactPurchasedEnrollment
+      description: Read an existing enrollment after an ambiguous acknowledgement. Never creates an enrollment or grants access.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: order_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: entitlement_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Existing exact active enrollment; private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyPurchasedEnrollment' }
+        '400': { description: Invalid identifiers }
+        '401': { description: Signed session required }
+        '402': { description: Exact historical purchase entitlement is not current }
+        '403': { description: Current owner not confirmed }
+        '404': { description: Existing enrollment not found }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
     post:
       operationId: enrollAcademyExactPurchasedCourse
       description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.

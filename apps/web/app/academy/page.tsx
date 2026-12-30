@@ -9,7 +9,7 @@ import CloudMediaEditor from "./cloud-media-editor";
 import AcademyLessonVideos from "./academy-lesson-videos";
 import {AcademySellerBankHistoryView} from "../../src/academy-seller-bank-history";
 import {AcademyPurchaseHistory,bankOrderLabel,readBankHistory,readBankOrderDetail,type BankStatus} from "../../src/academy-purchases";
-import {bankPaymentURL,bankUUID,requireBankStatus,academyPurchaseEnrollmentRequest,requirePurchasedEnrollment,type BankRedirect} from "../../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankPaymentURL,bankUUID,requireBankStatus,confirmPurchasedEnrollment,type BankRedirect} from "../../../../packages/contracts/src/academy-bank-purchase.ts";
 import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
@@ -1015,10 +1015,11 @@ export default function AcademyPage(){
           const current=()=>identity===identityEpoch.current&&navigation===navigationEpoch.current&&document.visibilityState==="visible"&&linkedOrder(c.id)===order;
           const owner=await readBankHistory(),detail=await readBankOrderDetail(order,owner.identity_id,undefined,c.id);
           if(!current())throw new Error("Проверка покупки прервана. Откройте актуальный заказ повторно.");
-          const input=academyPurchaseEnrollmentRequest(detail,c.id,owner.identity_id);
-          const enrollment=await api<unknown>(input.path,input.body,input.headers);
-          if(!current())throw new Error("Состояние покупки изменилось. Проверьте раздел «Моё обучение».");
-          return requirePurchasedEnrollment(enrollment,detail,owner.identity_id);
+          const enrollment=await confirmPurchasedEnrollment(detail,c.id,owner.identity_id,current,
+           input=>api<unknown>(input.path,input.body,input.headers,AbortSignal.timeout(15000)),
+           (path,headers)=>api<unknown>(path,undefined,headers));
+          if(!enrollment||!current())throw new Error("Состояние покупки изменилось. Проверьте раздел «Моё обучение».");
+          return enrollment;
          }return api<Enrollment>(`/v1/academy/courses/${c.id}/enroll`,{});},
          async e=>{
           try {

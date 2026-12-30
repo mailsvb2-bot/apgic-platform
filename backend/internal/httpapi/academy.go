@@ -260,6 +260,35 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, http.StatusCreated, enrollment)
 	})
+	mux.HandleFunc("GET /v1/academy/courses/{courseID}/enroll-purchase", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+		if !ok {
+			return
+		}
+		if r.Header.Get("X-Checkout-Identity") != identity {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q := r.URL.Query()
+		if len(q) != 2 || len(q["order_id"]) != 1 || len(q["entitlement_id"]) != 1 || !academyUUID(q.Get("order_id")) || !academyUUID(q.Get("entitlement_id")) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		owner, ok := store.(interface {
+			AcademyReadPurchasedEnrollment(string, string, string, string) (academy.Enrollment, error)
+		})
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		enrollment, err := owner.AcademyReadPurchasedEnrollment(identity, r.PathValue("courseID"), q.Get("order_id"), q.Get("entitlement_id"))
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, enrollment)
+	})
 	mux.HandleFunc("POST /v1/academy/courses/{courseID}/enroll-purchase", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)

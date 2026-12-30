@@ -490,7 +490,7 @@ func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
 	return page.Courses, err
 }
 func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, error) {
-	return c.academyEnroll(actor, courseID, "", "")
+	return c.academyEnroll(actor, courseID, "", "", false)
 }
 
 // AcademyEnrollPurchased is the existing enrollment owner with an additional
@@ -499,23 +499,42 @@ func (c *Checker) AcademyEnrollPurchased(actor, courseID, orderID, entitlementID
 	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(orderID) || !academyMediaUUID(entitlementID) {
 		return academy.Enrollment{}, academy.ErrInvalid
 	}
-	return c.academyEnroll(actor, courseID, orderID, entitlementID)
+	return c.academyEnroll(actor, courseID, orderID, entitlementID, false)
 }
 
-func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement string) (academy.Enrollment, error) {
+// AcademyReadPurchasedEnrollment reconciles an ambiguous enrollment POST using the
+// identical purchase/version admission predicate but never grants or writes.
+func (c *Checker) AcademyReadPurchasedEnrollment(actor, courseID, orderID, entitlementID string) (academy.Enrollment, error) {
+	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(orderID) || !academyMediaUUID(entitlementID) {
+		return academy.Enrollment{}, academy.ErrInvalid
+	}
+	return c.academyEnroll(actor, courseID, orderID, entitlementID, true)
+}
+
+func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement string, readOnly bool) (academy.Enrollment, error) {
 	if actor == "" {
 		return academy.Enrollment{}, academy.ErrDenied
 	}
-	ctx, cancel, tx, err := academyBegin(c)
+	ctx, cancel := academyContext()
 	defer cancel()
+	if c == nil || c.db == nil {
+		return academy.Enrollment{}, academy.ErrUnavailable
+	}
+	var options *sql.TxOptions
+	if readOnly {
+		options = &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	}
+	tx, err := c.db.BeginTx(ctx, options)
 	if err != nil {
 		return academy.Enrollment{}, err
 	}
 	defer tx.Rollback()
 	// Serialize two enroll requests from the same learner and course. On replay,
 	// read the already persisted entitlement rather than inventing a new basis.
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", actor, courseID); err != nil {
-		return academy.Enrollment{}, err
+	if !readOnly {
+		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", actor, courseID); err != nil {
+			return academy.Enrollment{}, err
+		}
 	}
 	// A published VIDEO curriculum is not automatically cleared for learner
 	// delivery. The same admission predicate governs enrollment and discovery.
@@ -524,7 +543,7 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 	}
 	// A free course has an explicit non-cash grant in the SAME entitlement
 	// registry used by paid courses. Never manufacture a payment verification.
-	if orderID == "" {
+	if orderID == "" && !readOnly {
 		var freeProductID, freeVersionID string
 		err = tx.QueryRowContext(ctx, `SELECT c.product_id::text,v.id::text
  FROM academy_courses c
@@ -569,7 +588,7 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 		args = append(args, orderID, expectedEntitlement)
 	}
 	query += ` ORDER BY v.version_no DESC LIMIT 1`
-	if orderID != "" {
+	if orderID != "" && !readOnly {
 		query += ` FOR SHARE OF t`
 	}
 	err = tx.QueryRowContext(ctx, query, args...).Scan(&versionID, &entitlementID)
@@ -581,10 +600,13 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 	}
 	var e academy.Enrollment
 	var boundAccessActive bool
-	err = tx.QueryRowContext(ctx, `SELECT id::text,state,enrolled_at,completed_at,entitlement_id::text,
+	enrollmentQuery := `SELECT id::text,state,enrolled_at,completed_at,entitlement_id::text,
  academy_entitlement_is_active(entitlement_id)
- FROM academy_enrollments WHERE identity_id=$1::uuid AND version_id=$2::uuid
- FOR UPDATE`, actor, versionID).Scan(&e.ID, &e.State, &e.EnrolledAt, &e.CompletedAt, &e.EntitlementID, &boundAccessActive)
+ FROM academy_enrollments WHERE identity_id=$1::uuid AND version_id=$2::uuid`
+	if !readOnly {
+		enrollmentQuery += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, enrollmentQuery, actor, versionID).Scan(&e.ID, &e.State, &e.EnrolledAt, &e.CompletedAt, &e.EntitlementID, &boundAccessActive)
 	if err == nil {
 		// An independently verified newer purchase cannot silently reactivate
 		// an immutable historical enrollment bound to a refunded purchase.
@@ -596,12 +618,16 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 			return academy.Enrollment{}, academy.ErrState
 		}
 		e.VersionID = versionID
+		e.CourseID = courseID
 		e.IdentityID = actor
 		e.AccessState = "ACTIVE"
 		return e, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return academy.Enrollment{}, err
+	}
+	if readOnly {
+		return academy.Enrollment{}, academy.ErrNotFound
 	}
 	id, err := academyID()
 	if err != nil {
@@ -619,6 +645,7 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 		return academy.Enrollment{}, err
 	}
 	e.ID = id
+	e.CourseID = courseID
 	e.IdentityID = actor
 	e.VersionID = versionID
 	e.EntitlementID = entitlementID
