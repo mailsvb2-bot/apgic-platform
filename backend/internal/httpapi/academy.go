@@ -631,6 +631,30 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
+		after, selected := r.URL.Query().Get("after"), r.URL.Query().Get("selected")
+		if (after != "" && !academyUUID(after)) || (selected != "" && !academyUUID(selected)) || (after != "" && selected != "") {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if (after != "" || selected != "") && r.Header.Get("X-Academy-Identity") != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		if owner, supported := store.(interface {
+			AcademyPendingReviewPage(string, string, string, int) (academy.AuthorReviewPage, error)
+		}); supported {
+			page, err := owner.AcademyPendingReviewPage(actor, after, selected, 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, 200, page)
+			return
+		}
+		if after != "" || selected != "" {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
 		attempts, err := store.AcademyPendingReviews(actor)
 		if err != nil {
 			academyHTTPError(w, r, err)

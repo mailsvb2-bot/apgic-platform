@@ -531,12 +531,16 @@ paths:
       description: Signed author queue of pending private assessment work. The response identifies the current author, not the learner.
       parameters:
         - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, format: uuid}, description: Owner-bound immutable submission continuation. Mutually exclusive with selected; expected identity required.}
+        - {name: selected, in: query, required: false, schema: {type: string, format: uuid}, description: Exact current pending work. Mutually exclusive with after; expected identity required.}
       responses:
         '200':
           description: Owner-bound pending review queue.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AcademyAuthorReviewQueue'}
+        '400': {description: Malformed or incompatible selection}
+        '404': {description: Cursor or selected work not found in current owner scope}
         '401': {description: Signed session required}
         '403': {description: Expected author or access denied}
   /v1/academy/attempts/{attemptID}/evaluate/confirmed-owner:
@@ -5000,6 +5004,7 @@ components:
       required: [identity_id, attempts]
       properties:
         identity_id: {type: string, format: uuid}
+        next_cursor: {type: string, format: uuid}
         attempts:
           type: array
           maxItems: 100

@@ -18,7 +18,7 @@ test("immutable human decision is bound to the exact attempt and rubric, and omi
  assert.throws(()=>academyReviewDecision(work,90," "));
 });
 
-import {confirmAcademyGrade,requireAcademyReviewQueue} from "../../../packages/contracts/src/academy-review-confirmation.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
 const author="11111111-1111-4111-8111-111111111111",attemptID="22222222-2222-4222-8222-222222222222",enrollmentID="33333333-3333-4333-8333-333333333333",lessonID="44444444-4444-4444-8444-444444444444";
 const signedWork={...work,attempt_id:attemptID,enrollment_id:enrollmentID,lesson_id:lessonID};
 const exactDecision=academyReviewDecision(signedWork,90,"review/exact");
@@ -40,4 +40,16 @@ test("teacher checks an ambiguous decision read-only and refuses different evide
  assert.throws(()=>requireAcademyReviewQueue({attempts:[signedWork]}));
  assert.throws(()=>requireAcademyReviewQueue({identity_id:attemptID,attempts:[signedWork]},author));
  assert.equal(requireAcademyReviewQueue({attempts:[]}).attempts.length,0);
+});
+
+test("queue continuation and exact selection cannot be mixed; grade preflight selects beyond first page",async()=>{
+ const rows=Array.from({length:100},(_,i)=>({...signedWork,attempt_id:`00000000-0000-4000-8000-${String(i+1).padStart(12,"0")}`}));
+ const after=rows.at(-1)!.attempt_id;
+ assert.equal(requireAcademyReviewQueue({identity_id:author,attempts:rows,next_cursor:after},author).next_cursor,after);
+ assert.throws(()=>requireAcademyReviewQueue({identity_id:author,attempts:rows,next_cursor:attemptID},author));
+ assert.throws(()=>requireAcademyReviewQueue({identity_id:author,attempts:[rows.at(-1)]},author,after));
+ assert.throws(()=>academyReviewQueuePagePath(after,attemptID));
+ let writes=0;
+ await confirmAcademyGrade(async(path,body)=>{if(body!==undefined){writes++;throw Error("lost");}if(path.includes("/review/history?"))return {identity_id:author,kind:"GRADE",items:[grade]};assert.equal(path,academyReviewQueuePagePath("",attemptID));return {identity_id:author,attempts:[signedWork]};},exactDecision,author,()=>true);
+ assert.equal(writes,1);
 });

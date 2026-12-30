@@ -230,6 +230,9 @@ func TestAcademyEducationalOutcomeHistoryPostgres(t *testing.T) {
 			}
 			return a.ID
 		}
+		for n := 0; n < 100; n++ {
+			pendingGrade(fmt.Sprintf("Synthetic queue filler %03d", n))
+		}
 		nativeGrade := pendingGrade("Synthetic native grading ACK")
 		web390 := pendingGrade("Synthetic teacher grading 390")
 		web1440 := pendingGrade("Synthetic teacher grading 1440")

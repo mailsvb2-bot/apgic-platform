@@ -4,15 +4,20 @@ import {readEducationalOutcomes,type EducationalOutcome} from "./academy-educati
 const uuid=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const timestamp=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value));
 export const reviewQueuePath="/v1/academy/review/attempts";
-export type AcademyReviewQueue={identity_id?:string;attempts:AcademyReviewAttempt[]};
+export function academyReviewQueuePagePath(after="",selected=""):string{
+ if((after&&!uuid(after))||(selected&&!uuid(selected))||(after&&selected))throw Error("ACADEMY_REVIEW_QUEUE_INVALID");
+ return reviewQueuePath+(after?"?after="+encodeURIComponent(after):selected?"?selected="+encodeURIComponent(selected):"");
+}
+export type AcademyReviewQueue={identity_id?:string;attempts:AcademyReviewAttempt[];next_cursor?:string};
 // Older empty queues may remain empty; never show an unbound private answer
 // or allow a grading mutation from an unbound legacy response.
-export function requireAcademyReviewQueue(value:unknown,expected?:string):AcademyReviewQueue{
+export function requireAcademyReviewQueue(value:unknown,expected?:string,after="",selected=""):AcademyReviewQueue{
  const p=value as AcademyReviewQueue|null;
  if(!p||!Array.isArray(p.attempts)||p.attempts.length>100)throw Error("ACADEMY_REVIEW_QUEUE_INVALID");
- if(p.identity_id===undefined&&p.attempts.length===0&&!expected)return {attempts:[]};
+ if(p.identity_id===undefined&&p.attempts.length===0&&!expected&&!after&&!selected&&p.next_cursor===undefined)return {attempts:[]};
  if(!uuid(p.identity_id)||expected!==undefined&&p.identity_id!==expected)throw Object.assign(Error("Сессия автора изменена."),{status:403});
  if(p.attempts.some(r=>!r||!uuid(r.attempt_id)||!uuid(r.enrollment_id)||!uuid(r.lesson_id)||!Number.isInteger(r.attempt_no)||r.attempt_no<1||!Number.isInteger(r.passing_score)||r.passing_score<0||r.passing_score>100||typeof r.response_text!=="string"||typeof r.rubric_version!=="string"||!r.rubric_version||typeof r.course_title!=="string"||typeof r.lesson_title!=="string"||!timestamp(r.submitted_at))||new Set(p.attempts.map(r=>r.attempt_id)).size!==p.attempts.length)throw Error("ACADEMY_REVIEW_QUEUE_INVALID");
+ if(p.attempts.some(r=>r.attempt_id===after)||p.next_cursor!==undefined&&(!uuid(p.next_cursor)||p.attempts.length!==100||p.attempts.at(-1)?.attempt_id!==p.next_cursor)||selected&&(p.attempts.length!==1||p.attempts[0].attempt_id!==selected||p.next_cursor!==undefined))throw Error("ACADEMY_REVIEW_QUEUE_INVALID");
  return p;
 }
 export type AcademyGradeRequest=(path:string,body:unknown|undefined,owner:string|undefined,signal:AbortSignal)=>Promise<unknown>;
@@ -50,7 +55,9 @@ export async function confirmAcademyGrade(request:AcademyGradeRequest,decision:A
   return row;
  };
  if(readOnly)return readback();
- const queue=requireAcademyReviewQueue(await bounded(signal=>request(reviewQueuePath,undefined,owner,signal),10000),owner);
+ let queue:AcademyReviewQueue;
+ try{queue=requireAcademyReviewQueue(await bounded(signal=>request(academyReviewQueuePagePath("",decision.attempt.attempt_id),undefined,owner,signal),10000),owner,"",decision.attempt.attempt_id);}
+ catch(error){currentOrThrow(current);if(status(error)===404)return readback();throw error;}
  currentOrThrow(current);
  const item=queue.attempts.find(r=>r.attempt_id===decision.attempt.attempt_id);
  if(!item)return readback();

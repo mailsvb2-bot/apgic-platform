@@ -4,7 +4,7 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AcademyAccessError,academyOptional,academySessionRejected,academyReadWithDeadline,academyMutationReadback} from "./mobile-academy-session.ts";
-import {confirmAcademyGrade,requireAcademyReviewQueue,reviewQueuePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
 import {confirmAcademyLesson} from "../../../packages/contracts/src/academy-lesson-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
@@ -109,13 +109,14 @@ export function AcademySurface(){
  const [status,setStatus]=useState("Откройте каталог, чтобы посмотреть доступные курсы.");
  const [appealReviewGeneration,setAppealReviewGeneration]=useState(0);
  const reviewOwner=useRef<string|undefined>(undefined);
+ const reviewAfter=useRef("");const [reviewNext,setReviewNext]=useState(""),[reviewPrevious,setReviewPrevious]=useState<string[]>([]);
  const [reviewQueue,setReviewQueue]=useState<AcademyReviewAttempt[]|null>(null);
  const [reviewDraft,setReviewDraft]=useState<AcademyReviewAttempt|null>(null);
  const [reviewScore,setReviewScore]=useState("");
  const [reviewEvidence,setReviewEvidence]=useState("");
  const [reviewPending,setReviewPending]=useState<AcademyReviewDecision|null>(null);
  const clearReview=useCallback(()=>{
-  reviewOwner.current=undefined;setReviewQueue(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");setReviewPending(null);
+  reviewOwner.current=undefined;reviewAfter.current="";setReviewNext("");setReviewPrevious([]);setReviewQueue(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");setReviewPending(null);
  },[]);
  const [busy,setBusy]=useState(false);
  const [assessmentExact,setAssessmentExact]=useState<Record<string,AssessmentSnapshot>>({});
@@ -466,10 +467,10 @@ export function AcademySurface(){
   const epoch=actionEpoch.current;
   const current=()=>epoch===actionEpoch.current&&AppState.currentState==="active";
   return watchAcademyReviewQueue(async signal=>{
-   const expected=reviewOwner.current;const queue=requireAcademyReviewQueue(await nativeResumeRead(reviewQueuePath,expected?{"X-Academy-Identity":expected}:undefined,signal),expected);
+   const expected=reviewOwner.current,cursor=reviewAfter.current;const queue=requireAcademyReviewQueue(await nativeResumeRead(academyReviewQueuePagePath(cursor),expected?{"X-Academy-Identity":expected}:undefined,signal),expected,cursor);
    if(!current()||signal.aborted)throw Error("ACADEMY_REVIEW_CONTEXT_CHANGED");
    if(queue.identity_id&&[authorOwner.current,enrollmentOwner.current].some(old=>old&&old!==queue.identity_id))throw Object.assign(Error("Сессия автора изменена."),{status:403});
-   reviewOwner.current=queue.identity_id;return queue;
+   reviewOwner.current=queue.identity_id;setReviewNext(queue.next_cursor??"");return queue;
   },current,
    items=>{
     setReviewQueue(items);
@@ -481,26 +482,26 @@ export function AcademySurface(){
     clearReview();setStatus("Очередь проверки работ больше не подтверждена.");
    });
  },[reviewing,reviewDraft,busy,clearReview,invalidateIdentity]);
- const loadReviewQueue=async(current:()=>boolean)=>{
+ const loadReviewQueue=async(current:()=>boolean,after=reviewAfter.current,previous=reviewPrevious)=>{
   try{
    const expected=reviewOwner.current;
-   const data=requireAcademyReviewQueue(await academyReadWithDeadline(signal=>nativeResumeRead(reviewQueuePath,expected?{"X-Academy-Identity":expected}:undefined,signal),5000),expected);
+   const data=requireAcademyReviewQueue(await academyReadWithDeadline(signal=>nativeResumeRead(academyReviewQueuePagePath(after),expected?{"X-Academy-Identity":expected}:undefined,signal),5000),expected,after);
    if(!current())return;
    if(data.identity_id&&[authorOwner.current,enrollmentOwner.current].some(old=>old&&old!==data.identity_id)){invalidateIdentity();return;}
-   reviewOwner.current=data.identity_id;setReviewQueue(data.attempts);
-  }catch(error){if(current()){if((error as {status?:number})?.status===403){invalidateIdentity();return;}setReviewQueue(null);setReviewDraft(null);}throw error;}
+   reviewOwner.current=data.identity_id;reviewAfter.current=after;setReviewPrevious(previous);setReviewNext(data.next_cursor??"");setReviewQueue(data.attempts);
+  }catch(error){if(current()){if((error as {status?:number})?.status===403){invalidateIdentity();return;}clearReview();}throw error;}
  };
  const submitReview=async(current:()=>boolean)=>{
   const decision=reviewPending??(reviewDraft&&academyReviewDecision(reviewDraft,Number(reviewScore),reviewEvidence));
   const owner=reviewOwner.current,readOnly=reviewPending!==null;
   if(!decision||!owner)throw Error("Подтвердите текущую очередь автора заново.");
-  setReviewPending(decision);setReviewDraft(null);setReviewQueue(null);
+  setReviewPending(decision);setReviewDraft(null);setReviewNext("");setReviewQueue(null);
   try{
    await confirmAcademyGrade((path,body,expected,signal)=>academyRequest<unknown>(path,body===undefined?"GET":"POST",fetch,canonicalAPGICOrigin,body,signal,expected?{"X-Academy-Identity":expected}:undefined,"error"),decision,owner,()=>current()&&reviewOwner.current===owner,readOnly);
    if(!current()||reviewOwner.current!==owner)return;
    setReviewPending(null);setReviewDraft(null);setReviewScore("");setReviewEvidence("");
-   setReviewQueue(prev=>prev?.filter(item=>item.attempt_id!==decision.attempt.attempt_id)??null);
-   setStatus("Оценка подтверждена сервером.");
+   try{await loadReviewQueue(current);}catch(error){if(current())setStatus("Оценка подтверждена сервером. Не удалось обновить очередь; откройте её заново.");return;}
+   if(current()&&reviewOwner.current===owner)setStatus("Оценка подтверждена сервером.");
   }catch(error){
    if(!current())return;
    if((error as {status?:number})?.status===403){invalidateIdentity();return;}
@@ -541,6 +542,8 @@ export function AcademySurface(){
     <Pressable accessibilityRole="button" disabled={busy||reviewPending!==null||!reviewOwner.current}
      onPress={()=>{setReviewDraft(item);setReviewScore(String(item.passing_score));setReviewEvidence("");}}><Text>Проверить эту работу</Text></Pressable>
    </View>)}
+   {reviewPrevious.length>0&&<Pressable accessibilityRole="button" disabled={busy||reviewPending!==null} onPress={()=>void act(async current=>{setReviewDraft(null);setReviewEvidence("");setReviewScore("");await loadReviewQueue(current,reviewPrevious.at(-1)??"",reviewPrevious.slice(0,-1));})}><Text>Предыдущие работы</Text></Pressable>}
+   {reviewNext&&<Pressable accessibilityRole="button" disabled={busy||reviewPending!==null} onPress={()=>void act(async current=>{setReviewDraft(null);setReviewEvidence("");setReviewScore("");await loadReviewQueue(current,reviewNext,[...reviewPrevious,reviewAfter.current]);})}><Text>Следующие работы</Text></Pressable>}
    {reviewDraft&&!reviewPending&&<View style={{gap:6}}>
     <Text>Решение по работе: {reviewDraft.course_title} — {reviewDraft.lesson_title}</Text>
     <TextInput accessibilityLabel="Оценка от 0 до 100" keyboardType="number-pad" value={reviewScore} onChangeText={setReviewScore} editable={!busy}/>

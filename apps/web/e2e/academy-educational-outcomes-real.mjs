@@ -8,7 +8,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readEducationalOutcomes} from "../../../packages/contracts/src/academy-educational-outcomes.ts";
-import {confirmAcademyGrade,requireAcademyReviewQueue} from "../../../packages/contracts/src/academy-review-confirmation.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
 import {academyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {readAssessment} from "../../../packages/contracts/src/academy-assessment-readback.ts";
 const api=process.env.APGIC_ACADEMY_RESUME_ORIGIN,f=JSON.parse(process.env.APGIC_ACADEMY_RESUME_FIXTURE||"{}");
@@ -27,7 +27,10 @@ for(const [kind,cookie,owner,old,decision] of [["GRADE",f.author,f.authorID,f.ol
 console.log("REAL_NATIVE_ACADEMY_EDUCATIONAL_OUTCOMES_OK");
 const authorRequest=signed(f.author,f.authorID);
 const gradeQueue=requireAcademyReviewQueue(await authorRequest("/v1/academy/review/attempts",undefined),f.authorID);
-const gradeWork=gradeQueue.attempts.find(a=>a.attempt_id===f.nativeGrade);assert.ok(gradeWork);
+assert.equal(gradeQueue.attempts.length,100);assert.ok(gradeQueue.next_cursor);
+const tail=requireAcademyReviewQueue(await authorRequest(academyReviewQueuePagePath(gradeQueue.next_cursor),undefined),f.authorID,gradeQueue.next_cursor);
+assert.equal(tail.attempts.length,3);assert.equal(tail.next_cursor,undefined);
+const gradeWork=tail.attempts.find(a=>a.attempt_id===f.nativeGrade);assert.ok(gradeWork);
 let nativeWrites=0,nativeReceipts=0;
 const recovered=await confirmAcademyGrade(async(path,body,owner,signal)=>{
  const result=await authorRequest(path,body,owner,signal);
@@ -97,6 +100,11 @@ try{
   await session(width,f.author,async(p)=>{
    const target=width===390?f.web390:f.web1440,marker="Synthetic teacher grading "+width;
    await p.goto(tlsBase+"/academy?tab=reviews");
+   await p.getByRole("button",{name:"Следующие работы"}).click();
+   await p.getByRole("button",{name:"Предыдущие работы"}).waitFor();
+   await p.getByRole("button",{name:"Предыдущие работы"}).click();
+   await p.getByText("Synthetic queue filler 000",{exact:true}).waitFor();
+   await p.getByRole("button",{name:"Следующие работы"}).click();
    const card=p.locator("#academy-reviews article").filter({hasText:marker});await card.getByRole("button",{name:"Проверить эту работу"}).click();
    await p.locator("#academy-score").fill("90");await p.locator("#academy-evidence").fill("academy/grade/exact-lost-ack");
    let writes=0,receipts=0;

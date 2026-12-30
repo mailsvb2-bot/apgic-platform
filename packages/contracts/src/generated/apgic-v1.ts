@@ -49,6 +49,7 @@ export interface AcademyAuthorCoursePage {
 export interface AcademyAuthorReviewQueue {
   attempts: Array<{ attempt_id: string; attempt_no: number; course_title: string; enrollment_id: string; lesson_id: string; lesson_title: string; passing_score: number; response_text: string; rubric_version: string; submitted_at: string }>;
   identity_id: string;
+  next_cursor?: string;
 }
 
 export interface AcademyBankOrderHistory {

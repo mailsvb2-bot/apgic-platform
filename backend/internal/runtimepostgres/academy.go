@@ -1191,37 +1191,87 @@ func (c *Checker) AcademyMyEnrollments(actor string) ([]academy.Enrollment, erro
 }
 
 func (c *Checker) AcademyPendingReviews(author string) ([]academy.ReviewAttempt, error) {
+	page, err := c.AcademyPendingReviewPage(author, "", "", 100)
+	return page.Attempts, err
+}
+
+// Resolve a continuation against the immutable submission ordering key, not
+// current PENDING status. A colleague's completed grade must not strand the
+// next page. Both cursor and selected work remain scoped to this author.
+func (c *Checker) AcademyPendingReviewPage(author, after, selected string, limit int) (academy.AuthorReviewPage, error) {
+	page := academy.AuthorReviewPage{IdentityID: author, Attempts: []academy.ReviewAttempt{}}
 	if c == nil || c.db == nil {
-		return nil, academy.ErrUnavailable
+		return page, academy.ErrUnavailable
+	}
+	if !academyMediaUUID(author) || (after != "" && !academyMediaUUID(after)) || (selected != "" && !academyMediaUUID(selected)) || (after != "" && selected != "") || limit < 1 || limit > 100 {
+		return page, academy.ErrInvalid
 	}
 	ctx, cancel := academyContext()
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT a.id::text,a.enrollment_id::text,a.lesson_id::text,
- a.attempt_no,a.response_text,a.submitted_at,a.rubric_version,
- assessment.passing_score,c.title,l.title
- FROM academy_attempts a
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities i WHERE id=$1::uuid AND NOT apgic_account_restricted(i.id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))`, author).Scan(&allowed)
+	if err != nil {
+		return page, err
+	}
+	if !allowed {
+		return page, academy.ErrDenied
+	}
+	const owned = ` FROM academy_attempts a
  JOIN academy_assessments assessment ON assessment.lesson_id=a.lesson_id
  JOIN academy_lessons l ON l.id=a.lesson_id
  JOIN academy_modules m ON m.id=l.module_id
  JOIN academy_course_versions v ON v.id=m.version_id
  JOIN academy_courses c ON c.id=v.course_id
- JOIN academy_enrollments e ON e.id=a.enrollment_id
- WHERE c.author_id=$1::uuid AND a.result='PENDING' AND e.state='ACTIVE' AND academy_entitlement_is_active(e.entitlement_id)
- ORDER BY a.submitted_at,a.id LIMIT 100`, author)
+ JOIN academy_enrollments e ON e.id=a.enrollment_id AND e.version_id=v.id
+ WHERE c.author_id=$1::uuid`
+	if after != "" {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+owned+` AND a.id=$2::uuid)`, author, after).Scan(&allowed)
+		if err != nil {
+			return page, err
+		}
+		if !allowed {
+			return page, academy.ErrNotFound
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.id::text,a.enrollment_id::text,a.lesson_id::text,
+ a.attempt_no,a.response_text,a.submitted_at,a.rubric_version,
+ assessment.passing_score,c.title,l.title`+owned+`
+ AND a.result='PENDING' AND e.state='ACTIVE' AND academy_entitlement_is_active(e.entitlement_id)
+ AND ($2='' OR (a.submitted_at,a.id)>(SELECT submitted_at,id FROM academy_attempts WHERE id=NULLIF($2,'')::uuid))
+ AND ($3='' OR a.id=NULLIF($3,'')::uuid)
+ ORDER BY a.submitted_at,a.id LIMIT $4`, author, after, selected, limit+1)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
 	defer rows.Close()
-	pending := []academy.ReviewAttempt{}
 	for rows.Next() {
 		var item academy.ReviewAttempt
-		err = rows.Scan(&item.AttemptID, &item.EnrollmentID, &item.LessonID,
-			&item.AttemptNo, &item.ResponseText, &item.SubmittedAt, &item.RubricVersion,
-			&item.PassingScore, &item.CourseTitle, &item.LessonTitle)
-		if err != nil {
-			return nil, err
+		if err = rows.Scan(&item.AttemptID, &item.EnrollmentID, &item.LessonID, &item.AttemptNo, &item.ResponseText, &item.SubmittedAt, &item.RubricVersion, &item.PassingScore, &item.CourseTitle, &item.LessonTitle); err != nil {
+			return page, err
 		}
-		pending = append(pending, item)
+		page.Attempts = append(page.Attempts, item)
 	}
-	return pending, rows.Err()
+	if err = rows.Err(); err != nil {
+		return page, err
+	}
+	if err = rows.Close(); err != nil {
+		return page, err
+	}
+	if selected != "" && len(page.Attempts) != 1 {
+		return page, academy.ErrNotFound
+	}
+	if len(page.Attempts) > limit {
+		page.Attempts = page.Attempts[:limit]
+		page.NextCursor = page.Attempts[limit-1].AttemptID
+	}
+	if err = tx.Commit(); err != nil {
+		return page, err
+	}
+	return page, nil
 }

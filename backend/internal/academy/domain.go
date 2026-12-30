@@ -205,3 +205,10 @@ type ReviewAttempt struct {
 	CourseTitle   string    `json:"course_title"`
 	LessonTitle   string    `json:"lesson_title"`
 }
+
+// AuthorReviewPage is a bounded projection of the canonical teacher work queue.
+type AuthorReviewPage struct {
+	IdentityID string          `json:"identity_id"`
+	Attempts   []ReviewAttempt `json:"attempts"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+}
