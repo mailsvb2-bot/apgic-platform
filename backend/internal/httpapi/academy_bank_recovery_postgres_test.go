@@ -375,7 +375,47 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	enrollExact(newCookie, buyer, id(), entitlement, "", 402)
 	enrollExact(newCookie, buyer, order, id(), "", 402)
 	enrollExact(foreignCookie, foreign, order, entitlement, "", 402)
+	readExact := func(cookie *http.Cookie, identity, orderID, entitlementID string, want int) academy.Enrollment {
+		t.Helper()
+		r, err := http.NewRequest("GET", server.URL+"/v1/academy/courses/"+course.ID+"/enroll-purchase?order_id="+orderID+"&entitlement_id="+entitlementID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("X-Checkout-Identity", identity)
+		resp, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("read exact purchase enrollment %d want %d %s %v", resp.StatusCode, want, raw, err)
+		}
+		var en academy.Enrollment
+		if want == 200 && json.Unmarshal(raw, &en) != nil {
+			t.Fatal("invalid readback")
+		}
+		return en
+	}
+	readExact(newCookie, buyer, order, entitlement, 404)
+	readExact(foreignCookie, buyer, order, entitlement, 403)
+	readExact(foreignCookie, foreign, order, entitlement, 402)
+	readExact(newCookie, buyer, order, id(), 402)
+	var enrollmentCount int
+	if e = db.QueryRow("SELECT count(*) FROM academy_enrollments WHERE identity_id=$1 AND entitlement_id=$2", buyer, entitlement).Scan(&enrollmentCount); e != nil || enrollmentCount != 0 {
+		t.Fatalf("read created enrollment: %d %v", enrollmentCount, e)
+	}
 	opened := enrollExact(newCookie, buyer, order, entitlement, "", 201)
+	readback := readExact(newCookie, buyer, order, entitlement, 200)
+	if readback.ID != opened.ID || readback.CourseID != course.ID || readback.EntitlementID != entitlement || readback.IdentityID != buyer {
+		t.Fatalf("readback mismatch %+v", readback)
+	}
+	if e = db.QueryRow("SELECT count(*) FROM academy_enrollments WHERE identity_id=$1 AND entitlement_id=$2", buyer, entitlement).Scan(&enrollmentCount); e != nil || enrollmentCount != 1 {
+		t.Fatalf("read repeated enrollment: %d %v", enrollmentCount, e)
+	}
 	if opened.ID == "" || opened.IdentityID != buyer || opened.EntitlementID != entitlement || opened.AccessState != "ACTIVE" {
 		t.Fatalf("wrong verified enrollment %+v", opened)
 	}
@@ -414,6 +454,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		t.Fatalf("signed refund %v", e)
 	}
 	assertNotices("ACADEMY_ORDER_CREATED", "ACADEMY_PAYMENT_CONFIRMED", "ACADEMY_ACCESS_GRANTED", "ACADEMY_REFUND_CONFIRMED")
+	readExact(newCookie, buyer, order, entitlement, 402)
 	if !status.RefundVerified || status.EntitlementActive || status.NextAction != "REFUNDED" || status.AccessRecoveryState != "REFUNDED" {
 		t.Fatalf("refund/access projection %+v", status)
 	}

@@ -36,8 +36,8 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		}
 		return v
 	}
-	var waitingReview, waitingRelease, recoveryEnrollment, browserEnrollment academy.Enrollment
-	var recoveryLesson, browserLesson string
+	var waitingReview, waitingRelease, recoveryEnrollment, browserEnrollment, nativeProgressEnrollment academy.Enrollment
+	var recoveryLesson, browserLesson, nativeProgressLesson string
 	for i := 0; i < 101; i++ {
 		product := id()
 		owner := "identity/" + author
@@ -107,6 +107,9 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		}
 		if i == 3 {
 			browserEnrollment = en
+		}
+		if i == 4 {
+			nativeProgressEnrollment, nativeProgressLesson = en, lesson.ID
 		}
 	}
 	api := New(Options{Academy: store, ClientPersonal: store, Specialists: store, ClientSessionKey: key})
@@ -192,9 +195,25 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 		}
 		t.Logf("%s", output)
 	}
+	// Strict owner fence must refuse absent or stale expected account without
+	// writing progress, even though the actor has a valid signed session.
+	lessonPath := "https://localhost/v1/academy/enrollments/" + old.ID + "/lessons/" + exact.Progress.NextLessonID + "/complete/confirmed-owner"
+	for _, expected := range []string{"", foreign} {
+		r := httptest.NewRequest(http.MethodPost, lessonPath, strings.NewReader("{}"))
+		r.AddCookie(ownerCookie)
+		r.Header.Set("X-Academy-Identity", expected)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("strict lesson wrong owner %d %s", w.Code, w.Body.String())
+		}
+	}
+	if p := read("?selected="+old.ID, buyer, ownerCookie, 200).Progress; p == nil || p.Completed != 0 {
+		t.Fatalf("wrong owner wrote progress %+v", p)
+	}
 	if os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_BROWSER") == "1" {
 		signed := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
-		data, _ := json.Marshal(map[string]string{"owner": signed(ownerCookie), "foreign": signed(foreignCookie), "buyer": buyer, "foreignID": foreign, "enrollment": old.ID, "courseTitle": course.Title, "lesson": exact.Progress.NextLessonID})
+		data, _ := json.Marshal(map[string]string{"owner": signed(ownerCookie), "foreign": signed(foreignCookie), "buyer": buyer, "foreignID": foreign, "enrollment": old.ID, "courseTitle": course.Title, "lesson": exact.Progress.NextLessonID, "nativeEnrollment": nativeProgressEnrollment.ID, "nativeLesson": nativeProgressLesson})
 		harness, e := filepath.Abs("../../../apps/web/e2e/academy-enrollment-resume-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -211,8 +230,9 @@ func proveAcademyEnrollmentResume(t *testing.T, store *runtimepostgres.Checker, 
 	}
 	// Existing signed lesson completion path; replay cannot create another row.
 	for i := 0; i < 2; i++ {
-		r := httptest.NewRequest(http.MethodPost, "https://localhost/v1/academy/enrollments/"+old.ID+"/lessons/"+exact.Progress.NextLessonID+"/complete", strings.NewReader("{}"))
+		r := httptest.NewRequest(http.MethodPost, "https://localhost/v1/academy/enrollments/"+old.ID+"/lessons/"+exact.Progress.NextLessonID+"/complete/confirmed-owner", strings.NewReader("{}"))
 		r.AddCookie(ownerCookie)
+		r.Header.Set("X-Academy-Identity", buyer)
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
 		if w.Code != 200 {

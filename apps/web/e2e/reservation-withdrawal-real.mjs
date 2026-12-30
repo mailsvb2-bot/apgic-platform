@@ -16,6 +16,16 @@ const native=cookie=>(path,init)=>readPersonalSessionJSON({baseURL:api,sessionCo
 const before=(await readReservations(native(fixture.owner),fixture.hold))[0];assert.equal(before.can_withdraw,true);assert.equal(before.booking_materialized,false);
 await assert.rejects(readReservations(native(fixture.foreign),fixture.hold),/RESERVATION_DENIED/);
 console.log("REAL_NATIVE_HOLD_DISCOVERY_OK");
+const nativeFresh=(await readReservations(native(fixture.native_owner),fixture.native_hold))[0];
+let nativeWrites=0,nativeReads=0;
+const nativeRecovered=await withdrawReservation(async(path,init)=>{
+ const result=await native(fixture.native_owner)(path,init);
+ if(init?.method==="POST"){nativeWrites++;assert.ok(result.ok);throw Error("discarded committed withdrawal response");}
+ if(path.includes("receipt_revision="))nativeReads++;
+ return result;
+},nativeFresh);
+assert.equal(nativeRecovered.state,"CANCELLED");assert.equal(nativeWrites,1);assert.equal(nativeReads,1);
+console.log("REAL_NATIVE_WITHDRAWAL_LOST_ACK_OK");
 if(fixture.pager){const first=await readReservationPage(native(fixture.pager),fixture.page_actor);assert.equal(first.items.length,50);assert.ok(first.nextCursor);const next=await readReservationPage(native(fixture.pager),fixture.page_actor,first.nextCursor);assert.equal(next.items.length,1);assert.equal(next.items[0].hold_id,fixture.page_hold);assert.equal(next.items[0].state,"HELD");assert.equal(next.complete,true);console.log("REAL_NATIVE_RESERVATION_PAGE_OK");}
 const port=43373,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43374";
 const temp=mkdtempSync(join(tmpdir(),"apg-reservation-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
@@ -34,16 +44,26 @@ try{
    const setCookie=async cookie=>{const split=cookie.indexOf("=");await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}])};
    const page=await context.newPage();
    if(fixture.pager){await setCookie(fixture.pager);await page.goto(tlsBase+"/personal");const list=page.getByRole("region",{name:"Управление резервом консультации"});await list.getByRole("button",{name:"Проверить резервы"}).click();await list.getByRole("button",{name:"Следующие резервы"}).click();if(viewport.width===1440){await list.getByRole("button",{name:"Снять неоплаченный резерв"}).click();}await list.getByText("Резерв снят. Этот раздел не подтверждает возврат.",{exact:true}).waitFor();assert.equal(await list.getByRole("button",{name:"Снять неоплаченный резерв"}).count(),0);assert.equal(await list.getByRole("button",{name:"Следующие резервы"}).count(),0);await list.getByRole("button",{name:"Проверить резервы"}).click();await list.getByRole("button",{name:"Следующие резервы"}).waitFor();console.log("REAL_WEB_RESERVATION_PAGE_OK",viewport.width);}
-   await setCookie(fixture.owner);await page.goto(tlsBase+"/personal");
+   const holder=viewport.width===1440?fixture.owner:fixture.mobile_owner;
+   const holderID=viewport.width===1440?fixture.owner_id:fixture.mobile_owner_id;
+   const target=viewport.width===1440?fixture.hold:fixture.mobile_hold;
+   const booking=viewport.width===1440?fixture.booking:fixture.mobile_booking;
+   await setCookie(holder);await page.goto(tlsBase+"/personal");
    const panel=page.getByRole("region",{name:"Управление резервом консультации"});
    await panel.getByRole("button",{name:"Проверить резервы"}).click();
-   if(viewport.width===1440){
-    await panel.getByText("Неоплаченный резерв можно снять без финансовой операции.",{exact:true}).waitFor();
-    await panel.getByRole("button",{name:"Снять неоплаченный резерв"}).click();
-   }
+   let writes=0,reads=0,revision="";
+   await page.route("**/v1/client/reservations/*/withdrawal*",async route=>{
+    const req=route.request(),u=new URL(req.url());assert.equal(u.pathname,"/v1/client/reservations/"+target+"/withdrawal");assert.equal(req.headers()["x-reservation-identity"],holderID);
+    if(req.method()==="POST"){writes++;revision=req.postDataJSON().revision;const committed=await route.fetch();assert.ok(committed.ok());await route.abort();return;}
+    reads++;assert.equal(u.searchParams.get("receipt_revision"),revision);await route.continue();
+   });
+   await panel.getByText("Неоплаченный резерв можно снять без финансовой операции.",{exact:true}).waitFor();
+   await panel.getByRole("button",{name:"Снять неоплаченный резерв"}).click();
    await panel.getByText("Резерв снят. Этот раздел не подтверждает возврат.",{exact:true}).waitFor();
    assert.equal(await panel.getByRole("button",{name:"Снять неоплаченный резерв"}).count(),0);
-   await page.goto(tlsBase+"/bookings/"+fixture.booking);
+   assert.equal(writes,1);assert.equal(reads,1);console.log("REAL_WEB_WITHDRAWAL_LOST_ACK_OK",viewport.width);
+   await page.unroute("**/v1/client/reservations/*/withdrawal*");
+   await page.goto(tlsBase+"/bookings/"+booking);
    await page.getByText("Запись отменена",{exact:true}).waitFor();
    assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
    console.log("REAL_WEB_RESERVATION_WITHDRAWAL_OK",viewport.width);

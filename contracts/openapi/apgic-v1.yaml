@@ -609,6 +609,29 @@ paths:
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
   /v1/academy/courses/{courseID}/enroll-purchase:
+    get:
+      operationId: readAcademyExactPurchasedEnrollment
+      description: Read an existing enrollment after an ambiguous acknowledgement. Never creates an enrollment or grants access.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: order_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: entitlement_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Existing exact active enrollment; private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyPurchasedEnrollment' }
+        '400': { description: Invalid identifiers }
+        '401': { description: Signed session required }
+        '402': { description: Exact historical purchase entitlement is not current }
+        '403': { description: Current owner not confirmed }
+        '404': { description: Existing enrollment not found }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
     post:
       operationId: enrollAcademyExactPurchasedCourse
       description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.
@@ -670,6 +693,7 @@ paths:
     get:
       operationId: listClientReservations
       parameters:
+        - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
         - name: after
           in: query
           required: false
@@ -693,9 +717,12 @@ paths:
         in: path
         required: true
         schema: { type: string, format: uuid }
+      - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getClientReservationWithdrawal
-      description: Exact owner hold and optional booking revision, including review-required state for any order.
+      description: Exact owner hold and optional booking revision, including review-required state for any order. When receipt_revision is supplied, requires the existing exact owner withdrawal audit and current terminal projection; no mutation.
+      parameters:
+        - { name: receipt_revision, in: query, required: false, schema: { type: string, minLength: 64, maxLength: 64 } }
       security: [{ ClientSession: [] }]
       responses:
         '200':
@@ -706,6 +733,7 @@ paths:
         '400': { description: Invalid hold identifier }
         '401': { description: Signed client required }
         '404': { description: Foreign or missing hold }
+        '409': { description: Exact withdrawal receipt not confirmed }
         '503': { description: Canonical storage unavailable }
     post:
       operationId: withdrawClientReservation
@@ -2290,6 +2318,45 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/specialist/public-details/confirmed-owner:
+    get:
+      operationId: readMySpecialistPublicDetailsConfirmedOwner
+      description: Signed private editor snapshot of the exact profile incarnation and opaque draft revision.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Details-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current private specialist editor snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OwnedSpecialistPublicDetails' }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing or changed }
+        '404': { description: Profile not found }
+    put:
+      operationId: saveMySpecialistPublicDetailsExpected
+      description: Updates complete claims only if the expected profile and revision still match under the existing owner lock. Changed claims require review; an unchanged save preserves review and publication. Never silently overwrites a newer draft.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Details-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistPublicDetailsExpectedRequest' }
+      responses:
+        '200':
+          description: Exact committed private editor snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OwnedSpecialistPublicDetails' }
+        '400': { description: Missing or invalid full claim fields or revision }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing or changed }
+        '409': { description: Profile incarnation or draft revision changed }
   /v1/specialist/profile:
     get:
       operationId: getSpecialistProfile
@@ -5432,6 +5499,28 @@ components:
         experience_years: { type: integer, minimum: 0, maximum: 75 }
         languages: { type: array, maxItems: 8, items: { type: string } }
         limitations: { type: array, maxItems: 12, items: { type: string } }
+    OwnedSpecialistPublicDetails:
+      type: object
+      additionalProperties: false
+      required: [identity_id, profile_id, revision, details]
+      properties:
+        identity_id: { type: string, format: uuid }
+        profile_id: { type: string, format: uuid }
+        revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        details: { $ref: '#/components/schemas/SpecialistPublicDetails' }
+    SpecialistPublicDetailsExpectedRequest:
+      type: object
+      additionalProperties: false
+      required: [expected, details]
+      properties:
+        expected:
+          type: object
+          additionalProperties: false
+          required: [profile_id, revision]
+          properties:
+            profile_id: { type: string, format: uuid }
+            revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        details: { $ref: '#/components/schemas/SpecialistPublicDetails' }
     SpecialistPublicDetailsUpdateResult:
       type: object
       additionalProperties: false

@@ -571,24 +571,27 @@ test("specialist calendar creates a slot through the canonical offer and reads i
 
 test("specialist public editor proves saved state with canonical reload", async ({ page }) => {
   const profile = {
-    id: "specialist-persist", identity_id: "identity-persist", display_name: "Анна",
+    id: "11111111-1111-4111-8111-111111111111", identity_id: "22222222-2222-4222-8222-222222222222", display_name: "Анна",
     profession_code: "PSYCHOLOGIST", profile_complete: true, review_state: "PENDING",
     capabilities: [], evidence: [], published_topics: []
   };
   let stored = { headline: "", about: "", experience_years: 0, languages: ["ru"], limitations: [] as string[] };
-  let reads = 0;
+  let reads = 0,revision="a".repeat(64);
+  const snapshot=()=>({identity_id:profile.identity_id,profile_id:profile.id,revision,details:stored});
   await page.route("**/v1/specialist/profile", route => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify(profile)
   }));
-  await page.route("**/v1/specialist/public-details", async route => {
+  await page.route("**/v1/specialist/public-details/confirmed-owner", async route => {
     if (route.request().method() === "PUT") {
-      const payload = route.request().postDataJSON() as typeof stored;
-      stored = payload;
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(stored) });
+      const payload = route.request().postDataJSON() as {expected:{profile_id:string;revision:string};details:typeof stored};
+      expect(route.request().headers()["x-specialist-details-identity"]).toBe(profile.identity_id);
+      expect(payload.expected).toEqual({profile_id:profile.id,revision});
+      stored = payload.details;revision="b".repeat(64);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(snapshot()) });
       return;
     }
     reads++;
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(stored) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(snapshot()) });
   });
   await page.goto("/specialist");
   const specialistNav = page.getByRole("navigation", { name: "Навигация кабинета специалиста" });

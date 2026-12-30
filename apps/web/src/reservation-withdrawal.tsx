@@ -12,14 +12,17 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
  const run=async(item?:ReservationWithdrawal,after?:string)=>{
   if(disabled||lock.current)return;lock.current=true;setBusy(true);setError("");setRows(null);setNext("");setIncomplete(false);
   const epoch=generation.current,current=()=>epoch===generation.current;
-  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
-  const request:ReservationRequest=async(path,init)=>{if(!current())throw Error("SESSION_CHANGED");const r=await fetch(path,{...init,credentials:"include",cache:"no-store",signal:controller.signal});const value=r.ok?await r.json():null;if(!current())throw Error("SESSION_CHANGED");return {ok:r.ok,status:r.status,value}};
+  const request:ReservationRequest=async(path,init)=>{
+   if(!current())throw Error("SESSION_CHANGED");const controller=new AbortController();let timeout:ReturnType<typeof setTimeout>|undefined;
+   const headers=new Headers(init?.headers);if(expectedIdentity)headers.set("X-Reservation-Identity",expectedIdentity);
+   try{return await Promise.race([(async()=>{const r=await fetch(path,{...init,headers,credentials:"include",cache:"no-store",redirect:"error",signal:controller.signal});const value=r.ok?await r.json():null;if(!current()||controller.signal.aborted)throw Error("SESSION_CHANGED");return {ok:r.ok,status:r.status,value};})(),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(Error("RESERVATION_TIMEOUT"));},8000);})]);}finally{if(timeout!==undefined)clearTimeout(timeout);}
+  };
   try{
-   if(item){const result=await withdrawReservation(request,item);if(!current())return;setRows([result]);onChanged?.(result);}
+   if(item){const result=await withdrawReservation(request,item,current);if(!current())return;setRows([result]);onChanged?.(result);}
    else if(holdID){const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
    else{const page=await readReservationPage(request,expectedIdentity,after);if(current()){setRows(page.items);setNext(page.nextCursor);setIncomplete(!page.complete&&!page.nextCursor)}}
   }catch{if(current())setError("Не удалось подтвердить состояние. Проверьте резерв заново.")}
-  finally{clearTimeout(timeout);if(current()){lock.current=false;setBusy(false)}}
+  finally{if(current()){lock.current=false;setBusy(false)}}
  };
  return <section aria-label="Управление резервом консультации"><h3>{holdID?"Управление резервом":"Мои резервы консультаций"}</h3>
   <button type="button" disabled={disabled||busy} onClick={()=>void run()}>{busy?"Проверяем…":"Проверить резервы"}</button>

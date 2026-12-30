@@ -2,11 +2,15 @@ package runtimepostgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -138,60 +142,113 @@ func scanPublicProfile(row publicRowScanner) (specialist.PublicProfile, error) {
 	}
 	return p, nil
 }
-func (c *Checker) PublicDetails(ctx context.Context, identityID string) (specialist.PublicDetails, error) {
-	if c == nil || c.db == nil {
-		return specialist.PublicDetails{}, errors.New("postgres checker is not initialized")
-	}
-	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
-	defer cancel()
-	var p specialist.PublicDetails
+
+type publicDetailsQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readOwnedPublicDetails(ctx context.Context, q publicDetailsQueryer, identityID string) (specialist.OwnedPublicDetails, error) {
+	var result specialist.OwnedPublicDetails
+	result.IdentityID = identityID
+	p := &result.Details
 	var languagesJSON, limitationsJSON string
-	err := c.db.QueryRowContext(ctx, `SELECT COALESCE(details.headline,''), COALESCE(details.about,''),
+	var modified sql.NullTime
+	err := q.QueryRowContext(ctx, `SELECT profile.id::text, details.updated_at,
+  COALESCE(details.headline,''), COALESCE(details.about,''),
   COALESCE(details.experience_years,0), COALESCE(to_json(details.languages)::text,'["ru"]'),
   COALESCE(to_json(details.limitations)::text,'[]')
   FROM specialist_profiles profile
   LEFT JOIN specialist_public_details details ON details.specialist_id=profile.id
-  WHERE profile.identity_id::text=$1`, identityID).Scan(&p.Headline, &p.About, &p.ExperienceYears, &languagesJSON, &limitationsJSON)
+  WHERE profile.identity_id::text=$1`, identityID).Scan(&result.ProfileID, &modified, &p.Headline, &p.About, &p.ExperienceYears, &languagesJSON, &limitationsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return p, specialist.ErrProfileNotFound
+		return result, specialist.ErrProfileNotFound
 	}
 	if err != nil {
-		return p, fmt.Errorf("read specialist public details: %w", err)
+		return result, fmt.Errorf("read specialist public details: %w", err)
 	}
 	if err = json.Unmarshal([]byte(languagesJSON), &p.Languages); err != nil {
-		return p, err
+		return result, err
 	}
 	if err = json.Unmarshal([]byte(limitationsJSON), &p.Limitations); err != nil {
-		return p, err
+		return result, err
 	}
-	return p, nil
+	// Version is a stable digest of the exact profile incarnation, canonical
+	// stored claims and nullable database modification time, not a local clock.
+	stamp := "missing"
+	if modified.Valid {
+		stamp = modified.Time.UTC().Format(time.RFC3339Nano)
+	}
+	material, err := json.Marshal(struct {
+		Profile, Stamp string
+		Details        specialist.PublicDetails
+	}{result.ProfileID, stamp, *p})
+	if err != nil {
+		return result, err
+	}
+	hash := sha256.Sum256(material)
+	result.Revision = hex.EncodeToString(hash[:])
+	return result, nil
+}
+func (c *Checker) ReadOwnedPublicDetails(ctx context.Context, identityID string) (specialist.OwnedPublicDetails, error) {
+	if c == nil || c.db == nil {
+		return specialist.OwnedPublicDetails{}, errors.New("postgres checker is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
+	defer cancel()
+	return readOwnedPublicDetails(ctx, c.db, identityID)
+}
+func (c *Checker) PublicDetails(ctx context.Context, identityID string) (specialist.PublicDetails, error) {
+	result, err := c.ReadOwnedPublicDetails(ctx, identityID)
+	return result.Details, err
 }
 func (c *Checker) SavePublicDetails(ctx context.Context, identityID string, value specialist.PublicDetails) (specialist.PublicDetails, error) {
+	result, err := c.savePublicDetails(ctx, identityID, value, nil)
+	return result.Details, err
+}
+func (c *Checker) SavePublicDetailsExpected(ctx context.Context, identityID string, expected specialist.PublicDetailsExpectation, value specialist.PublicDetails) (specialist.OwnedPublicDetails, error) {
+	return c.savePublicDetails(ctx, identityID, value, &expected)
+}
+func (c *Checker) savePublicDetails(ctx context.Context, identityID string, value specialist.PublicDetails, expected *specialist.PublicDetailsExpectation) (specialist.OwnedPublicDetails, error) {
 	if c == nil || c.db == nil {
-		return specialist.PublicDetails{}, errors.New("postgres checker is not initialized")
+		return specialist.OwnedPublicDetails{}, errors.New("postgres checker is not initialized")
 	}
 	p, err := specialist.NormalizePublicDetails(value)
 	if err != nil {
-		return specialist.PublicDetails{}, err
+		return specialist.OwnedPublicDetails{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, specialistWriteTimeout)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
-		return specialist.PublicDetails{}, err
+		return specialist.OwnedPublicDetails{}, err
 	}
 	defer tx.Rollback()
 	// Public profile changes must share the specialist identity lifecycle lock.
 	if err = lockActiveSpecialistIdentityTx(ctx, tx, identityID); err != nil {
-		return specialist.PublicDetails{}, err
+		return specialist.OwnedPublicDetails{}, err
 	}
 	var profileID string
 	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM specialist_profiles
  WHERE identity_id::text=$1 FOR UPDATE`, identityID).Scan(&profileID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return specialist.PublicDetails{}, specialist.ErrProfileNotFound
+			return specialist.OwnedPublicDetails{}, specialist.ErrProfileNotFound
 		}
-		return specialist.PublicDetails{}, err
+		return specialist.OwnedPublicDetails{}, err
+	}
+	if expected != nil {
+		current, e := readOwnedPublicDetails(ctx, tx, identityID)
+		if e != nil {
+			return specialist.OwnedPublicDetails{}, e
+		}
+		if current.ProfileID != expected.ProfileID || current.Revision != expected.Revision {
+			return specialist.OwnedPublicDetails{}, specialist.ErrPublicDetailsChanged
+		}
+		if reflect.DeepEqual(current.Details, p) {
+			if e = tx.Commit(); e != nil {
+				return specialist.OwnedPublicDetails{}, e
+			}
+			return current, nil
+		}
 	}
 	languagesJSON, _ := json.Marshal(p.Languages)
 	limitationsJSON, _ := json.Marshal(p.Limitations)
@@ -210,20 +267,24 @@ func (c *Checker) SavePublicDetails(ctx context.Context, identityID string, valu
  ) SELECT EXISTS(SELECT 1 FROM updated)`,
 		profileID, p.Headline, p.About, p.ExperienceYears, string(languagesJSON), string(limitationsJSON)).Scan(&changed)
 	if err != nil {
-		return specialist.PublicDetails{}, fmt.Errorf("write specialist public details: %w", err)
+		return specialist.OwnedPublicDetails{}, fmt.Errorf("write specialist public details: %w", err)
 	}
 	if changed {
 		// Review must approve these authored claims before they can appear publicly.
 		// Existing publication is atomically suspended by canonical DB trigger.
 		if _, err = tx.ExecContext(ctx, `UPDATE specialist_profiles SET review_state='PENDING',updated_at=now()
    WHERE id=$1::uuid AND review_state='APPROVED'`, profileID); err != nil {
-			return specialist.PublicDetails{}, fmt.Errorf("invalidate specialist public claims review: %w", err)
+			return specialist.OwnedPublicDetails{}, fmt.Errorf("invalidate specialist public claims review: %w", err)
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return specialist.PublicDetails{}, err
+	result, err := readOwnedPublicDetails(ctx, tx, identityID)
+	if err != nil {
+		return specialist.OwnedPublicDetails{}, err
 	}
-	return p, nil
+	if err = tx.Commit(); err != nil {
+		return specialist.OwnedPublicDetails{}, err
+	}
+	return result, nil
 }
 
 // RegisteredProfiles shows new, not-yet-reviewed registrations without

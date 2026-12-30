@@ -136,3 +136,31 @@ test("R9 public catalog reaches event 101 and refreshes after stale cursor",asyn
  await expect(page.getByRole("link",{name:"Catalog event 101",exact:true})).toBeVisible();
  await expect(page.getByRole("link",{name:"Catalog event 1",exact:true})).toHaveCount(0);
 });
+
+for(const scenario of ["exact","wrong-receipt","lost-ack","stale-readback","changed-before-click"] as const){
+ test("R9 paid reservation reflects only exact current receipt: "+scenario,async({page})=>{
+  const event="123e4567-e89b-42d3-a456-426614174121",holdID="123e4567-e89b-42d3-a456-426614174122",other="123e4567-e89b-42d3-a456-426614174123";
+  const path="**/v1/live-events/"+event;
+  const hold={id:holdID,event_id:event,product_id:other,price_minor:10000,currency:"RUB",state:"ACTIVE",expires_at:"2030-01-01T10:00:00Z",payment_available:false,payment_status:"NOT_STARTED",refund_status:"NONE"};
+  let saved:typeof hold|null=null,posts=0,reads=0;
+  await page.route(path,r=>r.fulfill({json:{id:event,title:"Резерв",description:"Тест",format:"GROUP",starts_at:"2030-01-01T12:00:00Z",ends_at:"2030-01-01T13:00:00Z",capacity:3,registered:0,reserved:saved?1:0,state:"PUBLISHED",price_minor:10000,recording_available:false,commercial_status:"RESERVATION_ONLY"}}));
+  await page.route(path+"/registration",r=>r.fulfill({status:404,json:{code:"NOT_FOUND"}}));
+  await page.route(path+"/seat-hold",async r=>{
+   if(r.request().method()==="POST"){
+    posts++;if(scenario!=="stale-readback")saved=hold;
+    if(scenario==="lost-ack")return r.abort("connectionreset");
+    const {payment_status,refund_status,...receipt}=hold;
+    return r.fulfill({status:201,json:{...receipt,...(scenario==="wrong-receipt"?{id:other}:{})}});
+   }
+   reads++;if(scenario==="changed-before-click"&&reads>1)saved=hold;
+   return r.fulfill({json:{event_id:event,identity_id:signedOwner,hold:saved}});
+  });
+  await page.goto("/live-events/"+event);
+  await page.getByRole("button",{name:/^Временно зарезервировать место/}).click();
+  const notice=scenario==="exact"?"Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены.":"Действие не подтверждено. Показан текущий резерв.";
+  await expect(page.getByText(notice,{exact:true})).toBeVisible();
+  expect(posts).toBe(scenario==="changed-before-click"?0:1);
+  if(scenario!=="stale-readback")await expect(page.getByRole("button",{name:"Снять резерв"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Получить защищённый вход в эфир"})).toHaveCount(0);
+ });
+}
