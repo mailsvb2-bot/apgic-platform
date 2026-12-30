@@ -55,13 +55,9 @@ func NewClient(endpoint, bearer, integration, provider, joinOrigin string, clien
 	}
 	return &Client{endpoint: u, joinOrigin: j.Scheme + "://" + j.Host, integrationID: integration, providerID: provider, bearer: bearer, httpClient: client, now: now}, nil
 }
-func (c *Client) request(ctx context.Context, method, path string, payload any) (map[string]any, error) {
-	return c.requestJSON(ctx, method, path, payload, false)
-}
 
-// The same transport owner supports lossless numeric decoding for attendance;
-// other legacy provider operations keep their existing float64 contract.
-func (c *Client) requestJSON(ctx context.Context, method, path string, payload any, exactNumbers bool) (map[string]any, error) {
+// Every UCR response uses the same bounded, lossless JSON boundary.
+func (c *Client) request(ctx context.Context, method, path string, payload any) (map[string]any, error) {
 	var reader io.Reader
 	if payload != nil {
 		bytes, err := json.Marshal(payload)
@@ -90,26 +86,27 @@ func (c *Client) requestJSON(ctx context.Context, method, path string, payload a
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
 		return nil, liveevents.ErrUnavailable
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
+	return decodeProviderResponse(resp.Body)
+}
+
+func decodeProviderResponse(reader io.Reader) (map[string]any, error) {
+	body, err := io.ReadAll(io.LimitReader(reader, 64*1024+1))
 	if err != nil || len(body) > 64*1024 {
 		return nil, liveevents.ErrUnavailable
 	}
 	var out map[string]any
-	if exactNumbers {
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.UseNumber()
-		if dec.Decode(&out) != nil || out == nil {
-			return nil, liveevents.ErrUnavailable
-		}
-		var extra any
-		if dec.Decode(&extra) != io.EOF {
-			return nil, liveevents.ErrUnavailable
-		}
-	} else if json.Unmarshal(body, &out) != nil || out == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&out) != nil || out == nil {
+		return nil, liveevents.ErrUnavailable
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
 		return nil, liveevents.ErrUnavailable
 	}
 	return out, nil
 }
+
 func bytespkg(b []byte) io.Reader { return bytes.NewReader(b) }
 func child(m map[string]any, key string) map[string]any {
 	v, _ := m[key].(map[string]any)
@@ -117,8 +114,14 @@ func child(m map[string]any, key string) map[string]any {
 }
 func str(m map[string]any, key string) string        { v, _ := m[key].(string); return v }
 func yes(m map[string]any, key string) bool          { v, _ := m[key].(bool); return v }
-func num(m map[string]any, key string) float64       { v, _ := m[key].(float64); return v }
 func (c *Client) scope(org string) map[string]string { return map[string]string{"tenant_id": org} }
+
+// A room belongs to the configured UCR connector and integration, never
+// to arbitrary coordinates supplied by a caller or provider response.
+func (c *Client) ownsRoom(room liveevents.MediaRoom) bool {
+	return c != nil && room.ProviderInstanceID == c.providerID && room.IntegrationID == c.integrationID &&
+		validOpaqueRef(room.OrganizationID) && validOpaqueRef(room.ConferenceID)
+}
 func (c *Client) context(room liveevents.MediaRoom) map[string]any {
 	return map[string]any{"scope": c.scope(room.OrganizationID), "integration_id": room.IntegrationID, "conference_id": room.ConferenceID}
 }
@@ -141,12 +144,14 @@ func (c *Client) capabilities(ctx context.Context, org string, capacity int, for
 	if resp.StatusCode != 200 {
 		return liveevents.ErrUnavailable
 	}
-	var result map[string]any
-	if json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result) != nil {
-		return liveevents.ErrUnavailable
+	result, err := decodeProviderResponse(resp.Body)
+	if err != nil {
+		return err
 	}
 	caps := child(result, "capabilities")
-	if !yes(caps, "browser_realtime_gateway") || !yes(caps, "production_webrtc") || !yes(caps, "turn") || !yes(caps, "video") || int(num(caps, "max_participants")) < capacity+1 ||
+	maxParticipants, exact := providerInteger(caps, "max_participants", 2_147_483_647)
+	if !exact || capacity < 1 || int64(capacity) >= maxParticipants ||
+		!yes(caps, "browser_realtime_gateway") || !yes(caps, "production_webrtc") || !yes(caps, "turn") || !yes(caps, "video") ||
 		((format == liveevents.Webinar || format == liveevents.Conference) && !yes(caps, "webinar")) || (capacity > 100 && !yes(caps, "horizontal_sfu")) {
 		return liveevents.ErrUnavailable
 	}
@@ -167,9 +172,10 @@ func (c *Client) Prepare(ctx context.Context, e liveevents.Event) (liveevents.Me
 	if e.Format == liveevents.Webinar || e.Format == liveevents.Conference {
 		mode = "webinar"
 	}
+	external := base64.StdEncoding.EncodeToString([]byte(e.ID))
 	result, err := c.request(ctx, "POST", "/v1/conferences", map[string]any{
 		"scope": c.scope(e.OrganizationID), "integration_id": c.integrationID,
-		"external_conference_id_b64": base64.StdEncoding.EncodeToString([]byte(e.ID)),
+		"external_conference_id_b64": external,
 		"idempotency_key":            "apgic-r9-conference-" + e.ID, "mode": mode,
 		"schedule": map[string]any{"starts_at_unix_ms": e.StartsAt.UnixMilli(),
 			"planned_end_unix_ms": e.EndsAt.UnixMilli(), "join_before_seconds": 900,
@@ -180,9 +186,15 @@ func (c *Client) Prepare(ctx context.Context, e liveevents.Event) (liveevents.Me
 	}
 	conference := child(result, "conference")
 	id := str(conference, "conference_id")
-	if id == "" || (str(conference, "lifecycle") != "scheduled" &&
-		str(conference, "lifecycle") != "waiting" &&
-		!(e.State == liveevents.Live && str(conference, "lifecycle") == "live")) {
+	schedule := child(conference, "schedule")
+	if !validOpaqueRef(id) || str(child(conference, "scope"), "tenant_id") != e.OrganizationID ||
+		child(conference, "scope")["namespace_id"] != nil || str(conference, "integration_id") != c.integrationID ||
+		str(conference, "external_conference_id_b64") != external || str(conference, "mode") != mode ||
+		!exactNumber(schedule, "starts_at_unix_ms", e.StartsAt.UnixMilli()) ||
+		!exactNumber(schedule, "planned_end_unix_ms", e.EndsAt.UnixMilli()) ||
+		!exactNumber(schedule, "join_before_seconds", 900) || !exactNumber(schedule, "join_after_seconds", 900) ||
+		(str(conference, "lifecycle") != "scheduled" && str(conference, "lifecycle") != "waiting" &&
+			!(e.State == liveevents.Live && str(conference, "lifecycle") == "live")) {
 		return liveevents.MediaRoom{}, liveevents.ErrUnavailable
 	}
 	room := liveevents.MediaRoom{EventID: e.ID, OrganizationID: e.OrganizationID,
@@ -201,6 +213,9 @@ func (c *Client) Prepare(ctx context.Context, e liveevents.Event) (liveevents.Me
 	return room, nil
 }
 func (c *Client) prepareRuntime(ctx context.Context, room liveevents.MediaRoom) (map[string]any, error) {
+	if !c.ownsRoom(room) {
+		return nil, liveevents.ErrUnavailable
+	}
 	payload := c.context(room)
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
@@ -218,6 +233,9 @@ func (c *Client) prepareRuntime(ctx context.Context, room liveevents.MediaRoom) 
 	return runtime, nil
 }
 func (c *Client) Change(ctx context.Context, room liveevents.MediaRoom, target liveevents.State) error {
+	if !c.ownsRoom(room) {
+		return liveevents.ErrUnavailable
+	}
 	if err := c.capabilities(ctx, room.OrganizationID, room.Capacity, room.Format); err != nil {
 		return err
 	}
@@ -267,7 +285,10 @@ func (c *Client) Enroll(ctx context.Context, room liveevents.MediaRoom, identity
 }
 
 func (c *Client) enrollScoped(ctx context.Context, room liveevents.MediaRoom, identity, role, namespace string, strict bool) error {
-	if identity == "" || (role != "owner" && role != "attendee") {
+	if !c.ownsRoom(room) {
+		return liveevents.ErrUnavailable
+	}
+	if strings.TrimSpace(identity) == "" || (role != "owner" && role != "attendee") {
 		return liveevents.ErrForbidden
 	}
 	participant := c.context(room)
@@ -280,8 +301,8 @@ func (c *Client) enrollScoped(ctx context.Context, room liveevents.MediaRoom, id
 		return err
 	}
 	record := child(result, "participant")
-	if !yes(record, "active") || str(record, "role") != role ||
-		(strict && (str(record, "external_user_id_b64") != encoded || !yes(record, "publish_audio_allowed") || !yes(record, "publish_video_allowed") || !yes(record, "camera_allowed") || yes(record, "audio_muted"))) {
+	if !yes(record, "active") || str(record, "role") != role || str(record, "external_user_id_b64") != encoded ||
+		(strict && (!yes(record, "publish_audio_allowed") || !yes(record, "publish_video_allowed") || !yes(record, "camera_allowed") || yes(record, "audio_muted"))) {
 		return liveevents.ErrUnavailable
 	}
 	device := c.context(room)
@@ -291,12 +312,15 @@ func (c *Client) enrollScoped(ctx context.Context, room liveevents.MediaRoom, id
 	if err != nil {
 		return err
 	}
-	if !yes(child(result, "device"), "active") || (strict && str(child(result, "device"), "external_user_id_b64") != encoded) {
+	if !yes(child(result, "device"), "active") || str(child(result, "device"), "external_user_id_b64") != encoded {
 		return liveevents.ErrUnavailable
 	}
 	return nil
 }
 func (c *Client) Join(ctx context.Context, room liveevents.MediaRoom, identity, role string) (liveevents.MediaGrant, error) {
+	if !c.ownsRoom(room) {
+		return liveevents.MediaGrant{}, liveevents.ErrUnavailable
+	}
 	if role != "host" && role != "attendee" {
 		return liveevents.MediaGrant{}, liveevents.ErrForbidden
 	}
@@ -317,7 +341,8 @@ func (c *Client) Join(ctx context.Context, room liveevents.MediaRoom, identity, 
 	encoded := base64.StdEncoding.EncodeToString([]byte(identity))
 	request := c.context(room)
 	request["external_user_id_b64"] = encoded
-	request["ttl_seconds"] = 120
+	const ttl = 120
+	request["ttl_seconds"] = ttl
 	request["use_policy"] = "single_use"
 	// UCR single-use join grants need a fresh idempotency identity for each
 	// new attempt; bucket reuse can strand reconnecting participants.
@@ -330,20 +355,39 @@ func (c *Client) Join(ctx context.Context, room liveevents.MediaRoom, identity, 
 	if err != nil {
 		return liveevents.MediaGrant{}, err
 	}
-	grant := child(result, "grant")
-	u, err := url.Parse(str(grant, "join_url"))
-	expiry := int64(num(grant, "expires_at_unix_ms"))
-	if err != nil || u.User != nil || u.Scheme != "https" || u.Scheme+"://"+u.Host != c.joinOrigin ||
-		expiry <= c.now().UnixMilli() || expiry > c.now().Add(5*time.Minute).UnixMilli() {
-		return liveevents.MediaGrant{}, liveevents.ErrUnavailable
+	grant, _, err := c.decodeJoinGrant(child(result, "grant"), ttl*time.Second, time.Time{})
+	if err != nil {
+		return liveevents.MediaGrant{}, err
 	}
-	frag, err := url.ParseQuery(u.Fragment)
-	if err != nil || frag.Get("ucr_join") == "" {
-		return liveevents.MediaGrant{}, liveevents.ErrUnavailable
-	}
-	return liveevents.MediaGrant{JoinURL: u.String(), ExpiresAt: time.UnixMilli(expiry).UTC()}, nil
+	return grant, nil
 }
+
+// The provider owns grant publication. Both consultation and group entry
+// require its exact session reference, requested TTL and fragment-only token.
+func (c *Client) decodeJoinGrant(row map[string]any, ttl time.Duration, notAfter time.Time) (liveevents.MediaGrant, string, error) {
+	reference := str(row, "session_id")
+	u, err := url.Parse(str(row, "join_url"))
+	expiryMs, exact := providerInteger(row, "expires_at_unix_ms", 9_007_199_254_740_991)
+	if err != nil || u.User != nil || u.Scheme != "https" || u.Scheme+"://"+u.Host != c.joinOrigin ||
+		u.RawQuery != "" || u.ForceQuery || !validOpaqueRef(reference) || !exact || expiryMs == 0 || ttl <= 0 {
+		return liveevents.MediaGrant{}, "", liveevents.ErrUnavailable
+	}
+	fragment, err := url.ParseQuery(u.Fragment)
+	token := fragment.Get("ucr_join")
+	now := c.now()
+	expiry := time.UnixMilli(expiryMs).UTC()
+	if err != nil || len(fragment) != 1 || len(fragment["ucr_join"]) != 1 || token == "" || len(token) > 8192 ||
+		strings.ContainsAny(token, " \t\r\n") || !expiry.After(now) || expiry.After(now.Add(ttl)) ||
+		(!notAfter.IsZero() && expiry.After(notAfter)) {
+		return liveevents.MediaGrant{}, "", liveevents.ErrUnavailable
+	}
+	return liveevents.MediaGrant{JoinURL: u.String(), ExpiresAt: expiry}, reference, nil
+}
+
 func (c *Client) Moderate(ctx context.Context, room liveevents.MediaRoom, identity, action string) error {
+	if !c.ownsRoom(room) || strings.TrimSpace(identity) == "" {
+		return liveevents.ErrUnavailable
+	}
 	if action != "mute" && action != "remove" {
 		return liveevents.ErrInvalid
 	}
@@ -372,21 +416,20 @@ func (c *Client) Moderate(ctx context.Context, room liveevents.MediaRoom, identi
 // consultation completion, or financial fulfillment. Never accept a missing,
 // contradictory or another participant's response as this participant's fact.
 func (c *Client) Attendance(ctx context.Context, room liveevents.MediaRoom, identity string) (liveevents.MediaParticipantFact, error) {
-	if c == nil || room.ProviderInstanceID != c.providerID || room.IntegrationID != c.integrationID ||
-		!validOpaqueRef(room.OrganizationID) || !validOpaqueRef(room.ConferenceID) || strings.TrimSpace(identity) == "" {
+	if !c.ownsRoom(room) || strings.TrimSpace(identity) == "" {
 		return liveevents.MediaParticipantFact{}, liveevents.ErrUnavailable
 	}
 	payload := c.context(room)
 	external := base64.StdEncoding.EncodeToString([]byte(identity))
 	payload["external_user_id_b64"] = external
-	result, err := c.requestJSON(ctx, "POST", "/v1/attendance", payload, true)
+	result, err := c.request(ctx, "POST", "/v1/attendance", payload)
 	if err != nil {
 		return liveevents.MediaParticipantFact{}, err
 	}
 	return decodeAttendance(child(result, "attendance"), external)
 }
 
-func attendanceInteger(row map[string]any, key string, max int64) (int64, bool) {
+func providerInteger(row map[string]any, key string, max int64) (int64, bool) {
 	raw, ok := row[key].(json.Number)
 	if !ok {
 		return 0, false
@@ -403,7 +446,7 @@ func attendanceOptionalTime(row map[string]any, key string) (int64, bool) {
 	if value == nil { // the UCR JSON contract emits explicit null for absent times
 		return 0, true
 	}
-	ms, valid := attendanceInteger(row, key, 9_007_199_254_740_991)
+	ms, valid := providerInteger(row, key, 9_007_199_254_740_991)
 	return ms, valid && ms > 0
 }
 
@@ -416,11 +459,11 @@ func decodeAttendance(response map[string]any, external string) (liveevents.Medi
 	if external == "" || str(response, "external_user_id_b64") != external {
 		return invalid()
 	}
-	count, countOK := attendanceInteger(response, "join_count", maxCount)
-	reconnect, reconnectOK := attendanceInteger(response, "reconnect_count", maxCount)
-	mediaCount, mediaOK := attendanceInteger(response, "media_ready_count", maxCount)
-	duration, durationOK := attendanceInteger(response, "total_connected_seconds", maxExact)
-	current, currentOK := attendanceInteger(response, "current_connected_seconds", maxExact)
+	count, countOK := providerInteger(response, "join_count", maxCount)
+	reconnect, reconnectOK := providerInteger(response, "reconnect_count", maxCount)
+	mediaCount, mediaOK := providerInteger(response, "media_ready_count", maxCount)
+	duration, durationOK := providerInteger(response, "total_connected_seconds", maxExact)
+	current, currentOK := providerInteger(response, "current_connected_seconds", maxExact)
 	firstJoin, joinOK := attendanceOptionalTime(response, "first_join_at_unix_ms")
 	firstMedia, firstMediaOK := attendanceOptionalTime(response, "first_media_ready_at_unix_ms")
 	lastLeave, leaveOK := attendanceOptionalTime(response, "last_leave_at_unix_ms")

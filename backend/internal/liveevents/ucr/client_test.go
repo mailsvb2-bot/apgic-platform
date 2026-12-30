@@ -75,7 +75,7 @@ func TestUCRServerOwnedConferenceJoinAndModeration(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
-			w.Write([]byte(`{"conference":{"conference_id":"ucr-room-101","lifecycle":"scheduled"}}`))
+			json.NewEncoder(w).Encode(map[string]any{"conference": map[string]any{"conference_id": "ucr-room-101", "lifecycle": "scheduled", "scope": request["scope"], "integration_id": request["integration_id"], "external_conference_id_b64": request["external_conference_id_b64"], "mode": request["mode"], "schedule": request["schedule"]}})
 		case "/v1/conferences/runtime":
 			mu.Lock()
 			ready := ownerReady && attendeeReady
@@ -101,10 +101,10 @@ func TestUCRServerOwnedConferenceJoinAndModeration(t *testing.T) {
 				attendeeReady = true
 			}
 			mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": role}})
+			json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": role, "external_user_id_b64": request["external_user_id_b64"]}})
 
 		case "/v1/participant-devices":
-			w.Write([]byte(`{"device":{"active":true}}`))
+			json.NewEncoder(w).Encode(map[string]any{"device": map[string]any{"active": true, "external_user_id_b64": request["external_user_id_b64"]}})
 		case "/v1/join-grants":
 			mu.Lock()
 			grantKeys = append(grantKeys, request["idempotency_key"].(string))
@@ -112,6 +112,7 @@ func TestUCRServerOwnedConferenceJoinAndModeration(t *testing.T) {
 			externalUsers = append(externalUsers, request["external_user_id_b64"].(string))
 			mu.Unlock()
 			json.NewEncoder(w).Encode(map[string]any{"grant": map[string]any{
+				"session_id":         "synthetic-session-" + strings.TrimRight(request["external_user_id_b64"].(string), "="),
 				"join_url":           "https://join.example/room#ucr_join=provider-signed-grant",
 				"expires_at_unix_ms": now.Add(90 * time.Second).UnixMilli()}})
 		case "/v1/participants/update":
@@ -173,17 +174,22 @@ func TestUCRRejectsUntrustedGrantOrigin(t *testing.T) {
 	now := time.Now().UTC()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		var request map[string]any
+		if r.Method == "POST" {
+			_ = json.NewDecoder(r.Body).Decode(&request)
+		}
 		switch r.URL.Path {
 		case "/v1/capabilities":
 			w.Write([]byte(`{"capabilities":{"max_participants":100,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}`))
 		case "/v1/participants":
-			w.Write([]byte(`{"participant":{"active":true,"role":"attendee"}}`))
+			json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": "attendee", "external_user_id_b64": request["external_user_id_b64"]}})
 		case "/v1/participant-devices":
-			w.Write([]byte(`{"device":{"active":true}}`))
+			json.NewEncoder(w).Encode(map[string]any{"device": map[string]any{"active": true, "external_user_id_b64": request["external_user_id_b64"]}})
 		case "/v1/conferences/runtime":
 			w.Write([]byte(`{"runtime":{"group_ready":true,"call_ready":true}}`))
 		case "/v1/join-grants":
 			json.NewEncoder(w).Encode(map[string]any{"grant": map[string]any{
+				"session_id":         "synthetic-session",
 				"join_url":           "https://attacker.example/room#ucr_join=fake",
 				"expires_at_unix_ms": now.Add(time.Minute).UnixMilli()}})
 		}
@@ -193,7 +199,7 @@ func TestUCRRejectsUntrustedGrantOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := liveevents.MediaRoom{EventID: "event", OrganizationID: "org", IntegrationID: "integration-id", ConferenceID: "room", Format: liveevents.Group, Capacity: 10}
+	room := liveevents.MediaRoom{EventID: "event", OrganizationID: "org", ProviderInstanceID: "provider-id", IntegrationID: "integration-id", ConferenceID: "room", Format: liveevents.Group, Capacity: 10}
 	grant, err := c.Join(context.Background(), room, "identity", "attendee")
 	if err != liveevents.ErrUnavailable || grant.JoinURL != "" {
 		t.Fatalf("untrusted origin accepted: %+v %v", grant, err)
@@ -256,15 +262,19 @@ func TestUCRRejectsUnpreparedRuntimeEvenWhenAPIConferenceExists(t *testing.T) {
 	preparedRuntimeCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		var request map[string]any
+		if r.Method == "POST" {
+			_ = json.NewDecoder(r.Body).Decode(&request)
+		}
 		switch r.URL.Path {
 		case "/v1/capabilities":
 			_, _ = w.Write([]byte(`{"capabilities":{"max_participants":300,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}`))
 		case "/v1/conferences":
-			_, _ = w.Write([]byte(`{"conference":{"conference_id":"ucr-room-101","lifecycle":"scheduled"}}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{"conference": map[string]any{"conference_id": "ucr-room-101", "lifecycle": "scheduled", "scope": request["scope"], "integration_id": request["integration_id"], "external_conference_id_b64": request["external_conference_id_b64"], "mode": request["mode"], "schedule": request["schedule"]}})
 		case "/v1/participants":
-			_, _ = w.Write([]byte(`{"participant":{"active":true,"role":"owner"}}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": "owner", "external_user_id_b64": request["external_user_id_b64"]}})
 		case "/v1/participant-devices":
-			_, _ = w.Write([]byte(`{"device":{"active":true}}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{"device": map[string]any{"active": true, "external_user_id_b64": request["external_user_id_b64"]}})
 		case "/v1/conferences/runtime":
 			preparedRuntimeCalls++
 			_, _ = w.Write([]byte(`{"runtime":{"group_ready":false,"call_ready":false}}`))
@@ -384,5 +394,179 @@ func TestUCRAttendanceRejectsUnboundMalformedAndContradictoryEvidence(t *testing
 	foreign.ProviderInstanceID = "other-provider"
 	if _, err = c.Attendance(context.Background(), foreign, identity); !errors.Is(err, liveevents.ErrUnavailable) || requestCount() != before {
 		t.Fatal("wrong room provider called transport")
+	}
+}
+
+func TestUCRGroupGrantRequiresExactProviderEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	const safeURI = "https://join.example/room#ucr_join=synthetic-local"
+	baseExpiry := now.Add(90 * time.Second).UnixMilli()
+	for _, tc := range []struct {
+		name, uri, reference string
+		expiry               any
+		allowed              bool
+	}{
+		{"canonical", safeURI, "session-1", baseExpiry, true},
+		{"fractional expiry", safeURI, "session-1", json.Number("1798588890000.00001"), false},
+		{"overlong expiry", safeURI, "session-1", now.Add(121 * time.Second).UnixMilli(), false},
+		{"query credential", "https://join.example/room?mode=test#ucr_join=synthetic-local", "session-1", baseExpiry, false},
+		{"duplicate fragment", safeURI + "&ucr_join=other", "session-1", baseExpiry, false},
+		{"missing session reference", safeURI, "", baseExpiry, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request map[string]any
+				if r.Method == "POST" {
+					_ = json.NewDecoder(r.Body).Decode(&request)
+				}
+				switch r.URL.Path {
+				case "/v1/capabilities":
+					_, _ = w.Write([]byte(`{"capabilities":{"max_participants":100,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}`))
+				case "/v1/participants":
+					_ = json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": "attendee", "external_user_id_b64": request["external_user_id_b64"]}})
+				case "/v1/participant-devices":
+					_ = json.NewEncoder(w).Encode(map[string]any{"device": map[string]any{"active": true, "external_user_id_b64": request["external_user_id_b64"]}})
+				case "/v1/conferences/runtime":
+					_, _ = w.Write([]byte(`{"runtime":{"group_ready":true,"call_ready":true}}`))
+				case "/v1/join-grants":
+					hits++
+					_ = json.NewEncoder(w).Encode(map[string]any{"grant": map[string]any{"session_id": tc.reference, "join_url": tc.uri, "expires_at_unix_ms": tc.expiry}})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			c, err := NewClient(server.URL, "synthetic-machine", "integration-id", "provider-id", "https://join.example", server.Client(), func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			room := liveevents.MediaRoom{EventID: "fixture-event", OrganizationID: "org", ProviderInstanceID: "provider-id", IntegrationID: "integration-id", ConferenceID: "room", Format: liveevents.Group, Capacity: 10}
+			grant, err := c.Join(context.Background(), room, "identity", "attendee")
+			if hits != 1 {
+				t.Fatalf("grant endpoint was not exercised: %d", hits)
+			}
+			if tc.allowed {
+				if err != nil || grant.JoinURL != safeURI || grant.ExpiresAt.UnixMilli() != baseExpiry {
+					t.Fatalf("canonical response rejected: %v", err)
+				}
+			} else if err == nil || grant.JoinURL != "" {
+				t.Fatalf("malformed evidence accepted")
+			}
+		})
+	}
+}
+
+func TestUCRPreparesOnlyExactConferenceIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	for _, field := range []string{"tenant", "integration", "external", "schedule", "mode"} {
+		t.Run(field, func(t *testing.T) {
+			enrollments := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/capabilities" {
+					_, _ = w.Write([]byte(`{"capabilities":{"max_participants":100,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}`))
+					return
+				}
+				var req map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				switch r.URL.Path {
+				case "/v1/conferences":
+					conf := map[string]any{"conference_id": "room", "lifecycle": "scheduled", "scope": req["scope"], "integration_id": req["integration_id"], "external_conference_id_b64": req["external_conference_id_b64"], "schedule": req["schedule"], "mode": req["mode"]}
+					switch field {
+					case "tenant":
+						conf["scope"] = map[string]string{"tenant_id": "foreign"}
+					case "integration":
+						conf["integration_id"] = "foreign"
+					case "external":
+						conf["external_conference_id_b64"] = "foreign"
+					case "schedule":
+						child(conf, "schedule")["join_before_seconds"] = json.Number("900.00000000000001")
+					case "mode":
+						conf["mode"] = "webinar"
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"conference": conf})
+				case "/v1/participants":
+					enrollments++
+					_ = json.NewEncoder(w).Encode(map[string]any{"participant": map[string]any{"active": true, "role": "owner", "external_user_id_b64": req["external_user_id_b64"]}})
+				case "/v1/participant-devices":
+					_ = json.NewEncoder(w).Encode(map[string]any{"device": map[string]any{"active": true, "external_user_id_b64": req["external_user_id_b64"]}})
+				case "/v1/conferences/runtime":
+					_, _ = w.Write([]byte(`{"runtime":{"group_ready":true,"call_ready":false}}`))
+				default:
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			c, err := NewClient(server.URL, "synthetic-machine", "integration-id", "provider-id", "https://join.example", server.Client(), func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.Prepare(context.Background(), mockEvent(now)); err == nil || enrollments != 0 {
+				t.Fatalf("mismatched provider response accepted or enrolled")
+			}
+		})
+	}
+}
+
+func TestUCRRejectsNonIntegralCapacityAndTrailingProviderResponse(t *testing.T) {
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	for _, raw := range []string{
+		`{"capabilities":{"max_participants":100.000000000000001,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}`,
+		`{"capabilities":{"max_participants":100,"browser_realtime_gateway":true,"production_webrtc":true,"turn":true,"video":true}}{}`,
+	} {
+		hits := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/capabilities" {
+				hits++
+				w.WriteHeader(404)
+				return
+			}
+			_, _ = w.Write([]byte(raw))
+		}))
+		c, err := NewClient(server.URL, "synthetic-machine", "integration-id", "provider-id", "https://join.example", server.Client(), func() time.Time { return now })
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		_, err = c.Prepare(context.Background(), mockEvent(now))
+		server.Close()
+		if err != liveevents.ErrUnavailable || hits != 0 {
+			t.Fatal("malformed capabilities caused provider mutation")
+		}
+	}
+}
+
+func TestUCRRoomOperationsRequireConfiguredOwner(t *testing.T) {
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(404) }))
+	defer server.Close()
+	c, err := NewClient(server.URL, "synthetic-machine", "integration-id", "provider-id", "https://join.example", server.Client(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	room := liveevents.MediaRoom{EventID: "fixture", OrganizationID: "tenant", ProviderInstanceID: "provider-id", ConferenceID: "room", IntegrationID: "integration-id", Capacity: 10, Format: liveevents.Group}
+	for _, changed := range []liveevents.MediaRoom{
+		{EventID: room.EventID, OrganizationID: room.OrganizationID, ProviderInstanceID: "foreign", ConferenceID: room.ConferenceID, IntegrationID: room.IntegrationID, Capacity: 10, Format: liveevents.Group},
+		{EventID: room.EventID, OrganizationID: room.OrganizationID, ProviderInstanceID: room.ProviderInstanceID, ConferenceID: room.ConferenceID, IntegrationID: "foreign", Capacity: 10, Format: liveevents.Group},
+	} {
+		if _, err := c.Join(ctx, changed, "participant", "attendee"); err == nil {
+			t.Fatal("foreign join")
+		}
+		if err := c.Enroll(ctx, changed, "participant", "attendee"); err == nil {
+			t.Fatal("foreign enrollment")
+		}
+		if err := c.Change(ctx, changed, liveevents.Published); err == nil {
+			t.Fatal("foreign lifecycle")
+		}
+		if err := c.Moderate(ctx, changed, "participant", "mute"); err == nil {
+			t.Fatal("foreign moderation")
+		}
+		if _, err := c.Attendance(ctx, changed, "participant"); err == nil {
+			t.Fatal("foreign attendance")
+		}
+	}
+	if hits != 0 {
+		t.Fatal("foreign room crossed configured owner boundary")
 	}
 }

@@ -70,3 +70,18 @@ Join + Reconnect, and a waiting-room-only record still cannot become a
 media-ready snapshot. The additive column defaults to zero for older
 snapshots/writers. None of these facts authorizes R3 consultation completion,
 payment, settlement, or proof of decoded media.
+
+## Exact shared UCR response contract
+
+The R3 and R9 adapters share a bounded single-object JSON response decoder
+that preserves integer syntax before checking schedule, capacity and grant
+evidence. The returned room must bind the configured provider and integration,
+canonical tenant, external event identity, mode and exact requested schedule.
+The participant and device responses must echo the requested external
+identity. A group or consultation grant requires an opaque session reference,
+a single fragment-only join credential on the configured HTTPS origin, and
+an exact integer expiry within the requested TTL and any shorter APGIC
+authorization. Unrepresentable consultation schedule precision is rejected
+instead of being silently rounded. These are admission and transport
+validation rules, not a way to extend the active conference session, attest
+decoded media or create a commercial outcome.

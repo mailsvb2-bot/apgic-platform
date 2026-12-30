@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"math"
-	"net/url"
 	"strings"
 	"time"
 
@@ -37,11 +35,8 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 		req.ExpiresAt.After(binding.ClosesAt) {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
 	}
-	early := binding.StartsAt.Sub(binding.OpensAt) / time.Second
-	late := binding.ClosesAt.Sub(binding.EndsAt) / time.Second
-	if early < 0 || late < 0 || early > 31_536_000 || late > 31_536_000 ||
-		!binding.OpensAt.Add(early*time.Second).Equal(binding.StartsAt) ||
-		!binding.EndsAt.Add(late*time.Second).Equal(binding.ClosesAt) {
+	early, late, exactSchedule := consultationSchedule(binding)
+	if !exactSchedule {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
 	}
 	if err := c.capabilities(ctx, binding.TenantScope, 1, liveevents.Group); err != nil {
@@ -62,8 +57,8 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 	schedule := map[string]any{
 		"starts_at_unix_ms":   binding.StartsAt.UnixMilli(),
 		"planned_end_unix_ms": binding.EndsAt.UnixMilli(),
-		"join_before_seconds": int64(early),
-		"join_after_seconds":  int64(late),
+		"join_before_seconds": early,
+		"join_after_seconds":  late,
 	}
 	response, err := c.request(ctx, "POST", "/v1/conferences", map[string]any{
 		"scope": c.scope(binding.TenantScope), "integration_id": c.integrationID,
@@ -92,10 +87,10 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 	if !validOpaqueRef(conferenceID) || conferenceID != createdID || !exactBindingMetadata(conf, bindingEncoded) || str(child(conf, "scope"), "tenant_id") != binding.TenantScope || child(conf, "scope")["namespace_id"] != nil ||
 		str(conf, "integration_id") != c.integrationID || str(conf, "external_conference_id_b64") != encodedRoom ||
 		str(conf, "mode") != "meeting" ||
-		!exactNumber(scheduleRef, "starts_at_unix_ms", float64(binding.StartsAt.UnixMilli())) ||
-		!exactNumber(scheduleRef, "planned_end_unix_ms", float64(binding.EndsAt.UnixMilli())) ||
-		!exactNumber(scheduleRef, "join_before_seconds", float64(early)) ||
-		!exactNumber(scheduleRef, "join_after_seconds", float64(late)) ||
+		!exactNumber(scheduleRef, "starts_at_unix_ms", binding.StartsAt.UnixMilli()) ||
+		!exactNumber(scheduleRef, "planned_end_unix_ms", binding.EndsAt.UnixMilli()) ||
+		!exactNumber(scheduleRef, "join_before_seconds", early) ||
+		!exactNumber(scheduleRef, "join_after_seconds", late) ||
 		(lifecycle != "scheduled" && lifecycle != "waiting" && lifecycle != "live") {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantConflict
 	}
@@ -167,23 +162,11 @@ func (i consultationIssuer) IssueRoomJoin(ctx context.Context, req communication
 	if err != nil {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomIssuerUnavailable
 	}
-	grant := child(result, "grant")
-	reference := str(grant, "session_id")
-	joinURL, err := url.Parse(str(grant, "join_url"))
-	rawExpiry := num(grant, "expires_at_unix_ms")
-	if err != nil || joinURL.User != nil || joinURL.Scheme != "https" ||
-		joinURL.Scheme+"://"+joinURL.Host != c.joinOrigin || joinURL.RawQuery != "" ||
-		!validOpaqueRef(reference) || rawExpiry <= 0 || rawExpiry > 9_007_199_254_740_991 || math.Trunc(rawExpiry) != rawExpiry {
+	grant, reference, err := c.decodeJoinGrant(child(result, "grant"), consultationGrantTTL*time.Second, req.ExpiresAt)
+	if err != nil {
 		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
 	}
-	expiry := time.UnixMilli(int64(rawExpiry)).UTC()
-	values, err := url.ParseQuery(joinURL.Fragment)
-	if err != nil || len(values["ucr_join"]) != 1 || values.Get("ucr_join") == "" ||
-		!expiry.After(c.now()) || expiry.After(req.ExpiresAt) ||
-		expiry.After(c.now().Add(consultationGrantTTL*time.Second)) {
-		return communication.IssuedRoomGrant{}, communication.ErrRoomGrantInvalid
-	}
-	return communication.IssuedRoomGrant{ProviderRoomRef: conferenceID, ProviderCredentialRef: reference, JoinURI: joinURL.String(), ExpiresAt: expiry}, nil
+	return communication.IssuedRoomGrant{ProviderRoomRef: conferenceID, ProviderCredentialRef: reference, JoinURI: grant.JoinURL, ExpiresAt: grant.ExpiresAt}, nil
 }
 
 // ActivateRoomAdmission is deliberately separate from issuing a credential.
@@ -196,6 +179,10 @@ func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req commu
 		req.Scope != "ROOM_JOIN" || !binding.ValidFor(req.IdentityID, req.Role) || !validOpaqueRef(grant.ProviderRoomRef) ||
 		!validOpaqueRef(grant.ProviderCredentialRef) || !grant.ExpiresAt.After(c.now()) || grant.ExpiresAt.After(req.ExpiresAt) ||
 		c.now().Before(binding.OpensAt) || !c.now().Before(binding.ClosesAt) {
+		return communication.ErrRoomGrantInvalid
+	}
+	early, late, exactSchedule := consultationSchedule(binding)
+	if !exactSchedule {
 		return communication.ErrRoomGrantInvalid
 	}
 	encoded, err := consultationBindingEncoded(req)
@@ -214,10 +201,10 @@ func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req commu
 		if err != nil || str(conf, "conference_id") != grant.ProviderRoomRef || str(conf, "integration_id") != c.integrationID ||
 			str(child(conf, "scope"), "tenant_id") != binding.TenantScope || child(conf, "scope")["namespace_id"] != nil ||
 			str(conf, "external_conference_id_b64") != external || !exactBindingMetadata(conf, encoded) ||
-			str(conf, "mode") != "meeting" || !exactNumber(schedule, "starts_at_unix_ms", float64(binding.StartsAt.UnixMilli())) ||
-			!exactNumber(schedule, "planned_end_unix_ms", float64(binding.EndsAt.UnixMilli())) ||
-			!exactNumber(schedule, "join_before_seconds", binding.StartsAt.Sub(binding.OpensAt).Seconds()) ||
-			!exactNumber(schedule, "join_after_seconds", binding.ClosesAt.Sub(binding.EndsAt).Seconds()) ||
+			str(conf, "mode") != "meeting" || !exactNumber(schedule, "starts_at_unix_ms", binding.StartsAt.UnixMilli()) ||
+			!exactNumber(schedule, "planned_end_unix_ms", binding.EndsAt.UnixMilli()) ||
+			!exactNumber(schedule, "join_before_seconds", early) ||
+			!exactNumber(schedule, "join_after_seconds", late) ||
 			!yes(conf, "entry_open") || (state != "waiting" && state != "live") {
 			return "", communication.ErrRoomGrantConflict
 		}
@@ -249,6 +236,23 @@ func (i consultationIssuer) ActivateRoomAdmission(ctx context.Context, req commu
 	return nil
 }
 
+// UCR schedules are millisecond timestamps plus integral-second windows.
+// Binding hashes, admission and activation must describe exactly one scope.
+func consultationSchedule(binding communication.BookingRoomContext) (int64, int64, bool) {
+	for _, stamp := range []time.Time{binding.StartsAt, binding.EndsAt, binding.OpensAt, binding.ClosesAt} {
+		ms := stamp.UnixMilli()
+		if ms <= 0 || ms > 9_007_199_254_740_991 || !time.UnixMilli(ms).Equal(stamp) {
+			return 0, 0, false
+		}
+	}
+	early := binding.StartsAt.Sub(binding.OpensAt) / time.Second
+	late := binding.ClosesAt.Sub(binding.EndsAt) / time.Second
+	ok := early >= 0 && late >= 0 && early <= 31_536_000 && late <= 31_536_000 &&
+		binding.OpensAt.Add(early*time.Second).Equal(binding.StartsAt) &&
+		binding.EndsAt.Add(late*time.Second).Equal(binding.ClosesAt)
+	return int64(early), int64(late), ok
+}
+
 func consultationBindingEncoded(req communication.CredentialRequest) (string, error) {
 	binding := req.RoomContext
 	bindingBytes, err := json.Marshal([]any{"apgic-r3-binding-v1", req.BookingID, binding.TenantScope,
@@ -273,8 +277,8 @@ func validOpaqueRef(value string) bool {
 	return true
 }
 
-func exactNumber(row map[string]any, key string, expected float64) bool {
-	value, ok := row[key].(float64)
+func exactNumber(row map[string]any, key string, expected int64) bool {
+	value, ok := providerInteger(row, key, 9_007_199_254_740_991)
 	return ok && value == expected
 }
 

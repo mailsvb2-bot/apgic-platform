@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 	counts := map[string]int{}
 	altered := false
 	extraParticipant := false
+	var grantExpiry any = now.Add(30 * time.Second).UnixMilli()
+	var malformedAdmissionCount any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -80,9 +83,12 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 		case "/v1/participant-devices":
 			result = map[string]any{"device": map[string]any{"external_user_id_b64": body["external_user_id_b64"], "active": true}}
 		case "/v1/conferences/runtime":
-			n := 2
+			var n any = 2
 			if extraParticipant {
 				n = 3
+			}
+			if malformedAdmissionCount != nil {
+				n = malformedAdmissionCount
 			}
 			result = map[string]any{"runtime": map[string]any{"group_ready": true, "call_ready": true, "admitted_participant_count": n}}
 		case "/v1/conferences/lifecycle":
@@ -97,7 +103,7 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 			canonical["entry_open"] = true
 			result = map[string]any{"conference": canonical}
 		case "/v1/join-grants":
-			if str(body, "conference_id") != "room-r3" || str(body, "use_policy") != "single_use" || num(body, "ttl_seconds") != 30 {
+			if str(body, "conference_id") != "room-r3" || str(body, "use_policy") != "single_use" || body["ttl_seconds"] != float64(30) {
 				t.Error("unscoped join grant")
 				w.WriteHeader(403)
 				return
@@ -112,7 +118,7 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 				return
 			}
 			// Safe provider-owned opaque references; tokens never read back into APG records.
-			result = map[string]any{"grant": map[string]any{"session_id": grantKeys[key], "join_url": "https://join.example/join#ucr_join=fixture-" + user, "expires_at_unix_ms": now.Add(30 * time.Second).UnixMilli()}}
+			result = map[string]any{"grant": map[string]any{"session_id": grantKeys[key], "join_url": "https://join.example/join#ucr_join=fixture-" + user, "expires_at_unix_ms": grantExpiry}}
 		default:
 			t.Errorf("unexpected provider path %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -185,5 +191,24 @@ func TestConsultationIssuerOneRoomTwoSeparateGrantsAndExactReplay(t *testing.T) 
 	before = counts["/v1/join-grants"]
 	if _, err = issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomIssuerUnavailable) || counts["/v1/join-grants"] != before {
 		t.Fatalf("third participant accepted: %v", err)
+	}
+	extraParticipant = false
+	malformedAdmissionCount = json.Number("2.0000000000000001")
+	if _, err = issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomIssuerUnavailable) || counts["/v1/join-grants"] != before {
+		t.Fatal("non-integral admission evidence was accepted")
+	}
+	malformedAdmissionCount = nil
+	grantExpiry = json.Number(strconv.FormatInt(now.Add(30*time.Second).UnixMilli(), 10) + ".00001")
+	if grant, err := issuer.IssueRoomJoin(context.Background(), request); !errors.Is(err, communication.ErrRoomGrantInvalid) || grant.JoinURI != "" {
+		t.Fatal("fractional expiry was accepted")
+	}
+	unrepresentable := request
+	unrepresentable.RoomContext.StartsAt = roomContext.StartsAt.Add(time.Microsecond)
+	unrepresentable.RoomContext.EndsAt = roomContext.EndsAt.Add(time.Microsecond)
+	unrepresentable.RoomContext.OpensAt = roomContext.OpensAt.Add(time.Microsecond)
+	unrepresentable.RoomContext.ClosesAt = roomContext.ClosesAt.Add(time.Microsecond)
+	before = counts["/v1/conferences"]
+	if grant, err := issuer.IssueRoomJoin(context.Background(), unrepresentable); !errors.Is(err, communication.ErrRoomGrantInvalid) || grant.JoinURI != "" || counts["/v1/conferences"] != before {
+		t.Fatal("sub-millisecond booking binding reached provider")
 	}
 }
