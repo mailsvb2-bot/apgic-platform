@@ -1,5 +1,5 @@
 import {bankUUID} from "../../../packages/contracts/src/academy-bank-purchase.ts";
-import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,mergeUpcomingExact,type ClientPersonalView,type ClientUpcomingPage} from "../../../packages/contracts/src/client-personal.ts";
+import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,requestPagePath,requireRequestPage,mergeUpcomingExact,type ClientPersonalView,type ClientUpcomingPage} from "../../../packages/contracts/src/client-personal.ts";
 /** The existing signed client HTTP session, fenced to the current native
  * management view. No account IDs, codes or personal records are persisted. */
 export type PersonalSession = {baseURL:string;sessionCookie?:string};
@@ -91,4 +91,8 @@ export async function resolvePersonalUpcomingFocus(session:PersonalSession,view:
  if(present)return {view,item:present};
  const exact=await readPersonalUpcomingBooking(session,view.identity_id,id,current,send);
  return {view:exact?mergeUpcomingExact(view,exact):view,item:exact};
+}
+
+export async function readPersonalRequestPage(session:PersonalSession,identity:string,after:string,current:()=>boolean,send:typeof fetch=fetch){
+ return requireRequestPage(await upcomingRead(session,requestPagePath(after),identity,current,send),identity,after);
 }

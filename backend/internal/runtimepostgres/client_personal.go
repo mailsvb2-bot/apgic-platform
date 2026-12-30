@@ -3,7 +3,6 @@ package runtimepostgres
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -97,32 +96,12 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 		last := view.History[len(view.History)-1]
 		view.NextHistoryCursor = clientpersonal.EncodeCursor(last.StartsAt, last.ID)
 	}
-	// No raw free_text or consultation transcript in the personal summary.
-	requests, err := tx.QueryContext(ctx, `SELECT id::text,state,to_json(topics)::text,created_at
-        FROM help_intents WHERE identity_id=$1::uuid ORDER BY created_at DESC,id DESC LIMIT 10`, identityID)
+	requestPage, err := readClientRequestPageTx(ctx, tx, identityID, "", now)
 	if err != nil {
-		return view, fmt.Errorf("read client requests: %w", err)
+		return view, err
 	}
-	defer requests.Close()
-	for requests.Next() {
-		var item clientpersonal.Request
-		var topicsJSON string
-		if err = requests.Scan(&item.ID, &item.State, &topicsJSON, &item.CreatedAt); err != nil {
-			return view, fmt.Errorf("scan client request: %w", err)
-		}
-		// database/sql returns PostgreSQL text[] as a driver string; use
-		// the same explicit JSON projection as the canonical journey reader.
-		if err = json.Unmarshal([]byte(topicsJSON), &item.Topics); err != nil {
-			return view, fmt.Errorf("decode client request topics: %w", err)
-		}
-		if item.Topics == nil {
-			item.Topics = []string{}
-		}
-		view.Requests = append(view.Requests, item)
-	}
-	if err = requests.Err(); err != nil {
-		return view, fmt.Errorf("iterate client requests: %w", err)
-	}
+	view.Requests = requestPage.Items
+	view.NextRequestCursor = requestPage.NextCursor
 	if err = tx.Commit(); err != nil {
 		return view, fmt.Errorf("commit client personal snapshot: %w", err)
 	}

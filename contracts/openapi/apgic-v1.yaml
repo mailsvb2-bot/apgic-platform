@@ -948,6 +948,24 @@ paths:
         '403': { description: Current owner denied. }
         '404': { description: Cursor absent from current owner's requested role. }
         '503': { description: History unavailable. }
+  /v1/client/personal/requests/confirmed-owner:
+    get:
+      operationId: getClientPersonalRequestPage
+      description: Signed owner-bound request metadata only. Ordered by creation time and request identifier; no raw request text, goals, context or clinical records.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Client-Personal-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current owner and bounded request history page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientPersonalRequestPage'}
+        '400': {description: Invalid continuation}
+        '401': {description: Signed session required}
+        '403': {description: Owner changed or restricted}
+        '409': {description: Continuation no longer visible in owner scope}
   /v1/client/personal:
     get:
       operationId: getClientPersonal
@@ -5558,6 +5576,19 @@ components:
           items: { $ref: '#/components/schemas/ClientPersonalRequest' }
         next_history_cursor: { type: string }
         next_upcoming_cursor: { type: string, maxLength: 200 }
+        next_request_cursor: {type: string, format: uuid}
+    ClientPersonalRequestPage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, as_of, items]
+      properties:
+        identity_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        items:
+          type: array
+          maxItems: 10
+          items: {$ref: '#/components/schemas/ClientPersonalRequest'}
+        next_cursor: {type: string, format: uuid}
     ClientUpcomingPage:
       type: object
       additionalProperties: false

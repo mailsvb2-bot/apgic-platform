@@ -49,7 +49,7 @@ func readClientUpcomingTx(ctx context.Context, tx *sql.Tx, owner string, cursor 
 	}
 	return out, nil
 }
-func clientUpcomingReadTx(ctx context.Context, c *Checker, owner string) (*sql.Tx, error) {
+func clientPersonalReadTx(ctx context.Context, c *Checker, owner string) (*sql.Tx, error) {
 	if c == nil || c.db == nil {
 		return nil, errors.New("postgres unavailable")
 	}
@@ -78,7 +78,7 @@ func (c *Checker) ReadClientUpcoming(ctx context.Context, owner string, cursor *
 	var empty clientpersonal.UpcomingPage
 	ctx, cancel := context.WithTimeout(ctx, clientPersonalTimeout)
 	defer cancel()
-	tx, err := clientUpcomingReadTx(ctx, c, owner)
+	tx, err := clientPersonalReadTx(ctx, c, owner)
 	if err != nil {
 		return empty, err
 	}
@@ -99,7 +99,7 @@ func (c *Checker) ReadClientUpcomingBooking(ctx context.Context, owner, id strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, clientPersonalTimeout)
 	defer cancel()
-	tx, err := clientUpcomingReadTx(ctx, c, owner)
+	tx, err := clientPersonalReadTx(ctx, c, owner)
 	if err != nil {
 		return out, err
 	}
