@@ -9,6 +9,7 @@ import (
 
 var ErrPublicProfileNotFound = errors.New("public specialist profile not found")
 var ErrPublicDetailsInvalid = errors.New("public specialist details invalid")
+var ErrPublicDetailsChanged = errors.New("public specialist details changed")
 
 // PublicDetails contains only specialist-authored, reviewable presentation data.
 // Identity details and private competence evidence never enter the public DTO.
@@ -18,6 +19,22 @@ type PublicDetails struct {
 	ExperienceYears int      `json:"experience_years"`
 	Languages       []string `json:"languages"`
 	Limitations     []string `json:"limitations"`
+}
+
+// OwnedPublicDetails is private signed editor state, never a public directory DTO.
+type OwnedPublicDetails struct {
+	IdentityID string        `json:"identity_id"`
+	ProfileID  string        `json:"profile_id"`
+	Revision   string        `json:"revision"`
+	Details    PublicDetails `json:"details"`
+}
+type PublicDetailsExpectation struct {
+	ProfileID string `json:"profile_id"`
+	Revision  string `json:"revision"`
+}
+type ConfirmedPublicDetailsStore interface {
+	ReadOwnedPublicDetails(context.Context, string) (OwnedPublicDetails, error)
+	SavePublicDetailsExpected(context.Context, string, PublicDetailsExpectation, PublicDetails) (OwnedPublicDetails, error)
 }
 
 // TrustPassport exposes aggregate evidence, never individual booking or evidence references.

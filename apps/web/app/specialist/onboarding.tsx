@@ -407,7 +407,7 @@ export function SpecialistOnboarding({activeSection,onNavigate}:{
         {profile && (
           <>
             <div className="specialist-form-screen" hidden={activeSection!=="about"}>
-              <SpecialistPublicEditor />
+              <SpecialistPublicEditor identity={profile.identity_id} profileID={profile.id}/>
               <div className="specialist-next-actions"><button type="button" onClick={()=>onNavigate("topics")}>Далее: направления →</button></div>
             </div>
             <section className="panel specialist-form" id="specialist-topics" aria-labelledby="capability-title" hidden={activeSection!=="topics"}>
