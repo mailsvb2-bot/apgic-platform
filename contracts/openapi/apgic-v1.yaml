@@ -4,6 +4,119 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/courses/{courseID}/versions/{versionID}/modules/confirmed-owner:
+    post:
+      operationId: createExactAuthorModule
+      description: Signed existing Academy draft writer with an exact idempotency key and explicit owner. Legacy unkeyed clients remain supported.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, ordinal]
+              properties:
+                title: {type: string}
+                ordinal: {type: integer, minimum: 1}
+      responses:
+        '201':
+          description: Existing canonical curriculum item for exactly this request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorModule'}
+        '400': {description: Invalid request.}
+        '403': {description: Expected author denied.}
+        '409': {description: Draft state or request payload conflict.}
+    get:
+      operationId: readExactAuthorModuleCreation
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact existing curriculum item readback by owner, course, version and request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, request_id, course_id, version_id, item]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  item: {$ref: '#/components/schemas/AcademyAuthorModule'}
+        '403': {description: Expected author denied.}
+        '404': {description: Exact item not available in owner scope.}
+  /v1/academy/courses/{courseID}/versions/{versionID}/modules/{moduleID}/lessons/confirmed-owner:
+    post:
+      operationId: createExactAuthorLesson
+      description: Signed existing Academy draft writer with an exact idempotency key and explicit owner. Legacy unkeyed clients remain supported.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: moduleID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, ordinal, kind]
+              properties:
+                title: {type: string}
+                ordinal: {type: integer, minimum: 1}
+                kind: {type: string, enum: [READING, VIDEO, ASSESSMENT]}
+                body: {type: string}
+                media_asset_ref: {type: string}
+                passing_score: {type: integer}
+                rubric_version: {type: string}
+      responses:
+        '201':
+          description: Existing canonical curriculum item for exactly this request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorLesson'}
+        '400': {description: Invalid request.}
+        '403': {description: Expected author denied.}
+        '409': {description: Draft state or request payload conflict.}
+    get:
+      operationId: readExactAuthorLessonCreation
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: moduleID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact existing curriculum item readback by owner, course, version and request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, request_id, course_id, version_id, item]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  item: {$ref: '#/components/schemas/AcademyAuthorLesson'}
+        '403': {description: Expected author denied.}
+        '404': {description: Exact item not available in owner scope.}
   /v1/client/personal/upcoming/confirmed-owner:
     get:
       operationId: readClientUpcomingPage
@@ -4923,6 +5036,28 @@ components:
             state: {type: string, enum: [UNDER_REVIEW, UPHELD, REJECTED]}
             evidence_ref: {type: string}
             resolved_at: {type: string, format: date-time}
+    AcademyAuthorModule:
+      type: object
+      required: [id, version_id, ordinal, title]
+      properties:
+        id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        ordinal: {type: integer}
+        title: {type: string}
+    AcademyAuthorLesson:
+      type: object
+      required: [id, module_id, ordinal, title, kind]
+      properties:
+        id: {type: string, format: uuid}
+        module_id: {type: string, format: uuid}
+        ordinal: {type: integer}
+        title: {type: string}
+        kind: {type: string, enum: [READING, VIDEO, ASSESSMENT]}
+        body: {type: string}
+        media_asset_ref: {type: string}
+        passing_score: {type: integer}
+        rubric_version: {type: string}
+        available: {type: boolean}
     AcademyAuthorCohortReceipt:
       type: object
       required: [identity_id, request_id, cohort]

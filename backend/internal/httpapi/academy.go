@@ -49,6 +49,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	registerAcademyAppeals(mux, store, sessions, sessionConfigErr)
 	registerAcademyEducationalOutcomes(mux, store, sessions, sessionConfigErr)
 	registerAcademySchedules(mux, store, sessions, sessionConfigErr)
+	registerAcademyCurriculumRequests(mux, store, sessions, sessionConfigErr)
 	registerAcademyLearnerAttempts(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/academy/courses", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
@@ -127,7 +128,7 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		writeJSON(w, http.StatusCreated, course)
 	})
-	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules", func(w http.ResponseWriter, r *http.Request) {
+	addModule := func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
@@ -140,14 +141,37 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !academyRead(w, r, &input) {
 			return
 		}
-		module, err := store.AcademyAddModule(identity, r.PathValue("courseID"), r.PathValue("versionID"), input)
+		var module academy.Module
+		var err error
+		if key := r.Header.Get("Idempotency-Key"); key != "" {
+			if r.Header.Get("X-Academy-Identity") != identity {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			if !academyUUID(key) || !academyUUID(r.PathValue("courseID")) || !academyUUID(r.PathValue("versionID")) || (r.PathValue("moduleID") != "" && !academyUUID(r.PathValue("moduleID"))) {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			exact, ok := store.(academyCurriculumRequestStore)
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			module, err = exact.AcademyAddModuleWithRequest(identity, r.PathValue("courseID"), r.PathValue("versionID"), input, key)
+		} else {
+			module, err = store.AcademyAddModule(identity, r.PathValue("courseID"), r.PathValue("versionID"), input)
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, module)
-	})
-	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules/{moduleID}/lessons", func(w http.ResponseWriter, r *http.Request) {
+	}
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules", addModule)
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules/confirmed-owner", requireCurriculumRequest(addModule))
+
+	addLesson := func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
@@ -160,13 +184,36 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !academyRead(w, r, &input) {
 			return
 		}
-		lesson, err := store.AcademyAddLesson(identity, r.PathValue("courseID"), r.PathValue("versionID"), r.PathValue("moduleID"), input)
+		var lesson academy.Lesson
+		var err error
+		if key := r.Header.Get("Idempotency-Key"); key != "" {
+			if r.Header.Get("X-Academy-Identity") != identity {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			if !academyUUID(key) || !academyUUID(r.PathValue("courseID")) || !academyUUID(r.PathValue("versionID")) || (r.PathValue("moduleID") != "" && !academyUUID(r.PathValue("moduleID"))) {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			exact, ok := store.(academyCurriculumRequestStore)
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			lesson, err = exact.AcademyAddLessonWithRequest(identity, r.PathValue("courseID"), r.PathValue("versionID"), r.PathValue("moduleID"), input, key)
+		} else {
+			lesson, err = store.AcademyAddLesson(identity, r.PathValue("courseID"), r.PathValue("versionID"), r.PathValue("moduleID"), input)
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, lesson)
-	})
+	}
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules/{moduleID}/lessons", addLesson)
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/versions/{versionID}/modules/{moduleID}/lessons/confirmed-owner", requireCurriculumRequest(addLesson))
+
 	// Exact-version rights status is author-only and is read from the canonical
 	// Academy storage. Returning to an editor never erases signed attestation.
 	mux.HandleFunc("GET /v1/academy/courses/{courseID}/versions/{versionID}/rights/original", func(w http.ResponseWriter, r *http.Request) {

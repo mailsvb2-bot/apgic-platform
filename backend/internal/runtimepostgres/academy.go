@@ -234,6 +234,9 @@ func (c *Checker) AcademyNewVersion(actor, courseID string) (academy.Course, err
 	return academy.Course{ID: courseID, VersionID: id, VersionNo: no, State: "DRAFT"}, nil
 }
 func (c *Checker) AcademyAddModule(actor, courseID, versionID string, m academy.Module) (academy.Module, error) {
+	return c.AcademyAddModuleWithRequest(actor, courseID, versionID, m, "")
+}
+func (c *Checker) AcademyAddModuleWithRequest(actor, courseID, versionID string, m academy.Module, request string) (academy.Module, error) {
 	if m.Ordinal < 1 || strings.TrimSpace(m.Title) == "" {
 		return academy.Module{}, academy.ErrInvalid
 	}
@@ -261,14 +264,48 @@ func (c *Checker) AcademyAddModule(actor, courseID, versionID string, m academy.
 	if state != "DRAFT" {
 		return academy.Module{}, academy.ErrState
 	}
-	id, err := academyID()
+	id, err := curriculumRequestID(actor, "module", request)
 	if err != nil {
 		return academy.Module{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO academy_modules(id,version_id,ordinal,title)VALUES($1::uuid,$2::uuid,$3,$4)`, id, versionID, m.Ordinal, strings.TrimSpace(m.Title))
+	m.Title = strings.TrimSpace(m.Title)
+	if request != "" {
+		var allowed bool
+		if e := tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED')`, actor).Scan(&allowed); e != nil {
+			return academy.Module{}, e
+		}
+		if !allowed {
+			return academy.Module{}, academy.ErrDenied
+		}
+		existing, e := scanCurriculumModule(tx.QueryRowContext(ctx, curriculumModuleSQL+" AND m.id=$4::uuid", actor, courseID, versionID, id))
+		if e == nil {
+			if existing.Ordinal != m.Ordinal || existing.Title != m.Title {
+				return academy.Module{}, academy.ErrConflict
+			}
+			return existing, tx.Commit()
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return academy.Module{}, e
+		}
+		var occupied bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_modules WHERE version_id=$1::uuid AND ordinal=$2)`, versionID, m.Ordinal).Scan(&occupied); e != nil {
+			return academy.Module{}, e
+		}
+		if occupied {
+			return academy.Module{}, academy.ErrConflict
+		}
+	}
+
+	result, err := tx.ExecContext(ctx, `INSERT INTO academy_modules(id,version_id,ordinal,title)VALUES($1::uuid,$2::uuid,$3,$4) ON CONFLICT DO NOTHING`, id, versionID, m.Ordinal, strings.TrimSpace(m.Title))
 	if err != nil {
 		return academy.Module{}, err
 	}
+	if n, e := result.RowsAffected(); e != nil {
+		return academy.Module{}, e
+	} else if n != 1 {
+		return academy.Module{}, academy.ErrConflict
+	}
+
 	if err = academyEvent(ctx, tx, actor, "academy/version/"+versionID, "academy.module.added", map[string]any{"module_id": id, "ordinal": m.Ordinal}); err != nil {
 		return academy.Module{}, err
 	}
@@ -280,6 +317,12 @@ func (c *Checker) AcademyAddModule(actor, courseID, versionID string, m academy.
 	return m, nil
 }
 func (c *Checker) AcademyAddLesson(actor, courseID, versionID, moduleID string, l academy.Lesson) (academy.Lesson, error) {
+	return c.AcademyAddLessonWithRequest(actor, courseID, versionID, moduleID, l, "")
+}
+func (c *Checker) AcademyAddLessonWithRequest(actor, courseID, versionID, moduleID string, l academy.Lesson, request string) (academy.Lesson, error) {
+	if request != "" && l.Kind != academy.Assessment && (l.PassingScore != 0 || l.RubricVersion != "") {
+		return academy.Lesson{}, academy.ErrInvalid
+	}
 	if err := academy.ValidateLesson(l); err != nil {
 		return academy.Lesson{}, err
 	}
@@ -309,15 +352,49 @@ func (c *Checker) AcademyAddLesson(actor, courseID, versionID, moduleID string, 
 	if state != "DRAFT" {
 		return academy.Lesson{}, academy.ErrState
 	}
-	id, err := academyID()
+	id, err := curriculumRequestID(actor, "lesson", request)
 	if err != nil {
 		return academy.Lesson{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO academy_lessons(id,module_id,ordinal,title,kind,body,media_asset_ref)
- VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,NULLIF($7,''))`, id, moduleID, l.Ordinal, strings.TrimSpace(l.Title), string(l.Kind), l.Body, l.MediaAssetRef)
+	l.Title = strings.TrimSpace(l.Title)
+	if request != "" {
+		var allowed bool
+		if e := tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=$1::uuid AND d.state<>'REQUESTED')`, actor).Scan(&allowed); e != nil {
+			return academy.Lesson{}, e
+		}
+		if !allowed {
+			return academy.Lesson{}, academy.ErrDenied
+		}
+		existing, e := scanCurriculumLesson(tx.QueryRowContext(ctx, curriculumLessonSQL+" AND l.id=$5::uuid", actor, courseID, versionID, moduleID, id))
+		if e == nil {
+			if !curriculumLessonMatches(existing, l) {
+				return academy.Lesson{}, academy.ErrConflict
+			}
+			return existing, tx.Commit()
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return academy.Lesson{}, e
+		}
+		var occupied bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_lessons WHERE module_id=$1::uuid AND ordinal=$2)`, moduleID, l.Ordinal).Scan(&occupied); e != nil {
+			return academy.Lesson{}, e
+		}
+		if occupied {
+			return academy.Lesson{}, academy.ErrConflict
+		}
+	}
+
+	result, err := tx.ExecContext(ctx, `INSERT INTO academy_lessons(id,module_id,ordinal,title,kind,body,media_asset_ref)
+ VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,NULLIF($7,'')) ON CONFLICT DO NOTHING`, id, moduleID, l.Ordinal, strings.TrimSpace(l.Title), string(l.Kind), l.Body, l.MediaAssetRef)
 	if err != nil {
 		return academy.Lesson{}, err
 	}
+	if n, e := result.RowsAffected(); e != nil {
+		return academy.Lesson{}, e
+	} else if n != 1 {
+		return academy.Lesson{}, academy.ErrConflict
+	}
+
 	if l.Kind == academy.Assessment {
 		_, err = tx.ExecContext(ctx, `INSERT INTO academy_assessments(lesson_id,passing_score,rubric_version)
   VALUES($1::uuid,$2,$3)`, id, l.PassingScore, l.RubricVersion)

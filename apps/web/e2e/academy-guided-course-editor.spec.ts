@@ -10,6 +10,7 @@ const course={id:courseId,version_id:versionId,version_no:1,product_id:courseId,
 
 test("guided course editor connects module, lesson, video, schedule, rights and publish to canonical APIs",async({page})=>{
  const calls:{method:string;path:string;body:unknown}[]=[];
+ let moduleKey="",lessonKey="";
  let modules:{id:string;version_id:string;ordinal:number;title:string}[]=[];
  let publishingApproved=false;
  let rightsConfirmed=false;
@@ -33,6 +34,8 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
    else if(path==="/v1/academy/author/eligible-products")data={products:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/me/certificates")data={identity_id:signedAuthor,certificates:[]};
+   else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/confirmed-owner`){expect(new URL(req.url()).searchParams.get("request_id")).toBe(moduleKey);expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,request_id:moduleKey,item:modules[0]};}
+   else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/${moduleId}/lessons/confirmed-owner`){expect(new URL(req.url()).searchParams.get("request_id")).toBe(lessonKey);expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);data={identity_id:signedAuthor,course_id:courseId,version_id:versionId,request_id:lessonKey,item:lessons[0]};}
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/outline`)
     data={state:"DRAFT",version_id:versionId,modules,lessons};
    else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/rights/original`)
@@ -43,11 +46,13 @@ test("guided course editor connects module, lesson, video, schedule, rights and 
     data={assignments:[]};
    else{status=501;data={code:"UNMOCKED",path};}
   }else if(method==="POST"){
-   calls.push({method,path,body});
-   if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules`){
+   calls.push({method,path:path.endsWith("/modules/confirmed-owner")||path.endsWith("/lessons/confirmed-owner")?path.replace(/\/confirmed-owner$/,""):path,body});
+   if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/confirmed-owner`){
+    moduleKey=req.headers()["idempotency-key"];expect(moduleKey).toBeTruthy();expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);
     modules=[{id:moduleId,version_id:versionId,title:(body as {title:string}).title,ordinal:1}];
     data=modules[0];
-   }else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/${moduleId}/lessons`){
+   }else if(path===`/v1/academy/courses/${courseId}/versions/${versionId}/modules/${moduleId}/lessons/confirmed-owner`){
+    lessonKey=req.headers()["idempotency-key"];expect(lessonKey).toBeTruthy();expect(req.headers()["x-academy-identity"]).toBe(signedAuthor);
     lessons=[{id:lessonId,module_id:moduleId,title:(body as {title:string}).title,ordinal:1,kind:(body as {kind:string}).kind}];
     data=lessons[0];
    }else if(path===`/v1/academy/lessons/${lessonId}/policy/confirmed-owner`){

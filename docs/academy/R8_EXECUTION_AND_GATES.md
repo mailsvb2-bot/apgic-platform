@@ -190,3 +190,24 @@ to grade. The recovery button does not repeat the write; returning to the
 current queue is a separate explicit choice. Physical-device delivery and
 production release are not certified by the synthetic signed test. The pending
 queue's pre-existing 100-item display bound remains a separate paging concern.
+
+### Exact author curriculum creation recovery
+
+The existing Academy module/lesson transaction remains the only writer. A
+signed expected-author command on the `/confirmed-owner` extension requires an
+exact request UUID. Its owner-scoped deterministic item ID uses the same
+existing primary key and version row lock; another payload or occupied ordinal
+is a conflict, not a second write. An exact owner/course/version/module lookup
+reads the existing item rather than creating it. Published mutation restrictions
+and the immutable curriculum publication guard are unchanged. Older clients may
+use the existing unkeyed route; the new editor never falls back to it.
+
+Web freezes the requested module/lesson fields during an uncertain response;
+manual recovery is read-only, and explicit retry uses the same request UUID and
+immutable payload. An exact receipt is required before advancing to the next
+lesson or video editor. Account or selection changes discard stale UI results.
+The signed PostgreSQL regression checks same request, conflicting payload,
+foreign and missing owner, row count and one canonical event per write. The
+optional real Chromium proof exercises committed response loss and failed first
+readback on mobile/desktop with no external media/provider requests. This does
+not imply physical-device authoring or deployed acceptance.
