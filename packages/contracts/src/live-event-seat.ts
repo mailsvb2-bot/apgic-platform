@@ -35,3 +35,39 @@ export function liveSeatLines(hold:LiveSeatHold):string[]{
  const refund={NONE:"",REQUESTED:"Полный возврат запрошен; банковское исполнение не подтверждено",SENT:"Запрос возврата направлен; банковское исполнение не подтверждено",PENDING:"Возврат ожидает банка",AMBIGUOUS:"Статус возврата уточняется",SUCCEEDED:"Возврат подтверждён банком",FAILED_TERMINAL:"Возврат не исполнен",UNKNOWN:"Возврат не подтверждён"}[hold.refund_status];
  return [formatFinanceMinor(hold.price_minor,hold.currency)+" · исходная стоимость",state+". "+payment+".",...(refund?[refund+"."]:[])];
 }
+
+// POST's canonical receipt is an original reservation, not the current
+// payment projection (its payment/refund fields are intentionally omitted).
+function sameSeatEpisode(a:LiveSeatHold,b:LiveSeatHold){
+ return a.id===b.id&&a.event_id===b.event_id&&a.product_id===b.product_id&&a.price_minor===b.price_minor&&a.currency===b.currency&&a.expires_at===b.expires_at;
+}
+export function sameLiveSeatBasis(a:LiveSeatHold|null,b:LiveSeatHold|null){
+ return a===null||b===null?a===b:sameSeatEpisode(a,b)&&a.state===b.state&&a.payment_status===b.payment_status&&a.refund_status===b.refund_status;
+}
+export async function changeLiveSeat(
+ basis:LiveSeatReadback,kind:"RESERVE"|"CANCEL",current:()=>boolean,
+ read:()=>Promise<LiveSeatReadback>,write:()=>Promise<unknown>
+):Promise<{readback:LiveSeatReadback;confirmed:boolean}>{
+ const ensure=()=>{if(!current())throw new Error("LIVE_SEAT_SESSION_CHANGED");};
+ const scoped=async()=>{ensure();const value=await read();ensure();return requireLiveSeatReadback(value,basis.event_id,basis.identity_id);};
+ const before=await scoped();
+ if(!sameLiveSeatBasis(basis.hold,before.hold)||!(kind==="RESERVE"?liveSeatCanReserve(before.hold):liveSeatCanCancel(before.hold)))return {readback:before,confirmed:false};
+ let receipt:unknown;
+ try{ensure();receipt=await write();}
+ catch(cause){
+  ensure();
+  if(cause instanceof Error&&(cause.message==="LIVE_SEAT_SESSION_CHANGED"||[401,403].includes((cause as Error&{status?:number}).status??0)))throw cause;
+  // Ambiguous response: read-only recovery, never a repeated mutation.
+ }
+ const after=await scoped(),hold=after.hold;
+ if(kind==="CANCEL"){
+  // A later hold on another device must never be treated as cancellation
+  // of the selected episode (or be cancelled by an automatic retry).
+  return {readback:after,confirmed:!!hold&&!!before.hold&&sameSeatEpisode(hold,before.hold)&&hold.state==="CANCELLED"};
+ }
+ // Only a valid receipt for the exact newly reserved episode can certify
+ // this particular request. Without it, display current state only.
+ const initial=receipt as Partial<LiveSeatHold>|null|undefined;
+ const confirmed=!!hold&&!!initial&&typeof initial==="object"&&initial.state==="ACTIVE"&&initial.payment_available===false&&hold.state==="ACTIVE"&&(!before.hold||before.hold.id!==hold.id)&&sameSeatEpisode(hold,initial as LiveSeatHold);
+ return {readback:after,confirmed};
+}

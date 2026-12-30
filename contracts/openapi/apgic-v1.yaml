@@ -114,6 +114,50 @@ paths:
         '404': {description: Appeal unavailable.}
         '409': {description: Attempt or state conflict.}
         '503': {description: Store unavailable.}
+  /v1/academy/lessons/{lessonID}/policy/confirmed-owner:
+    get:
+      operationId: readExactAuthorLessonPolicy
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: lessonID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current owner-bound draft or immutable published lesson rules
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorLessonPolicy'}
+        '403': {description: Identity mismatch}
+        '404': {description: Lesson not owned}
+    post:
+      operationId: saveExactAuthorLessonPolicy
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: lessonID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, release_at, deadline_at, max_attempts, submission_deadline]
+              properties:
+                expected_revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                release_at: {type: string, format: date-time, nullable: true}
+                deadline_at: {type: string, format: date-time, nullable: true}
+                max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
+                submission_deadline: {type: string, format: date-time, nullable: true}
+      responses:
+        '200':
+          description: Saved exact policy, read independently for confirmation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorLessonPolicy'}
+        '400': {description: Invalid rules or incomplete input}
+        '403': {description: Identity mismatch}
+        '404': {description: Lesson not owned}
+        '409': {description: Stale revision or immutable published rules}
   /v1/academy/enrollments/{enrollmentID}/cohorts:
     get:
       operationId: readMyAcademyCohortPage
@@ -135,6 +179,55 @@ paths:
         '402': { description: Entitlement inactive }
         '403': { description: Current identity mismatch }
         '404': { description: Enrollment or selected cohort not visible }
+  /v1/academy/versions/{versionID}/cohorts/confirmed-owner:
+    get:
+      operationId: readExactAuthorCohortCreation
+      description: Signed read-only receipt for the exact author and creation request. No new group is created by readback.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact persisted author cohort
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorCohortReceipt'}
+        '401': {description: Signed session required}
+        '403': {description: Expected author required}
+        '404': {description: Request not found for this author and version}
+    post:
+      operationId: createExactAuthorCohort
+      description: Creates one group via existing Academy owner; identical request key and normalized data replay the existing group.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, capacity, starts_at]
+              properties:
+                label: {type: string}
+                capacity: {type: integer, minimum: 1, maximum: 100000}
+                starts_at: {type: string, format: date-time}
+                enrollment_closes_at: {type: string, format: date-time, nullable: true}
+      responses:
+        '201':
+          description: Created or exactly replayed group
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorCohortReceipt'}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author required}
+        '404': {description: Version not owned}
+        '409': {description: Conflicting request or version state}
   /v1/academy/cohorts/{cohortID}/join:
     post:
       operationId: joinMyAcademyCohort
@@ -525,6 +618,53 @@ paths:
         '403': {description: Identity mismatch or access revoked}
         '404': {description: Enrollment or lesson not found}
         '409': {description: Ordinal conflict or current assessment state does not allow submission}
+  /v1/academy/review/attempts:
+    get:
+      operationId: readAcademyAuthorReviewQueue
+      description: Signed author queue of pending private assessment work. The response identifies the current author, not the learner.
+      parameters:
+        - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, format: uuid}, description: Owner-bound immutable submission continuation. Mutually exclusive with selected; expected identity required.}
+        - {name: selected, in: query, required: false, schema: {type: string, format: uuid}, description: Exact current pending work. Mutually exclusive with after; expected identity required.}
+      responses:
+        '200':
+          description: Owner-bound pending review queue.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorReviewQueue'}
+        '400': {description: Malformed or incompatible selection}
+        '404': {description: Cursor or selected work not found in current owner scope}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access denied}
+  /v1/academy/attempts/{attemptID}/evaluate/confirmed-owner:
+    post:
+      operationId: confirmAcademyAuthorGrade
+      description: Evaluate the current author's exact assessment attempt through the existing grading owner. Verify the persisted decision through signed review/history exact selection; never repeat a write to reconcile lost acknowledgement.
+      parameters:
+        - {name: attemptID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [score, evidence_ref]
+              properties:
+                score: {type: integer, minimum: 0, maximum: 100}
+                evidence_ref: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Current committed attempt result; exact author history confirms evidence reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyLearningHistoryAttempt'}
+        '400': {description: Invalid grading input}
+        '401': {description: Signed session required}
+        '402': {description: Enrollment entitlement no longer active}
+        '403': {description: Expected or actual author denied}
+        '404': {description: Attempt not found}
+        '409': {description: Attempt state or existing decision conflicts}
   /v1/academy/review/history:
     get:
       operationId: readAcademyEducationalOutcomes
@@ -609,6 +749,29 @@ paths:
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
   /v1/academy/courses/{courseID}/enroll-purchase:
+    get:
+      operationId: readAcademyExactPurchasedEnrollment
+      description: Read an existing enrollment after an ambiguous acknowledgement. Never creates an enrollment or grants access.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: order_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: entitlement_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Existing exact active enrollment; private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyPurchasedEnrollment' }
+        '400': { description: Invalid identifiers }
+        '401': { description: Signed session required }
+        '402': { description: Exact historical purchase entitlement is not current }
+        '403': { description: Current owner not confirmed }
+        '404': { description: Existing enrollment not found }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
     post:
       operationId: enrollAcademyExactPurchasedCourse
       description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.
@@ -670,6 +833,7 @@ paths:
     get:
       operationId: listClientReservations
       parameters:
+        - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
         - name: after
           in: query
           required: false
@@ -693,9 +857,12 @@ paths:
         in: path
         required: true
         schema: { type: string, format: uuid }
+      - { name: X-Reservation-Identity, in: header, required: false, schema: { type: string, format: uuid } }
     get:
       operationId: getClientReservationWithdrawal
-      description: Exact owner hold and optional booking revision, including review-required state for any order.
+      description: Exact owner hold and optional booking revision, including review-required state for any order. When receipt_revision is supplied, requires the existing exact owner withdrawal audit and current terminal projection; no mutation.
+      parameters:
+        - { name: receipt_revision, in: query, required: false, schema: { type: string, minLength: 64, maxLength: 64 } }
       security: [{ ClientSession: [] }]
       responses:
         '200':
@@ -706,6 +873,7 @@ paths:
         '400': { description: Invalid hold identifier }
         '401': { description: Signed client required }
         '404': { description: Foreign or missing hold }
+        '409': { description: Exact withdrawal receipt not confirmed }
         '503': { description: Canonical storage unavailable }
     post:
       operationId: withdrawClientReservation
@@ -780,6 +948,24 @@ paths:
         '403': { description: Current owner denied. }
         '404': { description: Cursor absent from current owner's requested role. }
         '503': { description: History unavailable. }
+  /v1/client/personal/requests/confirmed-owner:
+    get:
+      operationId: getClientPersonalRequestPage
+      description: Signed owner-bound request metadata only. Ordered by creation time and request identifier; no raw request text, goals, context or clinical records.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Client-Personal-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current owner and bounded request history page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientPersonalRequestPage'}
+        '400': {description: Invalid continuation}
+        '401': {description: Signed session required}
+        '403': {description: Owner changed or restricted}
+        '409': {description: Continuation no longer visible in owner scope}
   /v1/client/personal:
     get:
       operationId: getClientPersonal
@@ -2290,6 +2476,45 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/specialist/public-details/confirmed-owner:
+    get:
+      operationId: readMySpecialistPublicDetailsConfirmedOwner
+      description: Signed private editor snapshot of the exact profile incarnation and opaque draft revision.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Details-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current private specialist editor snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OwnedSpecialistPublicDetails' }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing or changed }
+        '404': { description: Profile not found }
+    put:
+      operationId: saveMySpecialistPublicDetailsExpected
+      description: Updates complete claims only if the expected profile and revision still match under the existing owner lock. Changed claims require review; an unchanged save preserves review and publication. Never silently overwrites a newer draft.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: X-Specialist-Details-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistPublicDetailsExpectedRequest' }
+      responses:
+        '200':
+          description: Exact committed private editor snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OwnedSpecialistPublicDetails' }
+        '400': { description: Missing or invalid full claim fields or revision }
+        '401': { description: Signed session required }
+        '403': { description: Expected owner missing or changed }
+        '409': { description: Profile incarnation or draft revision changed }
   /v1/specialist/profile:
     get:
       operationId: getSpecialistProfile
@@ -4698,6 +4923,38 @@ components:
             state: {type: string, enum: [UNDER_REVIEW, UPHELD, REJECTED]}
             evidence_ref: {type: string}
             resolved_at: {type: string, format: date-time}
+    AcademyAuthorCohortReceipt:
+      type: object
+      required: [identity_id, request_id, cohort]
+      properties:
+        identity_id: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        cohort:
+          type: object
+          required: [id, version_id, label, capacity, members, starts_at]
+          properties:
+            id: {type: string, format: uuid}
+            version_id: {type: string, format: uuid}
+            label: {type: string}
+            capacity: {type: integer}
+            members: {type: integer}
+            starts_at: {type: string, format: date-time}
+            enrollment_closes_at: {type: string, format: date-time}
+    AcademyAuthorLessonPolicy:
+      type: object
+      required: [identity_id, course_id, version_id, lesson_id, state, kind, revision, release_at, deadline_at, max_attempts, submission_deadline]
+      properties:
+        identity_id: {type: string, format: uuid}
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        lesson_id: {type: string, format: uuid}
+        state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        kind: {type: string, enum: [READING, VIDEO, ASSESSMENT]}
+        revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+        release_at: {type: string, format: date-time, nullable: true}
+        deadline_at: {type: string, format: date-time, nullable: true}
+        max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
+        submission_deadline: {type: string, format: date-time, nullable: true}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]
@@ -4885,6 +5142,29 @@ components:
         state: { type: string, enum: [ACTIVE, COMPLETED, REVOKED] }
         enrolled_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
+    AcademyAuthorReviewQueue:
+      type: object
+      required: [identity_id, attempts]
+      properties:
+        identity_id: {type: string, format: uuid}
+        next_cursor: {type: string, format: uuid}
+        attempts:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [attempt_id, enrollment_id, lesson_id, attempt_no, response_text, submitted_at, rubric_version, passing_score, course_title, lesson_title]
+            properties:
+              attempt_id: {type: string, format: uuid}
+              enrollment_id: {type: string, format: uuid}
+              lesson_id: {type: string, format: uuid}
+              attempt_no: {type: integer, minimum: 1}
+              response_text: {type: string}
+              submitted_at: {type: string, format: date-time}
+              rubric_version: {type: string}
+              passing_score: {type: integer, minimum: 0, maximum: 100}
+              course_title: {type: string}
+              lesson_title: {type: string}
     AcademyLearningHistoryAttempt:
       type: object
       additionalProperties: false
@@ -5296,6 +5576,19 @@ components:
           items: { $ref: '#/components/schemas/ClientPersonalRequest' }
         next_history_cursor: { type: string }
         next_upcoming_cursor: { type: string, maxLength: 200 }
+        next_request_cursor: {type: string, format: uuid}
+    ClientPersonalRequestPage:
+      type: object
+      additionalProperties: false
+      required: [identity_id, as_of, items]
+      properties:
+        identity_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        items:
+          type: array
+          maxItems: 10
+          items: {$ref: '#/components/schemas/ClientPersonalRequest'}
+        next_cursor: {type: string, format: uuid}
     ClientUpcomingPage:
       type: object
       additionalProperties: false
@@ -5432,6 +5725,28 @@ components:
         experience_years: { type: integer, minimum: 0, maximum: 75 }
         languages: { type: array, maxItems: 8, items: { type: string } }
         limitations: { type: array, maxItems: 12, items: { type: string } }
+    OwnedSpecialistPublicDetails:
+      type: object
+      additionalProperties: false
+      required: [identity_id, profile_id, revision, details]
+      properties:
+        identity_id: { type: string, format: uuid }
+        profile_id: { type: string, format: uuid }
+        revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        details: { $ref: '#/components/schemas/SpecialistPublicDetails' }
+    SpecialistPublicDetailsExpectedRequest:
+      type: object
+      additionalProperties: false
+      required: [expected, details]
+      properties:
+        expected:
+          type: object
+          additionalProperties: false
+          required: [profile_id, revision]
+          properties:
+            profile_id: { type: string, format: uuid }
+            revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        details: { $ref: '#/components/schemas/SpecialistPublicDetails' }
     SpecialistPublicDetailsUpdateResult:
       type: object
       additionalProperties: false

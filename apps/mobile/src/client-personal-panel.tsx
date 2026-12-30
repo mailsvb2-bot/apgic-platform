@@ -17,13 +17,15 @@ import NativeBookingNotices from "./native-booking-notices.tsx";
 import NativeConsultationPurchaseHistory from "./native-consultation-purchase-history.tsx";
 import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
-import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
+import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,
+  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
+
+function personalRequestDate(iso:string,zone:string){try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}catch{return new Date(iso).toLocaleString("ru-RU");}}
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
 export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
@@ -36,7 +38,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const [message,setMessage]=useState("");
   const [editing,setEditing]=useState<ClientPersonalPreferences|null>(null);
   const [busy,setBusy]=useState(false);
-  const [paging,setPaging]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false);
+  const [paging,setPaging]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false),[requestsChecked,setRequestsChecked]=useState(false);
   const epoch=useRef(0);
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const pagingInFlight=useRef(false);
@@ -45,7 +47,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     const generation=++epoch.current;
     pagingInFlight.current=false;
     mutationInFlight.current=false;
-    setPaging(false);setUpcomingChecked(false);setBusy(false);
+    setPaging(false);setUpcomingChecked(false);setRequestsChecked(false);setBusy(false);
     setStatus("loading");setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal",{},()=>generation===epoch.current);
@@ -137,6 +139,21 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         return;
       }
       setMessage("Не удалось подтвердить следующую страницу предстоящих записей.");
+    }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
+  };
+  const loadMoreRequests=async()=>{
+    if(status!=="ready"||!view||busy||paging||pagingInFlight.current)return;
+    pagingInFlight.current=true;const generation=epoch.current,identity=view.identity_id,cursor=view.next_request_cursor??"",current=()=>generation===epoch.current;
+    setPaging(true);setMessage("");
+    const apply=(page:Awaited<ReturnType<typeof readPersonalRequestPage>>,after:string)=>{
+     const merged=mergeRequestPage(view,page,after);if(!current())return;setRequestsChecked(true);setView(previous=>previous?.identity_id===identity?{...previous,requests:merged.requests,next_request_cursor:merged.next_request_cursor}:previous);
+    };
+    try{const page=await readPersonalRequestPage({baseURL,sessionCookie},identity,cursor,current);if(current())apply(page,cursor);}
+    catch(e){
+     if(!current())return;
+     if((e as {status?:number})?.status===403){revokeSession();return;}
+     if((e as {status?:number})?.status===409){try{const fresh=await readPersonalRequestPage({baseURL,sessionCookie},identity,"",current);if(current()){apply(fresh,"");setMessage("Запросы изменились. Список обновлён с начала.");}}catch(cause){if(current()){if((cause as {status?:number})?.status===403)revokeSession();else setMessage("Не удалось обновить запросы.");}}return;}
+     setMessage("Не удалось подтвердить следующую страницу запросов.");
     }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const loadMore=async()=>{
@@ -245,7 +262,16 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}>
         <Text>{paging?"Загружаем историю…":"Показать более ранние записи"}</Text>
       </Pressable>:null}
-      <Text>Последние запросы: {view.requests.length}</Text>
+      <View accessibilityLabel="Ваши запросы" style={{gap:6}}>
+       <Text accessibilityRole="header" style={{fontWeight:"700"}}>Ваши запросы</Text>
+       {view.requests.length===0&&<Text>Ваши запросы появятся здесь после первого обращения.</Text>}
+       {view.requests.map(item=><View key={item.id} style={{paddingVertical:6}}>
+        <Text>{item.state==="CONFIRMED"?"Подтверждённый запрос":"Черновик запроса"}</Text>
+        <Text>{personalRequestDate(item.created_at,view.preferences.time_zone)}</Text>
+        <Text>{item.topics.length?item.topics.join(" · "):"Темы ещё не подтверждены"}</Text>
+       </View>)}
+       {(view.next_request_cursor||(!requestsChecked&&view.requests.length>=10))&&<Pressable accessibilityRole="button" disabled={paging||busy} onPress={()=>void loadMoreRequests()} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>{paging?"Загружаем…":view.next_request_cursor?"Показать более ранние запросы":"Проверить все запросы"}</Text></Pressable>}
+      </View>
       <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeBookingNotices key={view.identity_id+":booking-notices"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>

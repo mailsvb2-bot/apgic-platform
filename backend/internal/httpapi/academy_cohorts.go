@@ -17,6 +17,11 @@ type academyCohortStore interface {
 	AcademyJoinCohort(string, string, string) error
 }
 
+type academyAuthorCohortRequestStore interface {
+	AcademyCreateCohortWithRequest(string, string, string, int, *time.Time, *time.Time, string) (academy.Cohort, error)
+	AcademyReadAuthorCohortRequest(string, string, string) (academy.Cohort, error)
+}
+
 func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *clientSessionManager, sessionConfigErr error) {
 	mux.HandleFunc("GET /v1/academy/enrollments/{enrollmentID}/cohorts", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
@@ -109,38 +114,89 @@ func registerAcademyCohorts(mux *http.ServeMux, store academyStore, sessions *cl
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"cohorts": items})
+		writeJSON(w, http.StatusOK, map[string]any{"identity_id": actor, "cohorts": items})
 	})
-	mux.HandleFunc("POST /v1/academy/versions/{versionID}/cohorts", func(w http.ResponseWriter, r *http.Request) {
+	createAuthorCohort := func(strict bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+			if !ok {
+				return
+			}
+			if expected := r.Header.Get("X-Academy-Identity"); (strict || r.Header.Get("Idempotency-Key") != "") && expected != actor || expected != "" && expected != actor {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			cohorts, ok := store.(academyCohortStore)
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			var input struct {
+				Label              string     `json:"label"`
+				Capacity           int        `json:"capacity"`
+				StartsAt           *time.Time `json:"starts_at"`
+				EnrollmentClosesAt *time.Time `json:"enrollment_closes_at"`
+			}
+			if !academyRead(w, r, &input) {
+				return
+			}
+			requestID := r.Header.Get("Idempotency-Key")
+			var item academy.Cohort
+			var err error
+			if strict || requestID != "" {
+				if !academyUUID(requestID) {
+					academyHTTPError(w, r, academy.ErrInvalid)
+					return
+				}
+				writer, ok := store.(academyAuthorCohortRequestStore)
+				if !ok {
+					academyHTTPError(w, r, academy.ErrUnavailable)
+					return
+				}
+				item, err = writer.AcademyCreateCohortWithRequest(actor, r.PathValue("versionID"), input.Label, input.Capacity, input.StartsAt, input.EnrollmentClosesAt, requestID)
+			} else {
+				item, err = cohorts.AcademyCreateCohort(actor, r.PathValue("versionID"), input.Label, input.Capacity, input.StartsAt, input.EnrollmentClosesAt)
+			}
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			if strict {
+				writeJSON(w, http.StatusCreated, map[string]any{"identity_id": actor, "request_id": requestID, "cohort": item})
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		}
+	}
+	mux.HandleFunc("POST /v1/academy/versions/{versionID}/cohorts", createAuthorCohort(false))
+	mux.HandleFunc("POST /v1/academy/versions/{versionID}/cohorts/confirmed-owner", createAuthorCohort(true))
+	mux.HandleFunc("GET /v1/academy/versions/{versionID}/cohorts/confirmed-owner", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
-		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+		if r.Header.Get("X-Academy-Identity") != actor {
 			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
-		cohorts, ok := store.(academyCohortStore)
+		requestID := r.URL.Query().Get("request_id")
+		if !academyUUID(requestID) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		reader, ok := store.(academyAuthorCohortRequestStore)
 		if !ok {
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
-		var input struct {
-			Label              string     `json:"label"`
-			Capacity           int        `json:"capacity"`
-			StartsAt           *time.Time `json:"starts_at"`
-			EnrollmentClosesAt *time.Time `json:"enrollment_closes_at"`
-		}
-		if !academyRead(w, r, &input) {
-			return
-		}
-		item, err := cohorts.AcademyCreateCohort(actor, r.PathValue("versionID"), input.Label, input.Capacity, input.StartsAt, input.EnrollmentClosesAt)
+		item, err := reader.AcademyReadAuthorCohortRequest(actor, r.PathValue("versionID"), requestID)
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
-		writeJSON(w, http.StatusCreated, item)
+		writeJSON(w, 200, map[string]any{"identity_id": actor, "request_id": requestID, "cohort": item})
 	})
 	mux.HandleFunc("POST /v1/academy/cohorts/{cohortID}/join", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)

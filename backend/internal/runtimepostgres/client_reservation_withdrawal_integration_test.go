@@ -182,6 +182,31 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	request(foreign, "GET", path, "", 404)
 	request(seller, "GET", path, "", 404)
 	request("", "GET", path, "", 401)
+	receiptPath := path + "?receipt_revision=" + initial.Revision
+	request(client, "GET", receiptPath, "", 409)
+	request(foreign, "GET", receiptPath, "", 404)
+	request(client, "GET", path+"?receipt_revision=bad", "", 400)
+	request(client, "GET", receiptPath+"&receipt_revision="+initial.Revision, "", 400)
+	wrongOwner := httptest.NewRequest("GET", path, nil)
+	wrongOwner.AddCookie(cookie(client))
+	wrongOwner.Header.Set("X-Reservation-Identity", foreign)
+	denied := httptest.NewRecorder()
+	api.ServeHTTP(denied, wrongOwner)
+	if denied.Code != 403 {
+		t.Fatalf("explicit owner mismatch %d", denied.Code)
+	}
+	// Independent synthetic holders exercise fresh actual mutations in each client.
+	fixtureHold := func(actor string, at time.Time) (string, string) {
+		t.Helper()
+		s, h := id(), id()
+		exec("INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,starts_at,ends_at,specialist_offer_id) VALUES($1,$2,'specialist/live',$3,$4,$5)", s, seller, at, at.Add(30*time.Minute), offer.ID)
+		exec("INSERT INTO booking_holds(id,slot_id,client_identity_id,state,expires_at,created_at,updated_at) VALUES($1,$2,$3,'ACTIVE',$4,$5,$5)", h, s, actor, expiry, now)
+		r := parse(request(actor, "GET", listPath+"/"+h+"/withdrawal", "", 200))
+		return h, r.BookingID
+	}
+	mobileOwner, nativeOwner := createDeletionOwner(t, store), createDeletionOwner(t, store)
+	mobileHold, mobileBooking := fixtureHold(mobileOwner, start.Add(300*time.Hour))
+	nativeHold, _ := fixtureHold(nativeOwner, start.Add(301*time.Hour))
 	body := `{"revision":"` + initial.Revision + `"}`
 	request(foreign, "POST", path, body, 404)
 	request(seller, "POST", path, body, 404)
@@ -190,7 +215,7 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 		server := httptest.NewServer(api)
 		defer server.Close()
 		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
-		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign), "pager": signed(pager), "page_hold": lastHold, "page_actor": pager})
+		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign), "pager": signed(pager), "page_hold": lastHold, "page_actor": pager, "owner_id": client, "mobile_owner": signed(mobileOwner), "mobile_owner_id": mobileOwner, "mobile_hold": mobileHold, "mobile_booking": mobileBooking, "native_owner": signed(nativeOwner), "native_owner_id": nativeOwner, "native_hold": nativeHold})
 		harness, e := filepath.Abs("../../../apps/web/e2e/reservation-withdrawal-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -211,6 +236,22 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	final := secondPage.Items[0]
 	request(pager, "POST", listPath+"/"+final.HoldID+"/withdrawal", `{"revision":"`+final.Revision+`"}`, 200)
 	cancelled := parse(request(client, "POST", path, body, 200))
+	proof := parse(request(client, "GET", receiptPath, "", 200))
+	if proof != cancelled {
+		t.Fatalf("exact receipt mismatch %+v %+v", proof, cancelled)
+	}
+	request(client, "GET", path+"?receipt_revision="+strings.Repeat("b", 64), "", 409)
+	request(foreign, "GET", receiptPath, "", 404)
+	// Current terminal state without the original client audit is not proof.
+	expiredOwner := createDeletionOwner(t, store)
+	expiredHold, _ := fixtureHold(expiredOwner, start.Add(302*time.Hour))
+	expiredPath := listPath + "/" + expiredHold + "/withdrawal"
+	expiredPrior := parse(request(expiredOwner, "GET", expiredPath, "", 200))
+	exec("UPDATE booking_holds SET state='EXPIRED',updated_at=clock_timestamp() WHERE id=$1", expiredHold)
+	if expired := parse(request(expiredOwner, "GET", expiredPath, "", 200)); expired.State != "EXPIRED" {
+		t.Fatal(expired)
+	}
+	request(expiredOwner, "GET", expiredPath+"?receipt_revision="+expiredPrior.Revision, "", 409)
 	if cancelled.State != "CANCELLED" || cancelled.CanWithdraw || cancelled.BookingMaterialized {
 		t.Fatalf("withdraw %+v", cancelled)
 	}

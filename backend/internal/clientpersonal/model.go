@@ -106,6 +106,20 @@ type View struct {
 	Requests           []Request   `json:"requests"`
 	NextHistoryCursor  string      `json:"next_history_cursor,omitempty"`
 	NextUpcomingCursor string      `json:"next_upcoming_cursor,omitempty"`
+	NextRequestCursor  string      `json:"next_request_cursor,omitempty"`
+}
+
+const RequestPageLimit = 10
+
+func ValidRequestCursor(raw string) bool { return len(raw) == 36 && uuidLike(raw) }
+
+var ErrRequestCursorChanged = errors.New("request cursor changed")
+
+type RequestPage struct {
+	IdentityID string    `json:"identity_id"`
+	AsOf       time.Time `json:"as_of"`
+	Items      []Request `json:"items"`
+	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
 const UpcomingPageLimit = 30

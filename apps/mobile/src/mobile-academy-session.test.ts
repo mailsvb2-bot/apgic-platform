@@ -75,12 +75,13 @@ test("shared learner read retains lessons during ordinary history outage but den
  }
 });
 
-import {academyMutationReadback,nativeAcademyLessonCompletionPath} from "./mobile-academy-session.ts";
+import {academyMutationReadback} from "./mobile-academy-session.ts";
+import {academyConfirmedLessonPath} from "../../../packages/contracts/src/academy-lesson-completion.ts";
 
 test("native video completion uses canonical endpoint and server-recorded readback, not player ended",async()=>{
- const enrollment="enrollment-1",lesson="video-1";
- const path=nativeAcademyLessonCompletionPath(enrollment,lesson);
- assert.equal(path,"/v1/academy/enrollments/enrollment-1/lessons/video-1/complete");
+ const enrollment="11111111-1111-4111-8111-111111111111",lesson="22222222-2222-4222-8222-222222222222";
+ const path=academyConfirmedLessonPath(enrollment,lesson);
+ assert.equal(path,"/v1/academy/enrollments/"+enrollment+"/lessons/"+lesson+"/complete/confirmed-owner");
  const writes:string[]=[];
  let complete=false,delivered=false;
  const write=async()=>{

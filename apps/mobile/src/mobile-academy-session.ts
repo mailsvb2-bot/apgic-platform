@@ -58,7 +58,3 @@ export async function academyMutationReadback<T,R>(
   throw error;
  }
 }
-
-export function nativeAcademyLessonCompletionPath(enrollmentID:string,lessonID:string):string{
- return `/v1/academy/enrollments/${encodeURIComponent(enrollmentID)}/lessons/${encodeURIComponent(lessonID)}/complete`;
-}

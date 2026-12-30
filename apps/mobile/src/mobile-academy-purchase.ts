@@ -1,4 +1,4 @@
-import {bankUUID,bankPaymentURL,bankOrderDetailPath,requireBankHistory,requireBankStatus,academyPurchaseEnrollmentRequest,requirePurchasedEnrollment,type PurchasedEnrollment,type BankHistory,type BankStatus,type BankRedirect} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankUUID,bankPaymentURL,bankOrderDetailPath,requireBankHistory,requireBankStatus,confirmPurchasedEnrollment,type PurchasedEnrollment,type BankHistory,type BankStatus,type BankRedirect} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 import {academyReadWithDeadline,AcademyAccessError,academySessionRejected} from "./mobile-academy-session.ts";
 
@@ -29,10 +29,9 @@ export async function openNativePurchasedCourse(request:Request,order:string,cou
  const row=await readNativeCourseOrder(request,order,identity,current,course);
  if(!current())return null;
  if(!row)throw Error("Доступ по исходной покупке не подтверждён.");
- const input=academyPurchaseEnrollmentRequest(row,course,identity);
- const result=await academyReadWithDeadline(signal=>request(input.path,"POST",input.body,input.headers,signal),15000);
- if(!current())return null;
- return requirePurchasedEnrollment(result,row,identity);
+ return confirmPurchasedEnrollment(row,course,identity,current,
+  input=>academyReadWithDeadline(signal=>request(input.path,"POST",input.body,input.headers,signal),15000),
+  (path,headers)=>academyReadWithDeadline(signal=>request(path,"GET",undefined,headers,signal),10000));
 }
 export type NativePurchaseOutcome={history:BankHistory;status:BankStatus|null;redirect?:string};
 export async function nativeCoursePurchase(request:Request,course:string,readOnly:boolean,current:()=>boolean,expectedIdentity?:string|null,expectedOrder?:string):Promise<NativePurchaseOutcome|null>{

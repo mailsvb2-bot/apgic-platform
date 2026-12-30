@@ -30,12 +30,26 @@ export async function readReservations(request:ReservationRequest,hold?:string,e
  if(hold)return [requireReservation(checked(await request(reservationPath(hold))),hold)];
  return (await readReservationPage(request,expectedIdentity)).items;
 }
-export async function withdrawReservation(request:ReservationRequest,known:ReservationWithdrawal){
- if(!known.can_withdraw)throw Error("RESERVATION_CHANGED");
+export async function withdrawReservation(request:ReservationRequest,known:ReservationWithdrawal,current:()=>boolean=()=>true){
+ if(!known.can_withdraw||!current())throw Error("RESERVATION_CHANGED");
  const path=reservationPath(known.hold_id);
- const result=requireReservation(checked(await request(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({revision:known.revision})})),known.hold_id);
- const verified=requireReservation(checked(await request(path)),known.hold_id);
- if(!["CANCELLED","EXPIRED"].includes(result.state)||result.state!==verified.state||result.booking_id!==known.booking_id||verified.booking_id!==known.booking_id||verified.revision!==result.revision||verified.can_withdraw)throw Error("RESERVATION_INVALID");
+ let result:ReservationWithdrawal|undefined;
+ try{
+  const response=await request(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({revision:known.revision})});
+  if(!response.ok&&response.status>=400&&response.status<500&&response.status!==408&&response.status!==429)throw Object.assign(Error("RESERVATION_REJECTED"),{status:response.status});
+  result=requireReservation(checked(response),known.hold_id);
+ }catch(error){
+  if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
+  const status=(error as {status?:number}|null)?.status;
+  if(typeof status==="number"&&status>=400&&status<500&&status!==408&&status!==429)throw error;
+ }
+ if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
+ // The ordinary hold projection alone cannot prove this action: a background
+ // expiry or another actor may have changed state. Read the stored audit of
+ // this original revision, with no second POST and no legacy fallback.
+ const verified=requireReservation(checked(await request(path+"?receipt_revision="+encodeURIComponent(known.revision))),known.hold_id);
+ if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
+ if(!["CANCELLED","EXPIRED"].includes(verified.state)||verified.booking_id!==known.booking_id||verified.booking_materialized!==known.booking_materialized||verified.revision===known.revision||verified.can_withdraw||verified.reason!=="TERMINAL"||result&&(result.state!==verified.state||result.booking_id!==known.booking_id||result.revision!==verified.revision||result.can_withdraw))throw Error("RESERVATION_INVALID");
  return verified;
 }
 export function reservationLine(r:ReservationWithdrawal){

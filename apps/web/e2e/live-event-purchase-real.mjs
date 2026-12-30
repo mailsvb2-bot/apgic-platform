@@ -249,9 +249,9 @@ try {
  const buyer=buyers[2],event=buyers[0].event,session={baseURL:api,sessionCookie:buyer.cookie};
  const empty=await readNativeLiveSeat(session,event,()=>true);assert.equal(empty.hold,null);
  const reserved=await readNativeLiveSeat(session,event,()=>true,{kind:"RESERVE",basis:empty,key:nativeLiveSeatKey(event)});
- assert.equal(reserved.hold.state,"ACTIVE");assert.equal(reserved.hold.payment_available,false);
+ assert.equal(reserved.hold.state,"ACTIVE");assert.equal(reserved.hold.payment_available,false);assert.equal(reserved.mutationConfirmed,true);
  const cancelled=await readNativeLiveSeat(session,event,()=>true,{kind:"CANCEL",basis:reserved});
- assert.equal(cancelled.hold.state,"CANCELLED");assert.equal(cancelled.hold.id,reserved.hold.id);
+ assert.equal(cancelled.hold.state,"CANCELLED");assert.equal(cancelled.hold.id,reserved.hold.id);assert.equal(cancelled.mutationConfirmed,true);
  console.log("REAL_NATIVE_SEAT_RESERVE_CANCEL_OK");
  for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
   const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
@@ -263,9 +263,11 @@ try {
    assert.equal(cross.status(),403);
    await page.getByRole("button",{name:"Временно зарезервировать место (до 10 минут, без оплаты)"}).click();
    await page.getByRole("button",{name:"Снять резерв"}).waitFor();
+   await page.getByText("Место временно зарезервировано. Оплата и доступ к мероприятию не предоставлены.",{exact:true}).waitFor();
    await page.getByText("Новая оплата недоступна.",{exact:true}).waitFor();
    await page.getByRole("button",{name:"Снять резерв"}).click();
    await page.getByText("Резерв снят. Оплата не начата.",{exact:true}).waitFor();
+   await page.getByText("Исходный резерв снят.",{exact:true}).waitFor();
    assert.equal(await page.getByRole("button",{name:"Получить защищённый вход в эфир"}).count(),0);
    console.log("REAL_WEB_SEAT_RESERVE_CANCEL_OK",viewport.width);
   }finally{await context.close()}

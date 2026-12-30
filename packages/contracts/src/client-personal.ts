@@ -72,6 +72,7 @@ export type ClientPersonalView = {
   requests: ClientPersonalRequest[];
   next_history_cursor?: string;
   next_upcoming_cursor?: string;
+  next_request_cursor?: string;
 };
 
 const progressStates = new Set(["IMPROVED","UNCHANGED","WORSE","UNSURE"]);
@@ -103,19 +104,12 @@ export function parseClientPersonalView(value: unknown): ClientPersonalView {
       typeof p.display_name !== "string" || (p.locale !== "ru" && p.locale !== "en") ||
       typeof p.time_zone !== "string" || !Array.isArray(v.upcoming) || !Array.isArray(v.history) ||
       !v.upcoming.every(validBooking) || !v.history.every(validBooking) ||
-      !Array.isArray(v.requests) || !v.requests.every((r: unknown) => {
-        if (!r || typeof r !== "object") return false;
-        const x = r as Partial<ClientPersonalRequest>;
-        return typeof x.id === "string" && x.id.length === 36 &&
-          (x.state === "DRAFT" || x.state === "CONFIRMED") &&
-          Array.isArray(x.topics) && x.topics.every((t) => typeof t === "string") &&
-          typeof x.created_at === "string" && Number.isFinite(Date.parse(x.created_at));
-      }) ||
+      !Array.isArray(v.requests) || !requestPageItemsValid(v.requests,v.next_request_cursor) ||
       (v.next_history_cursor !== undefined && typeof v.next_history_cursor !== "string") ||
       (v.next_upcoming_cursor !== undefined && (typeof v.next_upcoming_cursor !== "string" || v.next_upcoming_cursor.length<1 || v.next_upcoming_cursor.length>200))) {
     throw new Error("PERSONAL_RESPONSE_INVALID");
   }
-  return v as ClientPersonalView;
+  return {...v,requests:(v.requests as ClientPersonalRequest[]).map(requestMetadata)} as ClientPersonalView;
 }
 // A signed reschedule snapshot already owns the exact current appointment.
 // Patch only the matching confirmed booking's interval. Do not reload/unmount
@@ -250,4 +244,43 @@ export function mergeUpcomingPage(view:ClientPersonalView,page:ClientUpcomingPag
 export function mergeUpcomingExact(view:ClientPersonalView,item:ClientPersonalBooking):ClientPersonalView{
  const rows=view.upcoming.filter(x=>x.booking_id!==item.booking_id);
  return {...view,upcoming:[...rows,item].sort(compareUpcoming)};
+}
+
+
+// Request history is a read-only projection of help-intents, not a medical
+// record. Only the already supported status, topics and creation time cross
+// this boundary; unknown extra fields never reach Web/native state.
+const validRequestID=(x:unknown):x is string=>typeof x==="string"&&validConsultationBookingID(x);
+function validPersonalRequest(x:unknown):x is ClientPersonalRequest{
+ const r=x as Partial<ClientPersonalRequest>|null;
+ return !!r&&validRequestID(r.id)&&(r.state==="DRAFT"||r.state==="CONFIRMED")&&Array.isArray(r.topics)&&r.topics.every(t=>typeof t==="string")&&typeof r.created_at==="string"&&Number.isFinite(Date.parse(r.created_at));
+}
+function compareRequests(a:ClientPersonalRequest,b:ClientPersonalRequest):number{
+ const d=Date.parse(b.created_at)-Date.parse(a.created_at);if(d!==0)return d;
+ const x=micros(a.created_at),y=micros(b.created_at);if(x!==y)return x>y?-1:1;
+ return a.id===b.id?0:a.id>b.id?-1:1;
+}
+const requestMetadata=(r:ClientPersonalRequest):ClientPersonalRequest=>({id:r.id,state:r.state,topics:[...r.topics],created_at:r.created_at});
+function requestPageItemsValid(items:unknown[],next:unknown,after=""):boolean{
+ if(items.length>10||!items.every(validPersonalRequest)||new Set(items.map(x=>x.id)).size!==items.length||items.some((x,i)=>x.id===after||i>0&&compareRequests(items[i-1],x)>=0))return false;
+ return next===undefined||validRequestID(next)&&items.length===10&&items.at(-1)?.id===next&&next!==after;
+}
+export type ClientRequestPage={identity_id:string;as_of:string;items:ClientPersonalRequest[];next_cursor?:string};
+export function requestPagePath(after=""):string{
+ if(after&&!validRequestID(after))throw Error("PERSONAL_REQUESTS_INVALID");
+ return "/v1/client/personal/requests/confirmed-owner"+(after?"?after="+encodeURIComponent(after):"");
+}
+export function requireRequestPage(raw:unknown,owner:string,after=""):ClientRequestPage{
+ const v=record(raw);
+ if(v.identity_id!==owner||!validRequestID(owner))throw Object.assign(Error("PERSONAL_REQUESTS_SESSION_CHANGED"),{status:403});
+ if(typeof v.as_of!=="string"||!Number.isFinite(Date.parse(v.as_of))||!Array.isArray(v.items)||!requestPageItemsValid(v.items,v.next_cursor,after))throw Error("PERSONAL_REQUESTS_INVALID");
+ return {identity_id:owner,as_of:v.as_of,items:(v.items as ClientPersonalRequest[]).map(requestMetadata),next_cursor:v.next_cursor as string|undefined};
+}
+export function mergeRequestPage(view:ClientPersonalView,page:ClientRequestPage,after=""):ClientPersonalView{
+ if(view.identity_id!==page.identity_id)throw Object.assign(Error("PERSONAL_REQUESTS_SESSION_CHANGED"),{status:403});
+ if(after){
+  const last=view.requests.at(-1),existing=new Set(view.requests.map(x=>x.id));
+  if(view.next_request_cursor!==after||last?.id!==after||page.items.some(x=>existing.has(x.id)||compareRequests(last,x)>=0))throw Error("PERSONAL_REQUESTS_INVALID");
+ }
+ return {...view,requests:[...(after?view.requests:[]),...page.items.map(requestMetadata)],next_request_cursor:page.next_cursor};
 }

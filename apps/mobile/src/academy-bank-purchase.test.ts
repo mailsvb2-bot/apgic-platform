@@ -171,3 +171,30 @@ test("historical refund, foreign or mismatched order, and invalidated native vie
   assert.equal(writes,0,mode);
  }
 });
+
+test("lost committed purchase enrollment response is recovered without another write",async()=>{
+ const enrollment={id:"00000000-0000-0000-0000-000000000022",version_id:"00000000-0000-0000-0000-000000000023",identity_id:buyer,course_id:course,entitlement_id:paid.entitlement_id,state:"ACTIVE",access_state:"ACTIVE"};
+ let committed=false,writes=0,reads=0;
+ const result=await openNativePurchasedCourse(async(path,method)=>{
+  if(method==="POST"){writes++;committed=true;throw Error("lost acknowledged enrollment");}
+  if(path.includes("/enroll-purchase?")){reads++;assert.ok(committed);return enrollment;}
+  if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[paid]};
+  return paid;
+ },order,course,buyer,()=>true);
+ assert.equal(result?.id,enrollment.id);assert.equal(writes,1);assert.equal(reads,1);
+});
+
+
+test("ambiguous purchase cannot fabricate success without exact current readback",async()=>{
+ const enrollment={id:"00000000-0000-0000-0000-000000000022",version_id:"00000000-0000-0000-0000-000000000023",identity_id:buyer,course_id:course,entitlement_id:paid.entitlement_id,state:"ACTIVE",access_state:"ACTIVE"};
+ for(const mode of ["foreign","missing","refund","absent-course","invalidate"]){
+  let current=true,writes=0,reads=0;
+  const operation=openNativePurchasedCourse(async(path,method)=>{
+   if(method==="POST"){writes++;if(mode==="invalidate")current=false;throw Error("lost ACK");}
+   if(path.includes("/enroll-purchase?")){reads++;if(mode==="foreign")throw new AcademyAccessError(403,"owner changed");if(mode==="missing")throw new AcademyAccessError(404,"not committed");if(mode==="refund")throw new AcademyAccessError(402,"revoked");return {...enrollment,course_id:undefined};}
+   return path==="/v1/academy/bank/orders"?{identity_id:buyer,orders:[paid]}:paid;
+  },order,course,buyer,()=>current);
+  if(mode==="invalidate"){assert.equal(await operation,null);assert.equal(reads,0);}else{await assert.rejects(operation);assert.equal(reads,1);}
+  assert.equal(writes,1);
+ }
+});

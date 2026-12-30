@@ -8,6 +8,8 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
 import {readEducationalOutcomes} from "../../../packages/contracts/src/academy-educational-outcomes.ts";
+import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
+import {academyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {readAssessment} from "../../../packages/contracts/src/academy-assessment-readback.ts";
 const api=process.env.APGIC_ACADEMY_RESUME_ORIGIN,f=JSON.parse(process.env.APGIC_ACADEMY_RESUME_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -23,6 +25,21 @@ for(const [kind,cookie,owner,old,decision] of [["GRADE",f.author,f.authorID,f.ol
  await assert.rejects(readEducationalOutcomes(history(f.foreign,f.foreignID),kind,f.foreignID,"",old),e=>e.status===(kind==="GRADE"?404:403));
 }
 console.log("REAL_NATIVE_ACADEMY_EDUCATIONAL_OUTCOMES_OK");
+const authorRequest=signed(f.author,f.authorID);
+const gradeQueue=requireAcademyReviewQueue(await authorRequest("/v1/academy/review/attempts",undefined),f.authorID);
+assert.equal(gradeQueue.attempts.length,100);assert.ok(gradeQueue.next_cursor);
+const tail=requireAcademyReviewQueue(await authorRequest(academyReviewQueuePagePath(gradeQueue.next_cursor),undefined),f.authorID,gradeQueue.next_cursor);
+assert.equal(tail.attempts.length,3);assert.equal(tail.next_cursor,undefined);
+const gradeWork=tail.attempts.find(a=>a.attempt_id===f.nativeGrade);assert.ok(gradeWork);
+let nativeWrites=0,nativeReceipts=0;
+const recovered=await confirmAcademyGrade(async(path,body,owner,signal)=>{
+ const result=await authorRequest(path,body,owner,signal);
+ if(body!==undefined){nativeWrites++;throw Error("discarded committed grade ACK");}
+ if(path.includes("/review/history?"))nativeReceipts++;
+ return result;
+},academyReviewDecision(gradeWork,90,"academy/grade/exact-lost-ack"),f.authorID,()=>true);
+assert.equal(nativeWrites,1);assert.equal(nativeReceipts,1);assert.equal(recovered.id,f.nativeGrade);
+console.log("REAL_NATIVE_AUTHOR_GRADE_LOST_ACK_OK");
 const port=43390,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43391";
 const temp=mkdtempSync(join(tmpdir(),"apg-outcomes-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
 execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
@@ -80,5 +97,24 @@ try{
    }
   });
   console.log("REAL_WEB_ACADEMY_LEARNER_CONFLICT_OK",width);
+  await session(width,f.author,async(p)=>{
+   const target=width===390?f.web390:f.web1440,marker="Synthetic teacher grading "+width;
+   await p.goto(tlsBase+"/academy?tab=reviews");
+   await p.getByRole("button",{name:"Следующие работы"}).click();
+   await p.getByRole("button",{name:"Предыдущие работы"}).waitFor();
+   await p.getByRole("button",{name:"Предыдущие работы"}).click();
+   await p.getByText("Synthetic queue filler 000",{exact:true}).waitFor();
+   await p.getByRole("button",{name:"Следующие работы"}).click();
+   const card=p.locator("#academy-reviews article").filter({hasText:marker});await card.getByRole("button",{name:"Проверить эту работу"}).click();
+   await p.locator("#academy-score").fill("90");await p.locator("#academy-evidence").fill("academy/grade/exact-lost-ack");
+   let writes=0,receipts=0;
+   await p.route(url=>url.pathname.startsWith("/v1/academy/attempts/"+target+"/evaluate"),async route=>{
+    const req=route.request();assert.equal(req.method(),"POST");assert.equal(new URL(req.url()).pathname,"/v1/academy/attempts/"+target+"/evaluate/confirmed-owner");assert.equal(req.headers()["x-academy-identity"],f.authorID);writes++;const committed=await route.fetch();assert.ok(committed.ok());await route.abort();
+   });
+   await p.route(url=>url.pathname==="/v1/academy/review/history",async route=>{const u=new URL(route.request().url());if(u.searchParams.get("selected")===target){receipts++;assert.equal(route.request().method(),"GET");assert.equal(route.request().headers()["x-academy-identity"],f.authorID);}await route.continue()});
+   await p.getByRole("button",{name:"Зафиксировать оценку"}).click();
+   await p.getByText("Оценка подтверждена сервером.",{exact:true}).waitFor();assert.equal(writes,1);assert.equal(receipts,1);await card.waitFor({state:"detached"});
+   console.log("REAL_WEB_AUTHOR_GRADE_LOST_ACK_OK",width);
+  });
  }}finally{await browser.close()}
 }finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}

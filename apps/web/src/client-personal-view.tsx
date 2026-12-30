@@ -2,11 +2,11 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
-import {loadClientPersonal,loadClientUpcoming,loadClientUpcomingBooking,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
+import {loadClientPersonal,loadClientUpcoming,loadClientUpcomingBooking,loadClientRequestPage,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
 import ClientDeletionRequest from "./client-deletion-request";
 import ClientWaitlist from "./client-waitlist";
 import ReservationWithdrawalPanel from "./reservation-withdrawal";
@@ -89,14 +89,14 @@ export default function ClientPersonalView(){
   const [data,setData]=useState<ClientPersonalView|null>(null);
   const [status,setStatus]=useState<"loading"|"ready"|"unauthorized"|"error">("loading");
   const [error,setError]=useState("");
-  const [loadingMore,setLoadingMore]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false);
+  const [loadingMore,setLoadingMore]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false),[requestsChecked,setRequestsChecked]=useState(false);
   const [saving,setSaving]=useState(false);
   const [draft,setDraft]=useState<ClientPersonalPreferences|null>(null);
   const epoch=useRef(0);
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const reload=useCallback(async()=>{
     const current=++epoch.current;
-    setStatus("loading");setData(null);setError("");setDraft(null);setLoadingMore(false);setUpcomingChecked(false);setSaving(false);
+    setStatus("loading");setData(null);setError("");setDraft(null);setLoadingMore(false);setUpcomingChecked(false);setRequestsChecked(false);setSaving(false);
     try{
       const value=await loadClientPersonal();
       if(current!==epoch.current)return;
@@ -170,6 +170,26 @@ export default function ClientPersonalView(){
         return;
       }
       setError("Не удалось подтвердить следующую страницу предстоящих записей.");
+    }finally{if(current===epoch.current)setLoadingMore(false);}
+  };
+  const loadMoreRequests=async()=>{
+    if(!data||loadingMore)return;
+    const cursor=data.next_request_cursor??"",identity=data.identity_id,current=epoch.current;
+    setLoadingMore(true);setError("");
+    const apply=(page:Awaited<ReturnType<typeof loadClientRequestPage>>,after:string)=>{
+      const merged=mergeRequestPage(data,page,after);
+      if(current!==epoch.current)return;
+      setRequestsChecked(true);setData(previous=>previous?.identity_id===identity?{...previous,requests:merged.requests,next_request_cursor:merged.next_request_cursor}:previous);
+    };
+    try{const page=await loadClientRequestPage(identity,cursor,AbortSignal.timeout(8000));if(current===epoch.current)apply(page,cursor);}
+    catch(e){
+      if(current!==epoch.current)return;
+      if(e instanceof PersonalAPIError&&e.reason==="SESSION"){revokeSession();return;}
+      if(e instanceof PersonalAPIError&&e.reason==="STALE"){
+       try{const fresh=await loadClientRequestPage(identity,"",AbortSignal.timeout(8000));if(current===epoch.current){apply(fresh,"");setError("Запросы изменились. Список обновлён с начала.");}}
+       catch(cause){if(current===epoch.current){if(cause instanceof PersonalAPIError&&cause.reason==="SESSION")revokeSession();else setError("Не удалось обновить запросы.");}}return;
+      }
+      setError("Не удалось подтвердить следующую страницу запросов.");
     }finally{if(current===epoch.current)setLoadingMore(false);}
   };
   const loadMore=async()=>{
@@ -250,6 +270,7 @@ export default function ClientPersonalView(){
             <span>{formatDate(x.created_at,data.preferences.time_zone)}</span>
             <p>{x.topics.length?x.topics.join(" · "):"Темы ещё не подтверждены"}</p>
           </li>)}</ul>}
+          {(data.next_request_cursor||(!requestsChecked&&data.requests.length>=10))&&<button type="button" disabled={loadingMore} onClick={()=>void loadMoreRequests()}>{loadingMore?"Загружаем…":data.next_request_cursor?"Показать более ранние запросы":"Проверить все запросы"}</button>}
         </section>
       </div>
       <section aria-labelledby="personal-purchases" className="personal-section">

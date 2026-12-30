@@ -145,3 +145,26 @@ export function requirePurchasedEnrollment(value:unknown,order:BankStatus,identi
   throw Object.assign(Error("Зачисление по исходной покупке не подтверждено. Проверьте раздел «Моё обучение»."),{status:403});
  return row;
 }
+
+// A lost transport acknowledgment can follow a committed enrollment. This
+// recovery only reads the exact order/entitlement; never replay a write.
+export async function confirmPurchasedEnrollment(order:BankStatus,course:string,identity:string,current:()=>boolean,write:(input:ReturnType<typeof academyPurchaseEnrollmentRequest>)=>Promise<unknown>,read:(path:string,headers:Record<string,string>)=>Promise<unknown>):Promise<PurchasedEnrollment|null>{
+ if(!current())return null;
+ const input=academyPurchaseEnrollmentRequest(order,course,identity);
+ let result:unknown,recovered=false;
+ try{result=await write(input);}catch(error){
+  if(!current())return null;
+  const status=(error as {status?:number}|null)?.status;
+  if(typeof status==="number"&&status>=400&&status<500&&status!==408&&status!==429)throw error;
+  try{result=await read(input.path+"?"+new URLSearchParams(input.body),input.headers);recovered=true;}catch(recovery){
+   if(!current())return null;
+   const code=(recovery as {status?:number}|null)?.status;
+   if(code===401||code===403)throw recovery;
+   throw Error("Зачисление пока не подтверждено. Проверьте раздел «Моё обучение»; повторная оплата не требуется.");
+  }
+ }
+ if(!current())return null;
+ const enrollment=requirePurchasedEnrollment(result,order,identity);
+ if(recovered&&enrollment.course_id!==course)throw Error("Зачисление по исходной покупке не подтверждено.");
+ return enrollment;
+}

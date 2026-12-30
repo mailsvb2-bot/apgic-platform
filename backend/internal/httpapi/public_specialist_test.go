@@ -165,3 +165,22 @@ func TestPublicBookableOfferEndpointFailsClosedAndNeverLeaksPrivateTruth(t *test
 		t.Fatalf("withdrawn specialist still had public offers: %d", revoked.Code)
 	}
 }
+
+func TestPublicDetailsLegacyExpectedOwnerCannotEditAfterAccountSwitch(t *testing.T) {
+	spy := &publicSpecialistSpy{specialistStoreSpy: &specialistStoreSpy{}}
+	key := []byte("public-specialist-test-key-00000000")
+	handler := New(Options{Specialists: spy, ClientSessionKey: key})
+	bootstrap := httptest.NewRecorder()
+	handler.ServeHTTP(bootstrap, httptest.NewRequest("PUT", "/v1/specialist/profile", strings.NewReader(`{"display_name":"Специалист","profession_code":"PSYCHOLOGIST"}`)))
+	if bootstrap.Code != 200 {
+		t.Fatal(bootstrap.Code)
+	}
+	r := httptest.NewRequest("PUT", "/v1/specialist/public-details", strings.NewReader(`{"headline":"Другой кабинет","languages":["ru"]}`))
+	r.AddCookie(bootstrap.Result().Cookies()[0])
+	r.Header.Set("X-Specialist-Details-Identity", "00000000-0000-4000-8000-000000000099")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != 403 || spy.savedFor != "" {
+		t.Fatalf("stale expected owner must not write: status=%d writer=%q", w.Code, spy.savedFor)
+	}
+}
