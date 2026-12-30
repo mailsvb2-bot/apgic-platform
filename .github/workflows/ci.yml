@@ -413,11 +413,12 @@ jobs:
           (cd backend && go test ./internal/runtimepostgres -run '^(TestPublicLiveEventCatalogPostgres|TestAcademyPublicCatalogPostgres)$' -count=1 -v)
           (cd backend && go test ./internal/runtimepostgres -run '^TestLiveOrganizerAuthorityJourneyPostgres$' -count=1 -v)
           (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres|TestVerifiedLiveEventCaptureAndLateRefundPostgres)$' -count=1 -v)
-      - name: Prove signed organizer event history and local draft cancellation
+      - name: Prove signed organizer history and free registration lifecycle
         shell: bash
         env:
           PGPASSWORD: apgic
           APGIC_LIVE_ORGANIZER_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_organizer_history_test_ci?sslmode=disable
+          APGIC_FREE_LIVE_REGISTRATION_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_organizer_history_test_ci?sslmode=disable
         run: |
           set -euo pipefail
           psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_organizer_history_test_ci'
@@ -426,6 +427,7 @@ jobs:
             psql -h 127.0.0.1 -U apgic -d apgic_organizer_history_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           (cd backend && go test ./internal/runtimepostgres -run '^TestLiveOrganizerHistoryPagePostgres$' -count=1 -v)
+          (cd backend && go test ./internal/runtimepostgres -run '^TestFreeLiveRegistrationIncarnationJourneyPostgres$' -count=1 -v)
       - name: Prove signed consultation purchase history and verified refund readback
         shell: bash
         env:

@@ -41,6 +41,11 @@ export function freeLiveMayRequestEntry(item:FreeLiveRegistrationItem):boolean{
 export function freeLiveMayCancel(item:FreeLiveRegistrationItem,now=Date.now()):boolean{
  return item.registration_state==="REGISTERED"&&item.event_state==="PUBLISHED"&&Number.isFinite(now)&&Date.parse(item.starts_at)>now;
 }
+/** A cancelled upcoming free episode may be explicitly re-registered. The
+ * existing conditional registration owner independently checks time/capacity. */
+export function freeLiveMayReregister(item:FreeLiveRegistrationItem,now=Date.now()):boolean{
+ return item.registration_state==="CANCELLED"&&item.event_state==="PUBLISHED"&&Number.isFinite(now)&&Date.parse(item.starts_at)>now;
+}
 export function freeLiveDetailsPath(item:FreeLiveRegistrationItem):string{
  if(!validLiveSeatID(item.event_id))throw new Error("LIVE_FREE_HISTORY_INVALID");
  return "/live-events/"+encodeURIComponent(item.event_id);

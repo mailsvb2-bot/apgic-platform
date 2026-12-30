@@ -2,9 +2,9 @@ import {readPersonalBookingScope,readPersonalSessionJSON,type PersonalSession} f
 import {requireStoreSubscriptionHistory} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {requireAIPackageHistory} from "../../../packages/contracts/src/ai-package-history.ts";
 import {requireLiveEventPurchaseHistory,livePurchasePath} from "../../../packages/contracts/src/live-event-purchase-history.ts";
-import {requireFreeLiveRegistrationHistory,freeLiveHistoryPath,freeLiveMayCancel} from "../../../packages/contracts/src/free-live-registration-history.ts";
+import {requireFreeLiveRegistrationHistory,freeLiveHistoryPath,freeLiveMayCancel,freeLiveMayReregister} from "../../../packages/contracts/src/free-live-registration-history.ts";
 import type {StoreSubscriptionHistory,AIPackageHistory,LiveEventPurchaseHistory,FreeLiveRegistrationHistory,FreeLiveRegistrationItem} from "../../../packages/contracts/src/generated/apgic-v1";
-import {sameFreeRegistrationEpisode} from "../../../packages/contracts/src/free-live-registration.ts";
+import {sameFreeRegistrationEpisode,type FreeRegistrationOperation} from "../../../packages/contracts/src/free-live-registration.ts";
 import {changeNativeFreeRegistration,readNativeRegistrationScope} from "./native-live-registration-client.ts";
 export type NativeEntitlementKind="subscriptions"|"ai-packages"|"live-event-purchases"|"free-live-event-registrations";
 export type NativeEntitlementHistory={kind:"subscriptions";page:StoreSubscriptionHistory}|{kind:"ai-packages";page:AIPackageHistory}|{kind:"live-event-purchases";page:LiveEventPurchaseHistory}|{kind:"free-live-event-registrations";page:FreeLiveRegistrationHistory};
@@ -55,12 +55,13 @@ export function nativeEntitlementFreshMS(value:NativeEntitlementHistory):number{
  return Math.min(5_000,...page.items.filter(item=>item.state==="ACTIVE").map(item=>Math.max(0,Date.parse(item.valid_until)-Date.parse(page.observed_at))));
 }
 
-/** Withdraw exactly the episode explicitly selected in the signed personal
- * history. Fresh history and canonical registration must agree before the
- * versioned owner is invoked; refresh the same page after verified readback.
- * A concurrent newer incarnation must never be substituted for the click. */
-export async function cancelNativeFreeRegistrationFromHistory(session:PersonalSession,identity:string,after:string,selected:FreeLiveRegistrationItem,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000):Promise<Extract<NativeEntitlementHistory,{kind:"free-live-event-registrations"}>>{
- if(!current()||!freeLiveMayCancel(selected))throw new Error("LIVE_FREE_HISTORY_CHANGED");
+/** Both cancellation and re-registration bind the exact episode explicitly
+ * selected in signed free-event history. The existing conditional mutation
+ * owner remains authoritative, and its exact returned episode must also be
+ * present in the refreshed same history page. No checkout or media handoff. */
+async function changeNativeFreeRegistrationFromHistory(session:PersonalSession,identity:string,after:string,selected:FreeLiveRegistrationItem,operation:FreeRegistrationOperation,current:()=>boolean,send:typeof fetch,timeoutMS:number):Promise<Extract<NativeEntitlementHistory,{kind:"free-live-event-registrations"}>>{
+ const mayChange=operation==="unregister"?freeLiveMayCancel:freeLiveMayReregister;
+ if(!current()||!mayChange(selected))throw new Error("LIVE_FREE_HISTORY_CHANGED");
  const read=async()=>{
   const fresh=await readNativeEntitlementHistory(session,identity,"free-live-event-registrations",after,current,send,timeoutMS);
   if(!current()||fresh.kind!=="free-live-event-registrations")throw new Error("ENTITLEMENT_SESSION_CHANGED");
@@ -68,13 +69,19 @@ export async function cancelNativeFreeRegistrationFromHistory(session:PersonalSe
  };
  const before=await read();
  const item=before.page.items.find(row=>sameFreeRegistrationEpisode(row,selected));
- if(!item||!freeLiveMayCancel(item))throw new Error("LIVE_FREE_HISTORY_CHANGED");
+ if(!item||!mayChange(item))throw new Error("LIVE_FREE_HISTORY_CHANGED");
  const scope=await readNativeRegistrationScope(session,item.event_id,current,send,timeoutMS);
  if(scope.identity!==identity||!current())throw new Error("LIVE_REGISTRATION_SESSION_CHANGED");
  if(!scope.conditional)throw new Error("LIVE_REGISTRATION_CONDITIONAL_UNAVAILABLE");
- if(!scope.registration||scope.registration.state!=="REGISTERED"||scope.registration.event_state!=="PUBLISHED"||!sameFreeRegistrationEpisode(scope.registration,selected)||!freeLiveMayCancel(item))throw new Error("LIVE_FREE_HISTORY_CHANGED");
- await changeNativeFreeRegistration(session,item.event_id,scope,"unregister",current,send,timeoutMS);
+ if(!scope.registration||scope.registration.state!==(operation==="unregister"?"REGISTERED":"CANCELLED")||scope.registration.event_state!=="PUBLISHED"||!sameFreeRegistrationEpisode(scope.registration,selected)||!mayChange(item))throw new Error("LIVE_FREE_HISTORY_CHANGED");
+ const result=await changeNativeFreeRegistration(session,item.event_id,scope,operation,current,send,timeoutMS);
  const confirmed=await read();
- if(!confirmed.page.items.some(row=>sameFreeRegistrationEpisode(row,selected)&&row.registration_state==="CANCELLED"))throw new Error("LIVE_FREE_HISTORY_UNCONFIRMED");
+ if(!confirmed.page.items.some(row=>sameFreeRegistrationEpisode(row,result)&&row.registration_state===result.state))throw new Error("LIVE_FREE_HISTORY_UNCONFIRMED");
  return confirmed;
+}
+export function cancelNativeFreeRegistrationFromHistory(session:PersonalSession,identity:string,after:string,selected:FreeLiveRegistrationItem,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000){
+ return changeNativeFreeRegistrationFromHistory(session,identity,after,selected,"unregister",current,send,timeoutMS);
+}
+export function reregisterNativeFreeRegistrationFromHistory(session:PersonalSession,identity:string,after:string,selected:FreeLiveRegistrationItem,current:()=>boolean,send:typeof fetch=fetch,timeoutMS=8000){
+ return changeNativeFreeRegistrationFromHistory(session,identity,after,selected,"registrations",current,send,timeoutMS);
 }
