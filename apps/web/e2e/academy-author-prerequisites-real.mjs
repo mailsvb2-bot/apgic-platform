@@ -68,7 +68,7 @@ try{
    await setCookie(f.foreign);await p.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));await editor.waitFor({state:"detached"});
   });
   await session(width,learner,async(p)=>{
-   const open=async id=>{await p.goto(tlsBase+"/academy?tab=catalog#course-"+id);const card=p.locator("#course-"+id);const response=p.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+id+"/enroll");await card.getByRole("button",{name:"Начать бесплатно"}).click();const saved=await response;assert.ok(saved.ok());return saved.json()};
+   const open=async id=>{await p.goto(tlsBase+"/academy?tab=catalog#course-"+id);const card=p.locator("#course-"+id);const response=p.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/academy/courses/"+id+"/enroll-free");await card.getByRole("button",{name:"Начать бесплатно"}).click();const saved=await response;assert.ok(saved.ok());return saved.json()};
    const advanced=await open(course);
    const group=p.locator("article.panel").filter({has:p.getByText("Synthetic prerequisite cohort "+width,{exact:true})});
    await group.getByText("Для записи в поток завершите предварительные курсы:",{exact:true}).waitFor();

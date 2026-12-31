@@ -990,6 +990,55 @@ paths:
         '401': { description: Signed buyer required }
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/courses/{courseID}/enroll-free:
+    get:
+      operationId: readAcademyExactFreeEnrollment
+      description: Read the existing exact free enrollment for the signed learner and selected course version. Never grants access or creates an enrollment.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: version_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Existing exact active free enrollment; private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyFreeEnrollment' }
+        '400': { description: Invalid identifiers }
+        '401': { description: Signed session required }
+        '402': { description: Free entitlement revoked }
+        '403': { description: Current owner not confirmed }
+        '404': { description: Existing exact enrollment not found }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
+    post:
+      operationId: enrollAcademyExactFreeVersion
+      description: Enroll the signed learner only in the selected current published free version through the existing Academy owner. No payment or other version fallback.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AcademyFreeEnrollmentRequest' }
+      responses:
+        '201':
+          description: Exact active free enrollment, idempotent for the same selected version.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyFreeEnrollment' }
+        '400': { description: Invalid identifiers or body }
+        '401': { description: Signed session required }
+        '402': { description: Current free access unavailable }
+        '403': { description: Current owner or request origin not confirmed }
+        '404': { description: Course not found }
+        '409': { description: Selected course version is no longer current or enrollment is not active }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/courses/{courseID}/enroll-purchase:
     get:
       operationId: readAcademyExactPurchasedEnrollment
@@ -6088,6 +6137,25 @@ components:
               access_mode: { type: string }
               price_minor: { type: integer }
               currency: { type: string }
+    AcademyFreeEnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [version_id]
+      properties:
+        version_id: { type: string, format: uuid }
+    AcademyFreeEnrollment:
+      type: object
+      required: [id, identity_id, version_id, course_id, entitlement_id, state, access_state, enrolled_at]
+      properties:
+        id: { type: string, format: uuid }
+        identity_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        state: { type: string, enum: [ACTIVE, COMPLETED] }
+        access_state: { type: string, enum: [ACTIVE] }
+        enrolled_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
     AcademyPurchasedEnrollmentRequest:
       type: object
       additionalProperties: false

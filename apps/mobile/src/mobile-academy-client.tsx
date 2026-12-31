@@ -1,4 +1,5 @@
 import NativeAcademyLearningNotifications from "./native-academy-learning-notifications.tsx";
+import {freeEnrollmentIntent,confirmFreeEnrollment,FreeEnrollmentUnconfirmed,type FreeEnrollmentIntent} from "../../../packages/contracts/src/academy-free-enrollment.ts";
 import {openNativeAcademyHistoryExport} from "./native-academy-history-export.ts";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
@@ -72,6 +73,7 @@ export function AcademySurface(){
  const purchasesIdentity=useRef<string|null>(null);
  const watchedPurchases=useRef(false);
  const [courses,setCourses]=useState<NativeAcademyCourse[]>([]);
+ const [freePending,setFreePending]=useState<FreeEnrollmentIntent|null>(null);
  const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),catalogAfter=useRef("");
  const [ownedCourses,setOwnedCourses]=useState<NativeAuthorCourse[]>([]);
  const [authorNext,setAuthorNext]=useState(""),[authorPrevious,setAuthorPrevious]=useState<string[]>([]);
@@ -133,7 +135,7 @@ export function AcademySurface(){
    if(state!=="active"){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
-    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setPreview(null);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
+    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setFreePending(null);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setPreview(null);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
     setVerifiedCourseIDs([]);clearCertificateHistory();setPurchases(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
@@ -141,7 +143,7 @@ export function AcademySurface(){
  },[clearLearning,clearReview,clearCertificateHistory]);
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
-  setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
+  setFreePending(null);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
   clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);clearCertificateHistory();
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview,clearCertificateHistory]);
@@ -272,6 +274,31 @@ export function AcademySurface(){
    if(!result||!current())return;
    await Linking.openURL(new URL(result.path,canonicalAPGICOrigin).toString());
   }catch(error){if(current()){if(academyAuthorityRejected(error,true))invalidateIdentity();else clearCertificateHistory();}throw error;}
+ }
+ async function startFreeEnrollment(current:()=>boolean,selected?:NativeAcademyCourse){
+  let intent=freePending;
+  try{
+   if(!intent){
+    if(!selected||selected.access_mode!=="FREE")return;
+    const owner=enrollmentOwner.current??authorOwner.current;
+    const page=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"","",owner,signal),10000);
+    if(!current())return;
+    if(!page.identity_id)throw Error("Текущая сессия не подтверждена.");
+    enrollmentOwner.current=page.identity_id;
+    intent=freeEnrollmentIntent(page.identity_id,selected.id,selected.version_id);setFreePending(intent);
+   }
+   const result=await confirmFreeEnrollment(intent,(path,body,headers)=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,body===undefined?"GET":"POST",fetch,canonicalAPGICOrigin,body,signal,headers,"error"),15000),current,freePending!==null);
+   if(!result||!current())return;
+   setFreePending(null);
+   try{await loadLearning(result);}catch(error){if(current()){if(academyAuthorityRejected(error,true)){invalidateIdentity();return;}setStatus("Зачисление подтверждено. Откройте курс в разделе «Мои обучения» позже.");}}
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentity();return;}
+   if(!(error instanceof FreeEnrollmentUnconfirmed))setFreePending(null);
+   if(code===409||code===402){await loadCatalog("",[],current);if(current())setStatus("Условия или версия курса изменились. Выберите актуальную версию повторно.");}
+   else throw error;
+  }
  }
  async function loadCatalog(after:string,previous:string[],current:()=>boolean){
   setCourses([]);setCatalogNext("");setCatalogPrevious([]);setVerifiedCourseIDs([]);
@@ -656,11 +683,13 @@ export function AcademySurface(){
    </View>)}
    {purchases.next_cursor?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>refreshPurchases(current,purchases.next_cursor))}><Text>Предыдущие покупки</Text></Pressable>:null}
   </View>}
+  {freePending&&<View><Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>startFreeEnrollment(current))}><Text>Проверить зачисление</Text></Pressable><Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setFreePending(null);setStatus("Откройте раздел «Мои обучения» и проверьте созданное зачисление.");}}><Text>Закрыть проверку</Text></Pressable></View>}
   {courses.map(course=><View key={course.id} style={{gap:6,padding:8}}>
    <Text style={{fontWeight:"700"}}>{course.title}</Text>
    <Text>{course.description}</Text>
    <Text>Версия {course.version_no}</Text>
-   {academyCanRequestEnrollment(course,verifiedCourseIDs)?<Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
+   {course.access_mode==="FREE"?<Pressable accessibilityRole="button" disabled={busy||freePending!==null} onPress={()=>void act(current=>startFreeEnrollment(current,course))}><Text>Начать бесплатно</Text></Pressable>:
+    academyCanRequestEnrollment(course,verifiedCourseIDs)?<Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
     onPress={()=>void act(async current=>{
      const purchaseRow=purchases?.orders.find(row=>row.course_id===course.id&&row.next_action==="OPEN_COURSE");
      if(purchaseRow&&course.access_mode!=="FREE"){await openPurchase(purchaseRow,current);return;}
@@ -668,7 +697,7 @@ export function AcademySurface(){
      const e=await academyRequest<NativeAcademyEnrollment>(
       `/v1/academy/courses/${encodeURIComponent(course.id)}/enroll`,"POST");
      if(epoch===projectionEpoch.current&&AppState.currentState==="active")await loadLearning(e);
-    })}><Text>{course.access_mode==="FREE"?"Начать бесплатно":"Открыть по подтверждённому праву"}</Text></Pressable>:
+    })}><Text>Открыть по подтверждённому праву</Text></Pressable>:
     course.access_mode==="PAID"&&course.currency==="RUB"&&Number.isSafeInteger(course.price_minor)&&course.price_minor! > 0?<View style={{gap:8}}>
       <Text>{(course.price_minor!/100).toLocaleString("ru-RU")} ₽</Text>
       <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(course.id,false,current))}><Text>Оплатить или восстановить заказ</Text></Pressable>

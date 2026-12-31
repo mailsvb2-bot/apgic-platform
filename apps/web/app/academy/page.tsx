@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "react";
+import {freeEnrollmentIntent,confirmFreeEnrollment,FreeEnrollmentUnconfirmed,type FreeEnrollmentIntent} from "../../../../packages/contracts/src/academy-free-enrollment.ts";
 import AcademyLearningNotifications from "../../src/academy-learning-notifications";
 import AcademyHistoryDownload from "../../src/academy-history-download";
 import AcademyAppealReview from "./academy-appeal-review";
@@ -152,6 +153,7 @@ export default function AcademyPage(){
 
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
+ const [freePending,setFreePending]=useState<FreeEnrollmentIntent|null>(null),freeLock=useRef(false);
  // A lost HTTP response must not lead to a second, non-idempotent draft POST.
  const [pendingDraft,setPendingDraft]=useState<{title:string;description:string;requestID:string}|null>(null);
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
@@ -231,7 +233,7 @@ export default function AcademyPage(){
   setCertificates([]);setCertificateNext("");setCertificatePrevious([]);setCertificatesUnavailable(true);setCertificate(null);
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
-  identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
+  identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);setFreePending(null);
   setMine([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);reviewOwner.current=undefined;reviewAfter.current="";setReviewNext("");setReviewPrevious([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);reportOwner.current=undefined;reportAfter.current="";reportEpoch.current++;setReportPrevious([]);setReportBusy(false);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);clearCertificateHistory();
   setCheckoutProblem({});setCheckoutBusy({});setPurchaseStatuses({});purchaseStatusRef.current={};setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
@@ -537,6 +539,38 @@ export default function AcademyPage(){
   }}finally{commercialLock.current=false;setCommercialBusy(false);}
  }
 
+ async function startFreeEnrollment(selected?:Course){
+  if(freeLock.current||(!selected&&!freePending))return;
+  const identity=identityEpoch.current,navigation=navigationEpoch.current;
+  const current=()=>identity===identityEpoch.current&&navigation===navigationEpoch.current&&document.visibilityState==="visible";
+  freeLock.current=true;setBusy(true);setNotice("");
+  let intent=freePending;
+  try{
+   if(!intent){
+    if(!selected||selected.access_mode!=="FREE")return;
+    const owner=enrollmentOwner.current??authorOwner.current;
+    const page=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath(),undefined,owner?{"X-Academy-Identity":owner}:undefined,AbortSignal.timeout(10000),"error"),owner);
+    if(!current())return;
+    if(!page.identity_id)throw Error("Текущая сессия не подтверждена.");
+    enrollmentOwner.current=page.identity_id;
+    intent=freeEnrollmentIntent(page.identity_id,selected.id,selected.version_id);
+    setFreePending(intent);
+   }
+   const result=await confirmFreeEnrollment(intent,(path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),current,freePending!==null);
+   if(!result||!current())return;
+   setFreePending(null);
+   try{if(!await loadLearning(result))return;setNotice("Право на обучение подтверждено.");}
+   catch{setView("learning");setActiveEnrollment(null);setNotice("Зачисление подтверждено сервером, но уроки временно не открылись. Найдите курс в «Моём обучении» и нажмите «Продолжить» позже.");}
+   await refresh();
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentityViews();return;}
+   if(!(error instanceof FreeEnrollmentUnconfirmed))setFreePending(null);
+   if(code===409||code===402){await refresh();if(current())setNotice("Условия или версия курса изменились. Выберите актуальную версию повторно.");}
+   else setNotice(error instanceof Error?error.message:"Зачисление не выполнено.");
+  }finally{freeLock.current=false;setBusy(false);}
+ }
  async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<unknown>|unknown){
   const navigation=navigationEpoch.current;
   setBusy(true);setNotice("");
@@ -1112,6 +1146,7 @@ export default function AcademyPage(){
    <p>{view==="catalog"?"Выберите курс для обучения.":view==="learning"?"Продолжайте обучение и управляйте сертификатами.":"Выберите курс или создайте новый. Дальше — простой редактор по шагам."}</p>
    <div className="how-grid">
     {view==="catalog"&&<section className="panel"><h2>Доступные курсы</h2>
+      {freePending&&<div role="status"><p>Зачисление на выбранную версию ещё не подтверждено.</p><button disabled={busy} type="button" onClick={()=>void startFreeEnrollment()}>Проверить зачисление</button><button disabled={busy} type="button" onClick={()=>{setFreePending(null);navigate("learning");void refresh();}}>Перейти в «Моё обучение»</button></div>}
      {catalogError?<p role="alert">Каталог временно недоступен: {catalogError}. Ваши курсы и обучения можно открыть отдельно.</p>:null}
      {catalogBusy&&<p role="status">Загружаем каталог…</p>}
      {!catalogBusy&&!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
@@ -1119,8 +1154,9 @@ export default function AcademyPage(){
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
        {c.access_mode==="PAID"&&<p><strong>{((c.price_minor||0)/100).toLocaleString("ru-RU")} ₽</strong> — платный курс специалиста.</p>}
-       {academyCanRequestEnrollment(c,verifiedCourseIDs)?
-        <button type="button" disabled={busy} onClick={()=>void act(
+       {c.access_mode==="FREE"?<button type="button" disabled={busy||freePending!==null} onClick={()=>void startFreeEnrollment(c)}>Начать бесплатно</button>:
+        academyCanRequestEnrollment(c,verifiedCourseIDs)?
+         <button type="button" disabled={busy} onClick={()=>void act(
          async()=>{const order=linkedOrder(c.id);if(order){
           const identity=identityEpoch.current,navigation=navigationEpoch.current;
           const current=()=>identity===identityEpoch.current&&navigation===navigationEpoch.current&&document.visibilityState==="visible"&&linkedOrder(c.id)===order;
@@ -1144,7 +1180,7 @@ export default function AcademyPage(){
            setNotice("Зачисление подтверждено сервером, но уроки временно не открылись. Найдите курс в «Моём обучении» и нажмите «Продолжить» позже.");
           }
          })}>
-         {c.access_mode==="FREE"?"Начать бесплатно":"Начать обучение"}
+         Начать обучение
         </button>:
         c.access_mode==="PAID"?
          <div>
