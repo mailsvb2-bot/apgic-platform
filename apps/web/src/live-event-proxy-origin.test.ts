@@ -33,8 +33,12 @@ test("organizer draft Origin normalization covers only exact create routes",()=>
 });
 
 
-test("purchase enrollment proxy only accepts the dedicated exact conditional POST",()=>{
+test("Academy enrollment proxy accepts only dedicated exact conditional POSTs",()=>{
  const id="00000000-0000-4000-8000-000000000001",base=["academy","courses",id];
  assert.equal(academyPurchaseEnrollmentProxyMutation("POST",[...base,"enroll-purchase"]),true);
- for(const [method,path] of [["GET",[...base,"enroll-purchase"]],["POST",[...base,"enroll"]],["POST",[...base,"checkout"]],["POST",[...base,"enroll-purchase","extra"]],["POST",["academy","courses","bad","enroll-purchase"]]] as const)assert.equal(academyPurchaseEnrollmentProxyMutation(method,[...path]),false);
+ assert.equal(academyPurchaseEnrollmentProxyMutation("POST",[...base,"enroll-free"]),true);
+ const target=new URL("http://127.0.0.1:43131/v1/academy/courses/"+id+"/enroll-free");
+ assert.equal(liveEventProxyOrigin("https://apgic.ru","apgic.ru",target),target.origin);
+ assert.throws(()=>liveEventProxyOrigin("https://other.example","apgic.ru",target),/LIVE_ORIGIN_INVALID/);
+ for(const [method,path] of [["GET",[...base,"enroll-purchase"]],["GET",[...base,"enroll-free"]],["POST",[...base,"enroll-free","extra"]],["POST",["academy","courses","bad","enroll-free"]],["POST",[...base,"enroll"]],["POST",[...base,"checkout"]],["POST",[...base,"enroll-purchase","extra"]],["POST",["academy","courses","bad","enroll-purchase"]]] as const)assert.equal(academyPurchaseEnrollmentProxyMutation(method,[...path]),false);
 });

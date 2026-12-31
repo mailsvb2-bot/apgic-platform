@@ -33,9 +33,9 @@ export function specialistSlotProxyPatch(method:string,path:string[]):boolean{
  return method==="PATCH"&&path.length===3&&path[0]==="specialist"&&path[1]==="slots"&&packageUUID.test(path[2]);
 }
 
-// Exact historical-order enrollment is a signed mutation, not checkout.
+// Exact historical-order and free-version enrollments are signed mutations, not checkout.
 export function academyPurchaseEnrollmentProxyMutation(method:string,path:string[]):boolean{
- return method==="POST"&&path.length===4&&path[0]==="academy"&&path[1]==="courses"&&packageUUID.test(path[2])&&path[3]==="enroll-purchase";
+ return method==="POST"&&path.length===4&&path[0]==="academy"&&path[1]==="courses"&&packageUUID.test(path[2])&&(path[3]==="enroll-purchase"||path[3]==="enroll-free");
 }
 
 // Organization workspace versioned aliases share the canonical owner, and
