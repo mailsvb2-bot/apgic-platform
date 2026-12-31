@@ -144,11 +144,35 @@ export async function loadInstantSpecialistView(c:InstantConfig,current:Current=
  const verifiedInbox=inbox.map(x=>verifyInstantSpecialistDispatch(x));if(new Set(verifiedInbox.map(x=>x.id)).size!==verifiedInbox.length)throw Error("DUTY_SPECIALIST_VIEW_INVALID");
  return {presence,offers:offers as InstantSpecialistOffer[],inbox:verifiedInbox};
 }
-export async function updateInstantPresence(offerID:string,available:boolean,expectedOwner:string,c:InstantConfig,current:Current=always,send:typeof fetch=fetch){
+export type InstantPresenceChange={view:InstantSpecialistView;acknowledgement:"CONFIRMED"|"CURRENT_ONLY"|"CHANGED"};
+function presenceMatches(p:InstantPresence,offerID:string,available:boolean){
+ return p.state===(available?"AVAILABLE_NOW":"OFFLINE")&&(!available||p.offer_id===offerID&&Date.parse(p.available_until??"")>Date.now());
+}
+export function instantPresenceMessage(change:InstantPresenceChange){
+ if(change.acknowledgement==="CHANGED")return "Статус изменился. Показано актуальное состояние с сервера.";
+ if(change.acknowledgement==="CURRENT_ONLY")return "Выполнение команды не подтверждено. Показано актуальное состояние с сервера.";
+ return change.view.presence.state==="AVAILABLE_NOW"?"Дежурство включено. Время окончания подтверждено сервером.":"Дежурство выключено.";
+}
+export async function updateInstantPresence(offerID:string,available:boolean,expected:Pick<InstantPresence,"specialist_identity_id"|"version">,c:InstantConfig,current:Current=always,send:typeof fetch=fetch):Promise<InstantPresenceChange>{
+ const expectedOwner=expected?.specialist_identity_id;
+ if(!instantUUID(expectedOwner)||!Number.isSafeInteger(expected.version)||expected.version<0)throw Error("DUTY_SPECIALIST_PRIVACY_INVALID");
  if(available&&!instantUUID(offerID))throw Error("DUTY_OFFER_INVALID");
- const receipt=verifyPresence(await instantJSON(c,"/v1/instant/presence","PUT",{offer_id:available?offerID:"",available},current,send));
- if(receipt.specialist_identity_id!==expectedOwner||receipt.state!==(available?"AVAILABLE_NOW":"OFFLINE")||(available&&receipt.offer_id!==offerID))throw Error("DUTY_PRESENCE_UNCONFIRMED");
- const view=await loadInstantSpecialistView(c,current,send);if(view.presence.specialist_identity_id!==expectedOwner||view.presence.version<receipt.version)throw Error("DUTY_SPECIALIST_PRIVACY_INVALID");return view;
+ let raw:unknown,received=false;
+ try{raw=await instantJSON(c,"/v1/instant/presence","PUT",{offer_id:available?offerID:"",available},current,send);received=true;}
+ catch(e){
+  requireInstantCurrent(current);
+  // A transport failure may happen after a committed PUT. The command has
+  // no idempotency receipt, so read current state only; never retry the PUT.
+  if(instantSessionLost(e)||(e instanceof InstantAPIError&&e.status<500))throw e;
+ }
+ const receipt=received?verifyPresence(raw):null;
+ if(receipt&&receipt.specialist_identity_id!==expectedOwner)throw Error("DUTY_SPECIALIST_PRIVACY_INVALID");
+ if(receipt&&receipt.version<expected.version)throw Error("DUTY_PRESENCE_READBACK_INVALID");
+ const view=await loadInstantSpecialistView(c,current,send);
+ if(view.presence.specialist_identity_id!==expectedOwner)throw Error("DUTY_SPECIALIST_PRIVACY_INVALID");
+ if(view.presence.version<expected.version||(receipt&&view.presence.version<receipt.version))throw Error("DUTY_PRESENCE_READBACK_INVALID");
+ const acknowledgement=!presenceMatches(view.presence,offerID,available)?"CHANGED":receipt&&presenceMatches(receipt,offerID,available)?"CONFIRMED":"CURRENT_ONLY";
+ return {view,acknowledgement};
 }
 export async function answerInstantDispatch(id:string,accept:boolean,owner:string,c:InstantConfig,current:Current=always,send:typeof fetch=fetch){
  let receipt:InstantSpecialistDispatch|null=null;try{receipt=verifyInstantSpecialistDispatch(await instantJSON(c,path(id)+"/answer","POST",{accept},current,send),id);}catch(e){requireInstantCurrent(current);if(instantSessionLost(e))throw e;}

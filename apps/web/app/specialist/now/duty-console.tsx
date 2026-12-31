@@ -1,18 +1,19 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {createInstantOperationScope,instantSessionLost,loadInstantSpecialistView,updateInstantPresence,answerInstantDispatch,type InstantSpecialistView} from "../../../../../packages/contracts/src/instant-journey";
+import {createInstantOperationScope,instantSessionLost,loadInstantSpecialistView,updateInstantPresence,instantPresenceMessage,answerInstantDispatch,type InstantSpecialistView} from "../../../../../packages/contracts/src/instant-journey";
 export function DutyConsole(){
  const [view,setView]=useState<InstantSpecialistView|null>(null),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
- const scope=useRef(createInstantOperationScope()).current,owner=useRef("");
+ const scope=useRef(createInstantOperationScope()).current,owner=useRef(""),noticeVersion=useRef<number|null>(null);
  const config=()=>({baseURL:window.location.origin});
  const presence=view?.presence,offers=view?.offers??[],inbox=view?.inbox??[];
- function apply(value:InstantSpecialistView){if(owner.current&&owner.current!==value.presence.specialist_identity_id){scope.invalidate();owner.current="";setView(null);setSelected("");setBusy(false);setError("Аккаунт изменился.");return;}
+ function apply(value:InstantSpecialistView){if(owner.current&&owner.current!==value.presence.specialist_identity_id){scope.invalidate();owner.current="";setView(null);setSelected("");setBusy(false);setMessage("");noticeVersion.current=null;setError("Аккаунт изменился.");return;}
+  if(noticeVersion.current!==null&&noticeVersion.current!==value.presence.version){noticeVersion.current=null;setMessage("");}
   owner.current=value.presence.specialist_identity_id;setView(value);setError("");setSelected(old=>value.offers.some(o=>o.id===old&&o.state==="ACTIVE")?old:value.offers.find(o=>o.id===value.presence.offer_id&&o.state==="ACTIVE")?.id??value.offers.find(o=>o.state==="ACTIVE")?.id??"");}
- function unavailable(e:unknown){setView(null);setSelected("");setMessage("");if(instantSessionLost(e)){scope.invalidate();owner.current="";setBusy(false);}setError(e instanceof Error?e.message:"Дежурство не подтверждено.");}
+ function unavailable(e:unknown){noticeVersion.current=null;setView(null);setSelected("");setMessage("");if(instantSessionLost(e)){scope.invalidate();owner.current="";setBusy(false);}setError(e instanceof Error?e.message:"Дежурство не подтверждено.");}
  async function refresh(){const current=scope.read();if(!current)return;try{const v=await loadInstantSpecialistView(config(),current);if(current())apply(v);}catch(e){if(current())unavailable(e);}finally{scope.finishRead(current);}}
  useEffect(()=>{scope.invalidate();void refresh();const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void refresh();},3000);return()=>{scope.invalidate();window.clearInterval(timer);};},[scope]);
- async function run(op:(current:()=>boolean)=>Promise<void>){const current=scope.write();if(!current||!view){if(current)scope.finish(current);return;}setBusy(true);setMessage("");setError("");try{await op(current);}catch(e){if(current())unavailable(e);}finally{if(current()){scope.finish(current);setBusy(false);}}}
- function toggle(available:boolean){void run(async current=>{const v=await updateInstantPresence(selected,available,owner.current,config(),current);if(current()){apply(v);if(current())setMessage(available?"Дежурство включено на 10 минут.":"Дежурство выключено.");}});}
+ async function run(op:(current:()=>boolean)=>Promise<void>){const current=scope.write();if(!current||!view){if(current)scope.finish(current);return;}setBusy(true);setMessage("");noticeVersion.current=null;setError("");try{await op(current);}catch(e){if(current())unavailable(e);}finally{if(current()){scope.finish(current);setBusy(false);}}}
+ function toggle(available:boolean){void run(async current=>{if(!view)return;const v=await updateInstantPresence(selected,available,view.presence,config(),current);if(current()){apply(v.view);if(current()){noticeVersion.current=v.view.presence.version;setMessage(instantPresenceMessage(v));}}});}
  function answer(id:string,accept:boolean){void run(async current=>{const v=await answerInstantDispatch(id,accept,owner.current,config(),current);if(current()){apply(v);if(current())setMessage(accept?"Предложение принято. Запись и оплата проверяются отдельно.":"Предложение отклонено.");}});}
  return <div style={{maxWidth:690}}>
   <section style={{padding:20,border:"1px solid #bbb",borderRadius:12,marginTop:18}}>
