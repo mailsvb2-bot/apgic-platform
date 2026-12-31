@@ -14,6 +14,7 @@ import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
 import AcademyAuthorLessonPolicyEditor from "../../src/academy-author-lesson-policy";
+import {curriculumIntent,confirmCurriculum,type CurriculumIntent,type CurriculumInput} from "../../../../packages/contracts/src/academy-curriculum-request";
 import {authorCohortIntent,confirmAuthorCohort,type AuthorCohortIntent} from "../../../../packages/contracts/src/academy-author-cohort";
 import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
@@ -153,6 +154,8 @@ export default function AcademyPage(){
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
  const [title,setTitle]=useState("");
  const [description,setDescription]=useState("");
+ const [curriculumPending,setCurriculumPending]=useState<CurriculumIntent|null>(null);
+ const curriculumLock=useRef(false);
  const [moduleTitle,setModuleTitle]=useState("");
  const [structureAction,setStructureAction]=useState<"overview"|"module"|"lesson">("overview");
  const [lessonTitle,setLessonTitle]=useState("");
@@ -211,7 +214,7 @@ export default function AcademyPage(){
  const refreshEpoch=useRef(0);
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
-  projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);
+  projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);setCurriculumPending(null);
   setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -575,7 +578,7 @@ export default function AcademyPage(){
   }finally{reviewLock.current=false;setBusy(false);}
  }
  const loadOutline=useCallback(async (selected:Course)=>{
-  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");
+  const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;setCurriculumPending(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");
   setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
@@ -944,39 +947,30 @@ export default function AcademyPage(){
    await openAcknowledgedDraft(created,requested,"Черновик курса сохранён.");
   }finally{setBusy(false)}
  }
- async function addModule(event:FormEvent){
-  event.preventDefault();if(!course)return;
-  await act(()=>api<Module>(
-   `/v1/academy/courses/${course.id}/versions/${course.version_id}/modules`,
-   {title:moduleTitle,ordinal:modules.length+1}),async created=>{
-    setModuleTitle("");
-    if(!await loadOutline(course))return;
-    if(created.id)setModuleID(created.id);
-    setStructureAction("lesson");
-    setNotice("Модуль добавлен. Теперь создайте в нём первый урок.");
-   });
+ async function commitCurriculum(module:string,input:CurriculumInput,readOnly=false,retry=false){
+  if(curriculumLock.current||!course||course.state!=="DRAFT"||!authorOwner.current){setNotice("Подтвердите текущий кабинет автора.");return;}
+  const selected=course,owner=authorOwner.current,epoch=projectionEpoch.current,identity=identityEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&authorOwner.current===owner&&projection.current?.kind==="author"&&projection.current.version===selected.version_id&&document.visibilityState==="visible";
+  let intent=curriculumPending;
+  try{if(!intent){if(readOnly||retry)return;intent=curriculumIntent(owner,selected.id,selected.version_id,module,crypto.randomUUID(),input);}
+   if(intent.owner!==owner||intent.course!==selected.id||intent.version!==selected.version_id||!current())return;
+  }catch(error){setNotice(error instanceof Error?error.message:"Проверьте материал.");return;}
+  if(curriculumPending&&!readOnly&&!retry)return;
+  curriculumLock.current=true;setBusy(true);setCurriculumPending(intent);setNotice("");
+  try{const item=await confirmCurriculum(intent,(path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),current,readOnly);
+   if(!item||!current())return;
+   if(!await loadOutline(selected))return;
+   if(authorOwner.current!==owner||identityEpoch.current!==identity)return;
+   if(!intent.module){setModuleTitle("");setModuleID(item.id);setStructureAction("lesson");setNotice("Модуль добавлен и подтверждён сервером. Теперь создайте первый урок.");}
+   else{setLessonTitle("");setLessonBody("");setModuleID(intent.module);setStructureAction("overview");setNotice("Урок добавлен и подтверждён сервером.");
+    if(item.kind==="VIDEO"){setEditorStep("media");setFocusedVideoLessonID(item.id);window.requestAnimationFrame(()=>document.getElementById("academy-media-editor")?.scrollIntoView({behavior:"smooth",block:"start"}));}}
+  }catch(error){if(!current())return;const code=(error as {status?:number})?.status;if(code===401||code===403){invalidateIdentityViews();return;}
+   if(!readOnly&&!retry&&(code===400||code===409||code===422)){setCurriculumPending(null);setNotice("Материал не сохранён. Обновите программу курса перед новым запросом.");return;}
+   setNotice("Сохранение материала пока не подтверждено. Проверьте то же сохранение или повторите только тот же запрос.");
+  }finally{curriculumLock.current=false;setBusy(false);}
  }
- async function addLesson(event:FormEvent){
-  event.preventDefault();if(!course||!moduleID)return;
-  const existing=lessons.filter(x=>x.module_id===moduleID);
-  await act(()=>api<Lesson>(
-   `/v1/academy/courses/${course.id}/versions/${course.version_id}/modules/${moduleID}/lessons`,
-   {title:lessonTitle,ordinal:existing.length+1,kind:lessonKind,
-    body:lessonKind==="READING"?lessonBody:"",
-    // Video sources are attached later through the verified Disk picker;
-    // never reuse hidden/stale text input as a media asset identifier.
-    passing_score:lessonKind==="ASSESSMENT"?passingScore:0,
-    rubric_version:lessonKind==="ASSESSMENT"?"human-review-v1":""}),
-   async created=>{
-    setLessonTitle("");setLessonBody("");
-    if(!await loadOutline(course))return;setModuleID(moduleID);setStructureAction("overview");
-    if(created.kind==="VIDEO"&&created.id){
-     setEditorStep("media");
-     setFocusedVideoLessonID(created.id);
-     window.requestAnimationFrame(()=>document.getElementById("academy-media-editor")?.scrollIntoView({behavior:"smooth",block:"start"}));
-    }
-   });
- }
+ async function addModule(event:FormEvent){event.preventDefault();await commitCurriculum("",{title:moduleTitle,ordinal:Math.max(0,...modules.map(m=>m.ordinal))+1});}
+ async function addLesson(event:FormEvent){event.preventDefault();if(!moduleID)return;await commitCurriculum(moduleID,{title:lessonTitle,ordinal:Math.max(0,...lessons.filter(x=>x.module_id===moduleID).map(x=>x.ordinal))+1,kind:lessonKind,body:lessonKind==="READING"?lessonBody:"",passing_score:lessonKind==="ASSESSMENT"?passingScore:0,rubric_version:lessonKind==="ASSESSMENT"?"human-review-v1":""});}
  function navigate(next:typeof view){navigationEpoch.current++;invalidateProjection();setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setView(next);}
  async function openAuthorPreview(selected:Course,lessonID?:string){
   setBusy(true);setNotice("");setEditorStep("structure");
@@ -1260,30 +1254,31 @@ export default function AcademyPage(){
       <p className="academy-overline">Новый раздел</p><h2>Добавить модуль</h2>
       <p>Например: «Теория», «Практика», «Итоговые задания».</p>
       <label htmlFor="academy-module">Название модуля</label>
-      <input id="academy-module" value={moduleTitle} onChange={e=>setModuleTitle(e.target.value)} required maxLength={200} autoFocus placeholder="Например: Основы"/>
-      <div className="academy-action-buttons"><button type="submit" className="academy-blue-button" disabled={busy||course.state!=="DRAFT"||!moduleTitle.trim()}>Сохранить модуль</button>
-       <button type="button" onClick={()=>setStructureAction("overview")}>Отмена</button></div>
+      <input id="academy-module" disabled={Boolean(curriculumPending)} value={moduleTitle} onChange={e=>setModuleTitle(e.target.value)} required maxLength={200} autoFocus placeholder="Например: Основы"/>
+      <div className="academy-action-buttons"><button type="submit" className="academy-blue-button" disabled={busy||Boolean(curriculumPending)||course.state!=="DRAFT"||!moduleTitle.trim()}>Сохранить модуль</button>
+       <button type="button" disabled={Boolean(curriculumPending)} onClick={()=>setStructureAction("overview")}>Отмена</button></div>
      </form>}
      {structureAction==="lesson"&&<form className="academy-compact-form" onSubmit={addLesson}>
       <p className="academy-overline">Новый материал</p><h2>Добавить урок</h2>
       <label htmlFor="academy-module-select">В какой модуль?</label>
-      <select id="academy-module-select" value={moduleID} onChange={e=>setModuleID(e.target.value)} required>
+      <select id="academy-module-select" disabled={Boolean(curriculumPending)} value={moduleID} onChange={e=>setModuleID(e.target.value)} required>
        {modules.map(m=><option key={m.id} value={m.id}>{m.ordinal}. {m.title}</option>)}
       </select>
       <label htmlFor="academy-lesson-title">Название урока</label>
-      <input id="academy-lesson-title" value={lessonTitle} onChange={e=>setLessonTitle(e.target.value)} required maxLength={200} autoFocus placeholder="Например: Введение"/>
+      <input id="academy-lesson-title" disabled={Boolean(curriculumPending)} value={lessonTitle} onChange={e=>setLessonTitle(e.target.value)} required maxLength={200} autoFocus placeholder="Например: Введение"/>
       <label htmlFor="academy-lesson-kind">Формат урока</label>
-      <select id="academy-lesson-kind" value={lessonKind} onChange={e=>setLessonKind(e.target.value as Lesson["kind"])}>
+      <select id="academy-lesson-kind" disabled={Boolean(curriculumPending)} value={lessonKind} onChange={e=>setLessonKind(e.target.value as Lesson["kind"])}>
        <option value="VIDEO">Видео</option><option value="READING">Текст</option><option value="ASSESSMENT">Проверочное задание</option>
       </select>
       {lessonKind!=="VIDEO"&&<><label htmlFor="academy-lesson-body">Содержание урока</label>
-       <textarea id="academy-lesson-body" value={lessonBody} onChange={e=>setLessonBody(e.target.value)}/></>}
+       <textarea id="academy-lesson-body" disabled={Boolean(curriculumPending)} value={lessonBody} onChange={e=>setLessonBody(e.target.value)}/></>}
       {lessonKind==="ASSESSMENT"&&<><label htmlFor="academy-pass">Проходной балл</label>
-       <input id="academy-pass" type="number" min={1} max={100} value={passingScore} onChange={e=>setPassingScore(Number(e.target.value))}/></>}
+       <input id="academy-pass" disabled={Boolean(curriculumPending)} type="number" min={1} max={100} value={passingScore} onChange={e=>setPassingScore(Number(e.target.value))}/></>}
       {lessonKind==="VIDEO"&&<p className="academy-form-tip">После создания сразу откроется загрузка видео именно в этот урок.</p>}
-      <div className="academy-action-buttons"><button type="submit" className="academy-blue-button" disabled={busy||!moduleID||course.state!=="DRAFT"||!lessonTitle.trim()}>Сохранить урок</button>
-       <button type="button" onClick={()=>setStructureAction("overview")}>Отмена</button></div>
+      <div className="academy-action-buttons"><button type="submit" className="academy-blue-button" disabled={busy||Boolean(curriculumPending)||!moduleID||course.state!=="DRAFT"||!lessonTitle.trim()}>Сохранить урок</button>
+       <button type="button" disabled={Boolean(curriculumPending)} onClick={()=>setStructureAction("overview")}>Отмена</button></div>
      </form>}
+     {curriculumPending&&<div role="status"><p>Проверяется сохранение материала: {curriculumPending.input.title}</p><button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,true)}>Проверить сохранение материала</button><button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,false,true)}>Повторить тот же запрос материала</button></div>}
     </section>
     <div className="academy-extra-settings">
      <h2>Дополнительные настройки</h2>

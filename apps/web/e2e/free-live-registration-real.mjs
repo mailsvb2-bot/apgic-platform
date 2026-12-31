@@ -7,9 +7,8 @@ import {mkdtempSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {chromium} from "@playwright/test";
 import {readNativeRegistrationScope,changeNativeFreeRegistration} from "../../mobile/src/native-live-registration-client.ts";
-import {readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory} from "../../mobile/src/native-purchased-entitlements.ts";
+import {readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory,reregisterNativeFreeRegistrationFromHistory} from "../../mobile/src/native-purchased-entitlements.ts";
 import {sameFreeRegistrationEpisode} from "../../../packages/contracts/src/free-live-registration.ts";
 
 const api=process.env.APGIC_FREE_LIVE_REGISTRATION_ORIGIN;
@@ -52,6 +51,19 @@ const currentCanceled=await cancelNativeFreeRegistrationFromHistory(session,iden
 assert.equal(currentCanceled.page.items.find(item=>sameFreeRegistrationEpisode(item,again)).registration_state,"CANCELLED");
 assert.equal(writes,4);
 console.log("REAL_SIGNED_NATIVE_FREE_REGISTRATION_HISTORY_CANCEL_AND_ACK_RECOVERY_OK");
+
+const canceledClick=currentCanceled.page.items.find(item=>sameFreeRegistrationEpisode(item,again));
+assert.ok(canceledClick);
+await assert.rejects(reregisterNativeFreeRegistrationFromHistory({baseURL:api,sessionCookie:fixture.foreign_cookie},identity,"",canceledClick,current,noWrite));
+const rejoined=await reregisterNativeFreeRegistrationFromHistory(session,identity,"",canceledClick,current,lost);
+const rejoinedClick=rejoined.page.items.find(item=>item.event_id===event&&item.id===canceledClick.id);
+assert.ok(rejoinedClick);assert.equal(rejoinedClick.registration_state,"REGISTERED");assert.ok(!sameFreeRegistrationEpisode(rejoinedClick,canceledClick));assert.equal(writes,5);
+await assert.rejects(reregisterNativeFreeRegistrationFromHistory(session,identity,"",canceledClick,current,noWrite));
+const finalCanceled=await cancelNativeFreeRegistrationFromHistory(session,identity,"",rejoinedClick,current,lost);
+assert.equal(finalCanceled.page.items.find(item=>sameFreeRegistrationEpisode(item,rejoinedClick)).registration_state,"CANCELLED");assert.equal(writes,6);
+console.log("REAL_SIGNED_NATIVE_FREE_HISTORY_REREGISTER_CANCEL_OK");
+if(process.env.APGIC_RUN_FREE_LIVE_REGISTRATION_NATIVE_ONLY==="1")process.exit(0);
+const {chromium}=await import("@playwright/test");
 
 const port=43375,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43376";
 const temp=mkdtempSync(join(tmpdir(),"apg-free-registration-tls-"));

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,6 +149,55 @@ func registerLiveEvents(mux *http.ServeMux, store LiveEventStore, keys connector
 			return
 		}
 		if !liveOrganizerScope(w, r, store, actor, true) {
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			liveError(w, r, liveevents.ErrInvalid)
+			return
+		}
+		if len(q) > 0 {
+			if !liveOrganizerVersioned(r) {
+				liveError(w, r, liveevents.ErrInvalid)
+				return
+			}
+			for field, values := range q {
+				if (field != "after" && field != "selected" && field != "limit") || len(values) != 1 || values[0] == "" {
+					liveError(w, r, liveevents.ErrInvalid)
+					return
+				}
+			}
+			after, selected := q.Get("after"), q.Get("selected")
+			limit := 50
+			if raw := q.Get("limit"); raw != "" {
+				limit, err = strconv.Atoi(raw)
+				if err != nil {
+					liveError(w, r, liveevents.ErrInvalid)
+					return
+				}
+			}
+			if (after != "" || selected != "") && r.Header.Get("X-Live-Identity") != actor {
+				liveError(w, r, liveevents.ErrForbidden)
+				return
+			}
+			if limit < 1 || limit > 100 || (after != "" && !liveevents.ValidCatalogCursor(after)) || (selected != "" && !liveevents.ValidCatalogCursor(selected)) || (after != "" && selected != "") {
+				liveError(w, r, liveevents.ErrInvalid)
+				return
+			}
+			owner, ok := store.(interface {
+				ListOrganizationLiveEventsPage(context.Context, string, string, string, string, int) (liveevents.OrganizerPage, error)
+			})
+			if !ok {
+				liveError(w, r, liveevents.ErrUnavailable)
+				return
+			}
+			page, err := owner.ListOrganizationLiveEventsPage(r.Context(), actor, r.PathValue("organizationID"), after, selected, limit)
+			if err != nil {
+				liveError(w, r, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			writeJSON(w, http.StatusOK, page)
 			return
 		}
 		events, err := store.ListOrganizationLiveEvents(r.Context(), actor, r.PathValue("organizationID"))

@@ -8,10 +8,10 @@ test("organizer late roster and old-node mutation cannot cross current scope",as
  let release!:()=>void,seen!:()=>void;
  const delayed=new Promise<void>(r=>release=r),received=new Promise<void>(r=>seen=r);
  await page.route("**/v1/organizations",route=>route.fulfill({json:{organizations:identity===owner?[{id:org,name:"Первый организатор"},{id:second,name:"Второй организатор"}]:[{id:second,name:"Второй организатор"}]}}));
- await page.route("**/v1/organizations/*/live-events/owner-v1",route=>{
+ await page.route(url=>/^\/v1\/organizations\/[^/]+\/live-events\/owner-v1$/.test(url.pathname),route=>{
   const id=new URL(route.request().url()).pathname.split("/")[3];
   expect(route.request().headers()["x-live-organization"]).toBe(id);
-  return route.fulfill({json:{identity_id:identity,organization_id:id,events:[id===org?record(event,org,"Закрытая встреча A"):record(event2,second,"Закрытая встреча B")]}});
+  return route.fulfill({json:{identity_id:identity,organization_id:id,page_limit:50,events:[id===org?record(event,org,"Закрытая встреча A"):record(event2,second,"Закрытая встреча B")]}});
  });
  await page.route("**/v1/live-events/"+event+"/participants/owner-v1",async route=>{
   expect(route.request().headers()["x-live-identity"]).toBe(owner);expect(route.request().headers()["x-live-organization"]).toBe(org);

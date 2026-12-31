@@ -14,8 +14,10 @@ const diskFilePath="disk:/Лекции/Урок 1.mp4";
 const learnerVideoFixture=Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJHEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggIx7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAn0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIXe2KIQMHVf6cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QdzWUA4JCwgVC6gS2agQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIXe2KIQMHVf5nyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAyLjAwMDAwMDAwMAAfQ7Z1QIjngQCjqYEAAIDQAgCdASpQAC0AAMcIhYWImYSIBAIABnZBXTHWACrjwP7/DWQAo5yBAfQAEQIAAxAoABgAGe/0DAABQFbCkP7+zmAAo5yBA+gAEQIAAxAcABgAGe/0DAABQFbCkP7/YBgAo5yBBdwAEQIAAxAQABgAGe/0DAABQFbCkP7/q1CAHFO7a5G7j7OBALeK94EB8YIBo/CBAw==","base64");
 
 test("author resumes the selected course and lesson, imports Disk video, and saves its lesson mapping",async({page})=>{
+ const authorID="77777777-7777-4777-8777-777777777777";
+ let key="";
  const course={
-  id:courseID,product_id:"66666666-6666-4666-8666-666666666666",
+  id:courseID,author_id:authorID,product_id:"66666666-6666-4666-8666-666666666666",
   title:"Проверочный курс",description:"",state:"DRAFT",version_id:versionID,version_no:1
  };
  const media: {id:string;title:string;provider:string;provider_file_ref:string;active:boolean}[]=[
@@ -23,6 +25,7 @@ test("author resumes the selected course and lesson, imports Disk video, and sav
  ];
  let assignments:{lesson_id:string;media_id:string;ordinal:number}[]=[];
  let savedPayload:unknown;
+ const modules=[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}];
  let importCalls=0;
  let disconnectCalls=0;
  await page.route("**/v1/academy/**",async route=>{
@@ -33,16 +36,16 @@ test("author resumes the selected course and lesson, imports Disk video, and sav
   let status=200;
   let data:unknown={};
   if(method==="GET"&&path==="/v1/academy/courses")data={courses:[]};
-  else if(method==="GET"&&path==="/v1/academy/my-courses")data={courses:[course]};
-  else if(method==="GET"&&path==="/v1/academy/my-enrollments")data={enrollments:[]};
-  else if(method==="GET"&&path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(method==="GET"&&path==="/v1/academy/my-courses")data={identity_id:authorID,courses:[course]};
+  else if(method==="GET"&&path==="/v1/academy/my-enrollments")data={identity_id:authorID,enrollments:[]};
+  else if(method==="GET"&&path==="/v1/academy/review/attempts")data={identity_id:authorID,attempts:[]};
   else if(method==="GET"&&path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
-  else if(method==="GET"&&path==="/v1/academy/author/cohorts")data={cohorts:[]};
+  else if(method==="GET"&&path==="/v1/academy/author/cohorts")data={identity_id:authorID,cohorts:[]};
   else if(method==="GET"&&path==="/v1/academy/author/eligible-products")data={products:[]};
   else if(method==="GET"&&path==="/v1/academy/me/course-access")data={course_ids:[]};
-  else if(method==="GET"&&path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(method==="GET"&&path==="/v1/academy/me/certificates")data={identity_id:authorID,certificates:[]};
   else if(method==="GET"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/outline"){
-   data={state:"DRAFT",version_id:versionID,modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],
+   data={state:"DRAFT",version_id:versionID,modules,
     lessons:[{id:lessonID,module_id:moduleID,title:"Урок 1",kind:"VIDEO",ordinal:1}]};
   }else if(method==="GET"&&path==="/v1/academy/author/cloud-media")data={media};
   else if(method==="GET"&&path==="/v1/academy/author/courses/"+courseID+"/versions/"+versionID+"/media"){
@@ -55,8 +58,9 @@ test("author resumes the selected course and lesson, imports Disk video, and sav
      ?[{name:"Урок 1.mp4",path:diskFilePath,type:"file",mime_type:"video/mp4",size:1024}]
      :[];
    data={files,total:files.length,offset:Number(url.searchParams.get("offset")||0)};
-  }else if(method==="POST"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/modules"){
-   status=201;data={id:"99999999-9999-4999-8999-999999999999",version_id:versionID,title:"Новый модуль",ordinal:2};
+  }else if(method==="POST"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/modules/confirmed-owner"){
+   key=request.headers()["idempotency-key"];expect(key).toBeTruthy();expect(request.headers()["x-academy-identity"]).toBe(authorID);modules.push({id:"99999999-9999-4999-8999-999999999999",version_id:versionID,title:"Новый модуль",ordinal:2});status=201;data=modules[1];
+  }else if(method==="GET"&&path.endsWith("/modules/confirmed-owner")){expect(url.searchParams.get("request_id")).toBe(key);data={identity_id:authorID,request_id:key,course_id:courseID,version_id:versionID,item:modules[1]};
   }else if(method==="POST"&&path==="/v1/academy/author/cloud/yandex/disconnect"){
    expect(request.postDataJSON()).toEqual({confirm:"DISCONNECT_YANDEX_DISK"});
    disconnectCalls++;
@@ -132,7 +136,9 @@ test("author resumes the selected course and lesson, imports Disk video, and sav
 
 
 test("author creates a video lesson before selecting its Yandex Disk file",async({page})=>{
- const course={id:courseID,product_id:"66666666-6666-4666-8666-666666666666",
+ const authorID="77777777-7777-4777-8777-777777777777";
+ let key="";
+ const course={id:courseID,author_id:authorID,product_id:"66666666-6666-4666-8666-666666666666",
   title:"Проверочный курс",description:"",state:"DRAFT",version_id:versionID,version_no:1};
  const lessons:{id:string;module_id:string;title:string;kind:string;ordinal:number}[]=[];
  const media:{id:string;title:string;provider:string;provider_file_ref:string;active:boolean}[]=[];
@@ -142,20 +148,22 @@ test("author creates a video lesson before selecting its Yandex Disk file",async
   const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
   let status=200,data:unknown={};
   if(method==="GET"&&path==="/v1/academy/courses")data={courses:[]};
-  else if(method==="GET"&&path==="/v1/academy/my-courses")data={courses:[course]};
-  else if(method==="GET"&&path==="/v1/academy/my-enrollments")data={enrollments:[]};
-  else if(method==="GET"&&path==="/v1/academy/review/attempts")data={attempts:[]};
+  else if(method==="GET"&&path==="/v1/academy/my-courses")data={identity_id:authorID,courses:[course]};
+  else if(method==="GET"&&path==="/v1/academy/my-enrollments")data={identity_id:authorID,enrollments:[]};
+  else if(method==="GET"&&path==="/v1/academy/review/attempts")data={identity_id:authorID,attempts:[]};
   else if(method==="GET"&&path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
-  else if(method==="GET"&&path==="/v1/academy/author/cohorts")data={cohorts:[]};
+  else if(method==="GET"&&path==="/v1/academy/author/cohorts")data={identity_id:authorID,cohorts:[]};
   else if(method==="GET"&&path==="/v1/academy/author/eligible-products")data={products:[]};
   else if(method==="GET"&&path==="/v1/academy/me/course-access")data={course_ids:[]};
-  else if(method==="GET"&&path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(method==="GET"&&path==="/v1/academy/me/certificates")data={identity_id:authorID,certificates:[]};
   else if(method==="GET"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/outline"){
    data={state:"DRAFT",version_id:versionID,modules:[{id:moduleID,version_id:versionID,title:"Модуль 1",ordinal:1}],lessons};
-  }else if(method==="POST"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/modules/"+moduleID+"/lessons"){
+  }else if(method==="POST"&&path==="/v1/academy/courses/"+courseID+"/versions/"+versionID+"/modules/"+moduleID+"/lessons/confirmed-owner"){
+   key=request.headers()["idempotency-key"];expect(key).toBeTruthy();expect(request.headers()["x-academy-identity"]).toBe(authorID);
    createdLessonBody=request.postDataJSON() as Record<string,unknown>;
    lessons.push({id:lessonID,module_id:moduleID,title:"Урок 1",kind:"VIDEO",ordinal:1});
    status=201;data=lessons[0];
+  }else if(method==="GET"&&path.endsWith("/lessons/confirmed-owner")){expect(url.searchParams.get("request_id")).toBe(key);data={identity_id:authorID,request_id:key,course_id:courseID,version_id:versionID,item:lessons[0]};
   }else if(method==="GET"&&path==="/v1/academy/author/cloud-media")data={media};
   else if(method==="GET"&&path==="/v1/academy/author/courses/"+courseID+"/versions/"+versionID+"/media"){
    data={assignments:savedAssignments.map(item=>({...item,title:"Урок 1.mp4",provider:"YANDEX_DISK",provider_file_ref:diskFilePath}))};

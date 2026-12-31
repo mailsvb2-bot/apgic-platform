@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,12 @@ func TestFreeLiveRegistrationIncarnationJourneyPostgres(t *testing.T) {
 	dsn := os.Getenv("APGIC_FREE_LIVE_REGISTRATION_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated migrated database")
+	}
+	if os.Getenv("APGIC_RUN_FREE_LIVE_REGISTRATION_NATIVE_ONLY") == "1" {
+		parsed, e := url.Parse(dsn)
+		if e != nil || parsed.Hostname() != "127.0.0.1" || !strings.Contains(parsed.Path, "test") {
+			t.Skip("requires isolated loopback test database")
+		}
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, dsn)
@@ -139,7 +146,7 @@ func TestFreeLiveRegistrationIncarnationJourneyPostgres(t *testing.T) {
 	// Legacy exact path remains compatible during mixed-client rollout.
 	legacy := call("POST", "/registrations", first, "", "", empty, 201)
 	call("POST", "/unregister/conditional-v1", first, first, legacy.ID, legacy.RegisteredAt, 200)
-	if os.Getenv("APGIC_RUN_FREE_LIVE_REGISTRATION_BROWSER") == "1" {
+	if os.Getenv("APGIC_RUN_FREE_LIVE_REGISTRATION_BROWSER") == "1" || os.Getenv("APGIC_RUN_FREE_LIVE_REGISTRATION_NATIVE_ONLY") == "1" {
 		server := httptest.NewServer(api)
 		defer server.Close()
 		script, e := filepath.Abs("../../../apps/web/e2e/free-live-registration-real.mjs")

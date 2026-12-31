@@ -5,12 +5,12 @@ import type {StoreSubscriptionObservationPage,FreeLiveRegistrationItem} from "..
 import {subscriptionStateLabels,subscriptionNoticeLabel,subscriptionRecoveryLabel,subscriptionObservationLabel,requireSubscriptionManagementTarget} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {readNativeLivePurchaseDetail} from "./native-live-purchase-detail.ts";
 import {livePurchaseDetailLines,type LivePurchaseDetail,livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
-import {freeLiveRegistrationLines,freeLiveMayRequestEntry,freeLiveMayCancel} from "../../../packages/contracts/src/free-live-registration-history.ts";
+import {freeLiveRegistrationLines,freeLiveMayRequestEntry,freeLiveMayCancel,freeLiveMayReregister} from "../../../packages/contracts/src/free-live-registration-history.ts";
 import {openNativeLiveCalendar} from "./native-live-calendar.ts";
 import {liveCalendarAvailable} from "../../../packages/contracts/src/booking-calendar-export.ts";
 import {openNativeFreeEvent} from "./native-live-registration-client.ts";
 import {formatFinanceMinor} from "../../../packages/contracts/src/finance-money.ts";
-import {nativeEntitlementFreshMS,readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
+import {nativeEntitlementFreshMS,readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory,reregisterNativeFreeRegistrationFromHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
 const labels:Record<string,string>={INITIAL_PURCHASE:"Покупка подтверждена",ACTIVE:"Действует",GRACE:"Льготный период",HOLD:"Приостановлена",EXPIRED:"Срок истёк",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется проверка",RESTRICTED:"Действуют ограничения аккаунта",UNVERIFIED:"Не подтверждено"};
 export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCookie,identity,onSessionLost}:{kind:NativeEntitlementKind;baseURL:string;sessionCookie?:string;identity:string;onSessionLost:()=>void}){
  const [result,setResult]=useState<NativeEntitlementHistory|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -18,7 +18,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
  const [subscriptionPage,setSubscriptionPage]=useState<StoreSubscriptionObservationPage|null>(null),subscriptionID=useRef(""),subscriptionPath=useRef<string[]>([""]);
  const generation=useRef(0),expires=useRef<ReturnType<typeof setTimeout>|null>(null),path=useRef<string[]>([""]),opened=useRef(false),inFlight=useRef(false);
  const clear=useCallback(()=>{generation.current++;if(expires.current!==null){clearTimeout(expires.current);expires.current=null;}inFlight.current=false;setResult(null);setDetail(null);setSubscriptionPage(null);setBusy(false);},[]);
- const load=useCallback(async(open?:{subscriptionID:string}|{purchaseHoldID:string}|{entitlement:string;target:string}|{eventID:string;registrationID:string}|{calendarEventID:string;paid:boolean;registrationID?:string}|{cancelRegistration:FreeLiveRegistrationItem}):Promise<void>=>{
+ const load=useCallback(async(open?:{subscriptionID:string}|{purchaseHoldID:string}|{entitlement:string;target:string}|{eventID:string;registrationID:string}|{calendarEventID:string;paid:boolean;registrationID?:string}|{cancelRegistration:FreeLiveRegistrationItem}|{reregisterRegistration:FreeLiveRegistrationItem}):Promise<void>=>{
   if(AppState.currentState!=="active")return;
   clear();setError("");setBusy(true);inFlight.current=true;
   const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
@@ -26,7 +26,9 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
    const cursor=path.current.at(-1)??"";
    const fresh=open&&"cancelRegistration" in open
     ? await cancelNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.cancelRegistration,current)
-    : await readNativeEntitlementHistory({baseURL,sessionCookie},identity,kind,cursor,current);
+    : open&&"reregisterRegistration" in open
+     ? await reregisterNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.reregisterRegistration,current)
+     : await readNativeEntitlementHistory({baseURL,sessionCookie},identity,kind,cursor,current);
    if(!current())return;
    if(open&&"subscriptionID" in open){subscriptionID.current=open.subscriptionID;subscriptionPath.current=[""];}
    if(subscriptionID.current&&fresh.kind==="subscriptions"){
@@ -42,7 +44,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
     const exact=await readNativeLivePurchaseDetail({baseURL,sessionCookie},identity,hold,current);
     if(!current())return;setDetail(exact);
    }
-   if(open&&!("purchaseHoldID" in open)&&!("subscriptionID" in open)&&!("cancelRegistration" in open)){
+   if(open&&!("purchaseHoldID" in open)&&!("subscriptionID" in open)&&!("cancelRegistration" in open)&&!("reregisterRegistration" in open)){
     if("calendarEventID" in open){
      const valid=fresh.kind==="free-live-event-registrations"&&!open.paid&&fresh.page.items.some(item=>item.event_id===open.calendarEventID&&item.id===open.registrationID&&liveCalendarAvailable(item.event_state,item.registration_state,true,item.ends_at))||fresh.kind==="live-event-purchases"&&open.paid&&fresh.page.items.some(item=>item.event_id===open.calendarEventID&&liveCalendarAvailable(item.event_state,item.registration_state,item.payment_verified));
      if(!valid)throw new Error("LIVE_EVENT_CALENDAR_UNAVAILABLE");
@@ -95,6 +97,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
    </View>):result.kind==="live-event-purchases"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{livePurchaseLines(item).map((line,i)=><Text key={i}>{line}</Text>)}<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({purchaseHoldID:item.id})}><Text>Открыть исходный резерв</Text></Pressable>{liveCalendarAvailable(item.event_state,item.registration_state,item.payment_verified)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({calendarEventID:item.event_id,paid:true})}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}</View>):result.kind==="free-live-event-registrations"?result.page.items.map(item=><View key={item.id} style={{gap:4}}><Text>{item.title} · {new Date(item.starts_at).toLocaleString("ru-RU")}</Text>{freeLiveRegistrationLines(item).map((line,i)=><Text key={line+i}>{line}</Text>)}
     {liveCalendarAvailable(item.event_state,item.registration_state,true,item.ends_at)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({calendarEventID:item.event_id,paid:false,registrationID:item.id})}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
     {freeLiveMayCancel(item)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({cancelRegistration:item})}><Text>Отменить регистрацию</Text></Pressable>}
+    {freeLiveMayReregister(item)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({reregisterRegistration:item})}><Text>Зарегистрироваться повторно бесплатно</Text></Pressable>}
     {freeLiveMayRequestEntry(item)&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load({eventID:item.event_id,registrationID:item.id})}><Text>Получить защищённый вход в эфир</Text></Pressable>}
    </View>):result.page.items.map(item=><View key={item.entitlement_id} style={{gap:4}}>
     <Text>{labels[item.state]}. Действует до {new Date(item.valid_until).toLocaleString("ru-RU")}.</Text>

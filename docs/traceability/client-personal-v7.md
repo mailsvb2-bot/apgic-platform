@@ -91,3 +91,24 @@ the existing consultation authorization runtime for the selected booking.
 Free registrations remain separate from paid orders. Account mismatch and
 hidden-page transitions clear private Personal projections, not just purchase
 details. Browser, native and PostgreSQL acceptance use only synthetic data.
+
+### Native free-event history: re-registration
+
+The existing free-event history offers explicit re-registration for a cancelled
+still-published upcoming event. It uses the same canonical conditional free
+registration owner as the event card and history cancellation, not a second
+registration route. The selected owner and exact cancelled registration episode
+are rechecked against current signed history and registration before the one
+conditional POST. A stale/newer episode, changed owner, unsupported old node,
+expired start, unavailable capacity or unconfirmed readback never claims
+registration. A lost acknowledgement permits only current readback; the history
+must show the exact new registered episode before rendering current access.
+No purchase, payment, calendar, media grant or external provider is triggered by
+re-registration. The existing conditional registration owner independently
+checks the current event state, capacity and server clock.
+
+The local signed PostgreSQL/native TypeScript proof now covers cancellation and
+re-registration directly from personal history, lost committed responses,
+foreign owner and stale episode. The optional native-only proof executes the
+actual signed HTTP owner using synthetic fixtures without a browser build;
+physical-device and production acceptance remain separate.
