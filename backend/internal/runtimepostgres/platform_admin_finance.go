@@ -7,12 +7,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
 // PlatformAdminFinance is a read projection of the canonical payment, refund and
 // reconciliation owners. It never writes financial state or initiates payment.
-func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days int) (json.RawMessage, error) {
+func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days int, after string) (json.RawMessage, error) {
 	if days != 7 && days != 30 && days != 90 {
 		return nil, errors.New("invalid reporting period")
 	}
@@ -29,10 +30,17 @@ func (c *Checker) PlatformAdminFinance(ctx context.Context, actor string, days i
 	if err = authorizePlatformAdminRead(ctx, tx, actor, "finance"); err != nil {
 		return nil, err
 	}
+	if after != "" && !financeUUIDPattern.MatchString(after) {
+		return nil, finance.ErrNoShowHistoryCursor
+	}
 	var result []byte
-	err = tx.QueryRowContext(ctx, platformAdminFinanceSQL, days, actor).Scan(&result)
+	var cursorValid bool
+	err = tx.QueryRowContext(ctx, platformAdminFinanceSQL, days, actor, after).Scan(&result, &cursorValid)
 	if err != nil {
 		return nil, err
+	}
+	if !cursorValid {
+		return nil, finance.ErrNoShowHistoryCursor
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -91,6 +99,24 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 	), totals AS (
 		SELECT currency,sum(captured) AS captured,sum(refunded) AS refunded,sum(instructed_fee) AS instructed_fee,
 			sum(captures) AS captures,sum(refunds) AS refunds FROM daily GROUP BY currency
+	), no_show_base AS MATERIALIZED (
+		SELECT r.booking_id,r.responsibility,r.basis,r.review_id,r.revision,r.ends_at,
+		       o.id AS order_id,o.amount_minor::text AS amount_minor,o.currency
+		FROM booking_no_show_responsibility r JOIN orders o ON o.booking_id=r.booking_id
+		WHERE r.responsibility IN ('SPECIALIST','BOTH','PLATFORM','UNKNOWN')
+		AND EXISTS(SELECT 1 FROM payment_attempts p JOIN payment_effects e ON e.attempt_id=p.id
+		WHERE p.order_id=o.id AND e.effect_kind='CAPTURED')
+	), no_show_anchor AS (
+		SELECT ends_at,booking_id,order_id FROM no_show_base WHERE order_id=NULLIF($3,'')::uuid
+	), no_show_batch AS (
+		SELECT n.* FROM no_show_base n
+		WHERE $3='' OR EXISTS (
+			SELECT 1 FROM no_show_anchor a WHERE n.ends_at<a.ends_at
+			OR (n.ends_at=a.ends_at AND (n.booking_id,n.order_id)>(a.booking_id,a.order_id))
+		)
+		ORDER BY ends_at DESC,booking_id,order_id LIMIT 101
+	), no_show_page AS (
+		SELECT * FROM no_show_batch ORDER BY ends_at DESC,booking_id,order_id LIMIT 100
 	)
 	SELECT jsonb_build_object('observed_at',(SELECT observed_at FROM bounds),'days',$1,'timezone','UTC',
 		'currencies',COALESCE((SELECT jsonb_agg(jsonb_build_object('currency',t.currency,
@@ -103,24 +129,24 @@ const platformAdminFinanceSQL = `WITH bounds AS (
 		'series',(SELECT jsonb_agg(jsonb_build_object('day',d.day,'captured_minor',d.captured::text,'refunded_minor',d.refunded::text,
 		'instructed_fee_minor',d.instructed_fee::text) ORDER BY d.day) FROM daily d WHERE d.currency=t.currency))
 		ORDER BY t.currency) FROM totals t LEFT JOIN pending p ON p.currency=t.currency LEFT JOIN pending_refunds r ON r.currency=t.currency),'[]'::jsonb),
-		'no_show_financial_review',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (
-		SELECT r.booking_id,r.responsibility,r.basis,r.review_id,r.revision,o.id AS order_id,o.amount_minor::text AS amount_minor,o.currency,
-		(SELECT f.state FROM refund_requests f WHERE f.order_id=o.id ORDER BY f.created_at DESC,f.id LIMIT 1) AS refund_state,
+		'no_show_financial_review',(SELECT coalesce(jsonb_agg(to_jsonb(q)-'ends_at' ORDER BY q.ends_at DESC,q.booking_id,q.order_id),'[]'::jsonb) FROM (
+		SELECT r.*,
+		(SELECT f.state FROM refund_requests f WHERE f.order_id=r.order_id ORDER BY f.created_at DESC,f.id LIMIT 1) AS refund_state,
 		(r.responsibility IN ('SPECIALIST','PLATFORM') AND EXISTS(
 			SELECT 1 ` + noShowBankRefundCandidatesSQL + `
 			AND b.id=r.booking_id AND s.specialist_identity_id<>$2::uuid AND b.client_identity_id<>$2::uuid
 		)) AS refund_eligible
-		FROM booking_no_show_responsibility r JOIN orders o ON o.booking_id=r.booking_id
-		WHERE r.responsibility IN ('SPECIALIST','BOTH','PLATFORM','UNKNOWN')
-		AND EXISTS(SELECT 1 FROM payment_attempts p JOIN payment_effects e ON e.attempt_id=p.id
-		WHERE p.order_id=o.id AND e.effect_kind='CAPTURED')
-		ORDER BY r.ends_at DESC,r.booking_id LIMIT 100) q),
+		FROM no_show_page r) q),
+		'no_show_financial_review_page',jsonb_build_object(
+			'total_cases',(SELECT count(*) FROM no_show_base),'page_size',100,'after',$3,
+			'next_cursor',CASE WHEN (SELECT count(*) FROM no_show_batch)>100
+			THEN (SELECT order_id::text FROM no_show_page ORDER BY ends_at ASC,booking_id DESC,order_id DESC LIMIT 1) ELSE '' END),
 		'reconciliation',jsonb_build_object(
 		'runs',(SELECT count(*) FROM finance_reconciliation_runs r CROSS JOIN bounds b WHERE r.started_at>=(b.today-($1::integer-1))::timestamp AT TIME ZONE 'UTC' AND r.started_at<=b.observed_at),
 		'matched_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MATCHED'),
 		'mismatch_results',(SELECT count(*) FROM reconciliation_results WHERE outcome='MISMATCH'),
 		'needs_recheck',(SELECT pending FROM reconciliation_recheck),
-		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id))))`
+		'open_discrepancies',(SELECT count(*) FROM finance_reconciliation_discrepancies d WHERE NOT EXISTS(SELECT 1 FROM finance_discrepancy_resolutions x WHERE x.discrepancy_id=d.id)))), ($3='' OR EXISTS(SELECT 1 FROM no_show_anchor))`
 
 // payoutReviewQueue is a bounded operator read model, not an execution queue.
 // A blocked decision before dispatch, or a historical ALLOW without verified

@@ -11,6 +11,7 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/audit"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/authz"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/finance"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
@@ -587,13 +588,22 @@ func registerSpecialistModeration(mux *http.ServeMux, store specialist.Store, se
 			return
 		}
 		owner, supported := store.(interface {
-			PlatformAdminFinance(context.Context, string, int) (json.RawMessage, error)
+			PlatformAdminFinance(context.Context, string, int, string) (json.RawMessage, error)
 		})
 		if !supported {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "ADMIN_UNAVAILABLE", "Финансовая сводка недоступна.")
 			return
 		}
-		result, err := owner.PlatformAdminFinance(r.Context(), actor, days)
+		after := r.URL.Query().Get("no_show_after")
+		if _, present := r.URL.Query()["no_show_after"]; present && (len(r.URL.Query()["no_show_after"]) != 1 || !academyUUID(after)) {
+			writeSpecialistError(w, r, http.StatusBadRequest, "ADMIN_REQUEST_INVALID", "Недопустимая страница истории неявок.")
+			return
+		}
+		result, err := owner.PlatformAdminFinance(r.Context(), actor, days, after)
+		if errors.Is(err, finance.ErrNoShowHistoryCursor) {
+			writeSpecialistError(w, r, http.StatusConflict, "NO_SHOW_HISTORY_CURSOR_STALE", "История неявок изменилась. Вернитесь к началу списка.")
+			return
+		}
 		if errors.Is(err, specialist.ErrOfferNotAuthorized) {
 			writeSpecialistError(w, r, http.StatusForbidden, "ADMIN_DENIED", "Доступ запрещён.")
 			return

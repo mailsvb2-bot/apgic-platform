@@ -338,7 +338,8 @@ WHERE s.id=$1::uuid
 	adminCounts := func() (int, int) {
 		t.Helper()
 		var raw []byte
-		if err := tx.QueryRowContext(ctx, platformAdminFinanceSQL, 7, financeTestSpecialistID).Scan(&raw); err != nil {
+		var cursorValid bool
+		if err := tx.QueryRowContext(ctx, platformAdminFinanceSQL, 7, financeTestSpecialistID, "").Scan(&raw, &cursorValid); err != nil || !cursorValid {
 			t.Fatal(err)
 		}
 		var panel struct {
