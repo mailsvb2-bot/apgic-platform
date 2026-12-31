@@ -25,7 +25,7 @@ import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath
 import {confirmAcademyLesson} from "../../../../packages/contracts/src/academy-lesson-completion";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
-import {readAcademyCatalogPage,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
+import {readAcademyCatalogPage,normalizeAcademyCatalogQuery,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
 import {academyAuthorReportPath,requireAcademyAuthorReport,type AcademyAuthorReport} from "../../../../packages/contracts/src/academy-author-report";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../../packages/contracts/src/academy-author-course-page";
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
@@ -88,6 +88,7 @@ export default function AcademyPage(){
  const [catalog,setCatalog]=useState<Course[]>([]);
  const [catalogError,setCatalogError]=useState("");
  const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),[catalogBusy,setCatalogBusy]=useState(false),[catalogSelected,setCatalogSelected]=useState("");
+ const [catalogQuery,setCatalogQuery]=useState(""),[catalogSearch,setCatalogSearch]=useState("");
  const catalogEpoch=useRef(0),catalogSelection=useRef<AcademyCatalogSelection|null>(null),catalogStack=useRef<string[]>([]);
  const loadCatalog=useCallback(async(selection?:AcademyCatalogSelection,previous?:string[])=>{
   const epoch=++catalogEpoch.current;
@@ -98,7 +99,7 @@ export default function AcademyPage(){
   const target=selection??catalogSelection.current??{};
   catalogSelection.current=target;
   if(previous)catalogStack.current=previous;
-  setCatalogBusy(true);setCatalogError("");setCatalog([]);setCatalogNext("");setCatalogSelected(target.selected??"");
+  setCatalogBusy(true);setCatalogError("");setCatalog([]);setCatalogNext("");setCatalogSelected(target.selected??"");setCatalogSearch(target.query??"");
   try{
    const page=await readAcademyCatalogPage<Course>(path=>api<unknown>(path),target);
    if(epoch!==catalogEpoch.current)return;
@@ -483,7 +484,7 @@ export default function AcademyPage(){
    const hash=window.location.hash;
    const selected=hash.startsWith("#course-")&&bankUUID.test(hash.slice(8))?hash.slice(8):"";
    if(selected&&catalogSelection.current?.selected!==selected){
-    navigationEpoch.current++;invalidateProjection();setView("catalog");void loadCatalog({selected},[]);
+    navigationEpoch.current++;invalidateProjection();setView("catalog");setCatalogQuery("");void loadCatalog({selected},[]);
    }else if(!selected&&catalogSelection.current?.selected){void loadCatalog({},[]);}
   };
   window.addEventListener("hashchange",changed);
@@ -1147,10 +1148,17 @@ export default function AcademyPage(){
    <p>{view==="catalog"?"Выберите курс для обучения.":view==="learning"?"Продолжайте обучение и управляйте сертификатами.":"Выберите курс или создайте новый. Дальше — простой редактор по шагам."}</p>
    <div className="how-grid">
     {view==="catalog"&&<section className="panel"><h2>Доступные курсы</h2>
+     <form role="search" onSubmit={event=>{event.preventDefault();try{const query=normalizeAcademyCatalogQuery(catalogQuery);if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);}void loadCatalog(query?{query}:{},[]);}catch(error){setCatalogError(error instanceof Error?error.message:"Некорректный поиск");}}}>
+      <label htmlFor="academy-catalog-search">Поиск по названию или описанию курса</label>
+      <input id="academy-catalog-search" type="search" value={catalogQuery} maxLength={100} onChange={event=>setCatalogQuery(event.target.value)} disabled={busy||catalogBusy}/>
+      <button type="submit" disabled={busy||catalogBusy}>Найти курсы</button>
+      {catalogSearch&&<button type="button" disabled={busy||catalogBusy} onClick={()=>{setCatalogQuery("");void loadCatalog({},[]);}}>Сбросить поиск</button>}
+     </form>
+     {catalogSearch&&<p role="status">Результаты поиска: {catalogSearch}</p>}
       {freePending&&<div role="status"><p>Зачисление на выбранную версию ещё не подтверждено.</p><button disabled={busy} type="button" onClick={()=>void startFreeEnrollment()}>Проверить зачисление</button><button disabled={busy} type="button" onClick={()=>{setFreePending(null);navigate("learning");void refresh();}}>Перейти в «Моё обучение»</button></div>}
      {catalogError?<p role="alert">Каталог временно недоступен: {catalogError}. Ваши курсы и обучения можно открыть отдельно.</p>:null}
      {catalogBusy&&<p role="status">Загружаем каталог…</p>}
-     {!catalogBusy&&!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
+     {!catalogBusy&&!catalogError&&catalog.length===0?<p>{catalogSearch?"По вашему запросу курсы не найдены.":"Опубликованных курсов пока нет."}</p>:catalog.map(c=>
       <article key={c.id} id={`course-${c.id}`}><h3>{c.title}</h3><p>{c.description}</p>
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
@@ -1194,9 +1202,9 @@ export default function AcademyPage(){
          </div>:
          <p>Автор ещё не открыл запись на этот курс.</p>}
       </article>)}
-     {catalogPrevious.length>0&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogPrevious.at(-1)||undefined},catalogPrevious.slice(0,-1))}>Предыдущие страницы каталога</button>}
-     {catalogNext&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogNext},[...catalogPrevious,catalogSelection.current?.after??""])}>Следующие курсы каталога</button>}
-     <button type="button" disabled={busy||catalogBusy} onClick={()=>{if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);}void loadCatalog({},[]);}}>{catalogSelected?"Весь каталог":"Обновить каталог"}</button>
+     {catalogPrevious.length>0&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogPrevious.at(-1)||undefined,query:catalogSearch||undefined},catalogPrevious.slice(0,-1))}>Предыдущие страницы каталога</button>}
+     {catalogNext&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogNext,query:catalogSearch||undefined},[...catalogPrevious,catalogSelection.current?.after??""])}>Следующие курсы каталога</button>}
+     <button type="button" disabled={busy||catalogBusy} onClick={()=>{if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);setCatalogQuery("");}void loadCatalog(catalogSearch?{query:catalogSearch}:{},[]);}}>{catalogSelected?"Весь каталог":"Обновить каталог"}</button>
      <AcademyPurchaseHistory onOrders={onPurchaseHistory} onSessionLost={invalidateIdentityViews}/>
      <p>Доступ предоставляется только по подтверждённому entitlement. Если покупки нет, платформа не создаёт фиктивную оплату.</p>
     </section>}

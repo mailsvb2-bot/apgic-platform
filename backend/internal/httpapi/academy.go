@@ -61,17 +61,38 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		q, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(q) > 1 {
+		if err != nil || len(q) > 2 || (q.Has("selected") && (q.Has("after") || q.Has("q"))) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
 		for key, values := range q {
-			if len(values) != 1 || (key != "after" && key != "selected") ||
+			if len(values) != 1 || (key != "after" && key != "selected" && key != "q") ||
 				(key == "after" && !academy.ValidPublicCatalogCursor(values[0])) ||
 				(key == "selected" && !academy.ValidPublicCourseID(values[0])) {
 				academyHTTPError(w, r, academy.ErrInvalid)
 				return
 			}
+		}
+		if q.Has("q") {
+			term, valid := academy.NormalizePublicCatalogQuery(q.Get("q"))
+			if !valid {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+			owner, ok := store.(interface {
+				AcademyCatalogSearchPage(string, string, int) (academy.PublicCourseCatalogPage, error)
+			})
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			page, err := owner.AcademyCatalogSearchPage(q.Get("after"), term, 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
 		}
 		if owner, ok := store.(interface {
 			AcademyCatalogPage(string, string, int) (academy.PublicCourseCatalogPage, error)

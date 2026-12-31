@@ -42,3 +42,28 @@ test("public Academy catalog reaches 101st course, exact link and stale refresh"
  await page.getByRole("button",{name:"Весь каталог"}).click();
  await expect(page.getByRole("heading",{name:"Catalog course 100",exact:true})).toBeVisible();
 });
+
+test("learner search finds a course beyond the first page and keeps its query when paging",async({page})=>{
+ const term="Catalog course",last=page.getByRole("heading",{name:"Catalog course 101",exact:true});
+ const requested:string[]=[];
+ await page.route("**/v1/academy/**",route=>{
+  const u=new URL(route.request().url());if(u.pathname!=="/v1/academy/courses")return route.fulfill({status:401,json:{code:"CLIENT_SESSION_REQUIRED"}});
+  requested.push(u.search);
+  const q=u.searchParams.get("q"),after=u.searchParams.get("after");
+  if(q==="101")return route.fulfill({json:{courses:[courses[100]],search_query:q}});
+  if(q===term&&after)return route.fulfill({json:{courses:[courses[100]],search_query:q,after_cursor:cursor}});
+  if(q===term)return route.fulfill({json:{courses:courses.slice(0,100),next_cursor:cursor,search_query:q}});
+  if(q)return route.fulfill({json:{courses:[],search_query:q}});
+  return route.fulfill({json:{courses:courses.slice(0,100),next_cursor:cursor}});
+ });
+ await page.goto("/academy?tab=catalog");
+ const search=page.getByRole("searchbox",{name:"Поиск по названию или описанию курса"});
+ await search.fill(term);await page.getByRole("button",{name:"Найти курсы"}).click();
+ await expect(page.getByText("Результаты поиска: "+term,{exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"Следующие курсы каталога"}).click();await expect(last).toBeVisible();await expect(search).toHaveValue(term);
+ expect(requested.some(q=>new URLSearchParams(q).get("q")===term&&new URLSearchParams(q).get("after")===cursor)).toBe(true);
+ await page.getByRole("button",{name:"Предыдущие страницы каталога"}).click();await expect(last).toHaveCount(0);
+ await search.fill("101");await page.getByRole("button",{name:"Найти курсы"}).click();await expect(last).toBeVisible();await expect(page.getByRole("button",{name:"Следующие курсы каталога"})).toHaveCount(0);
+ await search.fill("No results");await page.getByRole("button",{name:"Найти курсы"}).click();await expect(page.getByText("По вашему запросу курсы не найдены.")).toBeVisible();
+ await page.getByRole("button",{name:"Сбросить поиск"}).click();await expect(page.getByRole("heading",{name:"Catalog course 100",exact:true})).toBeVisible();await expect(search).toHaveValue("");
+});

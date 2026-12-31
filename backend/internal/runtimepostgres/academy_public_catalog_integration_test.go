@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,7 +66,7 @@ func TestAcademyPublicCatalogPostgres(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		makeCourse(fmt.Sprintf("Catalog example %03d", i/2), true)
 	}
-	last := makeCourse("ZZZ public catalog course 101", true)
+	last := makeCourse("ZZZ Психотерапия 101", true)
 	hidden := makeCourse("ZZZZ hidden draft", false)
 	paid := makeCourse("ZZZZ unpublished paid", true)
 	if _, err = store.AcademySetCourseOffer(author, paid.ID, "PAID", 10000); err != nil {
@@ -111,6 +112,25 @@ func TestAcademyPublicCatalogPostgres(t *testing.T) {
 	if len(next.Courses) != 1 || next.Courses[0].ID != last.ID || next.NextCursor != "" || next.AfterCursor != first.NextCursor || seen[next.Courses[0].ID] {
 		t.Fatal("missing course 101")
 	}
+	// Ordinary learner discovery by a localized title and by public description.
+	titleSearch := get("?q="+url.QueryEscape(" психотерапия "), 200)
+	if titleSearch.SearchQuery != "психотерапия" || len(titleSearch.Courses) != 1 || titleSearch.Courses[0].ID != last.ID || titleSearch.NextCursor != "" {
+		t.Fatal("localized title search did not reach later course")
+	}
+	term := "PUBLIC CATALOG SYNTHETIC"
+	matches := get("?q="+url.QueryEscape(term), 200)
+	if matches.SearchQuery != term || len(matches.Courses) != 100 || matches.NextCursor == "" || matches.NextCursor == first.NextCursor {
+		t.Fatal("description search did not return query-bound continuation")
+	}
+	matchTail := get("?q="+url.QueryEscape(term)+"&after="+matches.NextCursor, 200)
+	if matchTail.SearchQuery != term || matchTail.AfterCursor != matches.NextCursor || len(matchTail.Courses) != 1 || matchTail.Courses[0].ID != last.ID || matchTail.NextCursor != "" {
+		t.Fatal("search continuation lost exact course")
+	}
+	absent := get("?q="+url.QueryEscape("несуществующий курс"), 200)
+	if len(absent.Courses) != 0 || absent.SearchQuery != "несуществующий курс" {
+		t.Fatal("no-results search incorrect")
+	}
+	get("?q="+url.QueryEscape("CATALOG EXAMPLE")+"&after="+matches.NextCursor, 409)
 	exact := get("?selected="+last.ID, 200)
 	if len(exact.Courses) != 1 || exact.Courses[0].VersionID != last.VersionID || exact.NextCursor != "" {
 		t.Fatal("missing exact selected course")

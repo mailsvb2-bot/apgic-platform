@@ -35,7 +35,7 @@ export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
 export type NativeAcademyCohort=AcademyLearnerCohort;
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
-import {readAcademyCatalogPage} from "../../../packages/contracts/src/academy-public-catalog.ts";
+import {readAcademyCatalogPage,normalizeAcademyCatalogQuery} from "../../../packages/contracts/src/academy-public-catalog.ts";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../packages/contracts/src/academy-author-course-page.ts";
 type NativeAuthorCourse=NativeAcademyCourse&{state:string};
 type NativeAuthorOutline={state:string;version_id:string;modules:{id:string;title:string;ordinal:number}[];lessons:(NativeAcademyLesson&{module_id:string;ordinal:number;passing_score?:number})[]};
@@ -75,6 +75,7 @@ export function AcademySurface(){
  const [courses,setCourses]=useState<NativeAcademyCourse[]>([]);
  const [freePending,setFreePending]=useState<FreeEnrollmentIntent|null>(null);
  const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),catalogAfter=useRef("");
+ const [catalogQuery,setCatalogQuery]=useState(""),[catalogSearch,setCatalogSearch]=useState("");
  const [ownedCourses,setOwnedCourses]=useState<NativeAuthorCourse[]>([]);
  const [authorNext,setAuthorNext]=useState(""),[authorPrevious,setAuthorPrevious]=useState<string[]>([]);
  const authorOwner=useRef<string|undefined>(undefined),authorAfter=useRef("");
@@ -300,15 +301,16 @@ export function AcademySurface(){
    else throw error;
   }
  }
- async function loadCatalog(after:string,previous:string[],current:()=>boolean){
+ async function loadCatalog(after:string,previous:string[],current:()=>boolean,query=catalogSearch){
+  const term=normalizeAcademyCatalogQuery(query);
   setCourses([]);setCatalogNext("");setCatalogPrevious([]);setVerifiedCourseIDs([]);
   const [data,access]=await Promise.all([
-   readAcademyCatalogPage<NativeAcademyCourse>(path=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{after:after||undefined}),
+   readAcademyCatalogPage<NativeAcademyCourse>(path=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{after:after||undefined,query:term||undefined}),
    academyOptional(academyReadWithDeadline(signal=>academyRequest<{course_ids:string[]}>("/v1/academy/me/course-access","GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{course_ids:[] as string[]})
   ]);
   if(!current())return;
-  catalogAfter.current=after;setCatalogPrevious(previous);setCatalogNext(data.next_cursor??"");setCourses(data.courses);setVerifiedCourseIDs(access.course_ids);
-  setStatus(data.courses.length?"Выберите курс.":"Опубликованных курсов нет.");
+  catalogAfter.current=after;setCatalogSearch(term);setCatalogPrevious(previous);setCatalogNext(data.next_cursor??"");setCourses(data.courses);setVerifiedCourseIDs(access.course_ids);
+  setStatus(data.courses.length?"Выберите курс.":term?"По вашему запросу курсы не найдены.":"Опубликованных курсов нет.");
  }
  type LearningProjection=Awaited<ReturnType<typeof readLearning>>;
  const applyLearning=useCallback((projection:LearningProjection)=>{
@@ -632,6 +634,11 @@ export function AcademySurface(){
    onPress={()=>void act(current=>loadCatalog("",[],current))} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
    <Text>Каталог курсов</Text>
   </Pressable>
+  <View style={{gap:8}}>
+   <TextInput accessibilityLabel="Поиск по названию или описанию курса" value={catalogQuery} maxLength={100} editable={!busy} onChangeText={setCatalogQuery} placeholder="Название или описание" style={{borderWidth:1,borderRadius:9,minHeight:48,padding:8}}/>
+   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>loadCatalog("",[],current,catalogQuery))}><Text>Найти курсы</Text></Pressable>
+   {catalogSearch&&<><Text>Результаты поиска: {catalogSearch}</Text><Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setCatalogQuery("");void act(current=>loadCatalog("",[],current,""));}}><Text>Сбросить поиск</Text></Pressable></>}
+  </View>
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async()=>{
     const epoch=projectionEpoch.current;

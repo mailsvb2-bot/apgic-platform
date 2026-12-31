@@ -350,6 +350,7 @@ export interface AcademyPublicCourseCatalogPage {
   after_cursor?: string;
   courses: Array<{ access_mode: "FREE" | "PAID"; currency: "RUB"; description: string; id: string; price_minor: number; product_id: string; state: "PUBLISHED"; title: string; version_id: string; version_no: number }>;
   next_cursor?: string;
+  search_query?: string;
 }
 
 export interface AcademyPurchasedEnrollment {

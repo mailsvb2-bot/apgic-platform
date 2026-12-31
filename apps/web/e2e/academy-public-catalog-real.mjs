@@ -16,6 +16,11 @@ const first=await readAcademyCatalogPage(nativeRead);assert.equal(first.courses.
 const second=await readAcademyCatalogPage(nativeRead,{after:first.next_cursor});assert.equal(second.courses.length,1);assert.equal(second.courses[0].id,fixture.course);
 const exact=await readAcademyCatalogPage(nativeRead,{selected:fixture.course});assert.equal(exact.courses[0].id,fixture.course);
 console.log("REAL_NATIVE_ACADEMY_PUBLIC_CATALOG_READ_OK");
+const searched=await readAcademyCatalogPage(nativeRead,{query:"психотерапия"});assert.equal(searched.search_query,"психотерапия");assert.equal(searched.courses.length,1);assert.equal(searched.courses[0].id,fixture.course);
+const term="PUBLIC CATALOG SYNTHETIC";
+const searchFirst=await readAcademyCatalogPage(nativeRead,{query:term});assert.equal(searchFirst.courses.length,100);assert.ok(searchFirst.next_cursor);assert.notEqual(searchFirst.next_cursor,fixture.cursor);
+const searchTail=await readAcademyCatalogPage(nativeRead,{query:term,after:searchFirst.next_cursor});assert.equal(searchTail.courses[0].id,fixture.course);assert.equal(searchTail.search_query,term);
+console.log("REAL_NATIVE_ACADEMY_PUBLIC_CATALOG_SEARCH_OK");
 const port=43394,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43395";
 const temp=mkdtempSync(join(tmpdir(),"apg-catalog-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
 execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
@@ -39,10 +44,19 @@ try{
    assert.equal(await card.count(),0);
    await page.goto(tlsBase+"/academy?tab=catalog#course-"+fixture.course);
    await card.getByRole("heading",{name:fixture.title,exact:true}).waitFor();
-   await page.getByRole("button",{name:"Весь каталог"}).waitFor();
+   await page.getByRole("button",{name:"Весь каталог"}).click();
+   const search=page.getByRole("searchbox",{name:"Поиск по названию или описанию курса"});
+   await search.fill(term);await page.getByRole("button",{name:"Найти курсы"}).click();
+   await page.getByText("Результаты поиска: "+term,{exact:true}).waitFor();
+   await next.waitFor();await next.click();await card.getByRole("heading",{name:fixture.title,exact:true}).waitFor();
+   assert.equal(await search.inputValue(),term);
+   await page.getByRole("button",{name:"Предыдущие страницы каталога"}).click();await next.waitFor();
+   assert.equal(await card.count(),0);
+   await search.fill("психотерапия");await page.getByRole("button",{name:"Найти курсы"}).click();
+   await card.getByRole("heading",{name:fixture.title,exact:true}).waitFor();assert.equal(await next.count(),0);
    await card.getByRole("button",{name:"Начать бесплатно"}).click();
    await page.getByText("Catalog continuation lesson",{exact:true}).waitFor();
-   console.log("REAL_WEB_ACADEMY_CATALOG_LAST_COURSE_ENROLL_OK",width);
+   console.log("REAL_WEB_ACADEMY_CATALOG_SEARCH_ENROLL_OK",width);
   }finally{await context.close()}
  }}finally{await browser.close()}
  const enrollments=await nativeRead("/v1/academy/my-enrollments");

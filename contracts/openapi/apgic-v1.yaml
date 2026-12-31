@@ -735,11 +735,12 @@ paths:
   /v1/academy/courses:
     get:
       operationId: readAcademyPublicCourseCatalog
-      summary: Read the public course page or exact published course
-      description: Returns at most 100 courses in the canonical public ordering. Continuation and exact selection are mutually exclusive. Cursor binds the visible anchor and its title; a changed or hidden anchor requires a fresh read. No private author, lesson or payment details.
+      summary: Read or search the public course page, or exact published course
+      description: Returns at most 100 courses in the canonical public ordering. Optional q is a bounded literal search of public title and description. Exact selection cannot be combined with search or continuation. A search cursor binds the normalized query as well as the visible anchor and its title; a changed or hidden anchor requires a fresh read. No private author, lesson or payment details.
       parameters:
         - { name: after, in: query, schema: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' } }
         - { name: selected, in: query, schema: { type: string, format: uuid } }
+        - { name: q, in: query, schema: { type: string, minLength: 1, maxLength: 100 } }
       responses:
         '200':
           description: Public no-store course page
@@ -6336,6 +6337,7 @@ components:
       type: object
       required: [courses]
       properties:
+        search_query: { type: string, minLength: 1, maxLength: 100 }
         after_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
         next_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
         courses:
