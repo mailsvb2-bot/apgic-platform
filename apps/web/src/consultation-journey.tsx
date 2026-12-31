@@ -7,7 +7,7 @@ import type {
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -16,6 +16,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   const [joinGrant, setJoinGrant] = useState<ConsultationJoinGrant | null>(null);
   const authority = useRef(createConsultationViewAuthority()).current;
   const locked = useRef(false);
+  const pendingReady = useRef<Readiness["role"] | null>(null);
 
   const [providerTerminal,setProviderTerminal]=useState(false);
   const [verifiedCompletion, setVerifiedCompletion] = useState(false);
@@ -29,7 +30,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   const [outcomeRevision,setOutcomeRevision]=useState(0);
   const [formOpen,setFormOpen]=useState(false);
   const [outcomePending,setOutcomePending]=useState(false);
-  useLayoutEffect(()=>{authority.invalidate();locked.current=false;setBusy(false);setReady(null);setJoinGrant(null);setVerifiedCompletion(false);setOutcome(null);setFormOpen(false);return()=>authority.invalidate();},[authority,bookingID,reviewOnly]);
+  useLayoutEffect(()=>{authority.invalidate();locked.current=false;pendingReady.current=null;setBusy(false);setReady(null);setJoinGrant(null);setVerifiedCompletion(false);setOutcome(null);setFormOpen(false);return()=>authority.invalidate();},[authority,bookingID,reviewOnly]);
   useEffect(() => {
     let active = true;
     setReady(null); setOutcome(null); setStatus(""); setOutcomeStatus(""); setVerifiedCompletion(false);setProviderTerminal(false);
@@ -53,6 +54,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
         const payload = requireConsultationReadiness(await response.json(), bookingID);
         if (!active || !current()) return;
         setReady(payload);
+        if(pendingReady.current&&consultationOwnReadinessConfirmed(payload,pendingReady.current)){pendingReady.current=null;setStatus(consultationReadinessMessage(payload));}
         if (!consultationMayRequestRoom(payload)) setJoinGrant(null);
         const result = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`, {credentials:"include",cache:"no-store"});
         if (!active || !current()) return;
@@ -100,14 +102,22 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   async function confirmReady() {
     if(reviewOnly||locked.current || !ready)return;
     authority.invalidate();const current=authority.capture();locked.current=true;
+    const role=ready.role;pendingReady.current=null;
     setBusy(true);setStatus("");
     try {
-      const response=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`,{
-        method:"POST",credentials:"include",cache:"no-store",headers:{"X-APGIC-Request":"consultation-v1"},
-      });
-      if(!response.ok)throw Error("CLOSED");
-      const payload=requireConsultationReadiness(await response.json(),bookingID);
-      if(current()){setReady(payload);setStatus("Ваша готовность сохранена в APGIC.");}
+      const readReady=async(method:"POST"|"GET")=>{
+        const response=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`,{
+          method,credentials:"include",cache:"no-store",...(method==="POST"?{headers:{"X-APGIC-Request":"consultation-v1"}}:{}),
+        });
+        if(response.status===401||response.status===403)throw Error("CONSULT_SESSION_REQUIRED");
+        if(response.status===404)throw Error("CONSULT_NOT_FOUND");
+        if(response.status===409)throw Error("CONSULT_READY_WINDOW_CLOSED");
+        if(response.status>=500)throw Error("CONSULT_UNAVAILABLE");
+        if(!response.ok)throw Error("CONSULT_READINESS_UNCONFIRMED");
+        return response.json();
+      };
+      const payload=await confirmConsultationReadinessWithReadback(bookingID,role,current,()=>readReady("POST"),()=>readReady("GET"),()=>{pendingReady.current=role;});
+      if(current()&&payload){pendingReady.current=null;setReady(payload);setStatus(consultationReadinessMessage(payload));}
     } catch {if(current()){setReady(null);setJoinGrant(null);setStatus("Не удалось подтвердить готовность. Проверьте, что запись подтверждена и до начала осталось не более 15 минут.");}}
     finally {if(current()){locked.current=false;setBusy(false);}}
   }
@@ -123,7 +133,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   async function startJoin() {
     if(reviewOnly||locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
     authority.invalidate();const current=authority.capture();locked.current=true;
-    setBusy(true);setJoinGrant(null);setStatus("");
+    pendingReady.current=null;setBusy(true);setJoinGrant(null);setStatus("");
     try {
       const key=pendingJoinKey.current??`consultation-join:${crypto.randomUUID()}`;
       pendingJoinKey.current=key;

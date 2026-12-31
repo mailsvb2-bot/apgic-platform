@@ -371,6 +371,7 @@ function AppRuntime({
   const [demandTouchEvidence, setDemandTouchEvidence] = useState({down: 0, up: 0, press: 0});
   // Explicit private panel: do not displace the primary HelpIntent journey.
   const [personalPanelOpen, setPersonalPanelOpen] = useState(false);
+  const [personalFocus,setPersonalFocus]=useState<{identity:string;bookingID:string}|null>(null);
   const [accountStatus,setAccountStatus]=useState<AccountStatus|null>(null);
   const [accountNotice,setAccountNotice]=useState("");
   useEffect(()=>{
@@ -582,7 +583,7 @@ function AppRuntime({
       if(extractAccountEmailLink(url)){
         setDeepLinkState({status: "IDLE"});
         if(lastAccountLink.current===url)return;
-        lastAccountLink.current=url;setAccountLink(url);setPersonalPanelOpen(true);return;
+        lastAccountLink.current=url;setAccountLink(url);setPersonalFocus(null);setPersonalPanelOpen(true);return;
       }
       setDeepLinkState({status: "RESOLVING"});
       try {
@@ -1276,7 +1277,7 @@ function AppRuntime({
                 ) : null}
                 {demandStatus === "CONFIRMED" ? <Pressable accessibilityRole="button" accessibilityLabel="Консультация сейчас после подтверждения запроса" style={styles.demandAction} onPress={() => setInstantPanelMode("client")}><Text>Поговорить со специалистом сейчас</Text></Pressable> : null}
                 {demandStatus === "CONFIRMED" && demandTopics.length>0 ? (
-                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topics={demandIntent.topics} intentID={demandIntent.id} clientIdentityID={demandIntent.client_identity_id} sessionCookie={demandE2ESessionCookie} />
+                  <NativeSpecialistDirectory baseURL={demandAPIBaseURL} topics={demandIntent.topics} intentID={demandIntent.id} clientIdentityID={demandIntent.client_identity_id} sessionCookie={demandE2ESessionCookie} onOpenConfirmed={compatibilityAllowsRuntime&&remoteConfigAllowsRealtime?focus=>{setPersonalFocus(focus);setPersonalPanelOpen(true)}:undefined} />
                 ) : null}
               </View>
             ) : null}
@@ -1318,12 +1319,12 @@ function AppRuntime({
               accessibilityRole="button"
               accessibilityLabel="Открыть личный кабинет"
               style={styles.demandAction}
-              onPress={() => setPersonalPanelOpen((current) => !current)}
+              onPress={() => {setPersonalFocus(null);setPersonalPanelOpen((current) => !current)}}
             >
               <Text>{personalPanelOpen?"Закрыть личный кабинет":accountStatus?.authenticated?"● Мой профиль · "+accountStatus.email:accountStatus?.legacy_session?"Личный кабинет":accountStatus?"Вход и регистрация":"Личный кабинет"}</Text>
             </Pressable>
             {accountNotice?<Text accessibilityLiveRegion="polite">{accountNotice}</Text>:null}
-            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel baseURL={demandAPIBaseURL} sessionCookie={demandE2ESessionCookie} consultationEnabled={compatibilityAllowsRuntime && remoteConfigAllowsRealtime} onMediaObservation={setMediaObservation} /></View> : null}
+            {personalPanelOpen ? <View><NativeEmailAccount onChanged={onAccountChanged} incomingLink={accountLink} onLinkConsumed={()=>setAccountLink("")} /><ClientPersonalPanel key={personalFocus?.bookingID??"personal"} initialFocus={personalFocus} baseURL={demandAPIBaseURL} sessionCookie={demandE2ESessionCookie} consultationEnabled={compatibilityAllowsRuntime && remoteConfigAllowsRealtime} onMediaObservation={setMediaObservation} /></View> : null}
           </View>
         ) : null}
 

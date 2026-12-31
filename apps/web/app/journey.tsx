@@ -305,6 +305,7 @@ export function Journey() {
   const [activeHoldUnverified, setActiveHoldUnverified] = useState(false);
   async function readCheckoutChoices(fresh:Hold,version:number){
     setOptions([]);
+    setOrderStatus(null);
     let verified:OrderStatus|null=null;
     if(fresh.booking_state==="PENDING_PAYMENT"){
       const existing=await fetch(`/v1/bookings/${encodeURIComponent(fresh.booking_id)}/order`,{cache:"no-store",credentials:"include"});
@@ -338,7 +339,15 @@ export function Journey() {
       setHold(fresh);
       setActiveHoldUnverified(false);
       if (!conformanceProviderEvents && ["HELD","PENDING_PAYMENT"].includes(fresh.booking_state)) {
-        await readCheckoutChoices(fresh,requestVersion);
+        // Payment availability has a separate owner. A failed checkout/order
+        // projection must not revoke the already verified appointment read.
+        try {
+          await readCheckoutChoices(fresh,requestVersion);
+        } catch (cause) {
+          if (requestVersion !== selectedAvailabilityRequest.current) return;
+          setOptions([]);
+          setError(cause instanceof Error ? cause.message : "Сведения об оплате недоступны.");
+        }
       }
       if (fresh.booking_state !== "HELD" && fresh.booking_state !== "PENDING_PAYMENT") {
         setInstruction(null);
@@ -1245,10 +1254,12 @@ export function Journey() {
               <p>{activeHoldUnverified
                 ? "Данные могли устареть. Для продолжения требуется повторно проверить состояние на сервере."
                 : hold.booking_state === "CONFIRMED"
-                  ? "Запись подтверждена сервером. Результат консультации можно проверить ниже."
-                  : conformanceProviderEvents
-                    ? "Время временно закреплено за вами. Дальнейшие шаги доступны только в тестовом окружении."
-                    : "Время временно удерживается, но запись ещё не подтверждена. Запись подтверждается только после проверки оплаты внешним провайдером."}</p>
+                  ? "Запись подтверждена сервером. Сведения об оплате и результат консультации можно проверить в карточке записи."
+                  : !["HELD","PENDING_PAYMENT"].includes(hold.booking_state)
+                    ? "Оформление этой записи завершено. Откройте её, чтобы проверить историю и сведения об оплате отдельно."
+                    : conformanceProviderEvents
+                      ? "Время временно закреплено за вами. Дальнейшие шаги доступны только в тестовом окружении."
+                      : "Время временно удерживается, но запись ещё не подтверждена. Запись подтверждается только после проверки оплаты внешним провайдером."}</p>
             </div>
           </div>
           {hold.booking_state === "HELD" ? <p role="status" className="journey-payment-unavailable">Время временно удерживается. Это ещё не подтверждённая запись: для завершения требуется действующий внешний платёжный провайдер.</p> : null}
@@ -1261,6 +1272,9 @@ export function Journey() {
           {activeHoldUnverified ? <p role="alert">Актуальный статус на сервере не подтверждён. Показано последнее известное состояние; оно могло измениться. Повторите проверку.</p> : null}
           {!conformanceProviderEvents&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(hold.booking_state)&&<ReservationWithdrawalPanel holdID={hold.id} onChanged={()=>void refreshActiveHold()} disabled={pending||checkingActiveHold}/>}
           <button type="button" onClick={refreshActiveHold} disabled={pending || checkingActiveHold}>{checkingActiveHold ? "Проверяем статус…" : "Проверить статус брони"}</button>
+          {!activeHoldUnverified && !checkingActiveHold && !pending ? (
+            <p><a href={`/bookings/${encodeURIComponent(hold.booking_id)}`}>Проверить запись и оплату</a></p>
+          ) : null}
           {holdTimeExpired && (hold.booking_state !== "CONFIRMED" || activeHoldUnverified) ? (
             <p className="alert" role="alert">Указанное время удержания прошло. Статус брони на сервере необходимо проверить заново; не считайте запись подтверждённой.</p>
           ) : null}

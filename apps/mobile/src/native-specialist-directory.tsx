@@ -20,7 +20,7 @@ import type {PublicBookableOfferList} from "../../../packages/contracts/src/gene
 
 const topicNames: Record<string,string> = PUBLIC_SPECIALIST_TOPIC_LABELS;
 
-export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentityID,sessionCookie}:{baseURL:string;topics:readonly string[];intentID?:string;clientIdentityID?:string;sessionCookie?:string}) {
+export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentityID,sessionCookie,onOpenConfirmed}:{baseURL:string;topics:readonly string[];intentID?:string;clientIdentityID?:string;sessionCookie?:string;onOpenConfirmed?:(focus:{identity:string;bookingID:string})=>void}) {
  const allowedTopics=confirmedSpecialistTopics(topics);
  const topicScope=JSON.stringify(allowedTopics);
  const [preferredTopic,setPreferredTopic]=useState("");
@@ -185,7 +185,7 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
     </Pressable>
    </View>)}
    {pendingHold?<View accessibilityLabel="Не подтверждённый резерв"><Pressable accessibilityRole="button" disabled={!!operation} onPress={()=>void reserve()}><Text>Проверить резерв</Text></Pressable><Pressable accessibilityRole="button" disabled={!!operation} onPress={()=>{setPendingHold(null);setNotice("Проверьте резерв в личном кабинете. Повторный запрос не отправлен.");}}><Text>Закрыть проверку</Text></Pressable></View>:null}
-   {hold?<><NativeConsultationCheckout key={hold.id} baseURL={baseURL} hold={hold} sessionCookie={sessionCookie}/><Pressable accessibilityRole="button" onPress={returnToDirectory}><Text>Вернуться к списку (резерв остаётся до истечения срока)</Text></Pressable></>:null}
+   {hold?<><NativeConsultationCheckout key={hold.id} baseURL={baseURL} hold={hold} sessionCookie={sessionCookie} onConfirmed={onOpenConfirmed&&clientIdentityID?()=>onOpenConfirmed({identity:clientIdentityID,bookingID:hold.booking_id}):undefined}/><Pressable accessibilityRole="button" onPress={returnToDirectory}><Text>Вернуться к списку (резерв остаётся до истечения срока)</Text></Pressable></>:null}
    {intentID&&clientIdentityID?<View accessibilityLabel="Срок ожидания" style={{gap:6}}>
     <WaitlistDurationFields label="Срок ожидания" duration={waitlistDuration} disabled={!!operation||!!hold||!!pendingHold} onChange={value=>{waitCommand.current=null;setWaitAttempted(false);setNotice("");setWaitlistDuration(value);}}/>
     <Pressable accessibilityRole="button" disabled={!!operation||!!hold||!!pendingHold||!validSpecificWaitlistDuration(waitlistDuration)} style={styles.action} onPress={()=>void joinWaitlist()}><Text style={styles.actionText}>{operation==="waitlist"?"Сохраняем…":waitAttempted?"Проверить запрос":"В лист ожидания"}</Text></Pressable></View>:null}

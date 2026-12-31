@@ -2,34 +2,19 @@
 // Invoked only by TestSignedSpecialistFinanceHistoryJourney with explicit
 // APGIC_RUN_SPECIALIST_FINANCE_BROWSER=1, never against a deployed API.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {readFileSync} from "node:fs";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {specialistFinanceReportCSV} from "../../../packages/contracts/src/specialist-finance-report.ts";
+import {describeRevenueAssurance} from "../../../packages/contracts/src/finance-order-status.ts";
 import {readNativeSpecialistFinanceReport,readNativeSpecialistFinanceHistory} from "../../mobile/src/native-specialist-finance-history.ts";
 const api=process.env.APGIC_SPECIALIST_HISTORY_TEST_ORIGIN;
 const buyers=JSON.parse(process.env.APGIC_SPECIALIST_HISTORY_TEST_PEOPLE||"[]");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
 assert.equal(buyers.length,2);
-const port=43378,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43379";
-const temp=mkdtempSync(join(tmpdir(),"apg-specialist-finance-tls-"));
-const cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
- const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});
- upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);
-});
-await new Promise(resolve=>proxy.listen(43379,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
-try {
- let ready=false;
- for(let i=0;i<80;i++){try{if((await fetch(base+"/specialist")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
- assert.ok(ready,"Next production application did not start");
+const web=await startOwnedNext({api,readyPath:"/specialist",prefix:"apg-specialist-finance-tls-"});
+const {tlsBase}=web;
+try{
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  const order="00000000-0000-0000-0000-0000000f4450",expected=process.env.APGIC_SPECIALIST_HISTORY_EXPECTED,from=process.env.APGIC_SPECIALIST_REPORT_FROM,until=process.env.APGIC_SPECIALIST_REPORT_UNTIL;
@@ -62,6 +47,20 @@ try {
        if(index===0){
         const row=panel.getByRole("listitem").filter({has:page.getByRole("heading",{name:"Заказ "+order})});
         await row.getByText("Не подтверждён. История расчёта не является фискальным чеком.").waitFor();
+        const assurance=describeRevenueAssurance(item.status);
+        assert.equal(item.status.revenue_assurance,"BLOCK");
+        assert.equal(assurance,expected==="PROVIDER_PAID_OUT"
+         ?"Финансовая цепочка ещё не подтверждена сверкой."
+         :"Не все финансовые подтверждения получены.");
+        await row.getByText(assurance,{exact:true}).waitFor();
+        const detail=await context.newPage();
+        try{
+         await detail.goto(tlsBase+"/orders/"+order+"/finance");
+         const finance=detail.getByRole("region",{name:"Финансовый статус заказа"});
+         await finance.getByRole("button",{name:"Проверить расчёт и выплату"}).click();
+         await finance.getByText(assurance,{exact:true}).waitFor();
+        }finally{await detail.close()}
+        console.log("REAL_WEB_FINANCE_ASSURANCE_OK",expected,viewport.width);
         if(expected==="PROVIDER_PAID_OUT"){
          await row.getByText("Провайдер подтвердил выплату",{exact:false}).waitFor();
          await row.getByText("Выплата подтверждена провайдером",{exact:true}).waitFor();
@@ -100,4 +99,4 @@ try {
    console.log("REAL_NATIVE_SPECIALIST_HISTORY_OK",expected,index);
  }
  }finally{await browser.close()}
-}finally {web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}

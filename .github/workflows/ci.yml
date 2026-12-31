@@ -704,6 +704,24 @@ jobs:
           # Actual launch is mandatory: unavailable lib dependencies must fail CI.
           node -e 'const { chromium } = require("@playwright/test"); (async () => { const browser = await chromium.launch({headless:true}); try { const page = await browser.newPage(); await page.setContent("<title>browser-ready</title>"); if (await page.title() !== "browser-ready") process.exitCode = 1; } finally { await browser.close(); } })().catch(e => {console.error(e); process.exitCode=1;})'
           npm run build
+      - name: Prove signed consultation readiness receipt after lost browser acknowledgement
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_RUN_READINESS_RECEIPT_BROWSER: '1'
+          APGIC_READINESS_RECEIPT_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_readiness_receipt_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_readiness_receipt_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_readiness_receipt_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_readiness_receipt_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/httpapi -run '^TestSignedConsultationReadinessAcknowledgementBrowser$' -count=1 -v) | tee "$RUNNER_TEMP/consultation-readiness-receipt.log"
+          grep -q '^--- PASS: TestSignedConsultationReadinessAcknowledgementBrowser ' "$RUNNER_TEMP/consultation-readiness-receipt.log"
+          for width in 390 1440; do
+            grep -q "REAL_SIGNED_READINESS_LOST_ACK_OK $width" "$RUNNER_TEMP/consultation-readiness-receipt.log"
+          done
       - name: Prove AUTH-001 WEB tenant isolation through Next API and PostgreSQL
         working-directory: apps/web
         shell: bash
@@ -971,6 +989,11 @@ jobs:
             grep -q "REAL_WEB_EXACT_SLOT_HOLD_OK $width" "$RUNNER_TEMP/exact-slot-hold.log"
             grep -q "REAL_SIGNED_NATIVE_EXACT_SLOT_HOLD_OK $width" "$RUNNER_TEMP/exact-slot-hold.log"
           done
+          go test ./internal/runtimepostgres -run '^TestActiveBookingDetailHandoffPostgres$' -count=1 -v | tee "$RUNNER_TEMP/active-booking-handoff.log"
+          grep -q '^--- PASS: TestActiveBookingDetailHandoffPostgres ' "$RUNNER_TEMP/active-booking-handoff.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_ACTIVE_BOOKING_DETAIL_HANDOFF_OK $width" "$RUNNER_TEMP/active-booking-handoff.log"
+          done
       - name: Prove signed complete Academy teaching totals and historical report navigation
         shell: bash
         env:
@@ -1007,6 +1030,25 @@ jobs:
           for width in 390 1440; do
             grep -q "REAL_WEB_AUTHOR_PREREQUISITE_LEARNER_COHORT_OK $width" "$RUNNER_TEMP/academy-prerequisite.log"
             grep -q "REAL_SIGNED_NATIVE_PREREQUISITE_READBACK_OK $width" "$RUNNER_TEMP/academy-prerequisite.log"
+          done
+      - name: Prove Growth owner link issuance and revocation lost acknowledgement in signed browser
+        shell: bash
+        env:
+          APGIC_GROWTH_LOST_ACK_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_growth_lost_ack_test_ci?sslmode=disable
+          APGIC_RUN_GROWTH_LOST_ACK_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_growth_lost_ack_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_growth_lost_ack_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_growth_lost_ack_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestGrowthOwnedLinkLostAcknowledgementPostgres$' -count=1 -v | tee "$RUNNER_TEMP/growth-link-lost-ack.log"
+          grep -q '^--- PASS: TestGrowthOwnedLinkLostAcknowledgementPostgres ' "$RUNNER_TEMP/growth-link-lost-ack.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_GROWTH_LOST_ACK_OWNER_OK $width" "$RUNNER_TEMP/growth-link-lost-ack.log"
+            grep -q "SIGNED_PG_GROWTH_EXACT_LINK_HISTORY_OK $width" "$RUNNER_TEMP/growth-link-lost-ack.log"
           done
       - name: Prove specialist onboarding owner fence and lost acknowledgement in signed browser
         shell: bash

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { growthURL } from "../../../src/growth-client";
 
 type Offer = {
@@ -34,11 +34,21 @@ type Link = {
 type MarketSignals = {items: {topic:string;gap_code:string;recommendation:string;courses?:{course_id:string;version_id:string;title:string}[]}[]};
 const recommendations:Record<string,string>={DEVELOP_VERIFIED_COMPETENCE:"Изучите требования к квалификации и подтвердите компетенцию, если она соответствует вашей профессии.",OPEN_AVAILABILITY:"Если вы уже допущены к этому направлению, добавьте свободное время.",INVESTIGATE_CONVERSION:"Проверьте доступность и полноту предложения; причина отсутствия записи не установлена.",MONITOR:"Продолжайте наблюдение."};
 type Problem = { message_safe?: string; code?: string };
+class GrowthRequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+function outcomeUnknown(cause: unknown): boolean {
+  // A definite HTTP rejection is not an ambiguous write. Network failures,
+  // malformed responses and upstream 5xx need an owner readback instead.
+  return !(cause instanceof GrowthRequestError && cause.status >= 400 && cause.status < 500);
+}
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, credentials: "include", cache: "no-store" });
-  const value = (await response.json()) as T & Problem;
-  if (!response.ok) throw Error(value.message_safe || value.code || "Сервис временно недоступен.");
-  return value;
+  if (!response.ok) {
+    const value = (await response.json().catch(() => ({}))) as Problem;
+    throw new GrowthRequestError(response.status, value.message_safe || value.code || "Сервис временно недоступен.");
+  }
+  return (await response.json()) as T;
 }
 function clock(value: string): string {
   return new Intl.DateTimeFormat("ru-RU", {
@@ -64,16 +74,19 @@ export function GrowthWorkspace() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [growthUnavailable, setGrowthUnavailable] = useState(false);
+  const generation = useRef(0);
+  const writeLock = useRef(false);
 
   // Read each canonical owner independently. Missing Growth configuration must
   // not erase the already available specialist offers or silently invent links.
-  const load = useCallback(async () => {
+  const load = useCallback(async (epoch = generation.current, concealedID?: string) => {
     const [supply, history, metrics, market] = await Promise.allSettled([
       api<{ offers: Offer[] }>("/v1/specialist/offers"),
       api<{ links: Link[] }>("/v1/specialist/growth-links"),
       api<{ items: Report[] }>("/v1/specialist/growth-report"),
       api<MarketSignals>("/v1/specialist/market-liquidity"),
     ]);
+    if (epoch !== generation.current) return null;
     setSignals(market.status === "fulfilled" ? market.value : null);
     const problems: string[] = [];
     if (supply.status === "fulfilled") {
@@ -83,7 +96,7 @@ export function GrowthWorkspace() {
       problems.push(supply.reason instanceof Error ? supply.reason.message : "Не удалось загрузить предложения.");
     }
     if (history.status === "fulfilled") {
-      setLinks(history.value.links || []);
+      setLinks((history.value.links || []).map(link => link.id === concealedID ? { ...link, path: undefined } : link));
       setGrowthUnavailable(false);
     } else {
       setLinks([]);
@@ -102,16 +115,30 @@ export function GrowthWorkspace() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    void load().catch(error => {
-      if (active) setError(error instanceof Error ? error.message : "Не удалось прочитать кабинет.");
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => {active = false};
+    const refresh = () => {
+      const epoch = ++generation.current;
+      writeLock.current = false;
+      setBusy(false); setLoading(true); setNotice(""); setError("");
+      setOffers([]); setLinks([]); setReports([]); setSignals(null); setGrowthUnavailable(false);
+      void load(epoch).catch(error => {
+        if (epoch === generation.current) setError(error instanceof Error ? error.message : "Не удалось прочитать кабинет.");
+      }).finally(() => {
+        if (epoch === generation.current) setLoading(false);
+      });
+    };
+    refresh();
+    window.addEventListener("apgic:client-session-established", refresh);
+    return () => {
+      generation.current++;
+      writeLock.current = false;
+      window.removeEventListener("apgic:client-session-established", refresh);
+    };
   }, [load]);
 
   const issue = async (offerID: string) => {
+    if (writeLock.current) return;
+    writeLock.current = true;
+    const epoch = generation.current;
     setBusy(true);
     setError("");
     setNotice("");
@@ -120,7 +147,9 @@ export function GrowthWorkspace() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ offer_id: offerID }),
       });
-      const readbackLinks = await load();
+      if (epoch !== generation.current) return;
+      const readbackLinks = await load(epoch);
+      if (epoch !== generation.current) return;
       const readbackLink = readbackLinks?.find(link => link.id === confirmed.id);
       if (readbackLink?.state === "ACTIVE" && readbackLink.path) {
         setNotice("Действующая ссылка готова. Повторное нажатие не создаёт новый источник.");
@@ -140,9 +169,23 @@ export function GrowthWorkspace() {
         setNotice("Сервер принял запрос, но не подтвердил доступную ссылку. Повторите проверку позже.");
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Невозможно создать ссылку.");
+      if (epoch !== generation.current) return;
+      if (!outcomeUnknown(cause)) {
+        setError(cause instanceof Error ? cause.message : "Невозможно создать ссылку.");
+        return;
+      }
+      // Canonical issuer has one live link per offer. The lost reply need not
+      // be replayed as a mutation; show only a current owner-signed result.
+      const checked = await load(epoch);
+      if (epoch !== generation.current) return;
+      const matches = checked?.filter(link => link.offer_id === offerID && link.state === "ACTIVE" && link.path);
+      if (matches?.length === 1) {
+        setNotice("Ответ на выдачу ссылки потерян, но действующая ссылка подтверждена сервером и доступна ниже. Повторно создавать её не нужно.");
+      } else {
+        setError("Выдача ссылки не подтверждена. Проверьте состояние повторно перед новой выдачей.");
+      }
     } finally {
-      setBusy(false);
+      if (epoch === generation.current) { writeLock.current = false; setBusy(false); }
     }
   };
 
@@ -167,6 +210,9 @@ export function GrowthWorkspace() {
   };
 
   const revoke = async (id: string) => {
+    if (writeLock.current) return;
+    writeLock.current = true;
+    const epoch = generation.current;
     setBusy(true);
     setError("");
     setNotice("");
@@ -175,6 +221,7 @@ export function GrowthWorkspace() {
         "/v1/specialist/growth-links/" + encodeURIComponent(id) + "/revoke",
         { method: "POST" },
       );
+      if (epoch !== generation.current) return;
       if (result.state !== "REVOKED") {
         throw new Error("Сервер не подтвердил отзыв ссылки. Проверьте её состояние.");
       }
@@ -183,7 +230,8 @@ export function GrowthWorkspace() {
       const revoked = links.map(link => link.id === id
         ? { ...link, state: "REVOKED" as const, path: undefined } : link);
       setLinks(revoked);
-      const checked = await load();
+      const checked = await load(epoch, id);
+      if (epoch !== generation.current) return;
       if (checked === null) {
         setLinks(revoked);
         setNotice("Сервер подтвердил отзыв ссылки. Повторная проверка списка недоступна; отозванная ссылка не может быть распространена.");
@@ -195,10 +243,34 @@ export function GrowthWorkspace() {
         setNotice("Ссылка отозвана. Ранее подтверждённые результаты сохранены.");
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Не удалось отозвать ссылку.");
+      if (epoch !== generation.current) return;
+      if (!outcomeUnknown(cause)) {
+        setError(cause instanceof Error ? cause.message : "Не удалось отозвать ссылку.");
+        return;
+      }
+      setLinks(previous => previous.map(link => link.id === id ? { ...link, path: undefined } : link));
+      const checked = await load(epoch, id);
+      if (epoch !== generation.current) return;
+      if (checked?.find(link => link.id === id)?.state === "REVOKED") {
+        setNotice("Ответ на отзыв потерян, но сервер подтвердил, что ссылка отозвана. Ранее подтверждённые результаты сохранены.");
+      } else {
+        // Do not display a potentially obsolete signed path following an
+        // ambiguous revocation; an explicit owner recheck can restore it.
+        setLinks(previous => previous.map(link => link.id === id ? { ...link, path: undefined } : link));
+        setError("Отзыв ссылки не подтверждён. Адрес скрыт; проверьте состояние повторно.");
+      }
     } finally {
-      setBusy(false);
+      if (epoch === generation.current) { writeLock.current = false; setBusy(false); }
     }
+  };
+
+  const recheck = async () => {
+    if (writeLock.current) return;
+    writeLock.current = true;
+    const epoch = generation.current;
+    setBusy(true); setNotice("");
+    try { await load(epoch); }
+    finally { if (epoch === generation.current) { writeLock.current = false; setBusy(false); } }
   };
 
   const copy = async (path: string) => {
@@ -232,6 +304,7 @@ export function GrowthWorkspace() {
     </section>
     <section aria-label="Мои ссылки распространения">
       <h2>Ссылки и история</h2>
+      <button type="button" disabled={busy || loading} onClick={() => void recheck()}>Проверить состояние ссылок</button>
       <p>Ссылки хранятся на сервере. Их можно повторно открыть после обновления страницы, пока они действуют. Исторические результаты не удаляются при отзыве.</p>
       {!loading && links.length === 0 && <p>Вы ещё не создавали ссылок.</p>}
       {links.map((link) => <article key={link.id}>

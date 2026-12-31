@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beneficiaryAmountLabel, describePayout, describeSettlement, payoutLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
+import { beneficiaryAmountLabel, describeDiscrepancy, describePayout, describeRevenueAssurance, describeSettlement, payoutLabels, formatMinor, readOwnedFinanceStatus, requireOwnedFinanceStatus } from "./mobile-finance-status-client.ts";
 
 const orderID = "00000000-0000-4000-8000-000000000450";
 const status = {
@@ -13,6 +13,18 @@ const status = {
   execution_owner: "EXTERNAL_PROVIDER",
 };
 const reply = (payload: unknown, code = 200) => async () => ({ status: code, async json() { return payload; } });
+
+test("owner readback distinguishes completed chain, exception, and known missing reconciliation", () => {
+  const read = requireOwnedFinanceStatus(status, orderID);
+  const completed = {...read, reconciliation_outcome: "MATCHED" as const, revenue_assurance: "PASS" as const, revenue_reason_code: "REVENUE_RECONCILED"};
+  assert.equal(describeRevenueAssurance(completed), "Цепочка финансовых подтверждений и сверка подтверждены.");
+  assert.equal(describeRevenueAssurance({...read, revenue_assurance:"PASS_WITH_EXCEPTION", revenue_reason_code:"REVENUE_TYPED_EXCEPTION"}), "Цепочка подтверждений собрана с зарегистрированным расхождением; это не успешная сверка.");
+  assert.equal(describeRevenueAssurance({...read, reconciliation_outcome:"NOT_RECONCILED", revenue_assurance:"BLOCK", revenue_reason_code:"REVENUE_RECONCILIATION_MISSING"}), "Финансовая цепочка ещё не подтверждена сверкой.");
+  assert.equal(describeDiscrepancy({...read, discrepancy_resolution_kind:"OPERATIONAL_EXCEPTION_ACCEPTED"}), "Расхождение закрыто как операционное исключение, не как успешная сверка.");
+  assert.equal(describeDiscrepancy({...read, discrepancy_resolution_kind:"PROVIDER_CORRECTION_CONFIRMED"}), "Расхождение закрыто: подтверждено исправление реестра провайдера.");
+  assert.equal(describeDiscrepancy({...read, discrepancy_resolution_kind:"SUPERSEDED_BY_MATCHED_RECONCILIATION"}), "Расхождение закрыто по результату повторной сверки.");
+  assert.equal(describeDiscrepancy({...read, discrepancy_resolution_kind:undefined}), "Расхождение закрыто; основание пока не подтверждено.");
+});
 
 test("native finance status reads the owner-scoped provider-executed projection", async () => {
   let url = "", cookie = "", cache = "";

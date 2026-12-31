@@ -22,7 +22,9 @@ SPEC.loader.exec_module(launch)
 class LaunchReadinessTests(unittest.TestCase):
     def setUp(self) -> None:
         self.sha = "a" * 40
-        self.meta = {"version": "v7_FINAL", "canonical_docx_sha256": "d" * 64}
+        root = SCRIPT.parents[1]
+        coverage_meta = json.loads((root / "canon/baseline/APGIC_Canon_Coverage_v7_FINAL.json").read_text(encoding="utf-8"))["meta"]
+        registry_meta = yaml.safe_load((root / "canon/baseline/APGIC_Requirement_Registry_v7_FINAL.yaml").read_text(encoding="utf-8"))["meta"]
         self.row = {
             "requirement_id": "APGIC-EXEC-001", "title": "Traceability",
             "owner_domain": "EXEC", "release_profile": "R0", "priority": "P0",
@@ -33,12 +35,12 @@ class LaunchReadinessTests(unittest.TestCase):
             "evidence_refs": ["evidence://proof"],
             "acceptance": {"required_evidence": ["DOMAIN_OR_CONTRACT_TEST"]},
         }
-        self.coverage = {"meta": dict(self.meta), "sections": [
+        self.coverage = {"meta": dict(coverage_meta), "sections": [
             {"section": 1, "title": "Test", "owner_domain": "EXEC",
              "coverage_status": "EXPLICIT_REQUIREMENT_LINK",
              "linked_requirement_ids": ["APGIC-EXEC-001"]},
         ]}
-        self.registry = {"meta": dict(self.meta), "requirements": [dict(self.row)]}
+        self.registry = {"meta": dict(registry_meta), "requirements": [dict(self.row)]}
         self.index = {"schema_version": "production-evidence-index-v1", "records": {
             "proof": {"evidence_type": "PROOF", "status": "PASS"}
         }}
@@ -143,8 +145,17 @@ class LaunchReadinessTests(unittest.TestCase):
         with patch.object(launch.subprocess, "check_output", return_value="b" * 40):
             with self.assertRaisesRegex(ValueError, "differs"):
                 launch.verify_strict_checkout(self.sha)
-        with patch.object(launch.subprocess, "check_output", return_value=self.sha):
+        with patch.object(launch.subprocess, "check_output", side_effect=[self.sha, ""]):
             launch.verify_strict_checkout(self.sha)
+
+    def test_strict_checkout_requires_unchanged_tracked_candidate(self):
+        with patch.object(launch.subprocess, "check_output", side_effect=[self.sha, " M tools/launch_readiness.py"]):
+            with self.assertRaisesRegex(ValueError, "tracked worktree"):
+                launch.verify_strict_checkout(self.sha)
+
+    def test_registry_only_frozen_metadata_matches_companions(self):
+        self.assertNotEqual(self.coverage["meta"], self.registry["meta"])
+        self.assertNotIn("FROZEN_CANON_REGISTRY_METADATA_MISMATCH", self.evaluate()["blockers"])
 
     def test_production_config_must_pass_canonical_policy_validator(self):
         with tempfile.TemporaryDirectory() as directory:

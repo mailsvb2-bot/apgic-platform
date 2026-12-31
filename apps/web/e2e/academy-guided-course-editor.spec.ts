@@ -232,6 +232,6 @@ test("reconfirming an already signed source uses immutable server evidence and p
  await expect(rights.locator("#academy-original-rights")).toHaveValue(immutableSource);
  await page.getByRole("button",{name:"Опубликовать курс"}).click();
  await expect(page.getByRole("status").filter({hasText:"Курс опубликован"})).toBeVisible();
- expect(rightsPosts).toBe(1);
+ expect(rightsPosts).toBe(0); // Already-confirmed immutable rights are recovered by signed GET.
  expect(publicationPosts).toBe(1);
 });

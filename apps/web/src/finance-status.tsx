@@ -3,18 +3,12 @@
 import { formatFinanceMinor } from "../../../packages/contracts/src/finance-money";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { FINANCE_STATUS_REFRESH_MS, beneficiaryAmountLabel, describePayout, describeSettlement, reconciliationLabels, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
+import { FINANCE_STATUS_REFRESH_MS, beneficiaryAmountLabel, describeDiscrepancy, describePayout, describeRevenueAssurance, describeSettlement, reconciliationLabels, readFinanceOrderStatus } from "../../../packages/contracts/src/finance-order-status";
 import type { FinanceOrderStatus } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of R4 provider-executed financial facts. APGIC never
 // holds, nets or pays out funds; this view must not imply a balance or a
 // payout that the external provider has not evidenced.
-const DISCREPANCY_LABELS: Record<FinanceOrderStatus["discrepancy_status"], string> = {
-  NONE: "Расхождений нет",
-  OPEN: "Расхождение на разборе у финансовой службы",
-  RESOLVED: "Расхождение закрыто с подтверждением",
-};
-
 function money(minor: number, currency: string): string {
   return formatFinanceMinor(minor, currency, "symbol");
 }
@@ -109,8 +103,9 @@ export default function FinanceStatusView({ orderID }: { orderID: string }) {
           <dt>Расчёт</dt><dd>{describeSettlement(status)}</dd>
           <dt>Выплата</dt><dd>{describePayout(status)}</dd>
           <dt>Сверка</dt><dd>{reconciliationLabels[status.reconciliation_outcome]}</dd>
+          <dt>Финансовое завершение</dt><dd>{describeRevenueAssurance(status)}</dd>
           {status.discrepancy_status !== "NONE" ? (
-            <><dt>Расхождение</dt><dd>{DISCREPANCY_LABELS[status.discrepancy_status]}</dd></>
+            <><dt>Расхождение</dt><dd>{describeDiscrepancy(status)}</dd></>
           ) : null}
           {status.disputed_amount_minor > 0 ? (
             <><dt>Оспорено через провайдера</dt><dd>{money(status.disputed_amount_minor, status.currency)}</dd></>
