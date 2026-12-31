@@ -3380,6 +3380,217 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SpecialistPublishResult'
+  /v1/specialist/profile/session:
+    post:
+      operationId: startSpecialistOnboardingSession
+      description: Establish an anonymous canonical signed session before the first profile mutation. An existing or invalid session is rejected. No specialist profile is created.
+      responses:
+        '200':
+          description: New session receipt
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, session_ready]
+                properties:
+                  identity_id: { type: string }
+                  session_ready: { type: boolean }
+        '403': { description: Origin denied or existing session must be refreshed }
+        '503': { description: Session unavailable }
+  /v1/specialist/profile/confirmed-owner:
+    get:
+      operationId: readSpecialistOnboardingProfile
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current canonical profile for the verified signed owner
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '404':
+          description: Verified signed owner has no profile
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+    put:
+      operationId: saveSpecialistOnboardingProfile
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistProfileUpsertRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/capabilities/confirmed-owner:
+    post:
+      operationId: declareSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/evidence/confirmed-owner:
+    post:
+      operationId: submitSpecialistOnboardingEvidence
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistEvidenceRequest' }
+      responses:
+        '201':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/publish/confirmed-owner:
+    post:
+      operationId: publishSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+        '409':
+          description: Fail-closed publication gate with policy reason codes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+  /v1/specialist/unpublish/confirmed-owner:
+    post:
+      operationId: unpublishSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/evidence/document/confirmed-owner:
+    post:
+      operationId: submitSpecialistOnboardingDocument
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+        - name: topic_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '201':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
   /v1/help-intents:
     post:
       operationId: createHelpIntent

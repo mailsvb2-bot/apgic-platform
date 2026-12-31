@@ -437,12 +437,12 @@ test("registered unverified specialists can be inspected without bypassing booki
 });
 
 test("specialist registration reports unreachable API without losing the form", async ({ page }) => {
-  await page.route("**/v1/specialist/profile", async route => {
+  await page.route("**/v1/specialist/profile/confirmed-owner", async route => {
     if (route.request().method() === "PUT") {
       await route.abort("failed");
       return;
     }
-    await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({
+    await route.fulfill({ status: 404, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"22222222-2222-4222-8222-222222222222"}, contentType: "application/json", body: JSON.stringify({
       code: "SPECIALIST_PROFILE_NOT_FOUND", message_safe: "Профиль ещё не создан."
     }) });
   });
@@ -578,8 +578,8 @@ test("specialist public editor proves saved state with canonical reload", async 
   let stored = { headline: "", about: "", experience_years: 0, languages: ["ru"], limitations: [] as string[] };
   let reads = 0,revision="a".repeat(64);
   const snapshot=()=>({identity_id:profile.identity_id,profile_id:profile.id,revision,details:stored});
-  await page.route("**/v1/specialist/profile", route => route.fulfill({
-    status: 200, contentType: "application/json", body: JSON.stringify(profile)
+  await page.route("**/v1/specialist/profile/confirmed-owner", route => route.fulfill({
+    status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":profile.identity_id}, contentType: "application/json", body: JSON.stringify(profile)
   }));
   await page.route("**/v1/specialist/public-details/confirmed-owner", async route => {
     if (route.request().method() === "PUT") {
@@ -640,9 +640,9 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
     const path = url.pathname;
     const json = request.postDataJSON?.() as Record<string, string> | undefined;
 
-    if (path === "/v1/specialist/profile" && request.method() === "GET") {
+    if (path === "/v1/specialist/profile/confirmed-owner" && request.method() === "GET") {
       if (!profile) {
-        await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({
+        await route.fulfill({ status: 404, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify({
           code: "SPECIALIST_PROFILE_NOT_FOUND",
           message_safe: "Профессиональный профиль ещё не создан.",
           correlation_id: "e2e",
@@ -650,11 +650,11 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
         }) });
         return;
       }
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/profile" && request.method() === "PUT") {
+    if (path === "/v1/specialist/profile/confirmed-owner" && request.method() === "PUT") {
       profile = {
         id: "specialist-e2e",
         identity_id: "identity-e2e",
@@ -666,22 +666,22 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
         evidence: [],
         published_topics: [],
       };
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/capabilities" && request.method() === "POST" && profile) {
+    if (path === "/v1/specialist/capabilities/confirmed-owner" && request.method() === "POST" && profile) {
       profile.capabilities = [{
         topic_id: json?.topic_id || "anxiety",
         evidence_state: "SELF_DECLARED",
         verification_state: "NOT_APPLICABLE",
         evidence_refs: [],
       }];
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/evidence" && request.method() === "POST" && profile) {
+    if (path === "/v1/specialist/evidence/confirmed-owner" && request.method() === "POST" && profile) {
       const reference = json?.reference || "";
       profile.review_state = "MANUAL_REVIEW";
       profile.capabilities = [{
@@ -702,7 +702,7 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
       return;
     }
 
-    if (path === "/v1/specialist/publish" && request.method() === "POST") {
+    if (path === "/v1/specialist/publish/confirmed-owner" && request.method() === "POST") {
       await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({
         allowed: false,
         reason_codes: ["PUBLISH_REVIEW_INCOMPLETE"],

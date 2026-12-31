@@ -30,7 +30,8 @@ func registerSpecialist(
 	sessions *clientSessionManager,
 	sessionConfigErr error,
 ) {
-	mux.HandleFunc("PUT /v1/specialist/profile", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingSession(mux, sessions, sessionConfigErr)
+	registerSpecialistOnboardingRoute(mux, "PUT", "/v1/specialist/profile", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
@@ -44,10 +45,22 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "CLIENT_SESSION_UNAVAILABLE", "Сессия пользователя недоступна.")
 			return
 		}
-		identityID, cookie, err := sessions.identityForCreate(r)
-		if err != nil {
-			writeSpecialistError(w, r, http.StatusUnauthorized, "CLIENT_SESSION_INVALID", "Сессия пользователя недействительна.")
-			return
+		var identityID string
+		var cookie *http.Cookie
+		var err error
+		if specialistOnboardingExpected(r) {
+			var ok bool
+			identityID, ok = specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
+			if !ok {
+				return
+			}
+		} else {
+			// Legacy clients may still create a session as part of the old route.
+			identityID, cookie, err = sessions.identityForCreate(r)
+			if err != nil {
+				writeSpecialistError(w, r, http.StatusUnauthorized, "CLIENT_SESSION_INVALID", "Сессия пользователя недействительна.")
+				return
+			}
 		}
 		profile, err := store.UpsertProfile(identityID, body.DisplayName, body.ProfessionCode)
 		if err != nil {
@@ -60,15 +73,17 @@ func registerSpecialist(
 		writeJSON(w, http.StatusOK, profile)
 	})
 
-	mux.HandleFunc("GET /v1/specialist/profile", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "GET", "/v1/specialist/profile", func(w http.ResponseWriter, r *http.Request) {
+		specialistOnboardingResponse(w, "")
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
 		}
-		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, ok := specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
+		specialistOnboardingResponse(w, identityID)
 		profile, err := store.Profile(identityID)
 		if err != nil {
 			writeSpecialistFailure(w, r, err)
@@ -77,7 +92,7 @@ func registerSpecialist(
 		writeJSON(w, http.StatusOK, profile)
 	})
 
-	mux.HandleFunc("POST /v1/specialist/capabilities", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "POST", "/v1/specialist/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
@@ -87,7 +102,7 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_CAPABILITY_INVALID", "Направление не удалось прочитать.")
 			return
 		}
-		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, ok := specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
@@ -99,7 +114,7 @@ func registerSpecialist(
 		writeJSON(w, http.StatusOK, profile)
 	})
 
-	mux.HandleFunc("POST /v1/specialist/evidence", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "POST", "/v1/specialist/evidence", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
@@ -109,7 +124,7 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_EVIDENCE_INVALID", "Подтверждение не удалось прочитать.")
 			return
 		}
-		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, ok := specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
@@ -121,7 +136,7 @@ func registerSpecialist(
 		writeJSON(w, http.StatusCreated, profile)
 	})
 
-	mux.HandleFunc("POST /v1/specialist/publish", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "POST", "/v1/specialist/publish", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
@@ -131,7 +146,7 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_PUBLISH_INVALID", "Запрос публикации не удалось прочитать.")
 			return
 		}
-		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, ok := specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
@@ -147,7 +162,7 @@ func registerSpecialist(
 		writeJSON(w, status, result)
 	})
 
-	mux.HandleFunc("POST /v1/specialist/unpublish", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "POST", "/v1/specialist/unpublish", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeSpecialistError(w, r, http.StatusServiceUnavailable, "SPECIALIST_STORE_UNAVAILABLE", "Профессиональный профиль временно недоступен.")
 			return
@@ -157,7 +172,7 @@ func registerSpecialist(
 			writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_PUBLISH_INVALID", "Запрос снятия с публикации не удалось прочитать.")
 			return
 		}
-		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		identityID, ok := specialistOnboardingIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
