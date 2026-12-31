@@ -1,3 +1,4 @@
+import type {LiveOrganizerAttendance,LiveOrganizerAttendanceSync} from "./generated/apgic-v1.ts";
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const organizerPageLimit=50;
 export type OrganizerPosition={after:string;previous:string[];selected:string};
@@ -48,4 +49,27 @@ export function readFreeOrganizerTransition<T extends OrganizerLifecycleEvent>(d
  if(!uuid.test(identity)||event.price_minor!==0)throw Error("Владелец и мероприятие не подтверждены.");
  const page=requireOrganizerPage<T>(data,event.organization_id,identity,event.id);
  return requireFreeOrganizerTransition(page.events[0],event,target);
+}
+
+// Read the actual server evidence; older releases never supplied a historical
+// denominator. Do not divide historical media evidence by live registrations.
+const count=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+export function requireOrganizerAttendance(raw:unknown,event:string):LiveOrganizerAttendance{
+ const row=raw as LiveOrganizerAttendance|null;
+ if(!row||row.event_id!==event||!uuid.test(event)||![row.registered,row.joined_participants,row.provider_join_facts,row.provider_leave_facts,row.media_ready_observations,row.total_connected_seconds].every(count)||
+ typeof row.verified_evidence!=="boolean"||row.verified_evidence!==(row.media_ready_observations>0)||row.verified_evidence!==(row.joined_participants>0)||row.joined_participants>row.media_ready_observations||
+ row.registration_history_count!==undefined&&(!count(row.registration_history_count)||row.registration_history_count<row.registered||row.registration_history_count<row.joined_participants))throw Error("Посещаемость мероприятия не подтверждена.");
+ return row;
+}
+export function organizerAttendanceLines(row:LiveOrganizerAttendance):string[]{
+ const evidence=row.verified_evidence?"Участие подтверждено медиасервисом: "+row.joined_participants+".":row.provider_join_facts>0?"Есть только подтверждённые события подключения: "+row.provider_join_facts+". Участие медиасервисом не подтверждено.":"Подтверждённых данных об участии пока нет.";
+ const lines=[evidence,"Текущих не отменённых регистраций: "+row.registered+"."];
+ if(row.registration_history_count!==undefined)lines.push("Всего зарегистрировавшихся (сохранённые записи): "+row.registration_history_count+".");
+ else lines.push("Историческое число зарегистрировавшихся не предоставлено сервером.");
+ return lines;
+}
+export function requireOrganizerAttendanceSync(raw:unknown):LiveOrganizerAttendanceSync{
+ const row=raw as LiveOrganizerAttendanceSync|null;
+ if(!row||!count(row.registered)||!count(row.provider_verified_attendees)||row.provider_verified_attendees>row.registered)throw Error("Ответ медиасервиса не подтверждён.");
+ return row;
 }

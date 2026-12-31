@@ -1342,6 +1342,7 @@ export interface LiveOrganizerAttendance {
   provider_join_facts: number;
   provider_leave_facts: number;
   registered: number;
+  registration_history_count?: number;
   total_connected_seconds: number;
   verified_evidence: boolean;
 }

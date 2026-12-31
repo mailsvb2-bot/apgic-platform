@@ -8527,7 +8527,8 @@ components:
       required: [event_id, registered, joined_participants, provider_join_facts, provider_leave_facts, media_ready_observations, total_connected_seconds, verified_evidence]
       properties:
         event_id: { type: string, format: uuid }
-        registered: { type: integer }
+        registered: { type: integer, description: "Current registration rows with state REGISTERED; not the historical attendance denominator." }
+        registration_history_count: { type: integer, description: "All retained registration rows, unique per event and identity, including cancellations. Missing on older server releases." }
         joined_participants: { type: integer }
         provider_join_facts: { type: integer }
         provider_leave_facts: { type: integer }

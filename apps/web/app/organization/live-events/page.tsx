@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {requireLiveEntryGrant} from "../../../../../packages/contracts/src/free-live-entry";
-import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
+import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,requireOrganizerAttendance,organizerAttendanceLines,requireOrganizerAttendanceSync,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
 import type {LiveAttendanceSummary} from "../../../../../packages/contracts/src/r9-live-events";
 
 type MediaGrant={join_url:string;expires_at:string;role:string};
@@ -233,14 +233,15 @@ export default function ManageLiveEvents() {
   }
   async function inspectAttendance(item:LiveEvent,sync=false){
     const op=begin(item);if(!op)return;
+    setAttendance(previous=>{const next={...previous};delete next[item.id];return next;});
     try{
       if(sync){
-        const result=await op.read<{registered:number;provider_verified_attendees:number}>(eventAction(item.id,"attendance/sync"),{method:"POST"});
+        const result=requireOrganizerAttendanceSync(await op.read<unknown>(eventAction(item.id,"attendance/sync"),{method:"POST"}));
         if(!op.current())return;
-        setNotice(`Подтверждено UCR: ${result.provider_verified_attendees} посещений из ${result.registered} регистраций.`);
+        setNotice(`Проверка текущего списка (${result.registered} участников): медиасервис подтвердил участие ${result.provider_verified_attendees}. Отсутствие подтверждения не доказывает отсутствия участия.`);
       }
-      const stats=await op.read<LiveAttendanceSummary>(`/v1/organizations/${encodeURIComponent(org)}/live-events/${encodeURIComponent(item.id)}/attendance/owner-v1`);
-      if(op.current()){if(stats.event_id!==item.id)throw Error("Посещаемость не подтверждена.");setAttendance(x=>({...x,[item.id]:stats}));}
+      const stats=requireOrganizerAttendance(await op.read<unknown>(`/v1/organizations/${encodeURIComponent(org)}/live-events/${encodeURIComponent(item.id)}/attendance/owner-v1`),item.id);
+      if(op.current())setAttendance(x=>({...x,[item.id]:stats}));
     }catch(e){op.fail(e)}finally{op.done()}
   }
   function clearEventCapabilities(){
@@ -374,8 +375,7 @@ export default function ManageLiveEvents() {
               Открыть групповую медиасессию ведущего
             </button>
           </p>}
-          {attendance[item.id] && <p role="status">Подтверждённое посещение: {attendance[item.id].joined_participants} участников из {attendance[item.id].registered} регистраций.
-            Источник: подписанные события или подтверждённая машинная API-сессия UCR; это не протокол видеозаписи.</p>}
+          {attendance[item.id] && <div role="status">{organizerAttendanceLines(attendance[item.id]).map(line=><p key={line}>{line}</p>)}<p>События подключения не подтверждают медиаучастие. Это не протокол видеозаписи.</p></div>}
         </li>;
       })}</ul>
       <h2>Создать мероприятие</h2>
