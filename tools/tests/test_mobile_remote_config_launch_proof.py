@@ -14,7 +14,9 @@ class RemoteConfigLaunchProof(unittest.TestCase):
         source = (ROOT / 'tools/mobile_ios_capability_e2e.sh').read_text()
         begin = source.index('assert_remote_config_kill_switch() {')
         end = source.index('assert_installation_lifecycle() {', begin)
-        helper = source[begin:end]
+        poll_begin = source.index('ax_poll_begin() {')
+        poll_end = source.index('ax_snapshot() {', poll_begin)
+        helper = source[poll_begin:poll_end] + source[begin:end]
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp) / 'evidence'
             evidence.mkdir()
@@ -64,6 +66,7 @@ mock_idb() {
   if [[ "$MODE" == mixed && "$PHASE" == LAST_KNOWN_SAFE ]]; then status=RUNNING; fi
   printf '[{"AXLabel":"remote-config-e2e:%s"},{"AXLabel":"remote-config-source:%s"},{"AXLabel":"remote-config-reason:%s"},{"AXLabel":"remote-config-capability:REALTIME_CONSULTATION:DISABLED"}]' "$status" "$PHASE" "$reason"
 }
+ax_snapshot() { mock_idb >"$1"; }
 '''
             return subprocess.run(['bash','-c',mock+'\n'+helper+'\nassert_remote_config_kill_switch\necho "PROVED INSTALLS=$INSTALLS LAUNCHES=$LAUNCHES UNINSTALLS=$UNINSTALLS"'],
                 env={**os.environ,'ROOT':str(ROOT),'EVIDENCE_DIR':str(evidence),'SERVER_LOG':str(log),'MODE':mode},

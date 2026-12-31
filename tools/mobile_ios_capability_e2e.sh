@@ -344,6 +344,34 @@ IDB="$(command -v idb || true)"
 
 mkdir -p "$EVIDENCE_DIR"
 
+# A loop of 30 or 60 observations is not a time bound: on a wedged
+# AXBridge, describe-all itself can block for many seconds on every poll.
+# Keep the original observation counts, but also cap each elapsed observation
+# window. A 15-second call deadline lets slow healthy snapshots complete and
+# still leaves time for the existing fresh simulator/launch recovery.
+ax_poll_begin() {
+  AX_POLL_DEADLINE=$((SECONDS + $1))
+}
+
+ax_poll_active() {
+  (( SECONDS < AX_POLL_DEADLINE ))
+}
+
+ax_snapshot() {
+  local output="$1"
+  local remaining=$((AX_POLL_DEADLINE - SECONDS))
+  # Truncate even on timeout, so a preceding genuine snapshot cannot masquerade
+  # as this attempt's evidence. The collector publishes only intact JSON.
+  : >"$output"
+  if (( remaining <= 0 )); then
+    return 124
+  fi
+  if (( remaining > 15 )); then
+    remaining=15
+  fi
+  python3 "$ROOT/tools/ios_native_ax_probe.py" "$remaining" "$IDB" "$UDID" >"$output"
+}
+
 json_has_ax_label() {
   local file="$1"
   local expected="$2"
@@ -449,8 +477,10 @@ assert_state() {
     rm -f "$output"
     launch_installed_capability_state "$state" ||
       fail "state $state: simulator could not launch registered app"
+    ax_poll_begin 90
     for observation in $(seq 1 30); do
-      if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+      ax_poll_active || break
+      if ax_snapshot "$output" &&
          json_has_ax_label "$output" "capability-state:${state}" &&
          json_has_ax_label "$output" "capability-fallback:${reason}"; then
         echo "iOS native E2E state $state: PASS"
@@ -527,8 +557,10 @@ assert_compatibility_policy() {
     SIMCTL_CHILD_APGIC_E2E_INSTALLATION_PLATFORM=IOS \
       launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version 0.8.0-r2-offline-sync >/dev/null ||
       fail "supported compatibility: app launch failed"
+    ax_poll_begin 120
     for observation in $(seq 1 60); do
-      if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$supported_output" 2>/dev/null &&
+      ax_poll_active || break
+      if ax_snapshot "$supported_output" &&
          json_has_ax_label "$supported_output" "installation-e2e:PASS" &&
          json_has_ax_label "$supported_output" "installation-e2e-state:REVOKED" &&
          json_has_ax_label "$supported_output" "installation-e2e-generation:2" &&
@@ -572,8 +604,10 @@ assert_compatibility_policy() {
     SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION=0.7.0-unsupported \
       launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version 0.7.0-unsupported >/dev/null ||
       fail "unsupported compatibility: app launch failed"
+    ax_poll_begin 120
     for observation in $(seq 1 60); do
-      if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$update_output" 2>/dev/null &&
+      ax_poll_active || break
+      if ax_snapshot "$update_output" &&
          json_has_ax_label "$update_output" "compatibility-e2e:PASS" &&
          json_has_ax_label "$update_output" "compatibility-status:UPDATE_REQUIRED" &&
          json_has_ax_label "$update_output" "compatibility-reason:CLIENT_CONTRACT_UNSUPPORTED" &&
@@ -644,8 +678,10 @@ assert_remote_config_kill_switch() {
   xcrun simctl install "$UDID" "$APP" || fail "remote config: simulator app install failed"
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version "$COMPATIBILITY_CONTRACT_VERSION" >/dev/null || fail "remote config: app launch failed"
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$network_output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$network_output" &&
        python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios NETWORK "$network_output" &&
        [[ "$(grep -c 'APGIC native signed remote config HTTP status=200' "$SERVER_LOG" || true)" -gt "$network_requests_before" ]]; then
       network_proved=true
@@ -663,8 +699,10 @@ assert_remote_config_kill_switch() {
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version "$COMPATIBILITY_CONTRACT_VERSION" >/dev/null || fail "remote config: app launch failed"
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$cached_output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$cached_output" &&
        python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios LAST_KNOWN_SAFE "$cached_output"; then
       echo "iOS signed remote config kill-switch + restart last-known-safe: PASS"
       return 0
@@ -689,8 +727,10 @@ assert_installation_lifecycle() {
   SIMCTL_CHILD_APGIC_E2E_INSTALLATION_PLATFORM=IOS \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        grep -q 'installation-e2e:PASS' "$output" &&
        grep -q 'installation-e2e-state:REVOKED' "$output" &&
        grep -q 'installation-e2e-generation:2' "$output"; then
@@ -754,8 +794,10 @@ assert_workspace_switch() {
   SIMCTL_CHILD_APGIC_E2E_WORKSPACE_SESSION_COOKIE="$SESSION_COOKIE" \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "workspace-e2e:PASS" &&
        json_has_ax_label "$output" "workspace-e2e-kinds:CLIENT|SPECIALIST|ORGANIZATION" &&
        json_has_ax_label "$output" "workspace-e2e-foreign-denied:true"; then
@@ -779,8 +821,10 @@ assert_deep_link_runtime() {
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_BASE_URL=http://127.0.0.1:43113   SIMCTL_CHILD_APGIC_E2E_DEEP_LINK_URL="$DEEP_LINK_URL"     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "deep-link-state:OPEN" &&
        json_has_ax_label "$output" "deep-link-target:${expected_target}" &&
        python3 "$ROOT/tools/mobile_deep_link_evidence.py" ios "$expected_target" "$output"; then
@@ -807,8 +851,10 @@ assert_notification_runtime() {
   SIMCTL_CHILD_APGIC_E2E_NOTIFICATION_INTENT_ID="$intent_id" \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "notification-e2e:PASS" &&
        json_has_ax_label "$output" "notification-e2e-intent:$intent_id" &&
        json_has_ax_label "$output" "notification-e2e-preview:GENERIC"; then
@@ -827,6 +873,7 @@ assert_offline_mutation_restart() {
   local confirmed_output="$EVIDENCE_DIR/ios-offline-mutation-confirmed.json"
   local replay_output="$EVIDENCE_DIR/ios-offline-mutation-server-replay.json"
   local side_effect
+  local pending_verified=false confirmed_verified=false
 
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED \
@@ -837,15 +884,18 @@ assert_offline_mutation_restart() {
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_METHOD_CODE=BANK_CARD \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$pending_output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$pending_output" &&
        json_has_ax_label "$pending_output" "offline-mutation-e2e:LOCAL_PENDING" &&
        json_has_ax_label "$pending_output" "offline-mutation-attempts:1"; then
+      pending_verified=true
       break
     fi
     sleep 1
   done
-  if ! json_has_ax_label "$pending_output" "offline-mutation-e2e:LOCAL_PENDING"; then
+  if [[ "$pending_verified" != true ]]; then
     echo "iOS offline checkout failed to expose LOCAL_PENDING; final genuine AX snapshot:" >&2
     if [[ -s "$pending_output" ]]; then
       python3 - "$pending_output" <<'PY' >&2 || true
@@ -877,15 +927,18 @@ PY
   SIMCTL_CHILD_APGIC_E2E_OFFLINE_MUTATION_SESSION_COOKIE="$SESSION_COOKIE" \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$confirmed_output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$confirmed_output" &&
        json_has_ax_label "$confirmed_output" "offline-mutation-e2e:SERVER_CONFIRMED" &&
        json_has_ax_label "$confirmed_output" "offline-mutation-attempts:2"; then
+      confirmed_verified=true
       break
     fi
     sleep 1
   done
-  json_has_ax_label "$confirmed_output" "offline-mutation-e2e:SERVER_CONFIRMED" ||
+  [[ "$confirmed_verified" == true ]] ||
     fail "offline checkout did not recover from persisted queue after app restart"
 
   curl -fsS \
@@ -933,7 +986,7 @@ assert_realtime_lifecycle() {
 
   realtime_ready() {
     local target="$1"
-    "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$target" 2>/dev/null &&
+    ax_snapshot "$target" &&
       json_has_ax_label "$target" "realtime-e2e:PASS" &&
       json_has_ax_label "$target" "realtime-phase:CONNECTED" &&
       json_has_ax_label "$target" "realtime-business-transition:NONE" &&
@@ -988,7 +1041,9 @@ assert_realtime_lifecycle() {
   local initial_attempt
   for initial_attempt in $(seq 1 "$ambient_attempts"); do
     launch_realtime
+    ax_poll_begin 120
     for _ in $(seq 1 60); do
+      ax_poll_active || break
       if realtime_ready "$output"; then
         first_pass=true
         break 2
@@ -1013,7 +1068,9 @@ assert_realtime_lifecycle() {
   local rejoin_attempt
   for rejoin_attempt in $(seq 1 "$ambient_attempts"); do
     launch_realtime
+    ax_poll_begin 120
     for _ in $(seq 1 60); do
+      ax_poll_active || break
       if realtime_ready "$rejoin_output"; then
         echo "iOS installed-app native realtime lifecycle + restart/rejoin: PASS"
         return 0
@@ -1046,8 +1103,10 @@ assert_accessibility_runtime() {
     SIMCTL_CHILD_APGIC_E2E_ACCESSIBILITY=true \
       launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+    ax_poll_begin 120
     for _ in $(seq 1 60); do
-      if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$target" 2>/dev/null &&
+      ax_poll_active || break
+      if ax_snapshot "$target" &&
          json_has_ax_label "$target" "a11y-action-primary" &&
          json_has_ax_label "$target" "a11y-action-secondary"; then
         return 0
@@ -1116,8 +1175,10 @@ assert_help_intent_confirmation() {
   SIMCTL_CHILD_APGIC_E2E_DEMAND_CORRECTED_TOPICS="sleep" \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "demand-e2e:PASS" &&
        json_has_ax_label "$output" "demand-e2e-diagnosis:false" &&
        json_has_ax_label "$output" "demand-e2e-correction:true" &&
@@ -1147,8 +1208,10 @@ assert_tenant_isolation() {
   SIMCTL_CHILD_APGIC_E2E_AUTHZ_SURFACE=IOS \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "authz-e2e:PASS" &&
        json_has_ax_label "$output" "authz-e2e-own-allowed:true" &&
        json_has_ax_label "$output" "authz-e2e-cross-denied:true" &&
@@ -1202,8 +1265,10 @@ PY
   SIMCTL_CHILD_APGIC_E2E_ORG_PRODUCT_SURFACE=IOS \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "org-product-e2e:PASS" &&
        json_has_ax_label "$output" "org-product-e2e-created:true" &&
        json_has_ax_label "$output" "org-product-e2e-direction-created:true" &&
@@ -1249,8 +1314,10 @@ PY
   SIMCTL_CHILD_APGIC_E2E_DELETION_PLATFORM=IOS \
     launch_registered_app "$UDID" com.apgic.ci >/dev/null
 
+  ax_poll_begin 120
   for _ in $(seq 1 60); do
-    if "$IDB" ui describe-all --udid "$UDID" --api axbridge --json --nested >"$output" 2>/dev/null &&
+    ax_poll_active || break
+    if ax_snapshot "$output" &&
        json_has_ax_label "$output" "deletion-e2e:PASS" &&
        json_has_ax_label "$output" "deletion-e2e-state:PARTIALLY_RETAINED_WITH_REASON" &&
        json_has_ax_label "$output" "deletion-e2e-deactivation:false" &&
