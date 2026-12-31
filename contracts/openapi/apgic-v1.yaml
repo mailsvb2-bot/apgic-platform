@@ -3556,6 +3556,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/slot-holds/confirmed-request:
+    post:
+      operationId: acquireExactSlotHold
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Booking-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExactHoldSelection'
+      responses:
+        '201':
+          description: Exact direct live reservation confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExactHoldReceipt'
+        '409':
+          description: Selected immutable offer or slot unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    get:
+      operationId: recoverExactSlotHold
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Booking-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: help_intent_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: slot_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: offer_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact existing active reservation; never creates or expires records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExactHoldReceipt'
+        '404':
+          description: No exact reservation for this signed identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Reservation no longer active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/slot-holds/{id}/checkout-options:
     get:
       operationId: listCheckoutOptions
@@ -7410,6 +7479,29 @@ components:
         booking_state: { type: string }
         expires_at: { type: string, format: date-time }
         reason_code: { type: string }
+    ExactHoldSelection:
+      type: object
+      additionalProperties: false
+      required: [help_intent_id, slot_id, offer_id]
+      properties:
+        help_intent_id: { type: string, format: uuid }
+        slot_id: { type: string }
+        offer_id: { type: string, format: uuid }
+    ExactHoldReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, booking_id, slot_id, client_identity_id, state, booking_state, expires_at, reason_code, help_intent_id, offer_id]
+      properties:
+        id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid }
+        slot_id: { type: string }
+        client_identity_id: { type: string, format: uuid }
+        state: { type: string }
+        booking_state: { type: string }
+        expires_at: { type: string, format: date-time }
+        reason_code: { type: string }
+        help_intent_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid }
     CheckoutOption:
       type: object
       additionalProperties: false

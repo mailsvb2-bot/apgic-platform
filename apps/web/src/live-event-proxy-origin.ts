@@ -47,3 +47,8 @@ export function organizationWorkspaceProxyMutation(method:string,path:string[]):
  if(path.length===4)return path[2]==="directions"||path[2]==="products";
  return path.length===6&&packageUUID.test(path[3])&&((path[2]==="directions"&&path[4]==="archive")||(path[2]==="products"&&path[4]==="publish"));
 }
+
+// Exact direct reservation uses the same canonical browser origin boundary.
+export function exactSlotHoldProxyMutation(method:string,path:string[]):boolean{
+ return method==="POST"&&path.length===2&&path[0]==="slot-holds"&&path[1]==="confirmed-request";
+}

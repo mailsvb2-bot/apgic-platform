@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {liveEventProxyOrigin,liveOrganizerProxyMutation,consultationPackageProxyMutation,specialistSlotProxyPatch,academyPurchaseEnrollmentProxyMutation} from "./live-event-proxy-origin.ts";
+import {liveEventProxyOrigin,liveOrganizerProxyMutation,consultationPackageProxyMutation,specialistSlotProxyPatch,academyPurchaseEnrollmentProxyMutation,exactSlotHoldProxyMutation} from "./live-event-proxy-origin.ts";
 test("same-origin browser event mutation is fenced before internal API forwarding",()=>{
  const target=new URL("http://127.0.0.1:43131/v1/live-events/event/seat-hold");
  assert.equal(liveEventProxyOrigin("https://apgic.ru","apgic.ru",target),"http://127.0.0.1:43131");
@@ -41,4 +41,9 @@ test("Academy enrollment proxy accepts only dedicated exact conditional POSTs",(
  assert.equal(liveEventProxyOrigin("https://apgic.ru","apgic.ru",target),target.origin);
  assert.throws(()=>liveEventProxyOrigin("https://other.example","apgic.ru",target),/LIVE_ORIGIN_INVALID/);
  for(const [method,path] of [["GET",[...base,"enroll-purchase"]],["GET",[...base,"enroll-free"]],["POST",[...base,"enroll-free","extra"]],["POST",["academy","courses","bad","enroll-free"]],["POST",[...base,"enroll"]],["POST",[...base,"checkout"]],["POST",[...base,"enroll-purchase","extra"]],["POST",["academy","courses","bad","enroll-purchase"]]] as const)assert.equal(academyPurchaseEnrollmentProxyMutation(method,[...path]),false);
+});
+
+test("only exact direct hold POST selects canonical browser origin admission",()=>{
+ assert.equal(exactSlotHoldProxyMutation("POST",["slot-holds","confirmed-request"]),true);
+ for(const [method,path] of [["GET",["slot-holds","confirmed-request"]],["POST",["slot-holds"]],["POST",["slot-holds","confirmed-request","extra"]]] as const)assert.equal(exactSlotHoldProxyMutation(method,[...path]),false);
 });
