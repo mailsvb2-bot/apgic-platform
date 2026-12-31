@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,type Entry} from "../../../packages/contracts/src/client-waitlist.ts";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,canRenewExpiredSpecificWaitlist,renewExpiredSpecificWaitlist,specificWaitlistDays,type Entry} from "../../../packages/contracts/src/client-waitlist.ts";
 import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
 import {confirmWaitlistTransfer,readOwnedBookingStatus} from "./mobile-booking-client.ts";
 import {createConsultationViewAuthority,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access.ts";
@@ -9,11 +9,11 @@ import type {ClientPersonalBooking} from "../../../packages/contracts/src/client
 export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSessionLost,onChanged,identity}:{baseURL:string;sessionCookie?:string;identity:string;bookings:ClientPersonalBooking[];onSessionLost:()=>void;onChanged:(bookingID?:string)=>void}){
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
+  const [error,setError]=useState(""),[notice,setNotice]=useState("");
   const authority=useRef(createConsultationViewAuthority()).current;
   const active=useRef(false);
   const locked=useRef(false);
-  useLayoutEffect(()=>{authority.invalidate();active.current=true;locked.current=false;setEntries(null);setBusy(false);return()=>{authority.invalidate();active.current=false;};},[authority,baseURL,sessionCookie,identity]);
+  useLayoutEffect(()=>{authority.invalidate();active.current=true;locked.current=false;setEntries(null);setBusy(false);setNotice("");return()=>{authority.invalidate();active.current=false;};},[authority,baseURL,sessionCookie,identity]);
   async function request(path:string,method="GET",body?:unknown){
     const current=authority.capture();
     const res=await fetch(new URL(path,baseURL).toString(),{method,credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-Waitlist-Identity":identity,...(sessionCookie?{Cookie:sessionCookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -32,7 +32,7 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
   }
   async function run(action:()=>Promise<void>){
     if(locked.current)return;
-    locked.current=true;setBusy(true);setError("");const current=authority.capture();
+    locked.current=true;setBusy(true);setError("");setNotice("");const current=authority.capture();
     try{await action();}catch(e){if(active.current&&current()){setEntries(null);if(e instanceof Error&&["BOOKING_SESSION_REQUIRED","ORDER_SESSION_REQUIRED"].includes(e.message)){onSessionLost();return;}setError("Операция не подтверждена. Обновите лист ожидания и проверьте запись.");}}
     finally{if(current()){locked.current=false;if(active.current)setBusy(false);}}
   }
@@ -75,8 +75,13 @@ export default function ClientWaitlistPanel({baseURL,sessionCookie,bookings,onSe
           if(active.current&&current())setEntries(verified.entries);
         })}><Text>Принять время · {(c.price_minor/100).toLocaleString("ru-RU")} ₽</Text></Pressable>}
       </View>)}
+      {canRenewExpiredSpecificWaitlist(e)&&<View style={{gap:4}}><Text>Новый срок ожидания от сегодняшнего дня</Text>{specificWaitlistDays.map(days=><Pressable key={days} accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel("Возобновить ожидание на "+days+" дней",e)} disabled={busy} onPress={()=>void run(async()=>{
+        const current=authority.capture();const result=await renewExpiredSpecificWaitlist(request,e,days,current,identity);
+        if(active.current&&current()){setEntries(result.entries);setNotice("Ожидание возобновлено до "+format(result.entry.request.before)+".");}
+      })}><Text>Возобновить ожидание на {days} дней</Text></Pressable>)}</View>}
       <Pressable accessibilityRole="button" accessibilityState={{busy,disabled:busy}} accessibilityLabel={entryLabel(e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание",e)} disabled={busy} onPress={()=>void run(async()=>{const current=authority.capture();const fresh=await withdrawWaitlistPreference(request,e.request.id,current,identity);if(active.current&&current())setEntries(fresh);})}><Text>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</Text></Pressable>
     </View>)}
+    {notice?<Text accessibilityLiveRegion="polite">{notice}</Text>:null}
     {error?<Text accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>:null}
   </View>;
 }

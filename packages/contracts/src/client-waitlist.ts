@@ -143,6 +143,21 @@ export async function saveWaitlistPreference(request:WaitlistRequest,expected:Wa
  if(matches.length!==1||(receiptID!==undefined&&matches[0].request.id!==receiptID))throw new Error("WAITLIST_PREFERENCE_UNCONFIRMED");
  return {entry:matches[0],entries};
 }
+// A previously expired specific request can be resumed from its own history.
+// Keep the original confirmed intent and specialist; the existing preference
+// owner updates that row and the shared readback confirms the new deadline.
+export function canRenewExpiredSpecificWaitlist(entry:Entry,now=Date.now()):boolean{
+ return entry.request.mode==="SPECIFIC"&&!entry.hold&&!entry.request.rescheduled&&
+  waitlistStatus(entry,now)==="EXPIRED"&&!!entry.request.help_intent_id&&!!entry.request.specialist_id&&
+  typeof entry.specialist_name==="string"&&!!entry.specialist_name;
+}
+export async function renewExpiredSpecificWaitlist(request:WaitlistRequest,entry:Entry,days:SpecificWaitlistDays,current:()=>boolean,identity:string,now=Date.now()){
+ if(!canRenewExpiredSpecificWaitlist(entry,now))throw new Error("WAITLIST_RENEWAL_UNAVAILABLE");
+ const preference=specificWaitlistPreference(entry.request.help_intent_id!,entry.request.specialist_id!,days,now);
+ const result=await saveWaitlistPreference(request,preference,current,identity);
+ if(result.entry.request.id!==entry.request.id)throw new Error("WAITLIST_RENEWAL_UNCONFIRMED");
+ return result;
+}
 // A missing record is a valid current result, including after a lost DELETE.
 // The canonical booking/hold is never changed by withdrawing a preference.
 export async function withdrawWaitlistPreference(request:WaitlistRequest,id:string,current:()=>boolean,identity:string){

@@ -1079,6 +1079,22 @@ jobs:
           cd backend
           go test ./internal/runtimepostgres -run '^TestSpecificWaitlistAcceptanceRecoveryPostgres$' -count=1 -v | tee "$RUNNER_TEMP/waitlist-acceptance-recovery.log"
           grep -q '^--- PASS: TestSpecificWaitlistAcceptanceRecoveryPostgres ' "$RUNNER_TEMP/waitlist-acceptance-recovery.log"
+      - name: Prove expired waitlist renewal via signed normal PostgreSQL user journeys
+        shell: bash
+        env:
+          APGIC_RUN_WAITLIST_RENEWAL_BROWSER: '1'
+          APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_wait_renew_test_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_wait_renew_test_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_wait_renew_test_ci'" EXIT
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestSignedExpiredWaitlistRenewalNormalPostgres$' -count=1 -v | tee "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          grep -q '^--- PASS: TestSignedExpiredWaitlistRenewalNormalPostgres ' "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          grep -q 'SIGNED_WAITLIST_RENEWAL_NORMAL_NATIVE_CONTRACT_OK' "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_WAITLIST_RENEWAL_NORMAL_OK $width" "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          done
       - name: Prove APGIC-MOBILE-013 contract compatibility and governed forced update
         working-directory: backend
         run: go test ./internal/clientcompat ./internal/httpapi -run 'TestCompatibility|TestSupportedPreviousContract|TestUnsupportedContract|TestMobileCompatibility' -count=1

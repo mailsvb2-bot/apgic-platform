@@ -4,7 +4,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useAsyncControlFocus} from "./use-async-control-focus";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal";
 
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,specificWaitlistDays,specificWaitlistPreference,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,type SpecificWaitlistDays,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,specificWaitlistDays,specificWaitlistPreference,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,canRenewExpiredSpecificWaitlist,renewExpiredSpecificWaitlist,type SpecificWaitlistDays,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
 import {confirmWaitlistTransfer,readOwnedBookingStatus} from "../../../packages/contracts/src/booking-status-client";
 import {createConsultationViewAuthority,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access";
 class WaitlistError extends Error {
@@ -56,6 +56,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+  const [renewDays,setRenewDays]=useState<Record<string,SpecificWaitlistDays>>({}),[notice,setNotice]=useState("");
   const focus=useAsyncControlFocus(busy);
   const lock=useRef(false);
   const authority=useRef(createConsultationViewAuthority()).current;
@@ -75,12 +76,12 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
   async function run(action:(current:()=>boolean)=>Promise<void>){
     if(lock.current)return;
     const current=authority.capture();
-    focus.capture();lock.current=true;setBusy(true);setError("");
+    focus.capture();lock.current=true;setBusy(true);setError("");setNotice("");
     try{await action(current);}catch(e){if(current()){setEntries(null);fail(e);}}
     finally{if(current()){lock.current=false;setBusy(false);}}
   }
   useEffect(()=>{
-    authority.invalidate();lock.current=false;
+    authority.invalidate();lock.current=false;setRenewDays({});
     void run(reload);
     const changed=()=>{authority.invalidate();lock.current=false;setEntries(null);setBusy(false);if(document.visibilityState==="visible")void run(reload);};
     document.addEventListener("visibilitychange",changed);
@@ -136,8 +137,16 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
           if(current()){setEntries(verified.entries);await resume(verified.hold,current);}
         })}>{e.request.mode==="EARLIER"?"Перенести запись":"Принять время"}</button>
       </li>)}</ul>}
+      {canRenewExpiredSpecificWaitlist(e)&&<div>
+        <label>Новый срок от сегодняшнего дня <select aria-label={entryLabel("Новый срок ожидания",e)} disabled={busy} value={renewDays[e.request.id]??14} onChange={event=>{const days=Number(event.target.value) as SpecificWaitlistDays;if(specificWaitlistDays.includes(days))setRenewDays(previous=>({...previous,[e.request.id]:days}));}}>{specificWaitlistDays.map(days=><option key={days} value={days}>{days} дней</option>)}</select></label>
+        <button type="button" aria-label={entryLabel("Возобновить ожидание",e)} disabled={busy} onClick={()=>void run(async current=>{
+          const result=await renewExpiredSpecificWaitlist(scopedRequest,e,renewDays[e.request.id]??14,current,identity);
+          if(current()){setEntries(result.entries);setNotice("Ожидание возобновлено до "+format(result.entry.request.before)+".");}
+        })}>Возобновить ожидание</button>
+      </div>}
       <button type="button" aria-label={entryLabel(e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание",e)} disabled={busy} onClick={()=>void run(async current=>{const fresh=await withdrawWaitlistPreference(scopedRequest,e.request.id,current,identity);if(current())setEntries(fresh);})}>{e.hold?"Убрать из листа ожидания (запись сохраняется)":"Прекратить ожидание"}</button>
     </article>)}
+    {notice?<p role="status">{notice}</p>:null}
     {error?<p role="alert">{error}</p>:null}
   </section>;
 }
