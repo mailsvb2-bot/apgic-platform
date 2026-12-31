@@ -50,3 +50,20 @@ test("native personal history distinguishes verified refund notice from provider
  assert.throws(()=>mergeHistoryPage(first,page,"other"),/PERSONAL_HISTORY_CHANGED/);
  assert.throws(()=>mergeHistoryPage(first,{...page,identity_id:"123e4567-e89b-42d3-a456-426614174099"},"old"),/SESSION_CHANGED/);
 });
+
+
+test("confirmed feedback reconciles only exact completed history row, leaving pagination intact",async()=>{
+ const {reconcilePersonalCheckIn}=await import("../../../packages/contracts/src/client-personal.ts");
+ const owner="123e4567-e89b-42d3-a456-426614174000",id="123e4567-e89b-42d3-a456-426614174001";
+ const row={booking_id:id,state:"COMPLETED" as const,consultation_state:"COMPLETED" as const,starts_at:"2026-10-12T10:00:00Z",ends_at:"2026-10-12T11:00:00Z",specialist_name:"Specialist",specialist_profession:"PSYCHOLOGIST"};
+ const other={...row,booking_id:"123e4567-e89b-42d3-a456-426614174002",state:"CANCELLED" as const};
+ const view=parseClientPersonalView({identity_id:owner,as_of:"2026-12-24T12:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[other,row],requests:[],next_history_cursor:"older"});
+ const receipt={booking_id:id,progress_code:"UNSURE" as const,match_satisfaction:4,recorded_at:"2026-12-24T12:00:00Z"};
+ const result=reconcilePersonalCheckIn(view,owner,receipt);
+ assert.equal(result.history[1].client_progress,"UNSURE");assert.equal(result.history[1].match_satisfaction,4);
+ assert.equal(result.history[0],view.history[0]);assert.equal(result.next_history_cursor,"older");assert.equal(result.preferences,view.preferences);assert.equal(result.upcoming,view.upcoming);assert.equal(result.requests,view.requests);
+ assert.equal(reconcilePersonalCheckIn(view,"foreign",receipt),view);
+ assert.equal(reconcilePersonalCheckIn(view,owner,{...receipt,booking_id:other.booking_id}),view);
+ assert.equal(reconcilePersonalCheckIn(view,owner,{...receipt,match_satisfaction:6}),view);
+ assert.equal(reconcilePersonalCheckIn(result,owner,{...receipt,match_satisfaction:5}),result);
+});

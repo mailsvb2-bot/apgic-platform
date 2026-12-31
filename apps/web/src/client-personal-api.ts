@@ -1,4 +1,4 @@
-import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,requestPagePath,requireRequestPage, type ClientPersonalPreferences, type ClientPersonalView} from "../../../packages/contracts/src/client-personal";
+import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,requestPagePath,requireRequestPage, type ClientPersonalPreferences, type ClientPersonalView,type ConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal";
 
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn,type PersonalMutationTransport} from "../../../packages/contracts/src/client-personal-mutations";
 
@@ -37,8 +37,8 @@ function mutationFailure(e:unknown):never{
 export async function saveClientPersonalPreferences(identity:string,previous:ClientPersonalPreferences,p:ClientPersonalPreferences):Promise<ClientPersonalPreferences>{
  try{return await saveConfirmedPersonalPreferences(personalMutationTransport,identity,previous,p);}catch(e){mutationFailure(e);}
 }
-export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<void>{
- try{await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
+export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<ConfirmedPersonalCheckIn>{
+ try{return await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
 }
 
 async function upcomingRead(path:string,identity:string,signal?:AbortSignal):Promise<unknown>{

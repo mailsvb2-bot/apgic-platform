@@ -634,6 +634,54 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	}
 	firstCheckInStatus := http.StatusCreated
 	if os.Getenv("APGIC_RUN_PERSONAL_CONFIRMATION_BROWSER") == "1" {
+		// Exercise actual signed pagination with the completed appointment off-page.
+		// These fixtures are canonical, unfunded reservations and cancellations.
+		var specialistID string
+		var originalStart time.Time
+		if e := restarted.db.QueryRowContext(ctx, "SELECT bs.specialist_identity_id::text,b.starts_at FROM bookings b JOIN booking_slots bs ON bs.id=b.slot_id WHERE b.id=$1::uuid", hold.BookingID).Scan(&specialistID, &originalStart); e != nil {
+			t.Fatal(e)
+		}
+		id := func() string {
+			v, e := persistentid.New()
+			if e != nil {
+				t.Fatal(e)
+			}
+			return v
+		}
+		now := time.Now().UTC()
+		if originalStart.Before(now) {
+			originalStart = now
+		}
+		for i := 0; i < 22; i++ {
+			slot, reservation, historical := id(), id(), id()
+			at := originalStart.Add(24*time.Hour + time.Duration(i)*time.Hour)
+			if _, e := restarted.db.ExecContext(ctx, "INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,starts_at,ends_at,exclusive) VALUES($1,$2,'tenant/ci-personal-history',$3,$4,true)", slot, specialistID, at, at.Add(30*time.Minute)); e != nil {
+				t.Fatal(e)
+			}
+			var ok bool
+			var reason string
+			if e := restarted.db.QueryRowContext(ctx, "SELECT acquired,reason_code FROM apgic_acquire_slot_hold($1::uuid,$2::uuid,$3::uuid,$4,$5)", reservation, slot, intent.ClientIdentityID, now.Add(10*time.Minute), now).Scan(&ok, &reason); e != nil || !ok {
+				t.Fatalf("history hold %v %s", e, reason)
+			}
+			if e := restarted.db.QueryRowContext(ctx, "SELECT created,reason_code FROM apgic_create_booking_from_hold($1::uuid,$2::uuid,$3)", historical, reservation, now).Scan(&ok, &reason); e != nil || !ok {
+				t.Fatalf("history booking %v %s", e, reason)
+			}
+			tx, e := restarted.db.BeginTx(ctx, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = tx.ExecContext(ctx, "SELECT id FROM bookings WHERE id=$1::uuid FOR UPDATE", historical); e != nil {
+				tx.Rollback()
+				t.Fatal(e)
+			}
+			if _, e = cancelUnfundedBookingTx(ctx, tx, historical); e != nil {
+				tx.Rollback()
+				t.Fatal(e)
+			}
+			if e = tx.Commit(); e != nil {
+				t.Fatal(e)
+			}
+		}
 		foreignEntry := httptest.NewRecorder()
 		secondAPI.ServeHTTP(foreignEntry, httptest.NewRequest(http.MethodPost, "/v1/help-intents", strings.NewReader(`{"free_text":"synthetic separate owner"}`)))
 		if foreignEntry.Code != http.StatusCreated {

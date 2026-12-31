@@ -1,4 +1,4 @@
-import {parseClientPersonalView,type ClientPersonalPreferences,type ClientPersonalCheckInInput} from "./client-personal.ts";
+import {parseClientPersonalView,type ClientPersonalPreferences,type ClientPersonalCheckInInput,type ConfirmedPersonalCheckIn,personalProgressLabel} from "./client-personal.ts";
 
 type Reply={status:number;ok:boolean;value:unknown};
 export type PersonalMutationTransport=(path:string,init:RequestInit)=>Promise<Reply>;
@@ -42,20 +42,22 @@ export async function saveConfirmedPersonalPreferences(send:PersonalMutationTran
  return exactPreferences(view.preferences,wanted,previous);
 }
 
-function exactCheckIn(value:unknown,input:ClientPersonalCheckInInput){
+function exactCheckIn(value:unknown,input:ClientPersonalCheckInInput):ConfirmedPersonalCheckIn{
  if(!value||typeof value!=="object")throw new PersonalMutationError("INVALID");
  const v=value as ClientPersonalCheckInInput&{recorded_at?:string};
  if(v.booking_id!==input.booking_id||v.progress_code!==input.progress_code||v.match_satisfaction!==input.match_satisfaction||
  typeof v.recorded_at!=="string"||!Number.isFinite(Date.parse(v.recorded_at)))throw new PersonalMutationError("INVALID");
+ return {booking_id:v.booking_id,progress_code:v.progress_code,recorded_at:v.recorded_at,...(v.match_satisfaction===undefined?{}:{match_satisfaction:v.match_satisfaction})};
 }
 export async function recordConfirmedPersonalCheckIn(send:PersonalMutationTransport,identity:string,input:ClientPersonalCheckInInput){
  requireIdentity(identity); requireIdentity(input.booking_id);
+ if(!Object.hasOwn(personalProgressLabel,input.progress_code)||(input.match_satisfaction!==undefined&&(!Number.isInteger(input.match_satisfaction)||input.match_satisfaction<1||input.match_satisfaction>5)))throw new PersonalMutationError("INVALID");
  let response:Reply|undefined;
  try{response=await send("/v1/client/personal/check-ins/confirmed-owner",{method:"POST",redirect:"error",headers:ownerHeader(identity),body:JSON.stringify(input)});}catch{}
  if(response&&response.status<500){
   check(response);
-  try{exactCheckIn(response.value,input);return;}catch{}
+  try{return exactCheckIn(response.value,input);}catch{}
  }
  const read=await send("/v1/client/personal/check-ins/"+encodeURIComponent(input.booking_id)+"/confirmed-owner",{redirect:"error",headers:ownerHeader(identity)});
- check(read);exactCheckIn(read.value,input);
+ check(read);return exactCheckIn(read.value,input);
 }

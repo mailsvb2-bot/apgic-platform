@@ -714,3 +714,40 @@ test("client continues beyond the reservation cap and abandons stale or foreign 
  await expect(page.getByRole("textbox",{name:"Как к вам обращаться"})).toHaveValue("Несохранённое имя");
  expect(continuation).toBe(1);expect(refresh).toBe(1);
 });
+
+test("older history check-in retains exact confirmed row and unrelated unsaved profile draft",async({page})=>{
+  const historical=makeView(true).history[0];
+  const input={booking_id:historical.booking_id,progress_code:"IMPROVED",match_satisfaction:4};
+  let posts=0,reads=0,firstLoads=0;
+  await page.route("**/v1/client/personal**",route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname!=="/v1/client/personal")return route.fallback();
+    const more=url.searchParams.has("history_cursor");if(!more)firstLoads++;
+    const value=makeView(more);
+    const confirmed=more&&posts===1?{...value,history:[{...historical,client_progress:"IMPROVED",match_satisfaction:4},...value.history.slice(1)]}:value;
+    return route.fulfill({status:200,json:confirmed});
+  });
+  await page.route("**/v1/client/personal/check-ins/confirmed-owner",route=>{
+    posts++;expect(route.request().postDataJSON()).toEqual(input);
+    expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);
+    return route.abort("failed");
+  });
+  await page.route("**/v1/client/personal/check-ins/"+historical.booking_id+"/confirmed-owner",route=>{
+    reads++;expect(route.request().method()).toBe("GET");
+    expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);
+    return route.fulfill({json:{...input,recorded_at:"2026-10-12T10:00:02Z",idempotent:true}});
+  });
+  await page.goto("/personal");
+  const name=page.getByRole("textbox",{name:"Как к вам обращаться"});
+  await name.fill("Несохранённый профиль");
+  await page.getByRole("button",{name:"Показать более ранние записи"}).click();
+  const history=page.getByRole("region",{name:"История встреч"});
+  await history.getByRole("combobox",{name:"Самочувствие"}).selectOption("IMPROVED");
+  await history.getByRole("combobox",{name:/^Насколько подошёл специалист/}).selectOption("4");
+  const firstLoadsBeforeSubmit=firstLoads;expect(firstLoadsBeforeSubmit).toBeGreaterThan(0);
+  await history.getByRole("button",{name:"Сохранить оценку"}).click();
+  await expect(history.getByLabel("Ваша оценка")).toContainText("Контакт со специалистом: 4 из 5");
+  await expect(name).toHaveValue("Несохранённый профиль");
+  await expect(history.getByText("Отменённая запись")).toBeVisible();
+  expect(posts).toBe(1);expect(reads).toBe(1);expect(firstLoads).toBe(firstLoadsBeforeSubmit);
+});

@@ -60,6 +60,160 @@ func catalogProductForSpecialist(specialistID string) (catalogProductContext, er
 	}, nil
 }
 
+// A bootstrap owner is resolved once per specialist inside the same transaction.
+// Share locks on its canonical direction and product prevent subsequent slots
+// from using a stale publication/ownership decision while the transaction runs.
+type catalogBootstrapOwner struct {
+	productID string
+	active    bool
+}
+
+func reconcileCatalogSpecialistTx(ctx context.Context, tx *sql.Tx, specialistID, specialistIdentityID string) (catalogBootstrapOwner, error) {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO identities (id) VALUES ($1::uuid) ON CONFLICT (id) DO NOTHING`,
+		specialistIdentityID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist identity %s: %w", specialistID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO identity_roles (identity_id, role_code)
+		 VALUES ($1::uuid, 'SPECIALIST')
+		 ON CONFLICT (identity_id, role_code) DO NOTHING`,
+		specialistIdentityID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist role %s: %w", specialistID, err)
+	}
+	productContext, err := catalogProductForSpecialist(specialistID)
+	if err != nil {
+		return catalogBootstrapOwner{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO organizations (id, name, status)
+		 VALUES ($1::uuid, $2, 'ACTIVE')
+		 ON CONFLICT (id) DO NOTHING`,
+		productContext.organizationID,
+		"Catalog specialist organization",
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist organization %s: %w", specialistID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO organization_memberships (organization_id, identity_id, status)
+		 VALUES ($1::uuid, $2::uuid, 'ACTIVE')
+		 ON CONFLICT (organization_id, identity_id) DO NOTHING`,
+		productContext.organizationID,
+		specialistIdentityID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist organization membership %s: %w", specialistID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO organization_ownerships (organization_id, identity_id, status)
+		 VALUES ($1::uuid, $2::uuid, 'ACTIVE')
+		 ON CONFLICT (organization_id, identity_id) DO NOTHING`,
+		productContext.organizationID,
+		specialistIdentityID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist organization ownership %s: %w", specialistID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO organization_directions (
+			id, organization_id, name, status, direction_type
+		 ) VALUES ($1::uuid, $2::uuid, 'Consultation', 'ACTIVE', 'CONSULTATION')
+		 ON CONFLICT (id) DO NOTHING`,
+		productContext.directionID,
+		productContext.organizationID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap specialist direction %s: %w", specialistID, err)
+	}
+	var directionStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status
+		   FROM organization_directions
+		  WHERE id = $1::uuid
+		    AND organization_id = $2::uuid
+			FOR SHARE`,
+		productContext.directionID,
+		productContext.organizationID,
+	).Scan(&directionStatus); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("read bootstrap specialist direction %s: %w", specialistID, err)
+	}
+	if directionStatus != "ACTIVE" {
+		return catalogBootstrapOwner{}, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO products (
+			id, name, status, published_at, owner_type, owner_id,
+			commercial_owner_ref, revenue_beneficiary_ref, author_refs,
+			organization_direction_id
+		 ) VALUES (
+			$1::uuid, 'Consultation', 'PUBLISHED', CURRENT_TIMESTAMP,
+			'ORGANIZATION', $2::uuid, $3, $4, ARRAY[$5]::text[], $6::uuid
+		 )
+		 ON CONFLICT (id) DO NOTHING`,
+		productContext.productID,
+		productContext.organizationID,
+		productContext.commercialOwnerRef,
+		productContext.beneficiaryRef,
+		productContext.authorRef,
+		productContext.directionID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("bootstrap published specialist product %s: %w", specialistID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE products product
+		    SET name = COALESCE(product.name, 'Consultation'),
+		        status = 'PUBLISHED',
+		        published_at = COALESCE(product.published_at, CURRENT_TIMESTAMP)
+		  WHERE product.id = $1::uuid
+		    AND product.status = 'DRAFT'
+		    AND product.owner_type = 'ORGANIZATION'
+		    AND product.owner_id = $2::uuid
+		    AND product.commercial_owner_ref = $3
+		    AND product.revenue_beneficiary_ref = $4
+		    AND product.author_refs = ARRAY[$5]::text[]
+		    AND product.organization_direction_id = $6::uuid
+		    AND EXISTS (
+		      SELECT 1
+		        FROM organization_directions direction
+		       WHERE direction.id = $6::uuid
+		         AND direction.organization_id = $2::uuid
+		         AND direction.status = 'ACTIVE'
+		    )`,
+		productContext.productID,
+		productContext.organizationID,
+		productContext.commercialOwnerRef,
+		productContext.beneficiaryRef,
+		productContext.authorRef,
+		productContext.directionID,
+	); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("reconcile published specialist product %s: %w", specialistID, err)
+	}
+	var canonicalProductStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status
+		   FROM products
+		  WHERE id = $1::uuid
+		    AND owner_type = 'ORGANIZATION'
+		    AND owner_id = $2::uuid
+		    AND commercial_owner_ref = $3
+		    AND revenue_beneficiary_ref = $4
+		    AND author_refs = ARRAY[$5]::text[]
+		    AND organization_direction_id = $6::uuid
+			FOR SHARE`,
+		productContext.productID,
+		productContext.organizationID,
+		productContext.commercialOwnerRef,
+		productContext.beneficiaryRef,
+		productContext.authorRef,
+		productContext.directionID,
+	).Scan(&canonicalProductStatus); err != nil {
+		return catalogBootstrapOwner{}, fmt.Errorf("verify canonical specialist product %s: %w", specialistID, err)
+	}
+	if canonicalProductStatus != "PUBLISHED" {
+		return catalogBootstrapOwner{}, fmt.Errorf("canonical specialist product %s is not published", specialistID)
+	}
+	return catalogBootstrapOwner{productID: productContext.productID, active: true}, nil
+}
+
 func (c *Checker) BootstrapCatalog(slots []demand.Slot) ([]demand.Slot, error) {
 	if c == nil || c.db == nil {
 		return nil, errors.New("postgres checker is not initialized")
@@ -73,6 +227,7 @@ func (c *Checker) BootstrapCatalog(slots []demand.Slot) ([]demand.Slot, error) {
 	defer tx.Rollback()
 
 	result := make([]demand.Slot, 0, len(slots))
+	owners := make(map[string]catalogBootstrapOwner)
 	for _, slot := range slots {
 		specialistIdentityID, err := catalogSpecialistIdentityUUID(slot.SpecialistID)
 		if err != nil {
@@ -82,152 +237,23 @@ func (c *Checker) BootstrapCatalog(slots []demand.Slot) ([]demand.Slot, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO identities (id) VALUES ($1::uuid) ON CONFLICT (id) DO NOTHING`,
-			specialistIdentityID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist identity %s: %w", slot.SpecialistID, err)
+		owner, resolved := owners[slot.SpecialistID]
+		if !resolved {
+			owner, err = reconcileCatalogSpecialistTx(ctx, tx, slot.SpecialistID, specialistIdentityID)
+			if err != nil {
+				return nil, err
+			}
+			owners[slot.SpecialistID] = owner
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO identity_roles (identity_id, role_code)
-			 VALUES ($1::uuid, 'SPECIALIST')
-			 ON CONFLICT (identity_id, role_code) DO NOTHING`,
-			specialistIdentityID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist role %s: %w", slot.SpecialistID, err)
-		}
-		productContext, err := catalogProductForSpecialist(slot.SpecialistID)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO organizations (id, name, status)
-			 VALUES ($1::uuid, $2, 'ACTIVE')
-			 ON CONFLICT (id) DO NOTHING`,
-			productContext.organizationID,
-			"Catalog specialist organization",
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist organization %s: %w", slot.SpecialistID, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO organization_memberships (organization_id, identity_id, status)
-			 VALUES ($1::uuid, $2::uuid, 'ACTIVE')
-			 ON CONFLICT (organization_id, identity_id) DO NOTHING`,
-			productContext.organizationID,
-			specialistIdentityID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist organization membership %s: %w", slot.SpecialistID, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO organization_ownerships (organization_id, identity_id, status)
-			 VALUES ($1::uuid, $2::uuid, 'ACTIVE')
-			 ON CONFLICT (organization_id, identity_id) DO NOTHING`,
-			productContext.organizationID,
-			specialistIdentityID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist organization ownership %s: %w", slot.SpecialistID, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO organization_directions (
-				id, organization_id, name, status, direction_type
-			 ) VALUES ($1::uuid, $2::uuid, 'Consultation', 'ACTIVE', 'CONSULTATION')
-			 ON CONFLICT (id) DO NOTHING`,
-			productContext.directionID,
-			productContext.organizationID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap specialist direction %s: %w", slot.SpecialistID, err)
-		}
-		var directionStatus string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT status
-			   FROM organization_directions
-			  WHERE id = $1::uuid
-			    AND organization_id = $2::uuid`,
-			productContext.directionID,
-			productContext.organizationID,
-		).Scan(&directionStatus); err != nil {
-			return nil, fmt.Errorf("read bootstrap specialist direction %s: %w", slot.SpecialistID, err)
-		}
-		if directionStatus != "ACTIVE" {
+		if !owner.active {
 			continue
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO products (
-				id, name, status, published_at, owner_type, owner_id,
-				commercial_owner_ref, revenue_beneficiary_ref, author_refs,
-				organization_direction_id
-			 ) VALUES (
-				$1::uuid, 'Consultation', 'PUBLISHED', CURRENT_TIMESTAMP,
-				'ORGANIZATION', $2::uuid, $3, $4, ARRAY[$5]::text[], $6::uuid
-			 )
-			 ON CONFLICT (id) DO NOTHING`,
-			productContext.productID,
-			productContext.organizationID,
-			productContext.commercialOwnerRef,
-			productContext.beneficiaryRef,
-			productContext.authorRef,
-			productContext.directionID,
-		); err != nil {
-			return nil, fmt.Errorf("bootstrap published specialist product %s: %w", slot.SpecialistID, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE products product
-			    SET name = COALESCE(product.name, 'Consultation'),
-			        status = 'PUBLISHED',
-			        published_at = COALESCE(product.published_at, CURRENT_TIMESTAMP)
-			  WHERE product.id = $1::uuid
-			    AND product.status = 'DRAFT'
-			    AND product.owner_type = 'ORGANIZATION'
-			    AND product.owner_id = $2::uuid
-			    AND product.commercial_owner_ref = $3
-			    AND product.revenue_beneficiary_ref = $4
-			    AND product.author_refs = ARRAY[$5]::text[]
-			    AND product.organization_direction_id = $6::uuid
-			    AND EXISTS (
-			      SELECT 1
-			        FROM organization_directions direction
-			       WHERE direction.id = $6::uuid
-			         AND direction.organization_id = $2::uuid
-			         AND direction.status = 'ACTIVE'
-			    )`,
-			productContext.productID,
-			productContext.organizationID,
-			productContext.commercialOwnerRef,
-			productContext.beneficiaryRef,
-			productContext.authorRef,
-			productContext.directionID,
-		); err != nil {
-			return nil, fmt.Errorf("reconcile published specialist product %s: %w", slot.SpecialistID, err)
-		}
-		var canonicalProductStatus string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT status
-			   FROM products
-			  WHERE id = $1::uuid
-			    AND owner_type = 'ORGANIZATION'
-			    AND owner_id = $2::uuid
-			    AND commercial_owner_ref = $3
-			    AND revenue_beneficiary_ref = $4
-			    AND author_refs = ARRAY[$5]::text[]
-			    AND organization_direction_id = $6::uuid`,
-			productContext.productID,
-			productContext.organizationID,
-			productContext.commercialOwnerRef,
-			productContext.beneficiaryRef,
-			productContext.authorRef,
-			productContext.directionID,
-		).Scan(&canonicalProductStatus); err != nil {
-			return nil, fmt.Errorf("verify canonical specialist product %s: %w", slot.SpecialistID, err)
-		}
-		if canonicalProductStatus != "PUBLISHED" {
-			return nil, fmt.Errorf("canonical specialist product %s is not published", slot.SpecialistID)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO booking_slots (
 				id, specialist_identity_id, tenant_scope, starts_at, ends_at, exclusive, product_id
 			) VALUES ($1::uuid, $2::uuid, 'catalog/conformance', $3, $4, $5, $6::uuid)
 			ON CONFLICT (id) DO NOTHING`,
-			slotID, specialistIdentityID, slot.StartsAt, slot.EndsAt, slot.Exclusive, productContext.productID,
+			slotID, specialistIdentityID, slot.StartsAt, slot.EndsAt, slot.Exclusive, owner.productID,
 		); err != nil {
 			return nil, fmt.Errorf("bootstrap slot %s: %w", slot.ID, err)
 		}
@@ -237,7 +263,7 @@ func (c *Checker) BootstrapCatalog(slots []demand.Slot) ([]demand.Slot, error) {
 			  WHERE id = $1::uuid
 			    AND (product_id IS NULL OR product_id = $2::uuid)`,
 			slotID,
-			productContext.productID,
+			owner.productID,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("link bootstrap slot product %s: %w", slot.ID, err)

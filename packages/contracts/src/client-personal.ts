@@ -147,6 +147,19 @@ export type ClientPersonalCheckInInput = {
   progress_code: "IMPROVED" | "UNCHANGED" | "WORSE" | "UNSURE";
   match_satisfaction?: number;
 };
+export type ConfirmedPersonalCheckIn = ClientPersonalCheckInInput & {recorded_at:string};
+
+// The signed immutable receipt owns these two feedback fields only. Preserve
+// the current history anchor, loaded rows, unrelated preferences and requests.
+export function reconcilePersonalCheckIn(view:ClientPersonalView,identity:string,receipt:ConfirmedPersonalCheckIn):ClientPersonalView {
+ if(view.identity_id!==identity||!validConsultationBookingID(receipt.booking_id)||!progressStates.has(receipt.progress_code)||
+  !Number.isFinite(Date.parse(receipt.recorded_at))||(receipt.match_satisfaction!==undefined&&(!Number.isInteger(receipt.match_satisfaction)||receipt.match_satisfaction<1||receipt.match_satisfaction>5)))return view;
+ const found=view.history.find(row=>row.booking_id===receipt.booking_id&&row.state==="COMPLETED"&&row.consultation_state==="COMPLETED");
+ if(!found||found.client_progress!==undefined||found.match_satisfaction!==undefined)return view;
+ return {...view,history:view.history.map(row=>row===found?{...row,client_progress:receipt.progress_code,
+  ...(receipt.match_satisfaction===undefined?{}:{match_satisfaction:receipt.match_satisfaction})}:row)};
+}
+
 export type ClientPersonalCheckIn = ClientPersonalCheckInInput & {
   recorded_at: string;
   idempotent: boolean;
