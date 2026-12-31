@@ -1,3 +1,4 @@
+import {readAcademyCatalogPage} from "../../../packages/contracts/src/academy-public-catalog.ts";
 import {bankUUID,bankPaymentURL,bankOrderDetailPath,requireBankHistory,requireBankStatus,confirmPurchasedEnrollment,type PurchasedEnrollment,type BankHistory,type BankStatus,type BankRedirect} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 import {academyReadWithDeadline,AcademyAccessError,academySessionRejected} from "./mobile-academy-session.ts";
@@ -31,7 +32,13 @@ export async function openNativePurchasedCourse(request:Request,order:string,cou
  if(!row)throw Error("Доступ по исходной покупке не подтверждён.");
  return confirmPurchasedEnrollment(row,course,identity,current,
   input=>academyReadWithDeadline(signal=>request(input.path,"POST",input.body,input.headers,signal),15000),
-  (path,headers)=>academyReadWithDeadline(signal=>request(path,"GET",undefined,headers,signal),10000));
+  (path,headers)=>academyReadWithDeadline(signal=>request(path,"GET",undefined,headers,signal),10000),
+  async()=>{
+   const page=await readAcademyCatalogPage<{id:string;version_id:string;access_mode?:string}>(path=>academyReadWithDeadline(signal=>request(path,"GET",undefined,undefined,signal),10000),{selected:course});
+   const selected=page.courses[0];
+   if(!selected||selected.id!==course||selected.access_mode!=="PAID"||!bankUUID.test(selected.version_id))throw Error("Выбранная версия курса недоступна.");
+   return selected.version_id;
+  });
 }
 export type NativePurchaseOutcome={history:BankHistory;status:BankStatus|null;redirect?:string};
 export async function nativeCoursePurchase(request:Request,course:string,readOnly:boolean,current:()=>boolean,expectedIdentity?:string|null,expectedOrder?:string):Promise<NativePurchaseOutcome|null>{

@@ -367,6 +367,7 @@ export interface AcademyPurchasedEnrollment {
 export interface AcademyPurchasedEnrollmentRequest {
   entitlement_id: string;
   order_id: string;
+  version_id?: string;
 }
 
 export interface AcademySellerBankHistory {

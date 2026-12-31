@@ -1042,7 +1042,7 @@ paths:
   /v1/academy/courses/{courseID}/enroll-purchase:
     get:
       operationId: readAcademyExactPurchasedEnrollment
-      description: Read an existing enrollment after an ambiguous acknowledgement. Never creates an enrollment or grants access.
+      description: Read an existing historical enrollment by exact original order and entitlement, optionally exact version. Ambiguous multiple versions fail closed. Never creates an enrollment or grants access.
       security:
         - ClientSession: []
       parameters:
@@ -1050,6 +1050,7 @@ paths:
         - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
         - { name: order_id, in: query, required: true, schema: { type: string, format: uuid } }
         - { name: entitlement_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: version_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Existing exact active enrollment; private no-store.
@@ -1065,7 +1066,7 @@ paths:
         '503': { description: Canonical owner unavailable }
     post:
       operationId: enrollAcademyExactPurchasedCourse
-      description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.
+      description: Open the existing historical enrollment or enroll in an explicitly selected current version when no prior enrollment exists. Legacy clients may omit version_id; prior enrollment is always recovered first. No checkout or other entitlement fallback.
       security:
         - ClientSession: []
       parameters:
@@ -6232,6 +6233,7 @@ components:
       properties:
         order_id: { type: string, format: uuid }
         entitlement_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid, description: Selected current version for first enrollment or exact historical version }
     AcademyPurchasedEnrollment:
       type: object
       required: [id, identity_id, version_id, entitlement_id, state, access_state, enrolled_at]

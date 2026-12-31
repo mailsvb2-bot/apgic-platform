@@ -630,7 +630,26 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement, e
 			return academy.Enrollment{}, err
 		}
 	}
-	if expectedVersion != "" {
+	if orderID != "" {
+		historical, e := academyHistoricalPurchasedEnrollment(ctx, tx, actor, courseID, orderID, expectedEntitlement, expectedVersion)
+		if readOnly || !errors.Is(e, academy.ErrNotFound) {
+			return historical, e
+		}
+		if expectedVersion != "" {
+			// A selected newer version is not permission to overwrite or replace an
+			// already confirmed original purchase. Explicit historical recovery uses GET.
+			if _, e = academyHistoricalPurchasedEnrollment(ctx, tx, actor, courseID, orderID, expectedEntitlement, ""); !errors.Is(e, academy.ErrNotFound) {
+				if e == nil || errors.Is(e, academy.ErrConflict) {
+					return academy.Enrollment{}, academy.ErrConflict
+				}
+				return academy.Enrollment{}, e
+			}
+			if e = academyRequireCurrentPurchasedVersion(ctx, tx, courseID, expectedVersion); e != nil {
+				return academy.Enrollment{}, e
+			}
+		}
+	}
+	if expectedVersion != "" && orderID == "" {
 		// Course publication, offer changes and new-version creation all lock this
 		// canonical course row. Read the selected latest version only afterwards.
 		var allowed bool
@@ -741,7 +760,7 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement, e
 	var versionID, entitlementID string
 	query := `SELECT v.id::text,t.id::text ` + academyVerifiedEnrollmentFrom + ` AND c.id=$2::uuid`
 	args := []any{actor, courseID}
-	if expectedVersion != "" {
+	if expectedVersion != "" && orderID == "" {
 		query += ` AND v.id=$3::uuid AND t.kind='FREE' AND terms.access_mode='FREE' AND terms.price_minor=0`
 		args = append(args, expectedVersion)
 	}
@@ -757,6 +776,10 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement, e
  AND capture.verification_id=t.verification_id AND pa.state='SUCCEEDED'
  AND coalesce(refund.state,'') NOT IN ('REQUESTED','SENT','PENDING','AMBIGUOUS','SUCCEEDED'))`
 		args = append(args, orderID, expectedEntitlement)
+		if expectedVersion != "" {
+			query += ` AND v.id=$5::uuid`
+			args = append(args, expectedVersion)
+		}
 	}
 	query += ` ORDER BY v.version_no DESC LIMIT 1`
 	if (orderID != "" || expectedVersion != "") && !readOnly {

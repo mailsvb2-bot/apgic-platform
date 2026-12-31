@@ -409,6 +409,7 @@ export default function AcademyPage(){
    });
  },[course,editorStep,view,invalidateIdentityViews,invalidateProjection,refresh]);
  function linkedOrder(courseID:string):string|null{
+  if(typeof window==="undefined")return null;
   const selected=new URLSearchParams(window.location.search).get("course-order");
   return selected&&bankUUID.test(selected)&&window.location.hash==="#course-"+courseID?selected:null;
  }
@@ -1154,7 +1155,7 @@ export default function AcademyPage(){
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
        {c.access_mode==="PAID"&&<p><strong>{((c.price_minor||0)/100).toLocaleString("ru-RU")} ₽</strong> — платный курс специалиста.</p>}
-       {c.access_mode==="FREE"?<button type="button" disabled={busy||freePending!==null} onClick={()=>void startFreeEnrollment(c)}>Начать бесплатно</button>:
+       {c.access_mode==="FREE"&&!linkedOrder(c.id)?<button type="button" disabled={busy||freePending!==null} onClick={()=>void startFreeEnrollment(c)}>Начать бесплатно</button>:
         academyCanRequestEnrollment(c,verifiedCourseIDs)?
          <button type="button" disabled={busy} onClick={()=>void act(
          async()=>{const order=linkedOrder(c.id);if(order){
@@ -1164,7 +1165,8 @@ export default function AcademyPage(){
           if(!current())throw new Error("Проверка покупки прервана. Откройте актуальный заказ повторно.");
           const enrollment=await confirmPurchasedEnrollment(detail,c.id,owner.identity_id,current,
            input=>api<unknown>(input.path,input.body,input.headers,AbortSignal.timeout(15000)),
-           (path,headers)=>api<unknown>(path,undefined,headers));
+           (path,headers)=>api<unknown>(path,undefined,headers),
+           async()=>{if(c.access_mode!=="PAID")throw Error("Выбранная версия курса недоступна.");return c.version_id;});
           if(!enrollment||!current())throw new Error("Состояние покупки изменилось. Проверьте раздел «Моё обучение».");
           return enrollment;
          }return api<Enrollment>(`/v1/academy/courses/${c.id}/enroll`,{});},
