@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {organizerPagePath,requireOrganizerPage,firstOrganizerPosition,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,requireOrganizerAttendance,organizerAttendanceLines,requireOrganizerAttendanceSync} from "../../../packages/contracts/src/live-organizer-page.ts";
+import {organizerPagePath,requireOrganizerPage,firstOrganizerPosition,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,requireOrganizerAttendance,organizerAttendanceLines,requireOrganizerAttendanceSync,requireOrganizerCreatedDraft} from "../../../packages/contracts/src/live-organizer-page.ts";
 const owner="10000000-0000-0000-0000-000000000001",org="20000000-0000-0000-0000-000000000001",other="20000000-0000-0000-0000-000000000002";
 const events=Array.from({length:50},(_,i)=>({id:"30000000-0000-0000-0000-"+String(i+1).padStart(12,"0"),organization_id:org,starts_at:"2030-01-01T10:00:00Z"}));
 const page={identity_id:owner,organization_id:org,page_limit:50,events,next_cursor:events[49].id};
@@ -57,4 +57,12 @@ test("owner attendance never divides historical media evidence by current active
  assert.equal(organizerAttendanceLines(requireOrganizerAttendance(unknown,record.event_id))[0],"Подтверждённых данных об участии пока нет.");
  assert.throws(()=>requireOrganizerAttendanceSync({registered:0,provider_verified_attendees:1}));
  assert.equal(requireOrganizerAttendanceSync({registered:2,provider_verified_attendees:1}).provider_verified_attendees,1);
+});
+
+
+test("draft receipt binds normalized exact fields and canonical selected ID",()=>{
+ const input={title:"  Synthetic draft  ",description:" details ",format:"GROUP" as const,starts_at:"2030-01-01T10:00:00Z",ends_at:"2030-01-01T11:00:00Z",capacity:25,currency:"RUB" as const,price_minor:0};
+ const stored={...input,title:input.title.trim(),description:input.description.trim(),organization_id:org,id:events[0].id,state:"DRAFT"};
+ assert.equal(requireOrganizerCreatedDraft(stored,input,org,stored.id),stored);
+ for(const row of [{...stored,title:"Different draft"},{...stored,description:"changed"},{...stored,capacity:26},{...stored,ends_at:"2030-01-01T12:00:00Z"},{...stored,state:"PUBLISHED"}])assert.throws(()=>requireOrganizerCreatedDraft(row,input,org,stored.id));
 });

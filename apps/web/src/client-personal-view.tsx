@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  personalDateTime,personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,type ConfirmedPersonalCheckIn,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -20,10 +20,6 @@ import {BookingNoticesView} from "./booking-notices";
 import {AIPackageHistoryView} from "./ai-package-history";
 import type {RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request";
 
-function formatDate(iso:string,zone:string) {
-  try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
-  catch{return new Date(iso).toLocaleString("ru-RU");}
-}
 function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:string,booking:ClientPersonalBooking,onSaved:(receipt:ConfirmedPersonalCheckIn)=>void,onSessionLost:()=>void}){
   const [progress,setProgress]=useState<ClientPersonalCheckInInput["progress_code"]>("UNSURE");
   const [rating,setRating]=useState("");
@@ -75,7 +71,7 @@ function BookingList({identity,items,zone,onSaved,onSessionLost,onRescheduled,on
       <div><strong>{item.specialist_name}</strong>
         {item.specialist_profession?<span> · {item.specialist_profession}</span>:null}
       </div>
-      <div><time dateTime={item.starts_at}>{formatDate(item.starts_at,zone)}</time>
+      <div>Начало: <time dateTime={item.starts_at}>{personalDateTime(item.starts_at,zone)}</time><br/>Окончание: <time dateTime={item.ends_at}>{personalDateTime(item.ends_at,zone)}</time>
         <span className="personal-state">{personalBookingLabel[item.state]}</span>
       </div>
       {item.consultation_state?<p>Консультация: {personalConsultationLabel[item.consultation_state]}</p>:null}
@@ -265,7 +261,7 @@ export default function ClientPersonalView(){
           {!data.requests.length?<p className="personal-muted">Ваши запросы появятся здесь после первого обращения.</p>:
           <ul className="personal-request-list">{data.requests.map(x=><li key={x.id}>
             <strong>{x.state==="CONFIRMED"?"Подтверждённый запрос":"Черновик запроса"}</strong>
-            <span>{formatDate(x.created_at,data.preferences.time_zone)}</span>
+            <span>{personalDateTime(x.created_at,data.preferences.time_zone)}</span>
             <p>{x.topics.length?x.topics.join(" · "):"Темы ещё не подтверждены"}</p>
           </li>)}</ul>}
           {(data.next_request_cursor||(!requestsChecked&&data.requests.length>=10))&&<button type="button" disabled={loadingMore} onClick={()=>void loadMoreRequests()}>{loadingMore?"Загружаем…":data.next_request_cursor?"Показать более ранние запросы":"Проверить все запросы"}</button>}
@@ -277,7 +273,7 @@ export default function ClientPersonalView(){
         <nav aria-label="Категории покупок">
           <a href="#purchase-consultations">Консультации</a>{" · "}<a href="#purchase-academy">Курсы</a>{" · "}<a href="#purchase-live">Мероприятия</a>{" · "}<a href="#purchase-subscriptions">Подписки</a>{" · "}<a href="#purchase-ai">Пакеты ИИ</a>
         </nav>
-        <div id="purchase-consultations"><ConsultationPurchaseHistory key={data.identity_id+":consultation-purchases"} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
+        <div id="purchase-consultations"><ConsultationPurchaseHistory key={data.identity_id+":consultation-purchases"} expectedIdentity={data.identity_id} zone={data.preferences.time_zone} onSessionLost={revokeSession}/></div>
         <div id="purchase-academy"><AcademyPurchaseHistory key={`purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
         <div id="purchase-live"><LiveEventPurchaseHistoryView key={`live-event-purchases-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
         <div id="purchase-subscriptions"><StoreSubscriptionHistoryView key={`subscriptions-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/></div>
@@ -285,7 +281,7 @@ export default function ClientPersonalView(){
       </section>
       <BookingNoticesView key={data.identity_id+":booking-notices"} expectedIdentity={data.identity_id} role="CLIENT" onSessionLost={revokeSession}/>
       <LiveEventPurchaseHistoryView free key={`free-live-event-registrations-${data.identity_id}`} expectedIdentity={data.identity_id} onSessionLost={revokeSession}/>
-      <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
+      <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <ReservationWithdrawalPanel expectedIdentity={data.identity_id} key={data.identity_id+":reservations"} onChanged={r=>{if(r.booking_materialized)void reload()}}/>
       <ClientWaitlist key={data.identity_id} identity={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
       <section className="personal-section" id="personal-history" aria-labelledby="personal-history-heading">

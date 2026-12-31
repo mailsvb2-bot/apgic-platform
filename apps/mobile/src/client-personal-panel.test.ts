@@ -67,3 +67,16 @@ test("confirmed feedback reconciles only exact completed history row, leaving pa
  assert.equal(reconcilePersonalCheckIn(view,owner,{...receipt,match_satisfaction:6}),view);
  assert.equal(reconcilePersonalCheckIn(result,owner,{...receipt,match_satisfaction:5}),result);
 });
+
+
+test("personal appointment chronology uses the confirmed profile zone and distinguishes repeated DST hours",async()=>{
+ const {personalDateTime}=await import("../../../packages/contracts/src/client-personal.ts");
+ const first=personalDateTime("2027-10-31T00:30:00Z","Europe/Amsterdam"),second=personalDateTime("2027-10-31T01:30:00Z","Europe/Amsterdam");
+ assert.match(first,/02:30.*Europe\/Amsterdam, GMT\+02:00/);
+ assert.match(second,/02:30.*Europe\/Amsterdam, GMT\+01:00/);
+ assert.notEqual(first,second);
+ assert.match(personalDateTime("2027-10-31T01:50:00Z","Europe/Amsterdam"),/02:50.*GMT\+01:00/);
+ assert.match(personalDateTime("2027-10-31T01:30:00Z","Europe/Moscow"),/04:30.*GMT\+03:00/);
+ assert.equal(personalDateTime("2027-10-31T01:30:00Z","not-a-zone"),"2027-10-31 01:30 (UTC)");
+ assert.equal(personalDateTime("invalid","Europe/Amsterdam"),"Дата и время не подтверждены");
+});

@@ -751,3 +751,29 @@ test("older history check-in retains exact confirmed row and unrelated unsaved p
   await expect(history.getByText("Отменённая запись")).toBeVisible();
   expect(posts).toBe(1);expect(reads).toBe(1);expect(firstLoads).toBe(firstLoadsBeforeSubmit);
 });
+
+test("consultation order and preparation readbacks use saved zone, never device time",async({page})=>{
+ const profile={...makeView(),preferences:{display_name:"Анна",locale:"ru",time_zone:"Europe/Amsterdam"}};
+ await page.route("**/v1/client/personal",route=>route.fulfill({json:profile}));
+ const orderCreated="2027-10-31T00:30:00Z",starts="2027-10-31T01:30:00Z",ends="2027-10-31T01:50:00Z";
+ const order={booking_id:booking,order_id:"123e4567-e89b-42d3-a456-426614174017",order_created_at:orderCreated,state:"PENDING_PAYMENT",starts_at:starts,ends_at:ends,specialist_name:"Ирина Тестовая",specialist_profession:"PSYCHOLOGIST",
+  consultation_purchase:{amount_minor:10000,currency:"RUB",attempt_state:"NOT_STARTED",payment_verified:false,refund_state:"NOT_REQUESTED",requires_reconciliation:false}};
+ await page.route("**/v1/client/personal/consultation-purchases?**",route=>{expect(route.request().method()).toBe("GET");return route.fulfill({json:{identity_id:identity,observed_at:ends,items:[order]}})});
+ const blocked="BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+ const terms={id:"123e4567-e89b-42d3-a456-426614174050",product_id:"123e4567-e89b-42d3-a456-426614174051",product_name:"Пять встреч",specialist_offer_id:"123e4567-e89b-42d3-a456-426614174052",service_name:"Консультация",revision:1,session_units:5,validity_days:90,amount_minor:825000,currency:"RUB",created_at:orderCreated,eligible:true,planned_unit_amounts_minor:[150000,160000,170000,170000,175000]};
+ const prep={id:"123e4567-e89b-42d3-a456-426614174053",identity_id:identity,terms,state:"PREPARED",expires_at:starts,checkout_state:blocked,order_created:false,service_access:false};
+ await page.route("**/v1/client/personal/consultation-packages",route=>{expect(route.request().method()).toBe("GET");return route.fulfill({json:{identity_id:identity,checkout_state:blocked,offers:[terms],preparations:[prep],current_preparations:[prep]}})});
+ const writes:string[]=[];page.on("request",r=>{if(r.method()!=="GET"&&new URL(r.url()).pathname.startsWith("/v1/"))writes.push(r.url())});
+ await page.goto("/personal");
+ const purchases=page.getByRole("region",{name:"Мои заказы консультаций"});
+ await purchases.getByRole("button",{name:"Проверить заказы консультаций"}).click();
+ const created=purchases.locator('time[datetime="'+orderCreated+'"]'),begin=purchases.locator('time[datetime="'+starts+'"]'),end=purchases.locator('time[datetime="'+ends+'"]');
+ await expect(created).toContainText(/02:30.*Europe\/Amsterdam, GMT\+02:00/);
+ await expect(begin).toContainText(/02:30.*Europe\/Amsterdam, GMT\+01:00/);
+ await expect(end).toContainText(/02:50.*Europe\/Amsterdam, GMT\+01:00/);
+ await expect(purchases.getByText("Оплата не начата")).toBeVisible();
+ const packages=page.getByRole("region",{name:"Пакеты консультаций",exact:true});
+ await packages.getByRole("button",{name:"Проверить пакеты консультаций"}).click();
+ await expect(packages.getByText(/До .*02:30.*Europe\/Amsterdam, GMT\+01:00.*заказ и запись не созданы/)).toBeVisible();
+ expect(writes).toEqual([]);
+});

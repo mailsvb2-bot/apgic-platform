@@ -584,6 +584,7 @@ jobs:
             psql -h 127.0.0.1 -U apgic -d apgic_personal_requests_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           (cd backend && go test ./internal/httpapi -run '^TestClientPersonalRequestHistoryPostgres$' -count=1 -v)
+          (cd backend && APGIC_PERSONAL_CHRONOLOGY_TEST_DATABASE_URL="$APGIC_PERSONAL_TEST_DATABASE_URL" go test ./internal/httpapi -run '^TestClientPersonalAppointmentChronologyPostgres$' -count=1 -v)
       - name: Prove R4 revenue convergence (provider-executed, non-custodial, reconciled)
         working-directory: backend
         env:
@@ -906,10 +907,13 @@ jobs:
             psql -h 127.0.0.1 -U apgic -d apgic_organizer_lifecycle_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           cd backend
-          go test ./internal/runtimepostgres -run '^TestLiveOrganizerLifecycleLostAckPostgres$' -count=1 -v | tee "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          go test ./internal/runtimepostgres -run '^(TestLiveOrganizerLifecycleLostAckPostgres|TestLiveOrganizerDraftReceiptPostgres)$' -count=1 -v | tee "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
           grep -q '^--- PASS: TestLiveOrganizerLifecycleLostAckPostgres ' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
           grep -q 'REAL_WEB_FREE_ORGANIZER_LIFECYCLE_LOST_ACK_OK 390' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
           grep -q 'REAL_WEB_FREE_ORGANIZER_LIFECYCLE_LOST_ACK_OK 1440' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q '^--- PASS: TestLiveOrganizerDraftReceiptPostgres ' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q 'REAL_WEB_ORGANIZER_DRAFT_RECEIPT_OK 390' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q 'REAL_WEB_ORGANIZER_DRAFT_RECEIPT_OK 1440' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
       - name: Prove signed organization account isolation and historical learner access
         shell: bash
         env:

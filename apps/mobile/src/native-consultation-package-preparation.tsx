@@ -1,10 +1,11 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
+import {personalDateTime} from "../../../packages/contracts/src/client-personal.ts";
 import type {ConsultationPackageView,ConsultationPackageTerms,ConsultationPackagePreparation} from "../../../packages/contracts/src/generated/apgic-v1.ts";
 import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePlanningLabel,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation,consultationPackagePagePath,consultationPackageVisiblePreparations,consultationPackageOfferPrepared,type ConsultationPackagePage} from "../../../packages/contracts/src/consultation-package.ts";
 import {readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 
-export default function NativeConsultationPackagePreparation({baseURL,sessionCookie,identity,onSessionLost}:PersonalSession&{identity:string;onSessionLost:()=>void}){
+export default function NativeConsultationPackagePreparation({baseURL,sessionCookie,identity,zone,onSessionLost}:PersonalSession&{identity:string;zone:string;onSessionLost:()=>void}){
  const [view,setView]=useState<ConsultationPackageView|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const active=useRef<AbortController|null>(null),opened=useRef(false),keys=useRef(new Map<string,string>()),page=useRef<ConsultationPackagePage>({});
  const clear=useCallback(()=>{active.current?.abort();active.current=null;setView(null);setBusy(false);},[]);
@@ -51,7 +52,7 @@ export default function NativeConsultationPackagePreparation({baseURL,sessionCoo
   {view?<><Text>Подтверждённые условия предложения</Text>{!view.offers.length?<Text>Нет настроенных предложений.</Text>:view.offers.map(t=><View key={t.id} style={{gap:4}}><Text>{t.product_name}</Text><Text>{t.service_name}: {consultationPackagePresentation(t)} · {consultationPackagePlanningLabel(t)}</Text>{button("Подготовить без оплаты: "+t.product_name,()=>void load({terms:t}),busy||consultationPackageOfferPrepared(view,t.product_id))}</View>)}
    {view.next_offer_cursor?button("Следующие предложения",()=>{void load(undefined,{...page.current,offer:view.next_offer_cursor});},busy):null}
    {page.current.offer?button("Первые предложения",()=>{void load(undefined,{...page.current,offer:undefined});},busy):null}
-   <Text>Моя подготовка</Text>{!consultationPackageVisiblePreparations(view).length?<Text>Нет сохранённых подготовок.</Text>:consultationPackageVisiblePreparations(view).map(p=><View key={p.id} style={{gap:4}}><Text>{p.terms.product_name}</Text><Text>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</Text><Text>Заказ и запись не созданы.</Text>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?button("Отменить подготовку: "+p.terms.product_name,()=>void load({cancel:p}),busy):null}</View>)}
+   <Text>Моя подготовка</Text>{!consultationPackageVisiblePreparations(view).length?<Text>Нет сохранённых подготовок.</Text>:consultationPackageVisiblePreparations(view).map(p=><View key={p.id} style={{gap:4}}><Text>{p.terms.product_name}</Text><Text>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</Text><Text>До {personalDateTime(p.expires_at,zone)} · заказ и запись не созданы.</Text>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?button("Отменить подготовку: "+p.terms.product_name,()=>void load({cancel:p}),busy):null}</View>)}
    {view.next_preparation_cursor?button("Более ранняя подготовка",()=>{void load(undefined,{...page.current,preparation:view.next_preparation_cursor});},busy):null}
    {page.current.preparation?button("Последняя подготовка",()=>{void load(undefined,{...page.current,preparation:undefined});},busy):null}</>:null}
  </View>;

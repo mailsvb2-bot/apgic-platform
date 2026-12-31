@@ -1,7 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
-import {consultationPurchasesPath,requireConsultationPurchasePage,consultationPurchaseSummary,personalBookingLabel,type ConsultationPurchasePage} from "../../../packages/contracts/src/client-personal";
-export default function ConsultationPurchaseHistory({expectedIdentity,onSessionLost}:{expectedIdentity:string;onSessionLost:()=>void}){
+import {personalDateTime,consultationPurchasesPath,requireConsultationPurchasePage,consultationPurchaseSummary,personalBookingLabel,type ConsultationPurchasePage} from "../../../packages/contracts/src/client-personal";
+export default function ConsultationPurchaseHistory({expectedIdentity,zone,onSessionLost}:{expectedIdentity:string;zone:string;onSessionLost:()=>void}){
  const [page,setPage]=useState<ConsultationPurchasePage|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const opened=useRef(false),cursors=useRef([""]),active=useRef<AbortController|null>(null);
  const clear=useCallback(()=>{active.current?.abort();active.current=null;setPage(null);setBusy(false);},[]);
@@ -37,11 +37,11 @@ export default function ConsultationPurchaseHistory({expectedIdentity,onSessionL
   <button type="button" disabled={busy} onClick={()=>{opened.current=true;cursors.current=[""];void load();}}>{busy?"Проверяем…":"Проверить заказы консультаций"}</button>
   {error&&<p role="alert">{error}</p>}
   {page&&<>
-   <p role="status">Проверено в APGIC: {new Date(page.observed_at).toLocaleString("ru-RU")}</p>
+   <p role="status">Проверено в APGIC: {personalDateTime(page.observed_at,zone)}</p>
    {page.items.length===0?<p>Заказов консультаций нет.</p>:<ul>{page.items.map(row=><li key={row.order_id}>
     <h3>{row.specialist_name}</h3>
-    <p>Заказ оформлен: <time dateTime={row.order_created_at}>{new Date(row.order_created_at).toLocaleString("ru-RU")}</time></p>
-    <p>Запись: <time dateTime={row.starts_at}>{new Date(row.starts_at).toLocaleString("ru-RU")}</time>. {personalBookingLabel[row.state]}.</p>
+    <p>Заказ оформлен: <time dateTime={row.order_created_at}>{personalDateTime(row.order_created_at,zone)}</time></p>
+    <p>Запись: <time dateTime={row.starts_at}>{personalDateTime(row.starts_at,zone)}</time> — <time dateTime={row.ends_at}>{personalDateTime(row.ends_at,zone)}</time>. {personalBookingLabel[row.state]}.</p>
     {consultationPurchaseSummary(row.consultation_purchase).map(line=><p key={line}>{line}</p>)}
     <a href={"/bookings/"+encodeURIComponent(row.booking_id)}>Открыть исходную запись</a>
    </li>)}</ul>}

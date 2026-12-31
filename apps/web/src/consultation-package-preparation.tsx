@@ -1,9 +1,10 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
+import {personalDateTime} from "../../../packages/contracts/src/client-personal";
 import type {ConsultationPackageView,ConsultationPackageTerms,ConsultationPackagePreparation} from "../../../packages/contracts/src/generated/apgic-v1";
 import {consultationPackagePath,consultationPackageReadback,consultationPackageMessage,consultationPackagePlanningLabel,consultationPackagePresentation,consultationPackagePreparationLabel,consultationPackageIdempotencyKey,requireConsultationPackagePreparation,consultationPackagePagePath,consultationPackageVisiblePreparations,consultationPackageOfferPrepared,type ConsultationPackagePage} from "../../../packages/contracts/src/consultation-package";
 
-export function ConsultationPackagePreparationView({identity,onSessionLost}:{identity:string;onSessionLost:()=>void}){
+export function ConsultationPackagePreparationView({identity,zone,onSessionLost}:{identity:string;zone:string;onSessionLost:()=>void}){
  const [view,setView]=useState<ConsultationPackageView|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const active=useRef<AbortController|null>(null),opened=useRef(false),keys=useRef(new Map<string,string>()),page=useRef<ConsultationPackagePage>({});
  const clear=useCallback(()=>{active.current?.abort();active.current=null;setView(null);setBusy(false);},[]);
@@ -54,7 +55,7 @@ export function ConsultationPackagePreparationView({identity,onSessionLost}:{ide
    <button type="button" disabled={busy||consultationPackageOfferPrepared(view,t.product_id)} onClick={()=>void load({terms:t})}>Подготовить без оплаты: {t.product_name}</button></li>)}</ul>}
    {view.next_offer_cursor&&<button type="button" disabled={busy} onClick={()=>{void load(undefined,{...page.current,offer:view.next_offer_cursor});}}>Следующие предложения</button>}
    {page.current.offer&&<button type="button" disabled={busy} onClick={()=>{void load(undefined,{...page.current,offer:undefined});}}>Первые предложения</button>}
-   <h3>Моя подготовка</h3>{!consultationPackageVisiblePreparations(view).length?<p>Нет сохранённых подготовок.</p>:<ul>{consultationPackageVisiblePreparations(view).map(p=><li key={p.id}><strong>{p.terms.product_name}</strong><p>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</p><p>До {new Date(p.expires_at).toLocaleString("ru-RU")} · заказ и запись не созданы.</p>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?<button type="button" disabled={busy} onClick={()=>void load({cancel:p})}>Отменить подготовку: {p.terms.product_name}</button>:null}</li>)}</ul>}
+   <h3>Моя подготовка</h3>{!consultationPackageVisiblePreparations(view).length?<p>Нет сохранённых подготовок.</p>:<ul>{consultationPackageVisiblePreparations(view).map(p=><li key={p.id}><strong>{p.terms.product_name}</strong><p>{consultationPackagePreparationLabel[p.state]} · {consultationPackagePresentation(p.terms)} · {consultationPackagePlanningLabel(p.terms)}</p><p>До {personalDateTime(p.expires_at,zone)} · заказ и запись не созданы.</p>{["PREPARED","STALE_TERMS","BLOCKED"].includes(p.state)?<button type="button" disabled={busy} onClick={()=>void load({cancel:p})}>Отменить подготовку: {p.terms.product_name}</button>:null}</li>)}</ul>}
    {view.next_preparation_cursor&&<button type="button" disabled={busy} onClick={()=>{void load(undefined,{...page.current,preparation:view.next_preparation_cursor});}}>Более ранняя подготовка</button>}
    {page.current.preparation&&<button type="button" disabled={busy} onClick={()=>{void load(undefined,{...page.current,preparation:undefined});}}>Последняя подготовка</button>}</>}
  </section>;

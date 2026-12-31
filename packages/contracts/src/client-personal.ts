@@ -7,6 +7,21 @@ export type ClientPersonalPreferences = {
   time_zone: string;
   updated_at?: string;
 };
+// A personal cabinet uses the confirmed profile zone, not the browser/device
+// zone. Include the UTC offset so a repeated DST wall-clock hour is unambiguous.
+// On an older runtime or invalid legacy zone, explicitly show UTC; never imply
+// the device-local clock represents a confirmed profile zone.
+export function personalDateTime(iso:string,zone:string):string {
+ const date=new Date(iso);
+ if(!Number.isFinite(date.getTime()))return "Дата и время не подтверждены";
+ try {
+  if(!zone.trim())throw Error("missing zone");
+  const format=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone});
+  const offset=new Intl.DateTimeFormat("en-GB",{timeZone:zone,timeZoneName:"longOffset"}).formatToParts(date).find(part=>part.type==="timeZoneName")?.value;
+  if(!offset)throw Error("missing offset");
+  return `${format.format(date)} (${zone}, ${offset})`;
+ }catch{return `${date.toISOString().slice(0,16).replace("T"," ")} (UTC)`;}
+}
 const purchaseAttemptStates = ["NOT_STARTED","CREATED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"] as const;
 const purchaseRefundStates = ["NOT_REQUESTED","REQUESTED","SENT","PENDING","SUCCEEDED","FAILED_TERMINAL","AMBIGUOUS"] as const;
 export type ConsultationPurchase = {
