@@ -12,7 +12,7 @@ import (
 // entitlement gate as learner access. Historical enrollments and graded work
 // remain counted, but revoked enrollment cannot inflate active access or the
 // instructor's pending grading queue.
-const academyAuthorCourseMetricsQuery = `SELECT c.id::text, c.title,
+const academyAuthorCourseMetricsSelect = `SELECT c.id::text, c.title,
  COUNT(DISTINCT e.id) AS enrollments,
  COUNT(DISTINCT e.id) FILTER (WHERE e.state='COMPLETED') AS completed,
  COUNT(DISTINCT e.id) FILTER (
@@ -29,6 +29,10 @@ const academyAuthorCourseMetricsQuery = `SELECT c.id::text, c.title,
  WHERE c.author_id=$1::uuid`
 
 const academyAuthorCourseMetricsGroup = ` GROUP BY c.id,c.title,c.created_at`
+
+// The unpaged canonical query is executable on its own. The paged read adds
+// its owner-scoped cursor predicate before grouping, using the same metrics.
+const academyAuthorCourseMetricsQuery = academyAuthorCourseMetricsSelect + academyAuthorCourseMetricsGroup
 
 // Captured payments and current enrolled access are distinct. A terminal
 // Academy enrollment must not appear actionable merely because its original
@@ -106,7 +110,7 @@ func (c *Checker) AcademyAuthorReportPage(author, after string, limit int) (acad
 		}
 	}
 	totals := academy.AuthorReportTotals{}
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(enrollments),0),coalesce(sum(completed),0),coalesce(sum(active_access),0),coalesce(sum(pending_assessments),0),coalesce(sum(passed_assessments),0) FROM (`+academyAuthorCourseMetricsQuery+academyAuthorCourseMetricsGroup+`) all_owned`, author).Scan(&totals.CourseCount, &totals.Enrollments, &totals.Completed, &totals.ActiveAccess, &totals.PendingAssessments, &totals.PassedAssessments)
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(enrollments),0),coalesce(sum(completed),0),coalesce(sum(active_access),0),coalesce(sum(pending_assessments),0),coalesce(sum(passed_assessments),0) FROM (`+academyAuthorCourseMetricsQuery+`) all_owned`, author).Scan(&totals.CourseCount, &totals.Enrollments, &totals.Completed, &totals.ActiveAccess, &totals.PendingAssessments, &totals.PassedAssessments)
 	if err != nil {
 		return academy.AuthorReport{}, err
 	}
@@ -116,7 +120,7 @@ func (c *Checker) AcademyAuthorReportPage(author, after string, limit int) (acad
 		GrossCaptures: []academy.CapturedGrossEvidence{},
 		RevenueState:  academy.RevenueGrossOnly,
 	}
-	rows, err := tx.QueryContext(ctx, academyAuthorCourseMetricsQuery+` AND ($2='' OR (c.created_at,c.id)<(SELECT a.created_at,a.id FROM academy_courses a WHERE a.id=NULLIF($2,'')::uuid AND a.author_id=$1::uuid))`+academyAuthorCourseMetricsGroup+` ORDER BY c.created_at DESC,c.id DESC LIMIT $3`, author, after, limit+1)
+	rows, err := tx.QueryContext(ctx, academyAuthorCourseMetricsSelect+` AND ($2='' OR (c.created_at,c.id)<(SELECT a.created_at,a.id FROM academy_courses a WHERE a.id=NULLIF($2,'')::uuid AND a.author_id=$1::uuid))`+academyAuthorCourseMetricsGroup+` ORDER BY c.created_at DESC,c.id DESC LIMIT $3`, author, after, limit+1)
 	if err != nil {
 		return academy.AuthorReport{}, err
 	}
