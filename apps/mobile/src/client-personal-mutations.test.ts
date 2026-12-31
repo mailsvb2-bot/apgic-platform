@@ -38,13 +38,14 @@ test("lost preference acknowledgement only reads exact owner",async()=>{
 test("check-in lost acknowledgement recovers exact record, never another POST",async()=>{
  const input={booking_id:booking,progress_code:"UNSURE" as const,match_satisfaction:4};
  const methods:string[]=[];
- await recordConfirmedPersonalCheckIn(async(path,init)=>{
+ const receipt=await recordConfirmedPersonalCheckIn(async(path,init)=>{
   methods.push(init.method??"GET");assert.equal(init.redirect,"error");
   if(init.method==="POST")return reply(503,null);
   assert.equal(path,"/v1/client/personal/check-ins/"+booking+"/confirmed-owner");
   assert.equal(new Headers(init.headers).get("X-Client-Personal-Identity"),owner);
   return reply(200,{...input,recorded_at:actual.updated_at});
  },owner,input);
+ assert.deepEqual(receipt,{...input,recorded_at:actual.updated_at});
  assert.deepEqual(methods,["POST","GET"]);
  await assert.rejects(recordConfirmedPersonalCheckIn(async(_path,init)=>init.method==="POST"?reply(503,null):reply(200,{...input,match_satisfaction:5,recorded_at:actual.updated_at}),owner,input));
  for(const status of [301,302,303,307,308,404,409,403]){

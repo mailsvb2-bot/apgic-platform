@@ -21,13 +21,13 @@ func registerSpecialistEvidenceDocuments(mux *http.ServeMux, store specialist.St
 	}
 	// Bound simultaneous buffered uploads, independent of request size.
 	slots := make(chan struct{}, 4)
-	mux.HandleFunc("POST /v1/specialist/evidence/document", func(w http.ResponseWriter, r *http.Request) {
+	registerSpecialistOnboardingRoute(mux, "POST", "/v1/specialist/evidence/document", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !accountPairOrigin(r) {
 			writeSpecialistError(w, r, 403, "ORIGIN_DENIED", "Недопустимый источник запроса.")
 			return
 		}
-		actor, ok := trustedClientIdentity(w, r, sessions, sessionErr, "")
+		actor, ok := specialistOnboardingIdentity(w, r, sessions, sessionErr)
 		if !ok {
 			return
 		}

@@ -69,6 +69,12 @@ async function upcomingRead(session:PersonalSession,path:string,identity:string,
   return result.value;
  }finally{if(timer!==undefined)clearTimeout(timer);}
 }
+export async function readPersonalHistoryPage(session:PersonalSession,identity:string,after:string,current:()=>boolean,send:typeof fetch=fetch){
+ const path="/v1/client/personal"+(after?"?history_cursor="+encodeURIComponent(after):"");
+ const view=parseClientPersonalView(await upcomingRead(session,path,identity,current,send));
+ if(view.identity_id!==identity)throw Object.assign(Error("PERSONAL_HISTORY_SESSION_CHANGED"),{status:403});
+ return view;
+}
 export async function readPersonalUpcomingPage(session:PersonalSession,identity:string,after:string,current:()=>boolean,send:typeof fetch=fetch){
  return requireUpcomingPage(await upcomingRead(session,upcomingPagePath(after),identity,current,send),identity,after);
 }

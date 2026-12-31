@@ -161,9 +161,13 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	history := "/v1/academy/bank/orders"
 	var status academy.BankOrderStatus
 	var orders academy.BankOrderHistory
-	enrollExact := func(cookie *http.Cookie, identity, orderID, entitlement, origin string, want int) academy.Enrollment {
+	enrollExact := func(cookie *http.Cookie, identity, orderID, entitlement, origin string, want int, version ...string) academy.Enrollment {
 		t.Helper()
-		payload, _ := json.Marshal(map[string]string{"order_id": orderID, "entitlement_id": entitlement})
+		input := map[string]string{"order_id": orderID, "entitlement_id": entitlement}
+		if len(version) != 0 {
+			input["version_id"] = version[0]
+		}
+		payload, _ := json.Marshal(input)
 		r, e := http.NewRequest("POST", server.URL+"/v1/academy/courses/"+course.ID+"/enroll-purchase", strings.NewReader(string(payload)))
 		if e != nil {
 			t.Fatal(e)
@@ -326,7 +330,7 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 		}
 		browserAPI := httptest.NewServer(New(Options{Academy: store, ClientPersonal: store, ClientSessionKey: key}))
 		defer browserAPI.Close()
-		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "foreignID": foreign, "order": order, "courseID": course.ID, "courseTitle": course.Title, "phase": phase, "catalogBeyond": os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME")})
+		fixture, _ := json.Marshal(map[string]string{"owner": newCookie.Name + "=" + newCookie.Value, "foreign": foreignCookie.Name + "=" + foreignCookie.Value, "ownerID": buyer, "foreignID": foreign, "order": order, "courseID": course.ID, "courseTitle": course.Title, "originalVersion": course.VersionID, "phase": phase, "catalogBeyond": os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME")})
 		harness, e := filepath.Abs("../../../apps/web/e2e/academy-order-notice-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -375,9 +379,13 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	enrollExact(newCookie, buyer, id(), entitlement, "", 402)
 	enrollExact(newCookie, buyer, order, id(), "", 402)
 	enrollExact(foreignCookie, foreign, order, entitlement, "", 402)
-	readExact := func(cookie *http.Cookie, identity, orderID, entitlementID string, want int) academy.Enrollment {
+	readExact := func(cookie *http.Cookie, identity, orderID, entitlementID string, want int, version ...string) academy.Enrollment {
 		t.Helper()
-		r, err := http.NewRequest("GET", server.URL+"/v1/academy/courses/"+course.ID+"/enroll-purchase?order_id="+orderID+"&entitlement_id="+entitlementID, nil)
+		path := server.URL + "/v1/academy/courses/" + course.ID + "/enroll-purchase?order_id=" + orderID + "&entitlement_id=" + entitlementID
+		if len(version) != 0 {
+			path += "&version_id=" + version[0]
+		}
+		r, err := http.NewRequest("GET", path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +416,9 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if e = db.QueryRow("SELECT count(*) FROM academy_enrollments WHERE identity_id=$1 AND entitlement_id=$2", buyer, entitlement).Scan(&enrollmentCount); e != nil || enrollmentCount != 0 {
 		t.Fatalf("read created enrollment: %d %v", enrollmentCount, e)
 	}
-	opened := enrollExact(newCookie, buyer, order, entitlement, "", 201)
+	enrollExact(newCookie, buyer, order, entitlement, "", 409, id())
+	browserProof("COLD_NATIVE")
+	opened := enrollExact(newCookie, buyer, order, entitlement, "", 201, course.VersionID)
 	readback := readExact(newCookie, buyer, order, entitlement, 200)
 	if readback.ID != opened.ID || readback.CourseID != course.ID || readback.EntitlementID != entitlement || readback.IdentityID != buyer {
 		t.Fatalf("readback mismatch %+v", readback)
@@ -437,7 +447,49 @@ func TestAcademyBankRecoveryAcrossDevicesAndRestartPostgres(t *testing.T) {
 	if os.Getenv("APGIC_RUN_ACADEMY_ENROLLMENT_RESUME") == "1" {
 		resumeEnrollment = proveAcademyEnrollmentResume(t, store, db, course, author, buyer, foreign, key, newCookie, foreignCookie)
 	}
+	// A new publication after the original enrollment must not erase the
+	// historical paid receipt or create another enrollment during recovery.
+	v2, e := store.AcademyNewVersion(author, course.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	module2, e := store.AcademyAddModule(author, course.ID, v2.VersionID, academy.Module{Title: "New version", Ordinal: 1})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.AcademyAddLesson(author, course.ID, v2.VersionID, module2.ID, academy.Lesson{Title: "Second edition", Kind: academy.Reading, Ordinal: 1, Body: "New synthetic lesson"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.AcademyDeclareOriginalRights(author, course.ID, v2.VersionID, "original/isolated-paid-v2"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.AcademyPublish(author, course.ID, v2.VersionID); e != nil {
+		t.Fatal(e)
+	}
+	historical := readExact(newCookie, buyer, order, entitlement, 200)
+	if historical.ID != opened.ID || historical.VersionID != course.VersionID {
+		t.Fatalf("historical purchase recovery switched version: %+v", historical)
+	}
+	if e = db.QueryRow("SELECT count(*) FROM academy_enrollments WHERE identity_id=$1 AND entitlement_id=$2", buyer, entitlement).Scan(&enrollmentCount); e != nil || enrollmentCount != 1 {
+		t.Fatalf("historical read changed enrollments: %d %v", enrollmentCount, e)
+	}
+	if got := readExact(newCookie, buyer, order, entitlement, 200, course.VersionID); got.ID != opened.ID {
+		t.Fatalf("explicit history changed enrollment: %+v", got)
+	}
+	readExact(newCookie, buyer, order, entitlement, 404, v2.VersionID)
+	enrollExact(newCookie, buyer, order, entitlement, "", 409, v2.VersionID)
+	if got := enrollExact(newCookie, buyer, order, entitlement, "", 201); got.ID != opened.ID {
+		t.Fatalf("legacy replay changed enrollment: %+v", got)
+	}
+	if got := enrollExact(newCookie, buyer, order, entitlement, "", 201, course.VersionID); got.ID != opened.ID {
+		t.Fatalf("explicit replay changed enrollment: %+v", got)
+	}
+	readExact(foreignCookie, foreign, order, entitlement, 402, course.VersionID)
+	if e = db.QueryRow("SELECT count(*) FROM academy_enrollments WHERE identity_id=$1 AND entitlement_id=$2", buyer, entitlement).Scan(&enrollmentCount); e != nil || enrollmentCount != 1 {
+		t.Fatalf("historical replay changed enrollments: %d %v", enrollmentCount, e)
+	}
 	browserProof("OPEN_COURSE")
+	t.Log("ACADEMY_PAID_HISTORICAL_VERSION_RECOVERY_OK")
 	// Synthetic approved request; the actual existing canonical refund owner
 	// processes signed refund evidence, never calls Cancel in this fixture.
 	refund := id()

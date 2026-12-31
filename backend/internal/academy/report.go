@@ -5,9 +5,21 @@ import "time"
 // AuthorReport is a privacy-safe, author-scoped read model over the canonical
 // Academy and Commerce records. It does not constitute a payout or net revenue.
 type AuthorReport struct {
+	IdentityID    string                  `json:"identity_id,omitempty"`
+	Totals        *AuthorReportTotals     `json:"totals,omitempty"`
+	NextCursor    string                  `json:"next_cursor,omitempty"`
 	Courses       []CourseReport          `json:"courses"`
 	GrossCaptures []CapturedGrossEvidence `json:"gross_captures"`
 	RevenueState  string                  `json:"revenue_state"`
+}
+
+type AuthorReportTotals struct {
+	CourseCount        int64 `json:"course_count"`
+	Enrollments        int64 `json:"enrollments"`
+	Completed          int64 `json:"completed"`
+	ActiveAccess       int64 `json:"active_access"`
+	PendingAssessments int64 `json:"pending_assessments"`
+	PassedAssessments  int64 `json:"passed_assessments"`
 }
 
 type CourseReport struct {

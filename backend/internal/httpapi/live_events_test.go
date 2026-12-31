@@ -283,7 +283,7 @@ func (s *liveEventStub) ReadLiveEventAttendance(_ context.Context, actor, org, e
 	if org != "00000000-0000-4000-8000-000000000010" {
 		return liveevents.AttendanceSummary{}, liveevents.ErrForbidden
 	}
-	return liveevents.AttendanceSummary{EventID: event, Registered: 2, JoinedParticipants: 1, ProviderJoinFacts: 1, VerifiedEvidence: true}, nil
+	return liveevents.AttendanceSummary{EventID: event, Registered: 2, RegistrationHistoryCount: 3, JoinedParticipants: 1, ProviderJoinFacts: 1, MediaReadyObservations: 1, VerifiedEvidence: true}, nil
 }
 
 func TestLiveAttendanceAggregateOwnerBoundary(t *testing.T) {
@@ -295,7 +295,7 @@ func TestLiveAttendanceAggregateOwnerBoundary(t *testing.T) {
 	req.AddCookie(issueLiveCookie(t, identity))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "\"joined_participants\":1") || stub.actor != identity {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "\"joined_participants\":1") || !strings.Contains(rec.Body.String(), "\"registration_history_count\":3") || stub.actor != identity {
 		t.Fatalf("attendance scope status=%d actor=%s body=%s", rec.Code, stub.actor, rec.Body.String())
 	}
 	unauthorized := httptest.NewRecorder()

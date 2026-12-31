@@ -32,7 +32,7 @@ func registerOrganizationRuntime(
 	sessions *clientSessionManager,
 	sessionConfigErr error,
 ) {
-	mux.HandleFunc("GET /v1/organizations", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "GET /v1/organizations", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeOrganizationRuntimeError(w, r, http.StatusServiceUnavailable, "ORGANIZATION_STORE_UNAVAILABLE", "Организационный контур временно недоступен.")
 			return
@@ -49,7 +49,7 @@ func registerOrganizationRuntime(
 		writeJSON(w, http.StatusOK, map[string]any{"organizations": snapshots})
 	})
 
-	mux.HandleFunc("POST /v1/organizations", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "POST /v1/organizations", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil || sessions == nil || sessionConfigErr != nil {
 			writeOrganizationRuntimeError(w, r, http.StatusServiceUnavailable, "ORGANIZATION_STORE_UNAVAILABLE", "Организационный контур временно недоступен.")
 			return
@@ -72,10 +72,13 @@ func registerOrganizationRuntime(
 		if cookie != nil {
 			http.SetCookie(w, cookie)
 		}
+		if organizationWorkspaceVersioned(r) {
+			w.Header().Set(organizationWorkspaceIdentityHeader, identityID)
+		}
 		writeJSON(w, http.StatusCreated, snapshot)
 	})
 
-	mux.HandleFunc("GET /v1/organizations/{organizationID}", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "GET /v1/organizations/{organizationID}", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeOrganizationRuntimeError(w, r, http.StatusServiceUnavailable, "ORGANIZATION_STORE_UNAVAILABLE", "Организационный контур временно недоступен.")
 			return
@@ -92,7 +95,7 @@ func registerOrganizationRuntime(
 		writeJSON(w, http.StatusOK, snapshot)
 	})
 
-	mux.HandleFunc("POST /v1/organizations/{organizationID}/directions", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "POST /v1/organizations/{organizationID}/directions", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeOrganizationRuntimeError(w, r, http.StatusServiceUnavailable, "ORGANIZATION_STORE_UNAVAILABLE", "Организационный контур временно недоступен.")
 			return
@@ -119,7 +122,7 @@ func registerOrganizationRuntime(
 		writeJSON(w, http.StatusCreated, snapshot)
 	})
 
-	mux.HandleFunc("POST /v1/organizations/{organizationID}/directions/{directionID}/archive", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "POST /v1/organizations/{organizationID}/directions/{directionID}/archive", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeOrganizationRuntimeError(w, r, http.StatusServiceUnavailable, "ORGANIZATION_STORE_UNAVAILABLE", "Организационный контур временно недоступен.")
 			return

@@ -147,6 +147,19 @@ export type ClientPersonalCheckInInput = {
   progress_code: "IMPROVED" | "UNCHANGED" | "WORSE" | "UNSURE";
   match_satisfaction?: number;
 };
+export type ConfirmedPersonalCheckIn = ClientPersonalCheckInInput & {recorded_at:string};
+
+// The signed immutable receipt owns these two feedback fields only. Preserve
+// the current history anchor, loaded rows, unrelated preferences and requests.
+export function reconcilePersonalCheckIn(view:ClientPersonalView,identity:string,receipt:ConfirmedPersonalCheckIn):ClientPersonalView {
+ if(view.identity_id!==identity||!validConsultationBookingID(receipt.booking_id)||!progressStates.has(receipt.progress_code)||
+  !Number.isFinite(Date.parse(receipt.recorded_at))||(receipt.match_satisfaction!==undefined&&(!Number.isInteger(receipt.match_satisfaction)||receipt.match_satisfaction<1||receipt.match_satisfaction>5)))return view;
+ const found=view.history.find(row=>row.booking_id===receipt.booking_id&&row.state==="COMPLETED"&&row.consultation_state==="COMPLETED");
+ if(!found||found.client_progress!==undefined||found.match_satisfaction!==undefined)return view;
+ return {...view,history:view.history.map(row=>row===found?{...row,client_progress:receipt.progress_code,
+  ...(receipt.match_satisfaction===undefined?{}:{match_satisfaction:receipt.match_satisfaction})}:row)};
+}
+
 export type ClientPersonalCheckIn = ClientPersonalCheckInInput & {
   recorded_at: string;
   idempotent: boolean;
@@ -211,6 +224,20 @@ function compareUpcoming(a:ClientPersonalBooking,b:ClientPersonalBooking):number
  const x=micros(a.starts_at),y=micros(b.starts_at);
  if(x!==y)return x<y?-1:1;
  return a.booking_id===b.booking_id?0:a.booking_id<b.booking_id?-1:1;
+}
+// A continuation is a read of the existing personal owner, never a new
+// history store. Reject inconsistent pages instead of silently hiding or
+// duplicating bookings after a reschedule or an out-of-order response.
+export function mergeHistoryPage(view:ClientPersonalView,page:ClientPersonalView,after:string):ClientPersonalView{
+ if(view.identity_id!==page.identity_id)throw Object.assign(Error("PERSONAL_HISTORY_SESSION_CHANGED"),{status:403});
+ if(!after||!view.history.length||after!==view.next_history_cursor||page.next_history_cursor===after||
+  (page.next_history_cursor!==undefined&&(!page.next_history_cursor||page.next_history_cursor.length>200||!page.history.length)))throw Object.assign(Error("PERSONAL_HISTORY_CHANGED"),{status:409});
+ const priorIDs=new Set(view.history.map(row=>row.booking_id));
+ const last=view.history.at(-1),first=page.history[0];
+ if((last&&first&&compareUpcoming(last,first)<=0)||page.history.some((row,i)=>
+  !validConsultationBookingID(row.booking_id)||priorIDs.has(row.booking_id)||(i>0&&compareUpcoming(page.history[i-1],row)<=0))||
+  new Set(page.history.map(row=>row.booking_id)).size!==page.history.length)throw Object.assign(Error("PERSONAL_HISTORY_CHANGED"),{status:409});
+ return {...view,history:[...view.history,...page.history],next_history_cursor:page.next_history_cursor};
 }
 function upcomingActive(value:unknown,at:string):value is ClientPersonalBooking{
  return validBooking(value)&&validConsultationBookingID(value.booking_id)&&["HELD","PENDING_PAYMENT","CONFIRMED"].includes(value.state)&&

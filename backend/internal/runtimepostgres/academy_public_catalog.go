@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/academy"
 )
@@ -27,7 +28,29 @@ const academyPublicCatalogProjection = `SELECT c.id::text AS id,c.product_id::te
 // The existing public projection is shared by the legacy initial list,
 // bounded keyset continuation, and exact public deep-link readback.
 func (c *Checker) AcademyCatalogPage(after, selected string, limit int) (academy.PublicCourseCatalogPage, error) {
-	page := academy.PublicCourseCatalogPage{Courses: []academy.Course{}}
+	return c.academyCatalogPage(after, selected, "", limit)
+}
+
+// Search uses the same canonical public projection and sorting as the complete catalog.
+func (c *Checker) AcademyCatalogSearchPage(after, query string, limit int) (academy.PublicCourseCatalogPage, error) {
+	normalized, ok := academy.NormalizePublicCatalogQuery(query)
+	if !ok {
+		return academy.PublicCourseCatalogPage{}, academy.ErrInvalid
+	}
+	return c.academyCatalogPage(after, "", normalized, limit)
+}
+
+// Russian and English case folding also works with a PostgreSQL C locale.
+// The only dynamic SQL fragment is the fixed positional argument chosen below;
+// the user's literal text is always bound separately (not a LIKE pattern).
+func publicCatalogSearchPredicate(arg string) string {
+	const upper = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+	const lower = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+	return ` AND (` + arg + `='' OR strpos(lower(translate(c.title,'` + upper + `','` + lower + `')),` + arg + `)>0 OR strpos(lower(translate(COALESCE(c.description,''),'` + upper + `','` + lower + `')),` + arg + `)>0)`
+}
+func (c *Checker) academyCatalogPage(after, selected, query string, limit int) (academy.PublicCourseCatalogPage, error) {
+	page := academy.PublicCourseCatalogPage{Courses: []academy.Course{}, SearchQuery: query}
+	search := strings.ToLower(query)
 	if c == nil || c.db == nil {
 		return page, academy.ErrUnavailable
 	}
@@ -48,19 +71,19 @@ func (c *Checker) AcademyCatalogPage(after, selected string, limit int) (academy
 	case after != "":
 		page.AfterCursor = after
 		var title string
-		err = tx.QueryRowContext(ctx, `SELECT visible.title FROM (`+academyPublicCatalogProjection+` AND c.id=$1::uuid) visible`, after[:36]).Scan(&title)
+		err = tx.QueryRowContext(ctx, `SELECT visible.title FROM (`+academyPublicCatalogProjection+` AND c.id=$1::uuid`+publicCatalogSearchPredicate("$2")+`) visible`, after[:36], search).Scan(&title)
 		if errors.Is(err, sql.ErrNoRows) {
 			return page, academy.ErrConflict
 		}
 		if err != nil {
 			return page, err
 		}
-		if publicCatalogCursor(after[:36], title) != after {
+		if publicCatalogSearchCursor(after[:36], title, query) != after {
 			return page, academy.ErrConflict
 		}
-		rows, err = tx.QueryContext(ctx, academyPublicCatalogProjection+` AND (c.title,c.id)>($1,$2::uuid) ORDER BY c.title,c.id LIMIT $3`, title, after[:36], limit+1)
+		rows, err = tx.QueryContext(ctx, academyPublicCatalogProjection+publicCatalogSearchPredicate("$1")+` AND (c.title,c.id)>($2,$3::uuid) ORDER BY c.title,c.id LIMIT $4`, search, title, after[:36], limit+1)
 	default:
-		rows, err = tx.QueryContext(ctx, academyPublicCatalogProjection+` ORDER BY c.title,c.id LIMIT $1`, limit+1)
+		rows, err = tx.QueryContext(ctx, academyPublicCatalogProjection+publicCatalogSearchPredicate("$1")+` ORDER BY c.title,c.id LIMIT $2`, search, limit+1)
 	}
 	if err != nil {
 		return page, err
@@ -86,7 +109,7 @@ func (c *Checker) AcademyCatalogPage(after, selected string, limit int) (academy
 	if len(page.Courses) > limit {
 		page.Courses = page.Courses[:limit]
 		last := page.Courses[limit-1]
-		page.NextCursor = publicCatalogCursor(last.ID, last.Title)
+		page.NextCursor = publicCatalogSearchCursor(last.ID, last.Title, query)
 	}
 	if err = tx.Commit(); err != nil {
 		return page, err
@@ -95,4 +118,11 @@ func (c *Checker) AcademyCatalogPage(after, selected string, limit int) (academy
 }
 func publicCatalogCursor(id, title string) string {
 	return fmt.Sprintf("%s.%x", id, sha256.Sum256([]byte(title)))
+}
+
+func publicCatalogSearchCursor(id, title, query string) string {
+	if query == "" {
+		return publicCatalogCursor(id, title)
+	}
+	return fmt.Sprintf("%s.%x", id, sha256.Sum256([]byte("search\x00"+query+"\x00"+title)))
 }

@@ -8,7 +8,7 @@ import {specialistWorkspaceGroups,specialistWorkspaceEntryState as state,special
 import {SPECIALIST_SCHEDULE_IDENTITY_HEADER as OWNER_HEADER,calendarMonth,calendarDay,calendarLocalDateTime,calendarDateLabel,calendarMonthRange,calendarLocalISO,calendarExactRange,validCalendarMonth,parseSchedulePolicy,parseCalendarWorkspace,parseCalendarOffers,exactCurrentSlot,conditionalScheduleSlotRequest,schedulePolicySame,scheduleMutationAcknowledged,scheduleCreateMutationAcknowledged,scheduleMutationDefinitive,ScheduleConflict,type CalendarEntry as Entry,type CalendarOffer as Offer,type SchedulePolicy} from "../../../../packages/contracts/src/specialist-calendar";
 
 const topics:Record<string,string>={anxiety:"Тревога и стресс",sleep:"Сон",relationships:"Отношения",career:"Карьера"};
-export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpenGrowth}:{overview?:boolean;onOpenCalendar?:()=>void;onOpenGrowth?:()=>void}={}){
+export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpenGrowth,preferredOffer=""}:{overview?:boolean;onOpenCalendar?:()=>void;onOpenGrowth?:()=>void;preferredOffer?:string}={}){
  const [month,setMonth]=useState(()=>calendarMonth("UTC"));
  const [zone,setZone]=useState<string|null>(null);
  const [identity,setIdentity]=useState<string|null>(null);
@@ -126,7 +126,8 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
    if(!offers)throw Error("Не удалось получить услуги.");
    const active=offers.filter(o=>o.state==="ACTIVE");
    if(!active.length)throw Error("Сначала создайте действующее предложение в разделе «Услуги и цены».");
-   if(current()){setOffers(active);setOfferID(active[0].id);setEditing(null);setNewStart("");setNewEnd("");setCreating(true);}
+   if(preferredOffer&&!active.some(o=>o.id===preferredOffer))throw Error("Выбранное предложение больше не активно. Вернитесь в «Услуги и цены» или откройте расписание заново.");
+   if(current()){setOffers(active);setOfferID(active.some(o=>o.id===preferredOffer)?preferredOffer:active[0].id);setEditing(null);setNewStart("");setNewEnd("");setCreating(true);}
   }catch(e){mutationFailure(e,"Ошибка загрузки услуг.",current);}
   finally{if(current()){savingRef.current=false;setSaving(false);}}
  }

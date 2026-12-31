@@ -22,6 +22,7 @@ func registerSpecialistBookableOffers(
 		return
 	}
 
+	registerSpecialistOfferReceipt(mux, supply, sessions, sessionConfigErr)
 	mux.HandleFunc("POST /v1/specialist/offers", func(w http.ResponseWriter, r *http.Request) {
 		identityID, valid := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !valid {
@@ -95,6 +96,10 @@ func registerSpecialistBookableOffers(
 
 func writeBookableSupplyFailure(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, specialist.ErrOfferReceiptNotFound):
+		writeSpecialistError(w, r, http.StatusNotFound, "SPECIALIST_OFFER_NOT_FOUND", "Предложение не найдено у текущего специалиста.")
+	case errors.Is(err, specialist.ErrOfferRequestConflict):
+		writeSpecialistError(w, r, http.StatusConflict, "SPECIALIST_OFFER_REQUEST_CONFLICT", "Тот же запрос уже сохранён с другими параметрами.")
 	case errors.Is(err, specialist.ErrOfferInvalid):
 		writeSpecialistError(w, r, http.StatusBadRequest, "SPECIALIST_OFFER_INVALID", "Проверьте опубликованный продукт, направление и положительную цену.")
 	case errors.Is(err, specialist.ErrOfferNotAuthorized):

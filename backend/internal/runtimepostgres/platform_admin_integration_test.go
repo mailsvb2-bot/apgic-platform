@@ -144,7 +144,7 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 		t.Fatalf("unknown payout must not imply a financial result: %s %v", value, err)
 	}
 	for _, days := range []int{7, 30, 90} {
-		raw, err := db.PlatformAdminFinance(ctx, actor, days)
+		raw, err := db.PlatformAdminFinance(ctx, actor, days, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,10 +174,10 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 			}
 		}
 	}
-	if _, err := db.PlatformAdminFinance(ctx, other, 30); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+	if _, err := db.PlatformAdminFinance(ctx, other, 30, ""); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("unauthorized finance: %v", err)
 	}
-	if _, err := db.PlatformAdminFinance(ctx, actor, 365); err == nil {
+	if _, err := db.PlatformAdminFinance(ctx, actor, 365, ""); err == nil {
 		t.Fatal("unbounded finance period accepted")
 	}
 	if _, err := db.PlatformAdminOverview(ctx, actor); err != nil {
@@ -259,7 +259,7 @@ func TestPlatformAdminRegistryAndRestriction(t *testing.T) {
 	if err := db.SetPlatformAdminGrant(ctx, actor, "test-operator", "test-approval", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.PlatformAdminFinance(ctx, actor, 30); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
+	if _, err := db.PlatformAdminFinance(ctx, actor, 30, ""); !errors.Is(err, specialist.ErrOfferNotAuthorized) {
 		t.Fatalf("revoked finance: %v", err)
 	}
 	if _, err := db.PlatformAdminOverview(ctx, actor); !errors.Is(err, specialist.ErrOfferNotAuthorized) {

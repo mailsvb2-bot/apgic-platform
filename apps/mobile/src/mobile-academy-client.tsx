@@ -1,4 +1,5 @@
 import NativeAcademyLearningNotifications from "./native-academy-learning-notifications.tsx";
+import {freeEnrollmentIntent,confirmFreeEnrollment,FreeEnrollmentUnconfirmed,type FreeEnrollmentIntent} from "../../../packages/contracts/src/academy-free-enrollment.ts";
 import {openNativeAcademyHistoryExport} from "./native-academy-history-export.ts";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
@@ -8,7 +9,7 @@ import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath
 import {confirmAcademyLesson} from "../../../packages/contracts/src/academy-lesson-completion.ts";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../packages/contracts/src/academy-enrollment-resume.ts";
-import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../packages/contracts/src/academy-cohort-readback.ts";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin,academyCohortPrerequisiteLabels,type AcademyLearnerCohort} from "../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../packages/contracts/src/academy-assessment-readback.ts";
 import {readNativeAcademyEnrollmentPage} from "./mobile-academy-resume.ts";
 import NativeAcademyAppealReview from "./mobile-academy-appeal-review.tsx";
@@ -32,9 +33,9 @@ export type NativeAcademyLesson={
 export type NativeAcademyCertificate=AcademyLearnerCertificate;
 export type NativeLearnerCertificate=AcademyLearnerCertificate;
 export type NativeAcademyAttempt={id:string;lesson_id:string;result:"PENDING"|"PASSED"|"FAILED";score?:number;attempt_no:number};
-export type NativeAcademyCohort={id:string;version_id:string;label:string;capacity:number;members:number;starts_at?:string;enrollment_closes_at?:string;is_member?:boolean;can_join?:boolean};
+export type NativeAcademyCohort=AcademyLearnerCohort;
 export type NativeAcademyAppeal={id:string;attempt_id:string;state:string;reason:string};
-import {readAcademyCatalogPage} from "../../../packages/contracts/src/academy-public-catalog.ts";
+import {readAcademyCatalogPage,normalizeAcademyCatalogQuery} from "../../../packages/contracts/src/academy-public-catalog.ts";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../packages/contracts/src/academy-author-course-page.ts";
 type NativeAuthorCourse=NativeAcademyCourse&{state:string};
 type NativeAuthorOutline={state:string;version_id:string;modules:{id:string;title:string;ordinal:number}[];lessons:(NativeAcademyLesson&{module_id:string;ordinal:number;passing_score?:number})[]};
@@ -56,7 +57,7 @@ export async function academyRequest<T>(
  }
  if(!response.ok){
   const err=(value??{}) as {message_safe?:string;code?:string};
-  throw new AcademyAccessError(response.status,err.message_safe||err.code||"ACADEMY_UNAVAILABLE");
+  throw new AcademyAccessError(response.status,err.message_safe||err.code||"ACADEMY_UNAVAILABLE",typeof err.code==="string"?err.code:undefined);
  }
  return value as T;
 }
@@ -72,7 +73,9 @@ export function AcademySurface(){
  const purchasesIdentity=useRef<string|null>(null);
  const watchedPurchases=useRef(false);
  const [courses,setCourses]=useState<NativeAcademyCourse[]>([]);
+ const [freePending,setFreePending]=useState<FreeEnrollmentIntent|null>(null);
  const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),catalogAfter=useRef("");
+ const [catalogQuery,setCatalogQuery]=useState(""),[catalogSearch,setCatalogSearch]=useState("");
  const [ownedCourses,setOwnedCourses]=useState<NativeAuthorCourse[]>([]);
  const [authorNext,setAuthorNext]=useState(""),[authorPrevious,setAuthorPrevious]=useState<string[]>([]);
  const authorOwner=useRef<string|undefined>(undefined),authorAfter=useRef("");
@@ -133,7 +136,7 @@ export function AcademySurface(){
    if(state!=="active"){
     // A backgrounded screen may resume with a different signed account.
     // Close protected author and learner projections and invalidate reads.
-    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setPreview(null);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
+    projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);setFreePending(null);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setPreview(null);setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);
     setVerifiedCourseIDs([]);clearCertificateHistory();setPurchases(null);clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);
    }
   });
@@ -141,7 +144,7 @@ export function AcademySurface(){
  },[clearLearning,clearReview,clearCertificateHistory]);
  const invalidateIdentity=useCallback(()=>{
   projectionEpoch.current++;actionEpoch.current++;actionRunning.current=false;setBusy(false);
-  setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
+  setFreePending(null);setCourses([]);setCatalogNext("");setCatalogPrevious([]);catalogAfter.current="";setOwnedCourses([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setPreview(null);setVerifiedCourseIDs([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);setPurchases(null);purchasesIdentity.current=null;watchedPurchases.current=false;
   clearLearning();clearReview();setAppealReviewGeneration(value=>value+1);clearCertificateHistory();
   setStatus("Сессия завершилась. Войдите снова.");
  },[clearLearning,clearReview,clearCertificateHistory]);
@@ -273,15 +276,41 @@ export function AcademySurface(){
    await Linking.openURL(new URL(result.path,canonicalAPGICOrigin).toString());
   }catch(error){if(current()){if(academyAuthorityRejected(error,true))invalidateIdentity();else clearCertificateHistory();}throw error;}
  }
- async function loadCatalog(after:string,previous:string[],current:()=>boolean){
+ async function startFreeEnrollment(current:()=>boolean,selected?:NativeAcademyCourse){
+  let intent=freePending;
+  try{
+   if(!intent){
+    if(!selected||selected.access_mode!=="FREE")return;
+    const owner=enrollmentOwner.current??authorOwner.current;
+    const page=await academyReadWithDeadline(signal=>readNativeAcademyEnrollmentPage<NativeAcademyEnrollment>(nativeResumeRead,"","",owner,signal),10000);
+    if(!current())return;
+    if(!page.identity_id)throw Error("Текущая сессия не подтверждена.");
+    enrollmentOwner.current=page.identity_id;
+    intent=freeEnrollmentIntent(page.identity_id,selected.id,selected.version_id);setFreePending(intent);
+   }
+   const result=await confirmFreeEnrollment(intent,(path,body,headers)=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,body===undefined?"GET":"POST",fetch,canonicalAPGICOrigin,body,signal,headers,"error"),15000),current,freePending!==null);
+   if(!result||!current())return;
+   setFreePending(null);
+   try{await loadLearning(result);}catch(error){if(current()){if(academyAuthorityRejected(error,true)){invalidateIdentity();return;}setStatus("Зачисление подтверждено. Откройте курс в разделе «Мои обучения» позже.");}}
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentity();return;}
+   if(!(error instanceof FreeEnrollmentUnconfirmed))setFreePending(null);
+   if(code===409||code===402){await loadCatalog("",[],current);if(current())setStatus("Условия или версия курса изменились. Выберите актуальную версию повторно.");}
+   else throw error;
+  }
+ }
+ async function loadCatalog(after:string,previous:string[],current:()=>boolean,query=catalogSearch){
+  const term=normalizeAcademyCatalogQuery(query);
   setCourses([]);setCatalogNext("");setCatalogPrevious([]);setVerifiedCourseIDs([]);
   const [data,access]=await Promise.all([
-   readAcademyCatalogPage<NativeAcademyCourse>(path=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{after:after||undefined}),
+   readAcademyCatalogPage<NativeAcademyCourse>(path=>academyReadWithDeadline(signal=>academyRequest<unknown>(path,"GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{after:after||undefined,query:term||undefined}),
    academyOptional(academyReadWithDeadline(signal=>academyRequest<{course_ids:string[]}>("/v1/academy/me/course-access","GET",fetch,canonicalAPGICOrigin,undefined,signal),15000),{course_ids:[] as string[]})
   ]);
   if(!current())return;
-  catalogAfter.current=after;setCatalogPrevious(previous);setCatalogNext(data.next_cursor??"");setCourses(data.courses);setVerifiedCourseIDs(access.course_ids);
-  setStatus(data.courses.length?"Выберите курс.":"Опубликованных курсов нет.");
+  catalogAfter.current=after;setCatalogSearch(term);setCatalogPrevious(previous);setCatalogNext(data.next_cursor??"");setCourses(data.courses);setVerifiedCourseIDs(access.course_ids);
+  setStatus(data.courses.length?"Выберите курс.":term?"По вашему запросу курсы не найдены.":"Опубликованных курсов нет.");
  }
  type LearningProjection=Awaited<ReturnType<typeof readLearning>>;
  const applyLearning=useCallback((projection:LearningProjection)=>{
@@ -605,6 +634,11 @@ export function AcademySurface(){
    onPress={()=>void act(current=>loadCatalog("",[],current))} style={{minHeight:48,borderWidth:1,borderRadius:9,padding:12}}>
    <Text>Каталог курсов</Text>
   </Pressable>
+  <View style={{gap:8}}>
+   <TextInput accessibilityLabel="Поиск по названию или описанию курса" value={catalogQuery} maxLength={100} editable={!busy} onChangeText={setCatalogQuery} placeholder="Название или описание" style={{borderWidth:1,borderRadius:9,minHeight:48,padding:8}}/>
+   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>loadCatalog("",[],current,catalogQuery))}><Text>Найти курсы</Text></Pressable>
+   {catalogSearch&&<><Text>Результаты поиска: {catalogSearch}</Text><Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setCatalogQuery("");void act(current=>loadCatalog("",[],current,""));}}><Text>Сбросить поиск</Text></Pressable></>}
+  </View>
   <Pressable accessibilityRole="button" disabled={busy}
    onPress={()=>void act(async()=>{
     const epoch=projectionEpoch.current;
@@ -656,11 +690,13 @@ export function AcademySurface(){
    </View>)}
    {purchases.next_cursor?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>refreshPurchases(current,purchases.next_cursor))}><Text>Предыдущие покупки</Text></Pressable>:null}
   </View>}
+  {freePending&&<View><Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>startFreeEnrollment(current))}><Text>Проверить зачисление</Text></Pressable><Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setFreePending(null);setStatus("Откройте раздел «Мои обучения» и проверьте созданное зачисление.");}}><Text>Закрыть проверку</Text></Pressable></View>}
   {courses.map(course=><View key={course.id} style={{gap:6,padding:8}}>
    <Text style={{fontWeight:"700"}}>{course.title}</Text>
    <Text>{course.description}</Text>
    <Text>Версия {course.version_no}</Text>
-   {academyCanRequestEnrollment(course,verifiedCourseIDs)?<Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
+   {course.access_mode==="FREE"?<Pressable accessibilityRole="button" disabled={busy||freePending!==null} onPress={()=>void act(current=>startFreeEnrollment(current,course))}><Text>Начать бесплатно</Text></Pressable>:
+    academyCanRequestEnrollment(course,verifiedCourseIDs)?<Pressable accessibilityRole="button" disabled={busy} style={{minHeight:48,justifyContent:"center"}}
     onPress={()=>void act(async current=>{
      const purchaseRow=purchases?.orders.find(row=>row.course_id===course.id&&row.next_action==="OPEN_COURSE");
      if(purchaseRow&&course.access_mode!=="FREE"){await openPurchase(purchaseRow,current);return;}
@@ -668,7 +704,7 @@ export function AcademySurface(){
      const e=await academyRequest<NativeAcademyEnrollment>(
       `/v1/academy/courses/${encodeURIComponent(course.id)}/enroll`,"POST");
      if(epoch===projectionEpoch.current&&AppState.currentState==="active")await loadLearning(e);
-    })}><Text>{course.access_mode==="FREE"?"Начать бесплатно":"Открыть по подтверждённому праву"}</Text></Pressable>:
+    })}><Text>Открыть по подтверждённому праву</Text></Pressable>:
     course.access_mode==="PAID"&&course.currency==="RUB"&&Number.isSafeInteger(course.price_minor)&&course.price_minor! > 0?<View style={{gap:8}}>
       <Text>{(course.price_minor!/100).toLocaleString("ru-RU")} ₽</Text>
       <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void act(current=>purchase(course.id,false,current))}><Text>Оплатить или восстановить заказ</Text></Pressable>
@@ -690,6 +726,7 @@ export function AcademySurface(){
    {cohorts.length===0&&<Text>Для этой версии курса потоки не объявлены.</Text>}
    {cohorts.map(cohort=><View key={cohort.id} style={{gap:5}}>
     <Text>{cohort.label} · {cohort.members} из {cohort.capacity} мест</Text>
+    {academyCohortPrerequisiteLabels(cohort).length>0&&<View><Text>Для записи в поток завершите предварительные курсы:</Text>{academyCohortPrerequisiteLabels(cohort).map((label,i)=><Text key={cohort.unmet_prerequisites![i].version_id}>{label}</Text>)}</View>}
     {cohort.is_member?<Text>Вы уже записаны</Text>:<Pressable accessibilityRole="button"
      disabled={busy||!cohortPending.includes(cohort.id)&&!academyCohortCanJoin(cohort)}
      onPress={()=>void act(async()=>joinExactCohort(selected,cohort.id))}><Text>{cohortPending.includes(cohort.id)?"Проверить запись в поток":"Записаться в поток"}</Text></Pressable>}

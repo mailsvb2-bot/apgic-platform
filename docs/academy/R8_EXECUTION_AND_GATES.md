@@ -211,3 +211,32 @@ foreign and missing owner, row count and one canonical event per write. The
 optional real Chromium proof exercises committed response loss and failed first
 readback on mobile/desktop with no external media/provider requests. This does
 not imply physical-device authoring or deployed acceptance.
+
+### Version-specific prerequisites for cohort admission
+
+The existing Academy prerequisite relationship and cohort admission owner are
+now connected to the author's editor. A signed owner may add or remove a
+required version while the target version is still DRAFT, with exact current
+rule-set revision and the same version lock used by publication. The selectable
+prerequisite is a different, currently published free course within that same
+author, product owner and organization direction scope; the list is bounded
+and continued by its exact visible last version. Neither this rule nor
+completion grants access to a paid course or confers a professional capability.
+
+Migration 000214 adds only a trigger/function to the existing prerequisite
+table; it does not rewrite, remove or reclassify any existing relationship,
+enrollment or completion. It prohibits moving a relationship, changes after
+publication, same-course or cross-owner/direction additions, and cycles.
+Published versions keep their exact prerequisite version even if a later
+version is released; a new version cannot be substituted without a separately
+governed migration policy. The learner projection identifies the missing exact
+version by title and version number, and uses the existing completion predicate
+rather than inventing a second admission decision. No author changes or
+admission to paid prerequisites are implied.
+
+Signed isolated acceptance covers actual author add and removal, competing
+revisions, identity and product scope, published immutability, public free
+enrollment, refusal before prerequisite completion, course completion and
+certificate through the existing Academy owner, then exact group membership.
+Web browser and shared native signed readback test only synthetic accounts,
+not real native hardware, providers, payments or production.

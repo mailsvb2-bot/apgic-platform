@@ -567,7 +567,7 @@ func (c *Checker) AcademyCatalog() ([]academy.Course, error) {
 	return page.Courses, err
 }
 func (c *Checker) AcademyEnroll(actor, courseID string) (academy.Enrollment, error) {
-	return c.academyEnroll(actor, courseID, "", "", false)
+	return c.academyEnroll(actor, courseID, "", "", "", false)
 }
 
 // AcademyEnrollPurchased is the existing enrollment owner with an additional
@@ -576,7 +576,7 @@ func (c *Checker) AcademyEnrollPurchased(actor, courseID, orderID, entitlementID
 	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(orderID) || !academyMediaUUID(entitlementID) {
 		return academy.Enrollment{}, academy.ErrInvalid
 	}
-	return c.academyEnroll(actor, courseID, orderID, entitlementID, false)
+	return c.academyEnroll(actor, courseID, orderID, entitlementID, "", false)
 }
 
 // AcademyReadPurchasedEnrollment reconciles an ambiguous enrollment POST using the
@@ -585,10 +585,27 @@ func (c *Checker) AcademyReadPurchasedEnrollment(actor, courseID, orderID, entit
 	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(orderID) || !academyMediaUUID(entitlementID) {
 		return academy.Enrollment{}, academy.ErrInvalid
 	}
-	return c.academyEnroll(actor, courseID, orderID, entitlementID, true)
+	return c.academyEnroll(actor, courseID, orderID, entitlementID, "", true)
 }
 
-func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement string, readOnly bool) (academy.Enrollment, error) {
+// AcademyEnrollFree confirms the exact current version selected in the public
+// catalog. The original owner still owns grants, enrollment and the outbox.
+func (c *Checker) AcademyEnrollFree(actor, courseID, versionID string) (academy.Enrollment, error) {
+	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(versionID) {
+		return academy.Enrollment{}, academy.ErrInvalid
+	}
+	return c.academyEnroll(actor, courseID, "", "", versionID, false)
+}
+
+// AcademyReadFreeEnrollment reads only the existing exact free enrollment,
+// including a historical version after a subsequent publication or price change.
+func (c *Checker) AcademyReadFreeEnrollment(actor, courseID, versionID string) (academy.Enrollment, error) {
+	if !academyMediaUUID(actor) || !academyMediaUUID(courseID) || !academyMediaUUID(versionID) {
+		return academy.Enrollment{}, academy.ErrInvalid
+	}
+	return c.academyEnroll(actor, courseID, "", "", versionID, true)
+}
+func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement, expectedVersion string, readOnly bool) (academy.Enrollment, error) {
 	if actor == "" {
 		return academy.Enrollment{}, academy.ErrDenied
 	}
@@ -613,6 +630,87 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 			return academy.Enrollment{}, err
 		}
 	}
+	if orderID != "" {
+		historical, e := academyHistoricalPurchasedEnrollment(ctx, tx, actor, courseID, orderID, expectedEntitlement, expectedVersion)
+		if readOnly || !errors.Is(e, academy.ErrNotFound) {
+			return historical, e
+		}
+		if expectedVersion != "" {
+			// A selected newer version is not permission to overwrite or replace an
+			// already confirmed original purchase. Explicit historical recovery uses GET.
+			if _, e = academyHistoricalPurchasedEnrollment(ctx, tx, actor, courseID, orderID, expectedEntitlement, ""); !errors.Is(e, academy.ErrNotFound) {
+				if e == nil || errors.Is(e, academy.ErrConflict) {
+					return academy.Enrollment{}, academy.ErrConflict
+				}
+				return academy.Enrollment{}, e
+			}
+			if e = academyRequireCurrentPurchasedVersion(ctx, tx, courseID, expectedVersion); e != nil {
+				return academy.Enrollment{}, e
+			}
+		}
+	}
+	if expectedVersion != "" && orderID == "" {
+		// Course publication, offer changes and new-version creation all lock this
+		// canonical course row. Read the selected latest version only afterwards.
+		var allowed bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identities i WHERE id=$1::uuid
+ AND NOT apgic_account_restricted(i.id)
+ AND NOT EXISTS(SELECT 1 FROM delete_account_requests d WHERE d.identity_id=i.id AND d.state<>'REQUESTED'))`, actor).Scan(&allowed)
+		if err != nil {
+			return academy.Enrollment{}, err
+		}
+		if !allowed {
+			return academy.Enrollment{}, academy.ErrDenied
+		}
+		if readOnly {
+			// A durable enrollment is the receipt, not the current offer/version.
+			// Historical free entitlements remain valid until explicitly revoked.
+			var e academy.Enrollment
+			var active bool
+			err = tx.QueryRowContext(ctx, `SELECT e.id::text,e.entitlement_id::text,e.state,e.enrolled_at,e.completed_at,
+ academy_entitlement_is_active(e.entitlement_id)
+ FROM academy_enrollments e JOIN academy_course_versions v ON v.id=e.version_id
+ JOIN academy_courses c ON c.id=v.course_id
+ JOIN store_entitlements t ON t.id=e.entitlement_id AND t.identity_id=e.identity_id
+   AND t.product_ref=c.product_id::text AND t.kind='FREE'
+ WHERE e.identity_id=$1::uuid AND c.id=$2::uuid AND v.id=$3::uuid`, actor, courseID, expectedVersion).
+				Scan(&e.ID, &e.EntitlementID, &e.State, &e.EnrolledAt, &e.CompletedAt, &active)
+			if errors.Is(err, sql.ErrNoRows) {
+				return academy.Enrollment{}, academy.ErrNotFound
+			}
+			if err != nil {
+				return academy.Enrollment{}, err
+			}
+			if !active {
+				return academy.Enrollment{}, academy.ErrEntitlement
+			}
+			if e.State != "ACTIVE" && e.State != "COMPLETED" {
+				return academy.Enrollment{}, academy.ErrState
+			}
+			e.CourseID, e.VersionID, e.IdentityID, e.AccessState = courseID, expectedVersion, actor, "ACTIVE"
+			return e, nil
+		}
+		var locked string
+		err = tx.QueryRowContext(ctx, `SELECT id::text FROM academy_courses WHERE id=$1::uuid FOR UPDATE`, courseID).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return academy.Enrollment{}, academy.ErrNotFound
+		}
+		if err != nil {
+			return academy.Enrollment{}, err
+		}
+		var latest string
+		err = tx.QueryRowContext(ctx, `SELECT id::text FROM academy_course_versions
+ WHERE course_id=$1::uuid AND state='PUBLISHED' ORDER BY version_no DESC LIMIT 1`, courseID).Scan(&latest)
+		if errors.Is(err, sql.ErrNoRows) {
+			return academy.Enrollment{}, academy.ErrConflict
+		}
+		if err != nil {
+			return academy.Enrollment{}, err
+		}
+		if latest != expectedVersion {
+			return academy.Enrollment{}, academy.ErrConflict
+		}
+	}
 	// A published VIDEO curriculum is not automatically cleared for learner
 	// delivery. The same admission predicate governs enrollment and discovery.
 	if err = academyConfigureLearnerVideoRelease(ctx, tx); err != nil {
@@ -631,6 +729,17 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
  AND apgic_lock_product_scope(c.product_id)
  AND academy_video_learner_delivery_ready(v.id)
  ORDER BY v.version_no DESC LIMIT 1`, courseID).Scan(&freeProductID, &freeVersionID)
+		if expectedVersion != "" {
+			if errors.Is(err, sql.ErrNoRows) {
+				return academy.Enrollment{}, academy.ErrEntitlement
+			}
+			if err != nil {
+				return academy.Enrollment{}, err
+			}
+			if freeVersionID != expectedVersion {
+				return academy.Enrollment{}, academy.ErrConflict
+			}
+		}
 		if err == nil {
 			grantID, idErr := academyID()
 			if idErr != nil {
@@ -651,6 +760,10 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 	var versionID, entitlementID string
 	query := `SELECT v.id::text,t.id::text ` + academyVerifiedEnrollmentFrom + ` AND c.id=$2::uuid`
 	args := []any{actor, courseID}
+	if expectedVersion != "" && orderID == "" {
+		query += ` AND v.id=$3::uuid AND t.kind='FREE' AND terms.access_mode='FREE' AND terms.price_minor=0`
+		args = append(args, expectedVersion)
+	}
 	if orderID != "" {
 		// Use the very same canonical bank evidence joins as the order history.
 		// Hold the selected entitlement until the enrollment is committed; a
@@ -663,9 +776,13 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
  AND capture.verification_id=t.verification_id AND pa.state='SUCCEEDED'
  AND coalesce(refund.state,'') NOT IN ('REQUESTED','SENT','PENDING','AMBIGUOUS','SUCCEEDED'))`
 		args = append(args, orderID, expectedEntitlement)
+		if expectedVersion != "" {
+			query += ` AND v.id=$5::uuid`
+			args = append(args, expectedVersion)
+		}
 	}
 	query += ` ORDER BY v.version_no DESC LIMIT 1`
-	if orderID != "" && !readOnly {
+	if (orderID != "" || expectedVersion != "") && !readOnly {
 		query += ` FOR SHARE OF t`
 	}
 	err = tx.QueryRowContext(ctx, query, args...).Scan(&versionID, &entitlementID)
@@ -688,7 +805,7 @@ func (c *Checker) academyEnroll(actor, courseID, orderID, expectedEntitlement st
 		// An independently verified newer purchase cannot silently reactivate
 		// an immutable historical enrollment bound to a refunded purchase.
 		// A future repurchase policy must preserve both purchase evidences.
-		if !boundAccessActive || (expectedEntitlement != "" && e.EntitlementID != expectedEntitlement) {
+		if !boundAccessActive || (expectedEntitlement != "" && e.EntitlementID != expectedEntitlement) || (expectedVersion != "" && e.EntitlementID != entitlementID) {
 			return academy.Enrollment{}, academy.ErrEntitlement
 		}
 		if e.State != "ACTIVE" && e.State != "COMPLETED" {

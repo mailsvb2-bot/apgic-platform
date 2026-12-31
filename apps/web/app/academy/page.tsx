@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from "react";
+import {freeEnrollmentIntent,confirmFreeEnrollment,FreeEnrollmentUnconfirmed,type FreeEnrollmentIntent} from "../../../../packages/contracts/src/academy-free-enrollment.ts";
 import AcademyLearningNotifications from "../../src/academy-learning-notifications";
 import AcademyHistoryDownload from "../../src/academy-history-download";
 import AcademyAppealReview from "./academy-appeal-review";
@@ -13,16 +14,19 @@ import {bankPaymentURL,bankUUID,requireBankStatus,confirmPurchasedEnrollment,typ
 import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
+import {readAcademyPublication,confirmAcademyPublication,type AcademyPublicationScope} from "../../../../packages/contracts/src/academy-publication";
+import AcademyAuthorPrerequisitesEditor from "../../src/academy-author-prerequisites";
 import AcademyAuthorLessonPolicyEditor from "../../src/academy-author-lesson-policy";
 import {curriculumIntent,confirmCurriculum,type CurriculumIntent,type CurriculumInput} from "../../../../packages/contracts/src/academy-curriculum-request";
 import {authorCohortIntent,confirmAuthorCohort,type AuthorCohortIntent} from "../../../../packages/contracts/src/academy-author-cohort";
-import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
+import {readAcademyCohortPage,requireAcademyCohortPage,confirmAcademyCohortJoin,academyCohortCanJoin,academyCohortPrerequisiteLabels,type AcademyLearnerCohort} from "../../../../packages/contracts/src/academy-cohort-readback.ts";
 import {readAssessment,createAssessmentIntent,confirmAssessment,confirmAssessmentAppeal,reconcileAssessmentConflict,type AssessmentSnapshot,type AssessmentIntent} from "../../../../packages/contracts/src/academy-assessment-readback.ts";
 import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../../packages/contracts/src/academy-review-confirmation";
 import {confirmAcademyLesson} from "../../../../packages/contracts/src/academy-lesson-completion";
 import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentStillActive,academyAuthorityRejected,readAcademyLearning,watchAcademyEnrollment,academyAuthorOutlineIsValid,watchAcademyAuthorOutline,academyAppealStateLabel,academyReviewDecision,watchAcademyReviewQueue,type AcademyReviewAttempt,type AcademyReviewDecision} from "../../../../packages/contracts/src/academy-access.ts";
 
-import {readAcademyCatalogPage,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
+import {readAcademyCatalogPage,normalizeAcademyCatalogQuery,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
+import {academyAuthorReportPath,requireAcademyAuthorReport,type AcademyAuthorReport} from "../../../../packages/contracts/src/academy-author-report";
 import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../../packages/contracts/src/academy-author-course-page";
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
@@ -52,11 +56,11 @@ type Lesson = {id:string;module_id:string;title:string;kind:"READING"|"VIDEO"|"A
 type AuthorOutline = {state:string;version_id:string;modules:Module[];lessons:Lesson[]};
 type Enrollment = {id:string;identity_id?:string;version_id:string;course_id?:string;course_title?:string;version_no?:number;state:string;access_state?:"ACTIVE"|"REVOKED"};
 
-type Cohort = {id:string;version_id:string;label:string;capacity:number;members:number;is_member?:boolean;can_join?:boolean;starts_at?:string;enrollment_closes_at?:string};
+type Cohort = AcademyLearnerCohort;
 type LearnerAppeal = {id:string;attempt_id:string;state:string;reason:string;submitted_at:string};
 type LearnerAttempt = {id:string;lesson_id:string;attempt_no:number;result:"PENDING"|"PASSED"|"FAILED";score?:number;submitted_at:string;evaluated_at?:string};
 type ReviewAttempt=AcademyReviewAttempt;
-type AuthorReport = {courses:{course_id:string;title:string;enrollments:number;completed:number;active_access:number;pending_assessments:number;passed_assessments:number}[];gross_captures:{course_id:string;currency:string;captured_count:number;captured_gross_minor:number}[];revenue_state:string};
+
 
 async function api<T>(path:string,body?:unknown,extraHeaders?:Record<string,string>,readSignal?:AbortSignal,redirect?:RequestRedirect):Promise<T>{
  const response=await fetch(path,{method:body===undefined?"GET":"POST",
@@ -84,6 +88,7 @@ export default function AcademyPage(){
  const [catalog,setCatalog]=useState<Course[]>([]);
  const [catalogError,setCatalogError]=useState("");
  const [catalogNext,setCatalogNext]=useState(""),[catalogPrevious,setCatalogPrevious]=useState<string[]>([]),[catalogBusy,setCatalogBusy]=useState(false),[catalogSelected,setCatalogSelected]=useState("");
+ const [catalogQuery,setCatalogQuery]=useState(""),[catalogSearch,setCatalogSearch]=useState("");
  const catalogEpoch=useRef(0),catalogSelection=useRef<AcademyCatalogSelection|null>(null),catalogStack=useRef<string[]>([]);
  const loadCatalog=useCallback(async(selection?:AcademyCatalogSelection,previous?:string[])=>{
   const epoch=++catalogEpoch.current;
@@ -94,7 +99,7 @@ export default function AcademyPage(){
   const target=selection??catalogSelection.current??{};
   catalogSelection.current=target;
   if(previous)catalogStack.current=previous;
-  setCatalogBusy(true);setCatalogError("");setCatalog([]);setCatalogNext("");setCatalogSelected(target.selected??"");
+  setCatalogBusy(true);setCatalogError("");setCatalog([]);setCatalogNext("");setCatalogSelected(target.selected??"");setCatalogSearch(target.query??"");
   try{
    const page=await readAcademyCatalogPage<Course>(path=>api<unknown>(path),target);
    if(epoch!==catalogEpoch.current)return;
@@ -149,6 +154,7 @@ export default function AcademyPage(){
 
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
+ const [freePending,setFreePending]=useState<FreeEnrollmentIntent|null>(null),freeLock=useRef(false);
  // A lost HTTP response must not lead to a second, non-idempotent draft POST.
  const [pendingDraft,setPendingDraft]=useState<{title:string;description:string;requestID:string}|null>(null);
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
@@ -179,13 +185,17 @@ export default function AcademyPage(){
  const reviewAfter=useRef("");const [reviewNext,setReviewNext]=useState(""),[reviewPrevious,setReviewPrevious]=useState<string[]>([]);
  const [pendingReviews,setPendingReviews]=useState<ReviewAttempt[]>([]);
  const [reviewError,setReviewError]=useState("");
- const [authorReport,setAuthorReport]=useState<AuthorReport|null>(null);
+ const [authorReport,setAuthorReport]=useState<AcademyAuthorReport|null>(null);
+ const reportOwner=useRef<string|undefined>(undefined),reportAfter=useRef(""),reportEpoch=useRef(0);
+ const [reportPrevious,setReportPrevious]=useState<string[]>([]),[reportBusy,setReportBusy]=useState(false);
  const [evaluationScore,setEvaluationScore]=useState(80);
  const [evaluationEvidence,setEvaluationEvidence]=useState("");
  const [rightsSource,setRightsSource]=useState("");
  const [rightsAgreed,setRightsAgreed]=useState(false);
  const [rightsRecorded,setRightsRecorded]=useState(false);
  const [publishError,setPublishError]=useState("");
+ const [publicationPending,setPublicationPending]=useState<AcademyPublicationScope|null>(null);
+ const publicationLock=useRef(false);
  const [rightsFeedback,setRightsFeedback]=useState("");
  const [offerFeedback,setOfferFeedback]=useState<{kind:"success"|"error";message:string}|null>(null);
  const [commercialPublication,setCommercialPublication]=useState<CommercialPublication|null>(null);
@@ -214,7 +224,7 @@ export default function AcademyPage(){
  const refreshEpoch=useRef(0);
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
-  projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);setCurriculumPending(null);
+  projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);setCurriculumPending(null);setPublicationPending(null);
   setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -224,8 +234,8 @@ export default function AcademyPage(){
   setCertificates([]);setCertificateNext("");setCertificatePrevious([]);setCertificatesUnavailable(true);setCertificate(null);
  },[]);
  const invalidateIdentityViews=useCallback(()=>{
-  identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);
-  setMine([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);reviewOwner.current=undefined;reviewAfter.current="";setReviewNext("");setReviewPrevious([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);setAuthorCohorts([]);
+  identityEpoch.current++;invalidateProjection();setAppealReviewGeneration(value=>value+1);setFreePending(null);
+  setMine([]);authorOwner.current=undefined;authorAfter.current="";setAuthorNext("");setAuthorPrevious([]);setEnrollments([]);enrollmentOwner.current=undefined;enrollmentAfter.current="";setEnrollmentNext("");setEnrollmentPrevious([]);reviewOwner.current=undefined;reviewAfter.current="";setReviewNext("");setReviewPrevious([]);setPendingReviews([]);setAttemptID("");setReviewPending(null);setEvaluationEvidence("");setAuthorReport(null);reportOwner.current=undefined;reportAfter.current="";reportEpoch.current++;setReportPrevious([]);setReportBusy(false);setAuthorCohorts([]);
   setVerifiedCourseIDs([]);clearCertificateHistory();
   setCheckoutProblem({});setCheckoutBusy({});setPurchaseStatuses({});purchaseStatusRef.current={};setOwnedCoursesLoaded(true);setAuthorSessionMissing(true);
   setOwnedCoursesError("Сессия автора завершилась.");setLearningError("Сессия завершилась.");setReviewError("Сессия завершилась.");
@@ -262,9 +272,10 @@ export default function AcademyPage(){
   };
   const publicCourses=loadCatalog();
   const expectedAuthor=authorOwner.current;
+  const expectedReportOwner=reportOwner.current??expectedAuthor,reportCursor=reportAfter.current,reportReadEpoch=++reportEpoch.current;
   const owned=read(api<unknown>(academyAuthorCoursePagePath(authorAfter.current),undefined,expectedAuthor?{"X-Academy-Identity":expectedAuthor}:undefined).then(value=>requireAcademyAuthorCoursePage<Course>(value,expectedAuthor)),result=>{
    if(result.status==="fulfilled"){
-    if(enrollmentOwner.current&&result.value.identity_id&&enrollmentOwner.current!==result.value.identity_id){invalidateIdentityViews();return;}
+    if(result.value.identity_id&&[enrollmentOwner.current,reportOwner.current].some(old=>old&&old!==result.value.identity_id)){invalidateIdentityViews();return;}
     authorOwner.current=result.value.identity_id;setAuthorNext(result.value.next_cursor??"");
     setMine(result.value.courses);setOwnedCoursesError("");setAuthorSessionMissing(false);
    }else{
@@ -310,7 +321,14 @@ export default function AcademyPage(){
      reviewOwner.current=owner;setReviewNext(r.value.next_cursor??"");setPendingReviews(r.value.attempts);setReviewError("");
     }else{if((r.reason as {status?:number})?.status===403){invalidateIdentityViews();return;}setReviewNext("");setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");setReviewError(r.reason instanceof Error?r.reason.message:"Не удалось проверить работы");}
    }),
-   read(api<AuthorReport>("/v1/academy/author/report"),r=>setAuthorReport(r.status==="fulfilled"?r.value:null)),
+   read(api<unknown>(academyAuthorReportPath(reportCursor),undefined,expectedReportOwner?{"X-Academy-Identity":expectedReportOwner}:undefined).then(value=>requireAcademyAuthorReport(value,expectedReportOwner,reportCursor)),r=>{
+    if(reportEpoch.current!==reportReadEpoch)return;
+    setReportBusy(false);
+    if(r.status==="fulfilled"){
+      if(r.value.identity_id&&authorOwner.current&&r.value.identity_id!==authorOwner.current){invalidateIdentityViews();return;}
+      reportOwner.current=r.value.identity_id;setAuthorReport(r.value);
+    }else setAuthorReport(null);
+   }),
    read(owned.then(()=>api<{identity_id?:string;cohorts:Cohort[]}>("/v1/academy/author/cohorts",undefined,authorOwner.current?{"X-Academy-Identity":authorOwner.current}:undefined)),r=>{
     if(r.status==="fulfilled"&&r.value.identity_id&&r.value.identity_id===authorOwner.current)setAuthorCohorts(r.value.cohorts);else setAuthorCohorts([]);
    }),
@@ -323,6 +341,15 @@ export default function AcademyPage(){
    })
   ]);
  },[invalidateProjection,invalidateIdentityViews,clearCertificateHistory,loadCatalog]);
+ const navigateReportPage=async(after:string,previous:string[])=>{
+  const owner=reportOwner.current;if(!owner||reportBusy)return;
+  const epoch=++reportEpoch.current,identity=identityEpoch.current;setReportBusy(true);setAuthorReport(null);
+  try{const value=requireAcademyAuthorReport(await api<unknown>(academyAuthorReportPath(after),undefined,{"X-Academy-Identity":owner}),owner,after);
+   if(epoch!==reportEpoch.current||identity!==identityEpoch.current)return;
+   reportAfter.current=after;setReportPrevious(previous);setAuthorReport(value);
+  }catch(error){if(epoch===reportEpoch.current&&identity===identityEpoch.current){if(academyAuthorityRejected(error,true))invalidateIdentityViews();else{reportAfter.current="";setReportPrevious([]);void refresh();}}}
+  finally{if(epoch===reportEpoch.current)setReportBusy(false);}
+ };
  useEffect(()=>{
   const invalidate=()=>{reviewLifecycleEpoch.current++;setReviewWatchGeneration(n=>n+1);if(document.visibilityState!=="visible"){clearCertificateHistory();reviewOwner.current=undefined;reviewAfter.current="";setReviewNext("");setReviewPrevious([]);setPendingReviews([]);setAttemptID("");setEvaluationEvidence("");setReviewPending(null);}else void refresh();};
   document.addEventListener("visibilitychange",invalidate);
@@ -383,6 +410,7 @@ export default function AcademyPage(){
    });
  },[course,editorStep,view,invalidateIdentityViews,invalidateProjection,refresh]);
  function linkedOrder(courseID:string):string|null{
+  if(typeof window==="undefined")return null;
   const selected=new URLSearchParams(window.location.search).get("course-order");
   return selected&&bankUUID.test(selected)&&window.location.hash==="#course-"+courseID?selected:null;
  }
@@ -456,7 +484,7 @@ export default function AcademyPage(){
    const hash=window.location.hash;
    const selected=hash.startsWith("#course-")&&bankUUID.test(hash.slice(8))?hash.slice(8):"";
    if(selected&&catalogSelection.current?.selected!==selected){
-    navigationEpoch.current++;invalidateProjection();setView("catalog");void loadCatalog({selected},[]);
+    navigationEpoch.current++;invalidateProjection();setView("catalog");setCatalogQuery("");void loadCatalog({selected},[]);
    }else if(!selected&&catalogSelection.current?.selected){void loadCatalog({},[]);}
   };
   window.addEventListener("hashchange",changed);
@@ -513,6 +541,38 @@ export default function AcademyPage(){
   }}finally{commercialLock.current=false;setCommercialBusy(false);}
  }
 
+ async function startFreeEnrollment(selected?:Course){
+  if(freeLock.current||(!selected&&!freePending))return;
+  const identity=identityEpoch.current,navigation=navigationEpoch.current;
+  const current=()=>identity===identityEpoch.current&&navigation===navigationEpoch.current&&document.visibilityState==="visible";
+  freeLock.current=true;setBusy(true);setNotice("");
+  let intent=freePending;
+  try{
+   if(!intent){
+    if(!selected||selected.access_mode!=="FREE")return;
+    const owner=enrollmentOwner.current??authorOwner.current;
+    const page=requireAcademyEnrollmentPage<Enrollment>(await api<unknown>(academyEnrollmentPagePath(),undefined,owner?{"X-Academy-Identity":owner}:undefined,AbortSignal.timeout(10000),"error"),owner);
+    if(!current())return;
+    if(!page.identity_id)throw Error("Текущая сессия не подтверждена.");
+    enrollmentOwner.current=page.identity_id;
+    intent=freeEnrollmentIntent(page.identity_id,selected.id,selected.version_id);
+    setFreePending(intent);
+   }
+   const result=await confirmFreeEnrollment(intent,(path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),current,freePending!==null);
+   if(!result||!current())return;
+   setFreePending(null);
+   try{if(!await loadLearning(result))return;setNotice("Право на обучение подтверждено.");}
+   catch{setView("learning");setActiveEnrollment(null);setNotice("Зачисление подтверждено сервером, но уроки временно не открылись. Найдите курс в «Моём обучении» и нажмите «Продолжить» позже.");}
+   await refresh();
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentityViews();return;}
+   if(!(error instanceof FreeEnrollmentUnconfirmed))setFreePending(null);
+   if(code===409||code===402){await refresh();if(current())setNotice("Условия или версия курса изменились. Выберите актуальную версию повторно.");}
+   else setNotice(error instanceof Error?error.message:"Зачисление не выполнено.");
+  }finally{freeLock.current=false;setBusy(false);}
+ }
  async function act<T>(work:()=>Promise<T>,after:(result:T)=>Promise<unknown>|unknown){
   const navigation=navigationEpoch.current;
   setBusy(true);setNotice("");
@@ -579,7 +639,7 @@ export default function AcademyPage(){
  }
  const loadOutline=useCallback(async (selected:Course)=>{
   const epoch=++projectionEpoch.current;projection.current={kind:"author",id:selected.id,version:selected.version_id};authorOutline.current=null;setCurriculumPending(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");
-  setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
+  setPublicationPending(null);setPublishError("");setRightsFeedback("");setOfferFeedback(null);setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
   setOfferMode(selected.access_mode==="PAID"?"PAID":"FREE");
   setOfferPriceRub(selected.price_minor?String(selected.price_minor/100):"1000");
   setView("courses");setCourse(selected);setModules([]);setLessons([]);setPreviewLessonID("");setFocusedVideoLessonID("");setActiveEnrollment(null);setCertificate(null);setLearnerAttempts([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";
@@ -591,8 +651,9 @@ export default function AcademyPage(){
    });
   if(!d||epoch!==projectionEpoch.current)return false;
   if(!academyAuthorOutlineIsValid(selected.version_id,d)){invalidateProjection();throw new Error("Не удалось подтвердить версию курса.");}
-  authorOutline.current=d;setModules(d.modules);setLessons(d.lessons);setModuleID(d.modules[0]?.id||"");
-  if(selected.state==="DRAFT"){
+  const outlineState=selected.state==="ARCHIVED"?"ARCHIVED":d.state;
+  authorOutline.current=d;setCourse({...selected,state:outlineState});setModules(d.modules);setLessons(d.lessons);setModuleID(d.modules[0]?.id||"");
+  if(outlineState==="DRAFT"){
    try{
     const rights=await api<{confirmed:boolean;provenance_ref:string}>(
      `/v1/academy/courses/${selected.id}/versions/${selected.version_id}/rights/original`);
@@ -947,6 +1008,50 @@ export default function AcademyPage(){
    await openAcknowledgedDraft(created,requested,"Черновик курса сохранён.");
   }finally{setBusy(false)}
  }
+ async function publishCurriculum(readOnly:boolean){
+  if(!course||course.state!=="DRAFT"||publicationLock.current||busy)return;
+  if(!readOnly&&!rightsSource.trim()){
+   setPublishError("Укажите источник материалов. Подойдёт любое непустое название, даже «№1».");
+   rightsInputRef.current?.scrollIntoView({behavior:"smooth",block:"center"});rightsInputRef.current?.focus({preventScroll:true});return;
+  }
+  if(!readOnly&&!rightsAgreed){setPublishError("Поставьте отметку «Подтверждаю авторство и право публикации» выше.");return;}
+  const selected=course,owner=authorOwner.current;
+  if(!owner){setPublishError("Владелец авторских курсов не подтверждён.");return;}
+  const scope={owner,course:selected.id,version:selected.version_id},epoch=projectionEpoch.current,identity=identityEpoch.current;
+  const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&authorOwner.current===owner&&projection.current?.kind==="author"&&projection.current.id===scope.course&&projection.current.version===scope.version;
+  if(!current()||(readOnly&&(!publicationPending||publicationPending.owner!==scope.owner||publicationPending.course!==scope.course||publicationPending.version!==scope.version)))return;
+  publicationLock.current=true;setBusy(true);setPublishError("");setNotice("");
+  const request=(path:string,body:unknown|undefined,headers:Record<string,string>)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error");
+  try{
+   let result=await readAcademyPublication(request,scope);
+   if(!current())return;
+   if(!readOnly&&result.state==="DRAFT"){
+    const rightsPath=`/v1/academy/courses/${selected.id}/versions/${selected.version_id}/rights/original`,headers={"X-Academy-Identity":owner};
+    if(!rightsRecorded)await api<{id:string}>(rightsPath,{provenance_ref:rightsSource.trim(),acknowledged:true},headers);
+    if(!current())return;
+    const stored=await api<{confirmed:boolean;provenance_ref:string}>(rightsPath,undefined,headers);
+    if(!current())return;
+    if(!stored.confirmed){setRightsRecorded(false);throw Object.assign(Error("Права не сохранены для текущего содержания. Подтвердите их снова после проверки уроков."),{status:409});}
+    setRightsSource(stored.provenance_ref);setRightsRecorded(true);
+    setPublicationPending(scope);
+    result=await confirmAcademyPublication(request,scope);
+   }
+   if(!current())return;
+   setPublicationPending(null);
+   if(result.state!=="PUBLISHED"){
+    setPublishError(result.state==="DRAFT"?"Публикация не подтверждена: версия пока черновик. Можно отправить запрос повторно.":"Эта версия больше не опубликована. Откройте актуальную версию курса.");return;
+   }
+   setMine(previous=>previous.map(item=>item.id===selected.id&&item.version_id===selected.version_id?{...item,state:"PUBLISHED"}:item));
+   setCourse(null);setNotice("Курс опубликован. Настройки доступа и цены можно изменить отдельно.");window.scrollTo({top:0,behavior:"smooth"});
+   void refresh().catch(()=>{if(identity===identityEpoch.current)setNotice("Курс опубликован. Не удалось обновить список — откройте «Мои курсы».");});
+  }catch(error){
+   if(!current())return;
+   const code=(error as {status?:number})?.status;
+   if(code===401||code===403){invalidateIdentityViews();return;}
+   if(code===400||code===409||code===422){setPublicationPending(null);setPublishError("Публикация не выполнена: "+(error instanceof Error?error.message:"Проверьте содержание курса."));}
+   else{setPublishError("Публикация пока не подтверждена. Проверьте состояние точной версии без повторной записи.");setPublicationPending(scope);}
+  }finally{publicationLock.current=false;setBusy(false);}
+ }
  async function commitCurriculum(module:string,input:CurriculumInput,readOnly=false,retry=false){
   if(curriculumLock.current||!course||course.state!=="DRAFT"||!authorOwner.current){setNotice("Подтвердите текущий кабинет автора.");return;}
   const selected=course,owner=authorOwner.current,epoch=projectionEpoch.current,identity=identityEpoch.current;
@@ -1034,8 +1139,8 @@ export default function AcademyPage(){
      </section>
     </div>
     <div className="academy-home-grid">
-     <button type="button" className="academy-metric" onClick={()=>navigate("reports")}><strong>{authorReport?.courses.reduce((sum,c)=>sum+c.enrollments,0)??"—"}</strong><span>Зачислений на курсы</span><small>По данным Academy →</small></button>
-     <button type="button" className="academy-metric" onClick={()=>navigate("reviews")}><strong>{pendingReviews.length}</strong><span>Работ на проверку</span><small>Открыть работы →</small></button>
+     <button type="button" className="academy-metric" onClick={()=>navigate("reports")}><strong>{authorReport?.totals?.enrollments??authorReport?.courses.reduce((sum,c)=>sum+c.enrollments,0)??"—"}</strong><span>Зачислений на курсы</span><small>{authorReport?.totals?"Все курсы":"Только доступная страница"} · Academy →</small></button>
+     <button type="button" className="academy-metric" onClick={()=>navigate("reviews")}><strong>{authorReport?.totals?.pending_assessments??pendingReviews.length}</strong><span>{authorReport?.totals?"Работ на проверку":"Работ на этой странице"}</span><small>Открыть работы →</small></button>
     </div>
    </div>}
   {(view==="catalog"||view==="learning"||(view==="courses"&&!course))&&<section className="how-section academy-main-section">
@@ -1043,15 +1148,24 @@ export default function AcademyPage(){
    <p>{view==="catalog"?"Выберите курс для обучения.":view==="learning"?"Продолжайте обучение и управляйте сертификатами.":"Выберите курс или создайте новый. Дальше — простой редактор по шагам."}</p>
    <div className="how-grid">
     {view==="catalog"&&<section className="panel"><h2>Доступные курсы</h2>
+     <form role="search" onSubmit={event=>{event.preventDefault();try{const query=normalizeAcademyCatalogQuery(catalogQuery);if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);}void loadCatalog(query?{query}:{},[]);}catch(error){setCatalogError(error instanceof Error?error.message:"Некорректный поиск");}}}>
+      <label htmlFor="academy-catalog-search">Поиск по названию или описанию курса</label>
+      <input id="academy-catalog-search" type="search" value={catalogQuery} maxLength={100} onChange={event=>setCatalogQuery(event.target.value)} disabled={busy||catalogBusy}/>
+      <button type="submit" disabled={busy||catalogBusy}>Найти курсы</button>
+      {catalogSearch&&<button type="button" disabled={busy||catalogBusy} onClick={()=>{setCatalogQuery("");void loadCatalog({},[]);}}>Сбросить поиск</button>}
+     </form>
+     {catalogSearch&&<p role="status">Результаты поиска: {catalogSearch}</p>}
+      {freePending&&<div role="status"><p>Зачисление на выбранную версию ещё не подтверждено.</p><button disabled={busy} type="button" onClick={()=>void startFreeEnrollment()}>Проверить зачисление</button><button disabled={busy} type="button" onClick={()=>{setFreePending(null);navigate("learning");void refresh();}}>Перейти в «Моё обучение»</button></div>}
      {catalogError?<p role="alert">Каталог временно недоступен: {catalogError}. Ваши курсы и обучения можно открыть отдельно.</p>:null}
      {catalogBusy&&<p role="status">Загружаем каталог…</p>}
-     {!catalogBusy&&!catalogError&&catalog.length===0?<p>Опубликованных курсов пока нет.</p>:catalog.map(c=>
+     {!catalogBusy&&!catalogError&&catalog.length===0?<p>{catalogSearch?"По вашему запросу курсы не найдены.":"Опубликованных курсов пока нет."}</p>:catalog.map(c=>
       <article key={c.id} id={`course-${c.id}`}><h3>{c.title}</h3><p>{c.description}</p>
        <p>Версия {c.version_no}</p>
        {c.access_mode==="FREE"&&<p><strong>Бесплатно</strong> — автор открыл курс для свободного обучения.</p>}
        {c.access_mode==="PAID"&&<p><strong>{((c.price_minor||0)/100).toLocaleString("ru-RU")} ₽</strong> — платный курс специалиста.</p>}
-       {academyCanRequestEnrollment(c,verifiedCourseIDs)?
-        <button type="button" disabled={busy} onClick={()=>void act(
+       {c.access_mode==="FREE"&&!linkedOrder(c.id)?<button type="button" disabled={busy||freePending!==null} onClick={()=>void startFreeEnrollment(c)}>Начать бесплатно</button>:
+        academyCanRequestEnrollment(c,verifiedCourseIDs)?
+         <button type="button" disabled={busy} onClick={()=>void act(
          async()=>{const order=linkedOrder(c.id);if(order){
           const identity=identityEpoch.current,navigation=navigationEpoch.current;
           const current=()=>identity===identityEpoch.current&&navigation===navigationEpoch.current&&document.visibilityState==="visible"&&linkedOrder(c.id)===order;
@@ -1059,7 +1173,8 @@ export default function AcademyPage(){
           if(!current())throw new Error("Проверка покупки прервана. Откройте актуальный заказ повторно.");
           const enrollment=await confirmPurchasedEnrollment(detail,c.id,owner.identity_id,current,
            input=>api<unknown>(input.path,input.body,input.headers,AbortSignal.timeout(15000)),
-           (path,headers)=>api<unknown>(path,undefined,headers));
+           (path,headers)=>api<unknown>(path,undefined,headers),
+           async()=>{if(c.access_mode!=="PAID")throw Error("Выбранная версия курса недоступна.");return c.version_id;});
           if(!enrollment||!current())throw new Error("Состояние покупки изменилось. Проверьте раздел «Моё обучение».");
           return enrollment;
          }return api<Enrollment>(`/v1/academy/courses/${c.id}/enroll`,{});},
@@ -1075,7 +1190,7 @@ export default function AcademyPage(){
            setNotice("Зачисление подтверждено сервером, но уроки временно не открылись. Найдите курс в «Моём обучении» и нажмите «Продолжить» позже.");
           }
          })}>
-         {c.access_mode==="FREE"?"Начать бесплатно":"Начать обучение"}
+         Начать обучение
         </button>:
         c.access_mode==="PAID"?
          <div>
@@ -1087,9 +1202,9 @@ export default function AcademyPage(){
          </div>:
          <p>Автор ещё не открыл запись на этот курс.</p>}
       </article>)}
-     {catalogPrevious.length>0&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogPrevious.at(-1)||undefined},catalogPrevious.slice(0,-1))}>Предыдущие страницы каталога</button>}
-     {catalogNext&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogNext},[...catalogPrevious,catalogSelection.current?.after??""])}>Следующие курсы каталога</button>}
-     <button type="button" disabled={busy||catalogBusy} onClick={()=>{if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);}void loadCatalog({},[]);}}>{catalogSelected?"Весь каталог":"Обновить каталог"}</button>
+     {catalogPrevious.length>0&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogPrevious.at(-1)||undefined,query:catalogSearch||undefined},catalogPrevious.slice(0,-1))}>Предыдущие страницы каталога</button>}
+     {catalogNext&&<button type="button" disabled={busy||catalogBusy} onClick={()=>void loadCatalog({after:catalogNext,query:catalogSearch||undefined},[...catalogPrevious,catalogSelection.current?.after??""])}>Следующие курсы каталога</button>}
+     <button type="button" disabled={busy||catalogBusy} onClick={()=>{if(catalogSelected){const url=new URL(window.location.href);url.hash="";window.history.replaceState(window.history.state,"",url);setCatalogQuery("");}void loadCatalog(catalogSearch?{query:catalogSearch}:{},[]);}}>{catalogSelected?"Весь каталог":"Обновить каталог"}</button>
      <AcademyPurchaseHistory onOrders={onPurchaseHistory} onSessionLost={invalidateIdentityViews}/>
      <p>Доступ предоставляется только по подтверждённому entitlement. Если покупки нет, платформа не создаёт фиктивную оплату.</p>
     </section>}
@@ -1158,7 +1273,7 @@ export default function AcademyPage(){
      <button type="button" disabled={busy} onClick={()=>void openAuthorPreview(c)}>{c.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>
      <button disabled={busy} onClick={()=>void act(
       ()=>api<Course>(`/v1/academy/courses/${c.id}/versions`,{}),
-      async d=>loadOutline({...c,version_id:d.version_id,version_no:d.version_no}))}>Новая версия</button>
+      async d=>loadOutline({...c,version_id:d.version_id,version_no:d.version_no,state:d.state}))}>Новая версия</button>
     </article>)}
    </div>
    {(authorPrevious.length>0||authorNext)&&<nav aria-label="Страницы авторских курсов">
@@ -1171,6 +1286,7 @@ export default function AcademyPage(){
    <p className="academy-overline">Версия {course.version_no} · {course.state==="DRAFT"?"Черновик":"Опубликован"}</p>
    <h1>{course.title}</h1>
    <div className="academy-action-buttons"><button type="button" className="academy-blue-button" disabled={busy} onClick={()=>void openAuthorPreview(course)}>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>{editorStep==="preview"&&<button type="button" onClick={()=>setEditorStep("structure")}>Вернуться к редактированию</button>}</div>
+   {authorOwner.current&&<AcademyAuthorPrerequisitesEditor key={course.version_id+":"+course.state+":"+authorOwner.current} scope={{owner:authorOwner.current,course:course.id,version:course.version_id}} onSessionLost={invalidateIdentityViews}/>}
    <nav className="academy-steps" aria-label="Редактирование курса">
     <button type="button" aria-current={editorStep==="structure"?"step":undefined} onClick={()=>setEditorStep("structure")}>1. Уроки</button>
     <button type="button" aria-current={editorStep==="media"?"step":undefined} disabled={!modules.length||course.state!=="DRAFT"} onClick={()=>setEditorStep("media")}>2. Видео</button>
@@ -1308,7 +1424,7 @@ export default function AcademyPage(){
       <label className="academy-rights-checkbox"><input type="checkbox" checked={rightsAgreed}
        onChange={e=>{setRightsAgreed(e.target.checked);setRightsFeedback("");setPublishError("")}}/>
        Подтверждаю авторство и право публикации</label>
-      <button type="button" className="academy-blue-button" disabled={busy}
+      <button type="button" className="academy-blue-button" disabled={busy||publicationPending!==null}
        onClick={async()=>{
         setRightsFeedback("");setPublishError("");
         if(!rightsSource.trim()){
@@ -1349,47 +1465,7 @@ export default function AcademyPage(){
      </section>}
    {editorStep==="publish"&&course.state==="DRAFT"&&<div className="academy-publish-submit">
     <button type="button" className="academy-blue-button" disabled={busy||lessons.length===0}
-     onClick={async()=>{
-      if(busy)return;
-      if(!rightsSource.trim()){
-       setPublishError("Укажите источник материалов. Подойдёт любое непустое название, даже «№1».");
-       rightsInputRef.current?.scrollIntoView({behavior:"smooth",block:"center"});
-       rightsInputRef.current?.focus({preventScroll:true});
-       return;
-      }
-      if(!rightsAgreed){
-       setPublishError("Поставьте отметку «Подтверждаю авторство и право публикации» выше.");
-       return;
-      }
-      setPublishError("");setNotice("");setBusy(true);
-      try{
-       const rightsPath=`/v1/academy/courses/${course.id}/versions/${course.version_id}/rights/original`;
-       // Publish must be authorized by the exact-version server record,
-       // not by local checkbox state. Save consent when not yet recorded.
-       if(!rightsRecorded){
-        await api<{id:string}>(rightsPath,{provenance_ref:rightsSource.trim(),acknowledged:true});
-       }
-       const stored=await api<{confirmed:boolean;provenance_ref:string}>(rightsPath);
-       if(!stored.confirmed){
-        setRightsRecorded(false);
-        throw new Error("Права не сохранены для текущего содержания. Подтвердите их снова после проверки уроков.");
-       }
-       setRightsSource(stored.provenance_ref);
-       setRightsRecorded(true);
-       const published=await api<Course>(`/v1/academy/courses/${course.id}/versions/${course.version_id}/publish`,{});
-       if(published.state!=="PUBLISHED"||published.id!==course.id||published.version_id!==course.version_id){
-        throw new Error("Проверка результата не удалась. Откройте «Мои курсы» и проверьте статус.");
-       }
-       setMine(previous=>previous.map(item=>item.id===published.id?published:item));
-       setCourse(null);setNotice("Курс опубликован. Настройки доступа и цены можно изменить отдельно.");
-       window.scrollTo({top:0,behavior:"smooth"});
-       void refresh().catch(()=>setNotice("Курс опубликован. Не удалось обновить список — откройте «Мои курсы»."));
-      }catch(error){
-       const detail=error instanceof Error?error.message:"Неизвестная ошибка";
-       setPublishError(detail==="Недопустимое изменение состояния."||detail==="ACADEMY_STATE_CONFLICT"?
-        "Публикация не выполнена. Проверьте подтверждение прав и содержание курса.":"Публикация не выполнена: "+detail);
-      }finally{setBusy(false)}
-     }}>Опубликовать курс</button>
+     onClick={()=>void publishCurriculum(publicationPending!==null)}>{publicationPending?"Проверить публикацию без повторной записи":"Опубликовать курс"}</button>
     {publishError&&<p className="academy-publish-error" role="alert">{publishError}</p>}
    </div>}
   </section>}
@@ -1486,6 +1562,7 @@ export default function AcademyPage(){
    <h3>Доступные учебные потоки</h3>
    {cohortError?<p role="alert">Список потоков временно недоступен; обучение продолжается.</p>:cohorts.length===0?<p>Потоки для этой версии курса ещё не объявлены.</p>:cohorts.map(h=><article className="panel" key={h.id}>
     <strong>{h.label}</strong><p>Мест: {h.members} из {h.capacity}; начало: {h.starts_at?new Date(h.starts_at).toLocaleString("ru-RU"):"не задано"}</p>
+    {academyCohortPrerequisiteLabels(h).length>0&&<div role="status"><p>Для записи в поток завершите предварительные курсы:</p><ul>{academyCohortPrerequisiteLabels(h).map((label,i)=><li key={h.unmet_prerequisites![i].version_id}>{label}</li>)}</ul></div>}
     <button disabled={busy||h.is_member||!cohortPending.includes(h.id)&&!academyCohortCanJoin(h)} onClick={()=>void joinExactCohort(activeEnrollment,h.id)}>{h.is_member?"Вы уже записаны":cohortPending.includes(h.id)?"Проверить запись в поток":"Записаться в поток"}</button>
    </article>)}
    {cohortPrevious.length>0&&<button disabled={busy} onClick={()=>void changeCohortPage(activeEnrollment,cohortPrevious.at(-1)??"",cohortPrevious.slice(0,-1))}>Предыдущие потоки</button>}
@@ -1549,9 +1626,10 @@ export default function AcademyPage(){
     <button disabled={busy||lessons.length===0||!lessons.every(lesson=>lesson.completed===true)} onClick={()=>void finishCourse(activeEnrollment)}>Завершить курс и получить сертификат</button>}
    {certificate&&<p>Сертификат подтверждён. <button type="button" disabled={busy} onClick={()=>void act(()=>openCertificate(certificate),()=>{})}>Проверить сертификат обучения</button>. Профессиональная квалификация не присваивается.</p>}
   </section>}
-  {view==="reports"&&!authorReport&&<p role="status" className="panel">Отчёт пока недоступен. Обновите страницу или попробуйте позже.</p>}
+  {view==="reports"&&!authorReport&&<p role="status" className="panel">{reportBusy?"Загружаем результаты…":"Отчёт пока недоступен. Обновите страницу или попробуйте позже."}</p>}
   {view==="reports"&&authorReport&&<section className="how-section" aria-label="Результаты обучения и подтверждённые оплаты">
    <h2>Результаты моих курсов</h2>
+   {authorReport.totals?<p>Всего курсов: {authorReport.totals.course_count} · Зачислений всего: {authorReport.totals.enrollments} · Завершений всего: {authorReport.totals.completed}</p>:<p>Показана только доступная страница. Общие результаты не подтверждены.</p>}
    <div className="how-grid">{authorReport.courses.map(item=><article className="panel" key={item.course_id}>
     <h3>{item.title}</h3>
     <p>Зачислено: {item.enrollments} · Завершили: {item.completed} · Действующий доступ: {item.active_access}</p>
@@ -1559,6 +1637,10 @@ export default function AcademyPage(){
     {authorReport.gross_captures.filter(e=>e.course_id===item.course_id).map(e=>
      <p key={e.currency}>Подтверждённых оплат: {e.captured_count}; валовая сумма: {e.captured_gross_minor} {e.currency} (в минимальных денежных единицах).</p>)}
    </article>)}</div>
+   <div role="group" aria-label="Страницы результатов курсов">
+    {reportPrevious.length>0&&<button type="button" disabled={reportBusy} onClick={()=>void navigateReportPage(reportPrevious.at(-1)??"",reportPrevious.slice(0,-1))}>Предыдущие результаты</button>}
+    {authorReport.next_cursor&&<button type="button" disabled={reportBusy} onClick={()=>void navigateReportPage(authorReport.next_cursor!,[...reportPrevious,reportAfter.current])}>Следующие результаты</button>}
+   </div>
    <p>Валовая сумма подтверждённых списаний не является доходом автора. Возвраты, комиссии, доли правообладателей и выплаты рассчитывает только канонический финансовый контур. До его сверки чистый доход не показывается.</p>
   </section>}
   {view==="reports"&&<AcademySellerBankHistoryView onSessionLost={invalidateIdentityViews}/>}

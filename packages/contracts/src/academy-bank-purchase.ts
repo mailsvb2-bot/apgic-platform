@@ -132,31 +132,50 @@ export function academyPurchaseEnrollmentPath(course:string):string{
  if(!bankUUID.test(course))throw Error("Некорректный курс.");
  return "/v1/academy/courses/"+encodeURIComponent(course)+"/enroll-purchase";
 }
-export function academyPurchaseEnrollmentRequest(order:BankStatus,course:string,identity:string){
+export function academyPurchaseEnrollmentRequest(order:BankStatus,course:string,identity:string,version?:string){
  const exact=requireBankStatus(order,course,order.order_id);
  if(!bankUUID.test(identity)||exact.next_action!=="OPEN_COURSE"||!exact.entitlement_id)throw Error("Доступ по исходной покупке не подтверждён.");
- return {path:academyPurchaseEnrollmentPath(course),body:{order_id:exact.order_id,entitlement_id:exact.entitlement_id},headers:{"X-Checkout-Identity":identity}};
+ if(version!==undefined&&!bankUUID.test(version))throw Error("Некорректная версия курса.");
+ return {path:academyPurchaseEnrollmentPath(course),body:{order_id:exact.order_id,entitlement_id:exact.entitlement_id,...(version?{version_id:version}:{})},headers:{"X-Checkout-Identity":identity}};
 }
-export function requirePurchasedEnrollment(value:unknown,order:BankStatus,identity:string):PurchasedEnrollment{
+export function requirePurchasedEnrollment(value:unknown,order:BankStatus,identity:string,version?:string):PurchasedEnrollment{
  const row=value as PurchasedEnrollment|null;
  if(!row||!bankUUID.test(row.id)||!bankUUID.test(row.version_id)||row.identity_id!==identity||
-  row.entitlement_id!==order.entitlement_id||!bankUUID.test(row.entitlement_id)||row.access_state!=="ACTIVE"||
+  (version!==undefined&&row.version_id!==version)||row.entitlement_id!==order.entitlement_id||!bankUUID.test(row.entitlement_id)||row.access_state!=="ACTIVE"||
   !["ACTIVE","COMPLETED"].includes(row.state)||(row.course_id!==undefined&&row.course_id!==order.course_id))
   throw Object.assign(Error("Зачисление по исходной покупке не подтверждено. Проверьте раздел «Моё обучение»."),{status:403});
  return row;
 }
 
-// A lost transport acknowledgment can follow a committed enrollment. This
-// recovery only reads the exact order/entitlement; never replay a write.
-export async function confirmPurchasedEnrollment(order:BankStatus,course:string,identity:string,current:()=>boolean,write:(input:ReturnType<typeof academyPurchaseEnrollmentRequest>)=>Promise<unknown>,read:(path:string,headers:Record<string,string>)=>Promise<unknown>):Promise<PurchasedEnrollment|null>{
+// A historical order first reads its uniquely confirmed original enrollment.
+// Only a genuinely absent receipt can begin a new, explicitly selected current
+// version. A lost write acknowledgment recovers only that same version by GET.
+export async function confirmPurchasedEnrollment(order:BankStatus,course:string,identity:string,current:()=>boolean,write:(input:ReturnType<typeof academyPurchaseEnrollmentRequest>)=>Promise<unknown>,read:(path:string,headers:Record<string,string>)=>Promise<unknown>,selectVersion:()=>Promise<string>):Promise<PurchasedEnrollment|null>{
  if(!current())return null;
- const input=academyPurchaseEnrollmentRequest(order,course,identity);
- let result:unknown,recovered=false;
+ const historical=academyPurchaseEnrollmentRequest(order,course,identity);
+ const readExact=(input:ReturnType<typeof academyPurchaseEnrollmentRequest>)=>read(input.path+"?"+new URLSearchParams(input.body),input.headers);
+ try{
+  const result=await readExact(historical);
+  if(!current())return null;
+  const enrollment=requirePurchasedEnrollment(result,order,identity);
+  if(enrollment.course_id!==course)throw Error("Зачисление по исходной покупке не подтверждено.");
+  return enrollment;
+ }catch(error){
+  if(!current())return null;
+  // An old node or gateway can return an untyped 404 for this route.
+  // Only the canonical Academy absence is proof that a first enrollment may start.
+  const rejection=error as {status?:number;code?:string}|null;
+  if(rejection?.status!==404||rejection.code!=="ACADEMY_NOT_FOUND")throw error;
+ }
+ const version=await selectVersion();
+ if(!current())return null;
+ const input=academyPurchaseEnrollmentRequest(order,course,identity,version);
+ let result:unknown;
  try{result=await write(input);}catch(error){
   if(!current())return null;
   const status=(error as {status?:number}|null)?.status;
   if(typeof status==="number"&&status>=400&&status<500&&status!==408&&status!==429)throw error;
-  try{result=await read(input.path+"?"+new URLSearchParams(input.body),input.headers);recovered=true;}catch(recovery){
+  try{result=await readExact(input);}catch(recovery){
    if(!current())return null;
    const code=(recovery as {status?:number}|null)?.status;
    if(code===401||code===403)throw recovery;
@@ -164,7 +183,7 @@ export async function confirmPurchasedEnrollment(order:BankStatus,course:string,
   }
  }
  if(!current())return null;
- const enrollment=requirePurchasedEnrollment(result,order,identity);
- if(recovered&&enrollment.course_id!==course)throw Error("Зачисление по исходной покупке не подтверждено.");
+ const enrollment=requirePurchasedEnrollment(result,order,identity,version);
+ if(enrollment.course_id!==course)throw Error("Зачисление по исходной покупке не подтверждено.");
  return enrollment;
 }

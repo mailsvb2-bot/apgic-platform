@@ -11,7 +11,6 @@ import (
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/demand"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/marketplace"
-	"github.com/mailsvb2-bot/apgic-platform/backend/internal/persistentid"
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
@@ -21,6 +20,15 @@ const liveSupplyScope = "specialist/live"
 // AND an existing, published Organization/Product owned by the specialist.
 // Neither a profile alone nor conformance catalog can create a saleable offer.
 func (c *Checker) CreateBookableOffer(identityID, productID, topicID string, priceMinor int64) (specialist.BookableOffer, error) {
+	return c.createBookableOffer(identityID, productID, topicID, priceMinor, "")
+}
+func (c *Checker) CreateBookableOfferWithRequest(identityID, productID, topicID string, priceMinor int64, requestID string) (specialist.BookableOffer, error) {
+	if !financeUUIDPattern.MatchString(identityID) || !financeUUIDPattern.MatchString(productID) || !financeUUIDPattern.MatchString(requestID) {
+		return specialist.BookableOffer{}, specialist.ErrOfferInvalid
+	}
+	return c.createBookableOffer(identityID, strings.ToLower(productID), topicID, priceMinor, requestID)
+}
+func (c *Checker) createBookableOffer(identityID, productID, topicID string, priceMinor int64, requestID string) (specialist.BookableOffer, error) {
 	var empty specialist.BookableOffer
 	if c == nil || c.db == nil {
 		return empty, errors.New("PostgreSQL unavailable")
@@ -29,7 +37,7 @@ func (c *Checker) CreateBookableOffer(identityID, productID, topicID string, pri
 	if err != nil || priceMinor <= 0 || priceMinor > 10000000000 {
 		return empty, specialist.ErrOfferInvalid
 	}
-	offerID, err := persistentid.New()
+	offerID, err := specialistOfferCommandID(identityID, requestID)
 	if err != nil {
 		return empty, err
 	}
@@ -48,6 +56,26 @@ func (c *Checker) CreateBookableOffer(identityID, productID, topicID string, pri
 	if err != nil {
 		return empty, err
 	}
+	if requestID != "" {
+		var allowed bool
+		if err = tx.QueryRowContext(ctx, `SELECT NOT apgic_account_restricted($1::uuid) AND NOT EXISTS(SELECT 1 FROM delete_account_requests WHERE identity_id=$1::uuid AND state<>'REQUESTED')`, identityID).Scan(&allowed); err != nil {
+			return empty, err
+		}
+		if !allowed {
+			return empty, specialist.ErrOfferNotAuthorized
+		}
+		current, e := scanSpecialistOffer(tx.QueryRowContext(ctx, specialistOfferReceiptSQL+" AND id=$2::uuid", identityID, offerID))
+		if e == nil {
+			if current.ProductID != productID || current.TopicID != topicID || current.PriceMinor != priceMinor {
+				return empty, specialist.ErrOfferRequestConflict
+			}
+			return current, tx.Commit()
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return empty, e
+		}
+	}
+
 	// Never create a product, organization or financial owner implicitly.
 	var permitted bool
 	err = tx.QueryRowContext(ctx, `

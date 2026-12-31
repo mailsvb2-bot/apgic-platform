@@ -236,7 +236,7 @@ test("WEB organization workspace keeps draft receipts and reads in the selected 
 
   // Delay forwarding the real POST; neither a different organization nor a
   // second mutation may be selected before the server acknowledges this draft.
-  const firstPath = `**/v1/organizations/${first.organization.id}/products`;
+  const firstPath = `**/v1/organizations/${first.organization.id}/products/workspace-v1`;
   let releasePost!: () => void;
   const postBarrier = new Promise<void>((resolve) => { releasePost = resolve; });
   await page.route(firstPath, async (route) => {
@@ -244,7 +244,7 @@ test("WEB organization workspace keeps draft receipts and reads in the selected 
     await route.continue();
   });
   const postRequested = page.waitForRequest((request) =>
-    request.method() === "POST" && request.url().endsWith(`/v1/organizations/${first.organization.id}/products`));
+    request.method() === "POST" && request.url().endsWith(`/v1/organizations/${first.organization.id}/products/workspace-v1`));
   try {
     await page.getByRole("button", { name: "Создать черновик продукта" }).click();
     await postRequested;
@@ -264,7 +264,7 @@ test("WEB organization workspace keeps draft receipts and reads in the selected 
   await page.getByLabel("Авторы").fill("identity/unsaved-author-A");
   await page.getByLabel("Получатель выручки").fill("identity/unsaved-beneficiary-A");
 
-  const secondPath = `**/v1/organizations/${second.organization.id}/products`;
+  const secondPath = `**/v1/organizations/${second.organization.id}/products/workspace-v1`;
   let releaseRead!: () => void;
   const readBarrier = new Promise<void>((resolve) => { releaseRead = resolve; });
   await page.route(secondPath, async (route) => {
@@ -272,7 +272,7 @@ test("WEB organization workspace keeps draft receipts and reads in the selected 
     await route.continue();
   });
   const readRequested = page.waitForRequest((request) =>
-    request.method() === "GET" && request.url().endsWith(`/v1/organizations/${second.organization.id}/products`));
+    request.method() === "GET" && request.url().endsWith(`/v1/organizations/${second.organization.id}/products/workspace-v1`));
   try {
     await selector.selectOption(second.organization.id);
     await readRequested;

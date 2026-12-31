@@ -2,7 +2,7 @@
 // DO NOT EDIT.
 export const apiContractVersion = "0.10.0-r0-remote-config" as const;
 
-export type ApiOperationId = "acquireSlotHold" | "applyProviderEvent" | "applyStoreSubscriptionProviderObservation" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "cancelClientConsultationPackagePreparation" | "cancelFreeLiveRegistrationConditionalV1" | "cancelLiveOrganizerEvent" | "cancelMyLiveEventSeat" | "cancelOrder" | "changeMyUnusedSpecialistSlot" | "changeMyUnusedSpecialistSlotExpected" | "completeConsultation" | "completeLiveOrganizerEvent" | "completeMyAcademyEnrollment" | "completeMyAcademyEnrollmentConfirmedOwner" | "configureConsultationPackageTerms" | "confirmAcademyAuthorGrade" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createExactAuthorCohort" | "createExactAuthorLesson" | "createExactAuthorModule" | "createHelpIntent" | "createLiveOrganizerDraft" | "createMobileCheckoutInstruction" | "createMySpecialistSlotExpectedPolicy" | "createOrganization" | "createOrganizationDirection" | "createOrganizationProduct" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "deleteAccount" | "enableLiveOrganizerReservationOnly" | "enrollAcademyExactPurchasedCourse" | "exportAcademyLearningHistory" | "exportBookingCalendar" | "exportConsultationToGrowth" | "exportLiveEventCalendar" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getAcademySellerBankHistory" | "getBookingFulfillment" | "getBookingNoticeHistory" | "getBookingNotices" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientConsultationPackagePreparations" | "getClientConsultationPurchases" | "getClientPersonal" | "getClientPersonalRequestPage" | "getClientReservationWithdrawal" | "getClientWaitlist" | "getConfirmedClientPersonalCheckIn" | "getConsultationClientOutcome" | "getConsultationPackageConfiguration" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getLiveEventPurchaseDetail" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "getVerifiedSpecialistFeedback" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "joinLiveOrganizerMedia" | "joinMyAcademyCohort" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listClientReservations" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMyAIPackages" | "listMyFreeLiveEventRegistrations" | "listMyLiveEventPurchases" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listMySubscriptionObservations" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizations" | "listPublicBookableOffers" | "listPublicLiveEventCatalog" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistModerationQueue" | "listSpecialistSlots" | "markSearchProjectionStale" | "moderateLiveOrganizerParticipant" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "postConfirmedClientPersonalCheckIn" | "prepareClientConsultationPackage" | "prepareLiveOrganizerMedia" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishLiveOrganizerEvent" | "publishOrganizationProduct" | "publishSpecialistCapability" | "putClientPersonalPreferences" | "putConfirmedClientPersonalPreferences" | "readAcademyAssessmentReadback" | "readAcademyAuthorCoursePage" | "readAcademyAuthorReviewQueue" | "readAcademyEducationalOutcomes" | "readAcademyEnrollmentPage" | "readAcademyExactPurchasedEnrollment" | "readAcademyLearningNotices" | "readAcademyPublicCourseCatalog" | "readAdminConsultationCheckoutReadiness" | "readClientUpcomingBooking" | "readClientUpcomingPage" | "readConfirmedAcademyAppealQueue" | "readConfirmedAcademyAppealReceipt" | "readExactAuthorCohortCreation" | "readExactAuthorLessonCreation" | "readExactAuthorLessonPolicy" | "readExactAuthorModuleCreation" | "readFinanceCaptureAttempt" | "readFinanceDiscrepancy" | "readFinanceLiveEventRefund" | "readFinanceStoreSubscription" | "readLiveOrganizerAttendance" | "readLiveOrganizerRoster" | "readLiveOrganizerScope" | "readMyAcademyCertificatePage" | "readMyAcademyCohortPage" | "readMyAcademyEnrollmentCertificate" | "readMyConsultationCheckoutReadiness" | "readMyLiveEventSeat" | "readMyLiveRegistration" | "readMySpecialistPublicDetailsConfirmedOwner" | "readMySpecialistSchedulePolicy" | "readSpecialistBookingTechnicalReports" | "readSpecialistFinanceReport" | "readSpecialistWorkspace" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "registerFreeLiveEventConditionalV1" | "registerMobileInstallation" | "removeMyUnusedSpecialistSlot" | "reportConsultationFailure" | "requestFinanceCaptureObservation" | "reserveMyLiveEventSeat" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "saveExactAuthorLessonPolicy" | "saveMySpecialistPublicDetailsExpected" | "saveMySpecialistSchedulePolicy" | "saveMySpecialistSchedulePolicyExpected" | "searchProjection" | "startLiveOrganizerEvent" | "submitAcademyAssessmentAttempt" | "submitConfirmedAcademyAppealReview" | "submitConsultationClientOutcome" | "submitSpecialistBookingTechnicalReport" | "submitSpecialistEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "syncLiveOrganizerAttendance" | "unpublishSpecialistCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile" | "withdrawClientReservation";
+export type ApiOperationId = "acquireExactSlotHold" | "acquireSlotHold" | "applyProviderEvent" | "applyStoreSubscriptionProviderObservation" | "applyTrustedProviderWebhook" | "archiveOrganizationDirection" | "archiveOrganizationDirectionWorkspace" | "cancelClientConsultationPackagePreparation" | "cancelFreeLiveRegistrationConditionalV1" | "cancelLiveOrganizerEvent" | "cancelMyLiveEventSeat" | "cancelOrder" | "changeAuthorPrerequisite" | "changeMyUnusedSpecialistSlot" | "changeMyUnusedSpecialistSlotExpected" | "completeConsultation" | "completeLiveOrganizerEvent" | "completeMyAcademyEnrollment" | "completeMyAcademyEnrollmentConfirmedOwner" | "configureConsultationPackageTerms" | "confirmAcademyAuthorGrade" | "confirmConsultationReadiness" | "confirmHelpIntent" | "createCheckoutInstruction" | "createExactAuthorCohort" | "createExactAuthorLesson" | "createExactAuthorModule" | "createExactSpecialistOffer" | "createHelpIntent" | "createLiveOrganizerDraft" | "createMobileCheckoutInstruction" | "createMySpecialistSlotExpectedPolicy" | "createOrganization" | "createOrganizationDirection" | "createOrganizationDirectionWorkspace" | "createOrganizationProduct" | "createOrganizationProductWorkspace" | "createOrganizationWorkspace" | "createSpecialistBookableOffer" | "createSpecialistBookableSlot" | "decideBookingRescheduleRequest" | "declareSpecialistCapability" | "declareSpecialistOnboardingCapability" | "deleteAccount" | "enableLiveOrganizerReservationOnly" | "enrollAcademyExactFreeVersion" | "enrollAcademyExactPurchasedCourse" | "exportAcademyLearningHistory" | "exportBookingCalendar" | "exportConsultationToGrowth" | "exportLiveEventCalendar" | "getAcademyBankOrderHistory" | "getAcademyBankOrderStatus" | "getAcademyCommercialPublication" | "getAcademyCourseCheckoutStatus" | "getAcademySellerBankHistory" | "getBookingFulfillment" | "getBookingNoticeHistory" | "getBookingNotices" | "getBookingRescheduleRequestKey" | "getBookingStatus" | "getClientConsultationPackagePreparations" | "getClientConsultationPurchases" | "getClientPersonal" | "getClientPersonalRequestPage" | "getClientReservationWithdrawal" | "getClientWaitlist" | "getConfirmedClientPersonalCheckIn" | "getConsultationClientOutcome" | "getConsultationPackageConfiguration" | "getConsultationReadiness" | "getConsultationResult" | "getConsultationTimeline" | "getFinanceOrderStatus" | "getLegalAcceptanceStatus" | "getLiveEventPurchaseDetail" | "getMeta" | "getMobileCompatibility" | "getMobileNotificationDelivery" | "getMobileRemoteConfig" | "getMySpecialistPublicDetails" | "getOrderForBooking" | "getOrderStatus" | "getOrganization" | "getOrganizationWorkspace" | "getPrivateOrganizationProfile" | "getPublicSpecialist" | "getSpecialistProfile" | "getVerifiedSpecialistFeedback" | "health" | "issueConsultationRoomJoin" | "issueMobileDeepLink" | "joinLiveOrganizerMedia" | "joinMyAcademyCohort" | "listBookingRescheduleRequests" | "listCheckoutOptions" | "listClientReservations" | "listHelpIntentMatches" | "listMobileInstallations" | "listMobileWorkspaces" | "listMyAIPackages" | "listMyFreeLiveEventRegistrations" | "listMyLiveEventPurchases" | "listMySpecialistBookableOffers" | "listMyStoreSubscriptions" | "listMySubscriptionObservations" | "listOpenFinanceDiscrepancies" | "listOrganizationProducts" | "listOrganizationProductsWorkspace" | "listOrganizations" | "listOrganizationsWorkspace" | "listPublicBookableOffers" | "listPublicLiveEventCatalog" | "listPublicSpecialists" | "listSpecialistFinanceOrders" | "listSpecialistModerationQueue" | "listSpecialistSlots" | "markSearchProjectionStale" | "moderateLiveOrganizerParticipant" | "pauseExactSpecialistOffer" | "pauseSpecialistBookableOffer" | "postClientPersonalCheckIn" | "postConfirmedClientPersonalCheckIn" | "prepareClientConsultationPackage" | "prepareLiveOrganizerMedia" | "proposeBookingReschedule" | "publishAcademyCommercialOffer" | "publishExactAcademyVersion" | "publishLiveOrganizerEvent" | "publishOrganizationProduct" | "publishOrganizationProductWorkspace" | "publishSpecialistCapability" | "publishSpecialistOnboardingCapability" | "putClientPersonalPreferences" | "putConfirmedClientPersonalPreferences" | "readAcademyAssessmentReadback" | "readAcademyAuthorCoursePage" | "readAcademyAuthorReportPage" | "readAcademyAuthorReviewQueue" | "readAcademyEducationalOutcomes" | "readAcademyEnrollmentPage" | "readAcademyExactFreeEnrollment" | "readAcademyExactPurchasedEnrollment" | "readAcademyLearningNotices" | "readAcademyPublicCourseCatalog" | "readAdminConsultationCheckoutReadiness" | "readAuthorPrerequisites" | "readClientUpcomingBooking" | "readClientUpcomingPage" | "readConfirmedAcademyAppealQueue" | "readConfirmedAcademyAppealReceipt" | "readExactAcademyPublication" | "readExactAuthorCohortCreation" | "readExactAuthorLessonCreation" | "readExactAuthorLessonPolicy" | "readExactAuthorModuleCreation" | "readExactSpecialistOffer" | "readFinanceCaptureAttempt" | "readFinanceDiscrepancy" | "readFinanceLiveEventRefund" | "readFinanceStoreSubscription" | "readLiveOrganizerAttendance" | "readLiveOrganizerRoster" | "readLiveOrganizerScope" | "readMyAcademyCertificatePage" | "readMyAcademyCohortPage" | "readMyAcademyEnrollmentCertificate" | "readMyConsultationCheckoutReadiness" | "readMyLiveEventSeat" | "readMyLiveRegistration" | "readMySpecialistPublicDetailsConfirmedOwner" | "readMySpecialistSchedulePolicy" | "readSpecialistBookingTechnicalReports" | "readSpecialistFinanceReport" | "readSpecialistOfferRequest" | "readSpecialistOnboardingProfile" | "readSpecialistWorkspace" | "readiness" | "rebuildSearchProjection" | "recordConsent" | "recordConsultationPresence" | "recordLegalAcceptance" | "recoverExactSlotHold" | "registerFreeLiveEventConditionalV1" | "registerMobileInstallation" | "removeMyUnusedSpecialistSlot" | "reportConsultationFailure" | "requestFinanceCaptureObservation" | "reserveMyLiveEventSeat" | "resolveFinanceDiscrepancy" | "resolveMobileDeepLink" | "resolveMobileWorkspace" | "revokeConsent" | "revokeMobileInstallation" | "rotateMobilePushEndpoint" | "saveExactAuthorLessonPolicy" | "saveMySpecialistPublicDetailsExpected" | "saveMySpecialistSchedulePolicy" | "saveMySpecialistSchedulePolicyExpected" | "saveSpecialistOnboardingProfile" | "searchProjection" | "startLiveOrganizerEvent" | "startSpecialistOnboardingSession" | "submitAcademyAssessmentAttempt" | "submitConfirmedAcademyAppealReview" | "submitConsultationClientOutcome" | "submitSpecialistBookingTechnicalReport" | "submitSpecialistEvidence" | "submitSpecialistOnboardingDocument" | "submitSpecialistOnboardingEvidence" | "submitVerifiedSpecialistFeedback" | "succeedConsultationRecovery" | "syncLiveOrganizerAttendance" | "unpublishSpecialistCapability" | "unpublishSpecialistOnboardingCapability" | "updateMySpecialistPublicDetails" | "updateProductCommercialOwner" | "upsertSpecialistProfile" | "withdrawClientReservation";
 
 export interface AIPackageHistory {
   checkout_state: "STORE_CHECKOUT_UNAVAILABLE";
@@ -84,6 +84,26 @@ export interface AcademyAuthorModule {
   ordinal: number;
   title: string;
   version_id: string;
+}
+
+export interface AcademyAuthorPrerequisites {
+  course_id: string;
+  identity_id: string;
+  next_cursor?: string;
+  options: Array<AcademyVersionPrerequisite>;
+  required: Array<AcademyVersionPrerequisite>;
+  revision: string;
+  state: "DRAFT" | "PUBLISHED" | "RETIRED";
+  version_id: string;
+}
+
+export interface AcademyAuthorReportPage {
+  courses: Array<{ active_access: number; completed: number; course_id: string; enrollments: number; passed_assessments: number; pending_assessments: number; title: string }>;
+  gross_captures: Array<{ active_count: number; active_gross_minor: number; captured_count: number; captured_gross_minor: number; course_id: string; currency: string }>;
+  identity_id: string;
+  next_cursor?: string;
+  revenue_state: string;
+  totals: { active_access: number; completed: number; course_count: number; enrollments: number; passed_assessments: number; pending_assessments: number };
 }
 
 export interface AcademyAuthorReviewQueue {
@@ -208,6 +228,22 @@ export interface AcademyEnrollmentResumeItem {
   version_no: number;
 }
 
+export interface AcademyFreeEnrollment {
+  access_state: "ACTIVE";
+  completed_at?: string;
+  course_id: string;
+  enrolled_at: string;
+  entitlement_id: string;
+  id: string;
+  identity_id: string;
+  state: "ACTIVE" | "COMPLETED";
+  version_id: string;
+}
+
+export interface AcademyFreeEnrollmentRequest {
+  version_id: string;
+}
+
 export interface AcademyLearnerCertificate {
   course_title: string;
   course_version: number;
@@ -230,6 +266,7 @@ export interface AcademyLearnerCohort {
   label: string;
   members: number;
   starts_at?: string;
+  unmet_prerequisites?: Array<AcademyVersionPrerequisite>;
   version_id: string;
 }
 
@@ -313,6 +350,7 @@ export interface AcademyPublicCourseCatalogPage {
   after_cursor?: string;
   courses: Array<{ access_mode: "FREE" | "PAID"; currency: "RUB"; description: string; id: string; price_minor: number; product_id: string; state: "PUBLISHED"; title: string; version_id: string; version_no: number }>;
   next_cursor?: string;
+  search_query?: string;
 }
 
 export interface AcademyPurchasedEnrollment {
@@ -330,6 +368,7 @@ export interface AcademyPurchasedEnrollment {
 export interface AcademyPurchasedEnrollmentRequest {
   entitlement_id: string;
   order_id: string;
+  version_id?: string;
 }
 
 export interface AcademySellerBankHistory {
@@ -358,6 +397,13 @@ export interface AcademySellerBankOrder {
   refund_state: "NOT_REQUESTED" | "REQUESTED" | "SENT" | "PENDING" | "SUCCEEDED" | "FAILED_TERMINAL" | "AMBIGUOUS";
   requires_reconciliation: boolean;
   verified_refund_minor?: number;
+}
+
+export interface AcademyVersionPrerequisite {
+  course_id: string;
+  title: string;
+  version_id: string;
+  version_no: number;
 }
 
 export interface AccountDeletion {
@@ -779,8 +825,11 @@ export interface ConsultationJoinGrant {
 
 export interface ConsultationPackageConfiguration {
   checkout_state: "BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+  configured_offer?: ConsultationPackageOffer;
   eligible_offers: Array<ConsultationPackageOffer>;
   identity_id: string;
+  next_offer_cursor?: string;
+  offers_revision?: string;
   product_id: string;
   terms?: ConsultationPackageTerms;
 }
@@ -979,6 +1028,25 @@ export interface ErrorEnvelope {
   message_safe: string;
   policy_reason_codes?: Array<string>;
   retryable: boolean;
+}
+
+export interface ExactHoldReceipt {
+  booking_id: string;
+  booking_state: string;
+  client_identity_id: string;
+  expires_at: string;
+  help_intent_id: string;
+  id: string;
+  offer_id: string;
+  reason_code: string;
+  slot_id: string;
+  state: string;
+}
+
+export interface ExactHoldSelection {
+  help_intent_id: string;
+  offer_id: string;
+  slot_id: string;
 }
 
 export interface FeedbackSubmission {
@@ -1275,6 +1343,7 @@ export interface LiveOrganizerAttendance {
   provider_join_facts: number;
   provider_leave_facts: number;
   registered: number;
+  registration_history_count?: number;
   total_connected_seconds: number;
   verified_evidence: boolean;
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 )
 
 type academyStore interface {
@@ -49,7 +50,9 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 	registerAcademyAppeals(mux, store, sessions, sessionConfigErr)
 	registerAcademyEducationalOutcomes(mux, store, sessions, sessionConfigErr)
 	registerAcademySchedules(mux, store, sessions, sessionConfigErr)
+	registerAcademyPrerequisites(mux, store, sessions, sessionConfigErr)
 	registerAcademyCurriculumRequests(mux, store, sessions, sessionConfigErr)
+	registerAcademyPublicationReadback(mux, store, sessions, sessionConfigErr)
 	registerAcademyLearnerAttempts(mux, store, sessions, sessionConfigErr)
 	mux.HandleFunc("GET /v1/academy/courses", func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
@@ -58,17 +61,38 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		q, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(q) > 1 {
+		if err != nil || len(q) > 2 || (q.Has("selected") && (q.Has("after") || q.Has("q"))) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
 		for key, values := range q {
-			if len(values) != 1 || (key != "after" && key != "selected") ||
+			if len(values) != 1 || (key != "after" && key != "selected" && key != "q") ||
 				(key == "after" && !academy.ValidPublicCatalogCursor(values[0])) ||
 				(key == "selected" && !academy.ValidPublicCourseID(values[0])) {
 				academyHTTPError(w, r, academy.ErrInvalid)
 				return
 			}
+		}
+		if q.Has("q") {
+			term, valid := academy.NormalizePublicCatalogQuery(q.Get("q"))
+			if !valid {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+			owner, ok := store.(interface {
+				AcademyCatalogSearchPage(string, string, int) (academy.PublicCourseCatalogPage, error)
+			})
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			page, err := owner.AcademyCatalogSearchPage(q.Get("after"), term, 100)
+			if err != nil {
+				academyHTTPError(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, page)
+			return
 		}
 		if owner, ok := store.(interface {
 			AcademyCatalogPage(string, string, int) (academy.PublicCourseCatalogPage, error)
@@ -225,6 +249,10 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
 		reader, ok := store.(interface {
 			AcademyOriginalRightsStatus(string, string, string) (bool, string, error)
 		})
@@ -247,6 +275,10 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		actor, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != actor {
+			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		var input struct {
@@ -307,18 +339,83 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, http.StatusCreated, enrollment)
 	})
+	mux.HandleFunc("POST /v1/academy/courses/{courseID}/enroll-free", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+		if !ok {
+			return
+		}
+		if len(r.Header.Values("X-Academy-Identity")) != 1 || r.Header.Get("X-Academy-Identity") != identity ||
+			!liveMutationAllowed(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Origin") == "") {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		var input struct {
+			VersionID string `json:"version_id"`
+		}
+		if !academyRead(w, r, &input) {
+			return
+		}
+		if !academyUUID(input.VersionID) || r.URL.RawQuery != "" {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		owner, ok := store.(interface {
+			AcademyEnrollFree(string, string, string) (academy.Enrollment, error)
+		})
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		enrollment, err := owner.AcademyEnrollFree(identity, r.PathValue("courseID"), input.VersionID)
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, enrollment)
+	})
+	mux.HandleFunc("GET /v1/academy/courses/{courseID}/enroll-free", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
+		if !ok {
+			return
+		}
+		if len(r.Header.Values("X-Academy-Identity")) != 1 || r.Header.Get("X-Academy-Identity") != identity {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q) != 1 || len(q["version_id"]) != 1 || !academyUUID(q.Get("version_id")) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		owner, ok := store.(interface {
+			AcademyReadFreeEnrollment(string, string, string) (academy.Enrollment, error)
+		})
+		if !ok {
+			academyHTTPError(w, r, academy.ErrUnavailable)
+			return
+		}
+		enrollment, err := owner.AcademyReadFreeEnrollment(identity, r.PathValue("courseID"), q.Get("version_id"))
+		if err != nil {
+			academyHTTPError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, enrollment)
+	})
 	mux.HandleFunc("GET /v1/academy/courses/{courseID}/enroll-purchase", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		identity, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
 			return
 		}
-		if r.Header.Get("X-Checkout-Identity") != identity {
+		if len(r.Header.Values("X-Checkout-Identity")) != 1 || r.Header.Get("X-Checkout-Identity") != identity {
 			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
-		q := r.URL.Query()
-		if len(q) != 2 || len(q["order_id"]) != 1 || len(q["entitlement_id"]) != 1 || !academyUUID(q.Get("order_id")) || !academyUUID(q.Get("entitlement_id")) {
+		q, parseErr := url.ParseQuery(r.URL.RawQuery)
+		version := q.Get("version_id")
+		if parseErr != nil || len(q) < 2 || len(q) > 3 || (len(q) == 3 && (len(q["version_id"]) != 1 || !academyUUID(version))) || len(q["order_id"]) != 1 || len(q["entitlement_id"]) != 1 || !academyUUID(q.Get("order_id")) || !academyUUID(q.Get("entitlement_id")) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
@@ -329,7 +426,20 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
-		enrollment, err := owner.AcademyReadPurchasedEnrollment(identity, r.PathValue("courseID"), q.Get("order_id"), q.Get("entitlement_id"))
+		var enrollment academy.Enrollment
+		var err error
+		if version != "" {
+			versionOwner, supported := store.(interface {
+				AcademyReadPurchasedEnrollmentVersion(string, string, string, string, string) (academy.Enrollment, error)
+			})
+			if !supported {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			enrollment, err = versionOwner.AcademyReadPurchasedEnrollmentVersion(identity, r.PathValue("courseID"), q.Get("order_id"), q.Get("entitlement_id"), version)
+		} else {
+			enrollment, err = owner.AcademyReadPurchasedEnrollment(identity, r.PathValue("courseID"), q.Get("order_id"), q.Get("entitlement_id"))
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
@@ -342,18 +452,19 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
-		if !liveMutationAllowed(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Origin") == "") || r.Header.Get("X-Checkout-Identity") != identity {
+		if !liveMutationAllowed(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Origin") == "") || len(r.Header.Values("X-Checkout-Identity")) != 1 || r.Header.Get("X-Checkout-Identity") != identity {
 			academyHTTPError(w, r, academy.ErrDenied)
 			return
 		}
 		var input struct {
 			OrderID       string `json:"order_id"`
 			EntitlementID string `json:"entitlement_id"`
+			VersionID     string `json:"version_id,omitempty"`
 		}
 		if !academyRead(w, r, &input) {
 			return
 		}
-		if !academyUUID(input.OrderID) || !academyUUID(input.EntitlementID) {
+		if !academyUUID(input.OrderID) || !academyUUID(input.EntitlementID) || (input.VersionID != "" && !academyUUID(input.VersionID)) {
 			academyHTTPError(w, r, academy.ErrInvalid)
 			return
 		}
@@ -364,7 +475,20 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
-		enrollment, err := owner.AcademyEnrollPurchased(identity, r.PathValue("courseID"), input.OrderID, input.EntitlementID)
+		var enrollment academy.Enrollment
+		var err error
+		if input.VersionID != "" {
+			versionOwner, supported := store.(interface {
+				AcademyEnrollPurchasedVersion(string, string, string, string, string) (academy.Enrollment, error)
+			})
+			if !supported {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			enrollment, err = versionOwner.AcademyEnrollPurchasedVersion(identity, r.PathValue("courseID"), input.OrderID, input.EntitlementID, input.VersionID)
+		} else {
+			enrollment, err = owner.AcademyEnrollPurchased(identity, r.PathValue("courseID"), input.OrderID, input.EntitlementID)
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return
@@ -718,6 +842,54 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		}
 		author, ok := academyIdentity(w, r, sessions, sessionConfigErr)
 		if !ok {
+			return
+		}
+		expected := r.Header.Values("X-Academy-Identity")
+		if len(expected) > 1 || (len(expected) == 1 && expected[0] != author) {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		for k, v := range query {
+			if (k != "after" && k != "limit") || len(v) != 1 || v[0] == "" {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		after, limit := query.Get("after"), 100
+		if raw := query.Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+		}
+		if after != "" && len(expected) != 1 {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		if limit < 1 || limit > 100 || (after != "" && !academyUUID(after)) {
+			academyHTTPError(w, r, academy.ErrInvalid)
+			return
+		}
+		if reporter, ok := store.(interface {
+			AcademyAuthorReportPage(string, string, int) (academy.AuthorReport, error)
+		}); ok {
+			report, e := reporter.AcademyAuthorReportPage(author, after, limit)
+			if e != nil {
+				academyHTTPError(w, r, e)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			writeJSON(w, http.StatusOK, report)
+			return
+		}
+		if len(query) > 0 {
+			academyHTTPError(w, r, academy.ErrUnavailable)
 			return
 		}
 		reporter, ok := store.(interface {

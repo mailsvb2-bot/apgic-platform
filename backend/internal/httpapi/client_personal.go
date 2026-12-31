@@ -60,6 +60,10 @@ func registerClientPersonal(mux *http.ServeMux, store clientPersonalStore, sessi
 			return
 		}
 		view, err := store.ReadClientPersonal(r.Context(), identity, limit, cursor, now())
+		if errors.Is(err, clientpersonal.ErrHistoryChanged) {
+			writeDemandError(w, r, http.StatusConflict, "PERSONAL_HISTORY_CHANGED", "История изменилась. Обновите список с начала.", false, nil)
+			return
+		}
 		if errors.Is(err, clientpersonal.ErrIdentityNotFound) {
 			writeDemandError(w, r, http.StatusNotFound, "PERSONAL_IDENTITY_NOT_FOUND", "Профиль не найден.", false, nil)
 			return

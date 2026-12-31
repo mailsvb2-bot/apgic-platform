@@ -17,10 +17,10 @@ import NativeBookingNotices from "./native-booking-notices.tsx";
 import NativeConsultationPurchaseHistory from "./native-consultation-purchase-history.tsx";
 import NativeAcademyPersonalPurchases from "./native-academy-personal-purchases.tsx";
 import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-panel.tsx";
-import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
+import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalHistoryPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
+  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
@@ -38,6 +38,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const [message,setMessage]=useState("");
   const [editing,setEditing]=useState<ClientPersonalPreferences|null>(null);
   const [busy,setBusy]=useState(false);
+  const [ratings,setRatings]=useState<Record<string,number|undefined>>({});
   const [paging,setPaging]=useState(false),[upcomingChecked,setUpcomingChecked]=useState(false),[requestsChecked,setRequestsChecked]=useState(false);
   const epoch=useRef(0);
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
@@ -48,7 +49,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     pagingInFlight.current=false;
     mutationInFlight.current=false;
     setPaging(false);setUpcomingChecked(false);setRequestsChecked(false);setBusy(false);
-    setStatus("loading");setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setMessage("");
+    setStatus("loading");setRatings({});setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setMessage("");
     try{
       const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal",{},()=>generation===epoch.current);
       if(generation!==epoch.current)return;
@@ -77,7 +78,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }
   },[baseURL,sessionCookie]);
   useLayoutEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
-  const revokeSession=useCallback(()=>{epoch.current++;setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
+  const revokeSession=useCallback(()=>{epoch.current++;setRatings({});setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
   const revalidateBookingScope=async(bookingID:string)=>{
     const generation=epoch.current,identity=view?.identity_id;
     if(!identity)return;
@@ -159,33 +160,24 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const loadMore=async()=>{
     if(status!=="ready"||busy||paging||pagingInFlight.current||!view?.next_history_cursor)return;
     pagingInFlight.current=true;
-    const generation=epoch.current;
-    const originalID=view.identity_id;
-    const cursor=view.next_history_cursor;
-    setPaging(true);setMessage("");
+    const generation=epoch.current,identity=view.identity_id,cursor=view.next_history_cursor,current=()=>generation===epoch.current;
+    const session={baseURL,sessionCookie};setPaging(true);setMessage("");
     try{
-      const query=new URLSearchParams({history_cursor:cursor});
-      const response=await readPersonalSessionJSON({baseURL,sessionCookie},"/v1/client/personal?"+query,{},()=>generation===epoch.current);
-      if(response.status===401||response.status===403){
-        await load();return;
+      const page=await readPersonalHistoryPage(session,identity,cursor,current);
+      if(!current())return;const merged=mergeHistoryPage(view,page,cursor);
+      setView(previous=>previous?.identity_id===identity&&previous.next_history_cursor===cursor?
+        {...previous,history:[...previous.history,...page.history],next_history_cursor:merged.next_history_cursor}:previous);
+    }catch(e){
+      if(!current())return;
+      if((e as {status?:number})?.status===403){revokeSession();return;}
+      if((e as {status?:number})?.status===409){
+        try{const fresh=await readPersonalHistoryPage(session,identity,"",current);if(current()){
+          setView(previous=>previous?.identity_id===identity?{...previous,history:fresh.history,next_history_cursor:fresh.next_history_cursor}:previous);
+          setMessage("История изменилась. Список обновлён с начала.");}}
+        catch(cause){if(current()){if((cause as {status?:number})?.status===403)revokeSession();else setMessage("Не удалось обновить историю.");}}return;
       }
-      if(!response.ok)throw new Error("История недоступна.");
-      const next=parseClientPersonalView(response.value);
-      if(generation!==epoch.current)return;
-      if(next.identity_id!==originalID){
-        await load();return;
-      }
-      setView(previous=>{
-        if(!previous||previous.identity_id!==originalID)return previous;
-        const existing=new Set(previous.history.map(x=>x.booking_id));
-        return {...previous,history:[...previous.history,...next.history.filter(x=>!existing.has(x.booking_id))],
-          next_history_cursor:next.next_history_cursor};
-      });
-    }catch{
-      if(generation===epoch.current)setMessage("Не удалось загрузить следующую страницу истории.");
-    }finally{
-      if(generation===epoch.current){pagingInFlight.current=false;setPaging(false);}
-    }
+      setMessage("Не удалось загрузить следующую страницу истории.");
+    }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const save=async()=>{
     if(status!=="ready"||!view||!editing||busy||mutationInFlight.current)return;
@@ -203,14 +195,15 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     finally{if(generation===epoch.current){mutationInFlight.current=false;setBusy(false);}}
   };
   const checkIn=async(bookingID:string,progress:ClientPersonalCheckInInput["progress_code"])=>{
-    if(status!=="ready"||!view||busy||mutationInFlight.current)return;
+    if(status!=="ready"||!view||busy||pagingInFlight.current||mutationInFlight.current)return;
     mutationInFlight.current=true;
-    const generation=epoch.current;
+    const generation=epoch.current,identity=view.identity_id,rating=ratings[bookingID];
     setBusy(true);setMessage("");
     try{
-      await recordConfirmedPersonalCheckIn((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),view.identity_id,{booking_id:bookingID,progress_code:progress});
+      const receipt=await recordConfirmedPersonalCheckIn((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),identity,{booking_id:bookingID,progress_code:progress,...(rating===undefined?{}:{match_satisfaction:rating})});
       if(generation!==epoch.current)return;
-      await load();
+      setView(previous=>previous?reconcilePersonalCheckIn(previous,identity,receipt):previous);
+      setMessage("Ваша оценка подтверждена сервером.");
     }catch(cause){if(generation===epoch.current){
       if(cause instanceof PersonalMutationError&&(cause.reason==="SESSION"||cause.reason==="STALE")){await load();setMessage("Данные изменились. Проверьте актуальный ответ.");}
       else setMessage("Не удалось подтвердить сохранение. Обновите кабинет перед повтором.");
@@ -243,14 +236,23 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
-        {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}</Text>:null}
+        {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}{x.match_satisfaction?` · Контакт со специалистом: ${x.match_satisfaction} из 5`:""}</Text>:null}
         {personalConsultationMayOpen(x,true)?<Pressable accessibilityRole="button" disabled={!consultationEnabled} onPress={()=>{setSelectedPurchaseBooking(null);setSelectedBooking(x.booking_id);}} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>Отклик о завершённой консультации</Text></Pressable>:null}
         {selectedBooking===x.booking_id&&personalConsultationMayOpen(x,true)?<NativeConsultationAccess key={view.identity_id+":"+x.booking_id} baseURL={baseURL} sessionCookie={sessionCookie} enabled={consultationEnabled} ownedBookingID={x.booking_id} parentReportAvailable reviewOnly onClose={()=>setSelectedBooking(null)} onMediaObservation={onMediaObservation}/>:null}
         {x.consultation_state==="COMPLETED"&&!x.client_progress?
           <View style={{gap:8,paddingVertical:8}}>
             <Text>Как вы сейчас себя чувствуете? Это не медицинский вывод.</Text>
+            <Text>Насколько подошёл специалист (необязательно)</Text>
+            <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
+              {([undefined,1,2,3,4,5] as const).map(rating=><Pressable key={rating??"none"} accessibilityRole="button"
+                accessibilityState={{selected:ratings[x.booking_id]===rating}} disabled={busy||paging}
+                onPress={()=>setRatings(previous=>({...previous,[x.booking_id]:rating}))}
+                style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}>
+                <Text>{rating===undefined?"Не оценивать":rating+" из 5"}</Text>
+              </Pressable>)}
+            </View>
             {(["IMPROVED","UNCHANGED","WORSE","UNSURE"] as const).map(code=>
-              <Pressable key={code} accessibilityRole="button" disabled={busy}
+              <Pressable key={code} accessibilityRole="button" disabled={busy||paging}
                 onPress={()=>void checkIn(x.booking_id,code)}
                 style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}>
                 <Text>{personalProgressLabel[code]}</Text>

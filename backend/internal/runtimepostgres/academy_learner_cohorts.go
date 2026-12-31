@@ -66,6 +66,21 @@ func (c *Checker) AcademyLearnerCohortPage(actor, enrollmentID, cursor, selected
 			return out, academy.ErrNotFound
 		}
 	}
+	// Expose only unmet versioned course metadata for this exact enrollment.
+	// Use precisely the same historical completion predicate as the join owner.
+	prerequisiteRows, err := tx.QueryContext(ctx, `SELECT c.id::text,v.id::text,
+ CASE WHEN v.state='PUBLISHED' THEN COALESCE(NULLIF(v.title_snapshot,''),c.title) ELSE 'Недоступный курс' END,v.version_no
+ FROM academy_prerequisites r JOIN academy_course_versions v ON v.id=r.prerequisite_version_id
+ JOIN academy_courses c ON c.id=v.course_id
+ WHERE r.version_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM academy_enrollments prior
+ WHERE prior.identity_id=$2::uuid AND prior.version_id=r.prerequisite_version_id AND prior.state='COMPLETED') ORDER BY v.id`, out.VersionID, actor)
+	if err != nil {
+		return out, err
+	}
+	unmet, err := scanPrerequisites(prerequisiteRows)
+	if err != nil {
+		return out, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT h.id::text,h.version_id::text,h.title,COALESCE(h.capacity,0),
  (SELECT count(*) FROM academy_cohort_memberships m WHERE m.cohort_id=h.id),h.starts_at,h.enrollment_closes_at,
  EXISTS(SELECT 1 FROM academy_cohort_memberships m WHERE m.cohort_id=h.id AND m.enrollment_id=$1::uuid),
@@ -95,6 +110,9 @@ func (c *Checker) AcademyLearnerCohortPage(actor, enrollmentID, cursor, selected
 		}
 		canJoin := state == "ACTIVE" && !item.IsMember && !otherMembership && academy.AuthorizeCohortAdmission(academy.CohortPolicy{Capacity: item.Capacity, Enrolled: item.Members, StartsAt: starts.Time, EnrollmentClosesAt: closes.Time, PrerequisitesRequired: !prerequisitesComplete}, academy.CohortAdmissionFacts{Now: time.Now().UTC(), EntitlementActive: allowed, PrerequisitesComplete: prerequisitesComplete}) == nil
 		item.CanJoin = &canJoin
+		if !prerequisitesComplete {
+			item.UnmetPrerequisites = unmet
+		}
 		out.Cohorts = append(out.Cohorts, item)
 	}
 	if err = rows.Err(); err != nil {

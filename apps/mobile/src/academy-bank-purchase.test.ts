@@ -131,26 +131,37 @@ test("original capture and access recovery evidence distinguish missing, active 
 });
 
 
-test("native historical purchase opens exact current entitlement with one enrollment and no checkout",async()=>{
- const enrollment={id:"00000000-0000-0000-0000-000000000022",version_id:"00000000-0000-0000-0000-000000000023",identity_id:buyer,entitlement_id:paid.entitlement_id,state:"ACTIVE",access_state:"ACTIVE"};
- let writes=0,historyReads=0;
+const testVersion="00000000-0000-0000-0000-000000000023";
+const testEnrollment={id:"00000000-0000-0000-0000-000000000022",version_id:testVersion,identity_id:buyer,course_id:course,entitlement_id:paid.entitlement_id,state:"ACTIVE",access_state:"ACTIVE"};
+const currentCatalog={courses:[{id:course,version_id:testVersion,access_mode:"PAID"}]};
+
+test("native historical purchase opens exact existing enrollment by GET, first enrollment selects explicit version",async()=>{
+ let writes=0,historyReads=0,committed=false,historyVersion="";
  const request=async(path:string,method:"GET"|"POST",body?:unknown,headers?:Record<string,string>)=>{
+  if(path==="/v1/academy/courses")return currentCatalog;
   assert.equal(headers?.["X-Checkout-Identity"],buyer);
-  if(method==="POST"){writes++;assert.equal(path,"/v1/academy/courses/"+course+"/enroll-purchase");assert.deepEqual(body,{order_id:order,entitlement_id:paid.entitlement_id});return enrollment;}
-  if(path==="/v1/academy/bank/orders"){historyReads++;return {identity_id:buyer,orders:[]};} // exact order need not be on first history/catalog page
+  if(method==="POST"){writes++;assert.equal(path,"/v1/academy/courses/"+course+"/enroll-purchase");assert.deepEqual(body,{order_id:order,entitlement_id:paid.entitlement_id,version_id:testVersion});committed=true;return testEnrollment;}
+  if(path.includes("/enroll-purchase?")){if(!committed)throw new AcademyAccessError(404,"not found","ACADEMY_NOT_FOUND");return {...testEnrollment,version_id:historyVersion||testVersion};}
+  if(path==="/v1/academy/bank/orders"){historyReads++;return {identity_id:buyer,orders:[]};}
   assert.equal(path,"/v1/academy/bank/orders/"+order);return paid;
  };
- assert.equal((await openNativePurchasedCourse(request,order,course,buyer,()=>true))?.id,enrollment.id);
+ assert.equal((await openNativePurchasedCourse(request,order,course,buyer,()=>true))?.id,testEnrollment.id);
  assert.equal(writes,1);assert.equal(historyReads,2);
- assert.equal((await openNativePurchasedCourse(request,order,course,buyer,()=>true))?.id,enrollment.id);
- assert.equal(writes,2); // explicit replay only; no repeated checkout or payment
- for(const returned of [{...enrollment,identity_id:course},{...enrollment,entitlement_id:course},{...enrollment,state:"REVOKED"},{...enrollment,course_id:buyer},{...enrollment,version_id:"bad"}]){
-  await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>method==="POST"?returned:request(path,method,body,headers),order,course,buyer,()=>true),/Зачисление по исходной покупке/);
+ historyVersion="00000000-0000-0000-0000-000000000024";
+ assert.equal((await openNativePurchasedCourse(request,order,course,buyer,()=>true))?.version_id,historyVersion);
+ assert.equal(writes,1); // historical receipt never repeats POST or chooses the latest
+ for(const returned of [{...testEnrollment,identity_id:course},{...testEnrollment,entitlement_id:course},{...testEnrollment,state:"REVOKED"},{...testEnrollment,course_id:buyer},{...testEnrollment,version_id:"bad"}]){
+  await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>path.includes("/enroll-purchase?")?returned:request(path,method,body,headers),order,course,buyer,()=>true),/Зачисление по исходной покупке/);
  }
  for(const failure of [new Error("lost response"),new AcademyAccessError(404,"old server")]){
-  let attempts=0;
+  let attempts=0;committed=false;
   await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>{if(method==="POST"){attempts++;throw failure;}return request(path,method,body,headers);},order,course,buyer,()=>true));
-  assert.equal(attempts,1); // no legacy fallback, no automatic retry
+  assert.equal(attempts,1);
+ }
+ for(const failure of [new AcademyAccessError(409,"ambiguous"),new AcademyAccessError(403,"foreign"),new AcademyAccessError(404,"old read route"),new AcademyAccessError(405,"old method"),new AcademyAccessError(404,"gateway","ROUTE_NOT_FOUND"),new Error("network")]){
+  let attempts=0;
+  await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>{if(method==="POST")attempts++;if(path.includes("/enroll-purchase?"))throw failure;return request(path,method,body,headers);},order,course,buyer,()=>true));
+  assert.equal(attempts,0);
  }
 });
 
@@ -177,11 +188,12 @@ test("lost committed purchase enrollment response is recovered without another w
  let committed=false,writes=0,reads=0;
  const result=await openNativePurchasedCourse(async(path,method)=>{
   if(method==="POST"){writes++;committed=true;throw Error("lost acknowledged enrollment");}
-  if(path.includes("/enroll-purchase?")){reads++;assert.ok(committed);return enrollment;}
+  if(path.includes("/enroll-purchase?")){reads++;if(!committed)throw new AcademyAccessError(404,"missing","ACADEMY_NOT_FOUND");assert.equal(new URL("http://x"+path).searchParams.get("version_id"),testVersion);return enrollment;}
+  if(path==="/v1/academy/courses")return currentCatalog;
   if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[paid]};
   return paid;
  },order,course,buyer,()=>true);
- assert.equal(result?.id,enrollment.id);assert.equal(writes,1);assert.equal(reads,1);
+ assert.equal(result?.id,enrollment.id);assert.equal(writes,1);assert.equal(reads,2);
 });
 
 
@@ -191,10 +203,11 @@ test("ambiguous purchase cannot fabricate success without exact current readback
   let current=true,writes=0,reads=0;
   const operation=openNativePurchasedCourse(async(path,method)=>{
    if(method==="POST"){writes++;if(mode==="invalidate")current=false;throw Error("lost ACK");}
-   if(path.includes("/enroll-purchase?")){reads++;if(mode==="foreign")throw new AcademyAccessError(403,"owner changed");if(mode==="missing")throw new AcademyAccessError(404,"not committed");if(mode==="refund")throw new AcademyAccessError(402,"revoked");return {...enrollment,course_id:undefined};}
+   if(path.includes("/enroll-purchase?")){reads++;if(reads===1)throw new AcademyAccessError(404,"missing","ACADEMY_NOT_FOUND");if(mode==="foreign")throw new AcademyAccessError(403,"owner changed");if(mode==="missing")throw new AcademyAccessError(404,"not committed");if(mode==="refund")throw new AcademyAccessError(402,"revoked");return {...enrollment,course_id:undefined};}
+   if(path==="/v1/academy/courses")return currentCatalog;
    return path==="/v1/academy/bank/orders"?{identity_id:buyer,orders:[paid]}:paid;
   },order,course,buyer,()=>current);
-  if(mode==="invalidate"){assert.equal(await operation,null);assert.equal(reads,0);}else{await assert.rejects(operation);assert.equal(reads,1);}
+  if(mode==="invalidate"){assert.equal(await operation,null);assert.equal(reads,1);}else{await assert.rejects(operation);assert.equal(reads,2);}
   assert.equal(writes,1);
  }
 });

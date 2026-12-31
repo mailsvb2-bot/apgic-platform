@@ -10,7 +10,7 @@ import (
 )
 
 type consultationPackageOwnerStore interface {
-	ReadConsultationPackageConfiguration(context.Context, string, string, string) (commerce.ConsultationPackageConfiguration, error)
+	ReadConsultationPackageConfiguration(context.Context, string, string, string, string, string) (commerce.ConsultationPackageConfiguration, error)
 	ConfigureConsultationPackage(context.Context, string, string, string, string, commerce.ConsultationPackageTermsInput) (commerce.ConsultationPackageTerms, error)
 }
 type consultationPackageClientStore interface {
@@ -19,10 +19,10 @@ type consultationPackageClientStore interface {
 	CancelConsultationPackagePreparation(context.Context, string, string) (commerce.ConsultationPackagePreparation, error)
 }
 
-func consultationPackageIdentity(w http.ResponseWriter, r *http.Request, sessions *clientSessionManager, sessionErr error) (string, bool) {
+func consultationPackageIdentity(w http.ResponseWriter, r *http.Request, sessions *clientSessionManager, sessionErr error, ownerPage bool) (string, bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || (len(query) != 0 && !(r.Method == "GET" && r.URL.Path == "/v1/client/personal/consultation-packages")) {
+	if err != nil || (len(query) != 0 && !(r.Method == "GET" && (r.URL.Path == "/v1/client/personal/consultation-packages" || ownerPage))) {
 		consultationPackageError(w, r, commerce.ErrConsultationPackageInvalid)
 		return "", false
 	}
@@ -54,7 +54,7 @@ func consultationPackageError(w http.ResponseWriter, r *http.Request, err error)
 func registerConsultationPackageConfiguration(mux *http.ServeMux, store organizationProductStore, sessions *clientSessionManager, sessionErr error) {
 	const path = "/v1/organizations/{organizationID}/products/{productID}/consultation-package-terms"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr)
+		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr, true)
 		if !ok {
 			return
 		}
@@ -63,7 +63,14 @@ func registerConsultationPackageConfiguration(mux *http.ServeMux, store organiza
 			consultationPackageError(w, r, nil)
 			return
 		}
-		result, err := owner.ReadConsultationPackageConfiguration(r.Context(), actor, r.PathValue("organizationID"), r.PathValue("productID"))
+		query := r.URL.Query()
+		for k, v := range query {
+			if (k != "offer_cursor" && k != "offers_revision") || len(v) != 1 || v[0] == "" {
+				consultationPackageError(w, r, commerce.ErrConsultationPackageInvalid)
+				return
+			}
+		}
+		result, err := owner.ReadConsultationPackageConfiguration(r.Context(), actor, r.PathValue("organizationID"), r.PathValue("productID"), query.Get("offer_cursor"), query.Get("offers_revision"))
 		if err != nil {
 			consultationPackageError(w, r, err)
 			return
@@ -75,7 +82,7 @@ func registerConsultationPackageConfiguration(mux *http.ServeMux, store organiza
 		writeJSON(w, 200, result)
 	})
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr)
+		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr, false)
 		if !ok {
 			return
 		}
@@ -104,7 +111,7 @@ func registerConsultationPackageConfiguration(mux *http.ServeMux, store organiza
 func registerConsultationPackagePreparation(mux *http.ServeMux, store clientPersonalStore, sessions *clientSessionManager, sessionErr error) {
 	const path = "/v1/client/personal/consultation-packages"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr)
+		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr, false)
 		if !ok {
 			return
 		}
@@ -138,7 +145,7 @@ func registerConsultationPackagePreparation(mux *http.ServeMux, store clientPers
 		writeJSON(w, 200, result)
 	})
 	mux.HandleFunc("POST "+path+"/{productID}/preparation", func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr)
+		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr, false)
 		if !ok {
 			return
 		}
@@ -166,7 +173,7 @@ func registerConsultationPackagePreparation(mux *http.ServeMux, store clientPers
 		writeJSON(w, 201, result)
 	})
 	mux.HandleFunc("DELETE "+path+"/preparations/{preparationID}", func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr)
+		actor, ok := consultationPackageIdentity(w, r, sessions, sessionErr, false)
 		if !ok {
 			return
 		}

@@ -1,4 +1,4 @@
-export type Hold = {id:string;booking_id:string;booking_state:string;expires_at:string;slot_id?:string};
+export type Hold = {id:string;booking_id:string;booking_state:string;expires_at:string;slot_id?:string;client_identity_id?:string};
 export type WaitlistStatus = "WAITING"|"AVAILABLE"|"UNAVAILABLE"|"EXPIRED"|"RESERVED"|"TRANSFERRED";
 export const waitlistNoticeLabels={
  REGISTERED:"Уведомление зарегистрировано, отправка не подтверждена.",
@@ -23,7 +23,8 @@ export function validHold(h:unknown):h is Hold{
   const v=h as Hold;
   return typeof v.id==="string"&&!!v.id&&typeof v.booking_id==="string"&&!!v.booking_id&&
     ["HELD","PENDING_PAYMENT","CONFIRMED"].includes(v.booking_state)&&Number.isFinite(Date.parse(v.expires_at))&&
-    (v.slot_id===undefined||(typeof v.slot_id==="string"&&!!v.slot_id));
+    (v.slot_id===undefined||(typeof v.slot_id==="string"&&!!v.slot_id))&&
+    (v.client_identity_id===undefined||(typeof v.client_identity_id==="string"&&!!v.client_identity_id));
 }
 
 function validAvailabilityNotice(request:Entry["request"]):boolean{
@@ -70,11 +71,26 @@ export function waitlistStatus(entry:Entry, now=Date.now()):WaitlistStatus{
   return entry.status??(entry.candidates.length?"AVAILABLE":"WAITING");
 }
 
-export const specificWaitlistDays = [7,14,30] as const;
-export type SpecificWaitlistDays = typeof specificWaitlistDays[number];
-export function specificWaitlistPreference(intentID:string,specialistID:string,days:SpecificWaitlistDays,now=Date.now()){
-  if(!intentID||!specialistID||!specificWaitlistDays.includes(days))throw new Error("WAITLIST_INVALID");
-  return {mode:"SPECIFIC" as const,help_intent_id:intentID,specialist_id:specialistID,before:new Date(now+days*86400000).toISOString()};
+// Preserve the existing canonical demand-owner limit of 90 days. The UI
+// accepts any positive whole-minute duration within that limit, including
+// hour-only or mixed durations; days are elapsed 24-hour periods.
+export type SpecificWaitlistDuration = {days:string;hours:string;minutes:string};
+export const defaultSpecificWaitlistDuration:SpecificWaitlistDuration={days:"14",hours:"0",minutes:"0"};
+export function specificWaitlistMinutes(duration:SpecificWaitlistDuration|number):number{
+  const values=typeof duration==="number"?[String(duration),"0","0"]:[duration.days,duration.hours,duration.minutes];
+  const parts=values.map(value=>{if(!/^\d+$/.test(value))throw new Error("WAITLIST_INVALID");const n=Number(value);if(!Number.isSafeInteger(n))throw new Error("WAITLIST_INVALID");return n;});
+  const minutes=parts[0]*1440+parts[1]*60+parts[2];
+  if(!Number.isSafeInteger(minutes)||minutes<=0||minutes>90*1440)throw new Error("WAITLIST_INVALID");
+  return minutes;
+}
+export function validSpecificWaitlistDuration(duration:SpecificWaitlistDuration):boolean{
+  try{specificWaitlistMinutes(duration);return true;}catch{return false;}
+}
+export function specificWaitlistPreference(intentID:string,specialistID:string,duration:SpecificWaitlistDuration|number,now=Date.now()){
+  if(!intentID||!specialistID||!Number.isFinite(now))throw new Error("WAITLIST_INVALID");
+  const before=new Date(now+specificWaitlistMinutes(duration)*60000);
+  if(!Number.isFinite(before.getTime())||before.getUTCFullYear()<1||before.getUTCFullYear()>9999)throw new Error("WAITLIST_INVALID");
+  return {mode:"SPECIFIC" as const,help_intent_id:intentID,specialist_id:specialistID,before:before.toISOString()};
 }
 export function confirmedSpecificWaitlistPreference(value:unknown,expected:ReturnType<typeof specificWaitlistPreference>):boolean{
   if(!value||typeof value!=="object")return false;
@@ -142,6 +158,21 @@ export async function saveWaitlistPreference(request:WaitlistRequest,expected:Wa
  if(matches.length!==1||(receiptID!==undefined&&matches[0].request.id!==receiptID))throw new Error("WAITLIST_PREFERENCE_UNCONFIRMED");
  return {entry:matches[0],entries};
 }
+// A previously expired specific request can be resumed from its own history.
+// Keep the original confirmed intent and specialist; the existing preference
+// owner updates that row and the shared readback confirms the new deadline.
+export function canRenewExpiredSpecificWaitlist(entry:Entry,now=Date.now()):boolean{
+ return entry.request.mode==="SPECIFIC"&&!entry.hold&&!entry.request.rescheduled&&
+  waitlistStatus(entry,now)==="EXPIRED"&&!!entry.request.help_intent_id&&!!entry.request.specialist_id&&
+  typeof entry.specialist_name==="string"&&!!entry.specialist_name;
+}
+export async function renewExpiredSpecificWaitlist(request:WaitlistRequest,entry:Entry,duration:SpecificWaitlistDuration|number,current:()=>boolean,identity:string,now=Date.now()){
+ if(!canRenewExpiredSpecificWaitlist(entry,now))throw new Error("WAITLIST_RENEWAL_UNAVAILABLE");
+ const preference=specificWaitlistPreference(entry.request.help_intent_id!,entry.request.specialist_id!,duration,now);
+ const result=await saveWaitlistPreference(request,preference,current,identity);
+ if(result.entry.request.id!==entry.request.id)throw new Error("WAITLIST_RENEWAL_UNCONFIRMED");
+ return result;
+}
 // A missing record is a valid current result, including after a lost DELETE.
 // The canonical booking/hold is never changed by withdrawing a preference.
 export async function withdrawWaitlistPreference(request:WaitlistRequest,id:string,current:()=>boolean,identity:string){
@@ -180,7 +211,22 @@ export async function readSpecificWaitlistHold(request:WaitlistRequest, waitlist
 
 export async function confirmSpecificWaitlistHold(request:WaitlistRequest,waitlistID:string,slotID:string,current:()=>boolean,expectedIdentity?:string){
   if(!current()||!waitlistID||!slotID)throw new Error("WAITLIST_CONTEXT_CHANGED");
-  const receipt=await request("/v1/client/waitlist/"+encodeURIComponent(waitlistID)+"/accept","POST",{slot_id:slotID});
+  let receipt:unknown;
+  try {
+    receipt=await request("/v1/client/waitlist/"+encodeURIComponent(waitlistID)+"/accept","POST",{slot_id:slotID});
+  } catch(error) {
+    if(!current())throw new Error("WAITLIST_CONTEXT_CHANGED");
+    // Only an uncertain response may have committed; never recover a
+    // definite rejection or an old unsigned projection. The existing
+    // Waitlist owner binds a hold to this exact request, identity and slot.
+    if(!expectedIdentity||(!uncertainWaitlistFailure(error)&&(error as {status?:number})?.status!==408))throw error;
+    const entries=await exactWaitlistRead(request,current,expectedIdentity);
+    const entry=entries.find(e=>e.request.id===waitlistID&&e.request.mode==="SPECIFIC");
+    const fresh=entry?.hold;
+    if(entry?.status!=="RESERVED"||!specificReceipt(fresh,slotID)||fresh.client_identity_id!==expectedIdentity||
+      (fresh.booking_state==="HELD"&&Date.parse(fresh.expires_at)<=Date.now()))throw new Error("WAITLIST_READBACK_INVALID");
+    return {hold:fresh,entries};
+  }
   if(!current())throw new Error("WAITLIST_CONTEXT_CHANGED");
   if(!specificReceipt(receipt,slotID))throw new Error("WAITLIST_RECEIPT_INVALID");
   return readSpecificWaitlistHold(request,waitlistID,receipt,current,expectedIdentity);

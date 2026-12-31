@@ -19,7 +19,7 @@ const makeView=(more=false)=>({
   identity_id:identity,as_of:"2026-10-12T10:00:00Z",
   preferences:{display_name:"Анна",locale:"ru",time_zone:"Europe/Moscow"},
   upcoming:[{booking_id:booking,state:"CONFIRMED",starts_at:"2026-10-15T14:00:00Z",ends_at:"2026-10-15T15:00:00Z",specialist_name:"Ирина Тестовая",specialist_profession:"PSYCHOLOGIST"}],
-  history:more?[{booking_id:"123e4567-e89b-42d3-a456-426614174002",state:"COMPLETED",starts_at:"2026-10-01T12:00:00Z",ends_at:"2026-10-01T13:00:00Z",specialist_name:"Ирина Тестовая",specialist_profession:"PSYCHOLOGIST",consultation_state:"COMPLETED"}]:[],
+  history:more?[{booking_id:"123e4567-e89b-42d3-a456-426614174002",state:"COMPLETED",starts_at:"2026-10-01T12:00:00Z",ends_at:"2026-10-01T13:00:00Z",specialist_name:"Ирина Тестовая",specialist_profession:"PSYCHOLOGIST",consultation_state:"COMPLETED"}]:[{booking_id:"123e4567-e89b-42d3-a456-426614174099",state:"CANCELLED",starts_at:"2026-10-05T12:00:00Z",ends_at:"2026-10-05T13:00:00Z",specialist_name:"Отменённая запись",specialist_profession:"PSYCHOLOGIST"}],
   requests:[{id:"123e4567-e89b-42d3-a456-426614174003",state:"CONFIRMED",topics:["sleep"],created_at:"2026-10-09T12:00:00Z"}],
   ...(!more?{next_history_cursor:"test-cursor"}:{}),
 });
@@ -696,4 +696,58 @@ test("client continues beyond the reservation cap and abandons stale or foreign 
   await refresh.click();await expect(withdraw).toHaveCount(50);await next.click();await expect(panel.getByText("Резерв снят. Этот раздел не подтверждает возврат.",{exact:true})).toBeVisible();await expect(withdraw).toHaveCount(0);await expect(next).toHaveCount(0);
   for(const failure of ["stale","foreign"] as const){response=failure;await refresh.click();await expect(withdraw).toHaveCount(50);await next.click();await expect(panel.getByRole("alert")).toContainText("Проверьте резерв заново");await expect(withdraw).toHaveCount(0);await expect(panel.getByText("Резерв снят. Этот раздел не подтверждает возврат.")).toHaveCount(0);}
   expect(requests).toBe(6);
+});
+
+ test("changed history anchor refreshes the signed history without clearing independent preferences",async({page})=>{
+ let continuation=0,refresh=0;
+ await page.route("**/v1/client/personal**",route=>{
+  const url=new URL(route.request().url());if(url.pathname!=="/v1/client/personal")return route.fallback();
+  if(url.searchParams.has("history_cursor")){continuation++;expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);return route.fulfill({status:409,json:{code:"PERSONAL_HISTORY_CHANGED"}});}
+  if(continuation){refresh++;expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);return route.fulfill({json:makeView(true)});}
+  return route.fulfill({json:makeView()});
+ });
+ await page.goto("/personal");await expect(page.getByText("Отменённая запись")).toBeVisible();
+ await page.getByRole("textbox",{name:"Как к вам обращаться"}).fill("Несохранённое имя");
+ await page.getByRole("button",{name:"Показать более ранние записи"}).click();
+ await expect(page.getByText("История изменилась. Список обновлён с начала.")).toBeVisible();
+ await expect(page.getByText("Отменённая запись")).toHaveCount(0);
+ await expect(page.getByRole("textbox",{name:"Как к вам обращаться"})).toHaveValue("Несохранённое имя");
+ expect(continuation).toBe(1);expect(refresh).toBe(1);
+});
+
+test("older history check-in retains exact confirmed row and unrelated unsaved profile draft",async({page})=>{
+  const historical=makeView(true).history[0];
+  const input={booking_id:historical.booking_id,progress_code:"IMPROVED",match_satisfaction:4};
+  let posts=0,reads=0,firstLoads=0;
+  await page.route("**/v1/client/personal**",route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname!=="/v1/client/personal")return route.fallback();
+    const more=url.searchParams.has("history_cursor");if(!more)firstLoads++;
+    const value=makeView(more);
+    const confirmed=more&&posts===1?{...value,history:[{...historical,client_progress:"IMPROVED",match_satisfaction:4},...value.history.slice(1)]}:value;
+    return route.fulfill({status:200,json:confirmed});
+  });
+  await page.route("**/v1/client/personal/check-ins/confirmed-owner",route=>{
+    posts++;expect(route.request().postDataJSON()).toEqual(input);
+    expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);
+    return route.abort("failed");
+  });
+  await page.route("**/v1/client/personal/check-ins/"+historical.booking_id+"/confirmed-owner",route=>{
+    reads++;expect(route.request().method()).toBe("GET");
+    expect(route.request().headers()["x-client-personal-identity"]).toBe(identity);
+    return route.fulfill({json:{...input,recorded_at:"2026-10-12T10:00:02Z",idempotent:true}});
+  });
+  await page.goto("/personal");
+  const name=page.getByRole("textbox",{name:"Как к вам обращаться"});
+  await name.fill("Несохранённый профиль");
+  await page.getByRole("button",{name:"Показать более ранние записи"}).click();
+  const history=page.getByRole("region",{name:"История встреч"});
+  await history.getByRole("combobox",{name:"Самочувствие"}).selectOption("IMPROVED");
+  await history.getByRole("combobox",{name:/^Насколько подошёл специалист/}).selectOption("4");
+  const firstLoadsBeforeSubmit=firstLoads;expect(firstLoadsBeforeSubmit).toBeGreaterThan(0);
+  await history.getByRole("button",{name:"Сохранить оценку"}).click();
+  await expect(history.getByLabel("Ваша оценка")).toContainText("Контакт со специалистом: 4 из 5");
+  await expect(name).toHaveValue("Несохранённый профиль");
+  await expect(history.getByText("Отменённая запись")).toBeVisible();
+  expect(posts).toBe(1);expect(reads).toBe(1);expect(firstLoads).toBe(firstLoadsBeforeSubmit);
 });

@@ -12,8 +12,8 @@ test("organization owner explicitly authors package price and recovers saved rev
  await page.route("**/v1/**",async r=>{
   const pathname=new URL(r.request().url()).pathname,method=r.request().method();
   if(pathname==="/v1/account/email/status"&&method==="GET")return r.fulfill({json:{authenticated:true,identity_id:actor,email:"owner@example.invalid"}});
-  if(pathname==="/v1/organizations"&&method==="GET")return r.fulfill({json:{organizations:[{id:org,name:"Организация",status:"ACTIVE",directions:[directionRow]}]}});
-  if(pathname===`/v1/organizations/${org}/products`&&method==="GET")return r.fulfill({json:{products:[{id:product,name:terms.product_name,status:"PUBLISHED",owner_type:"ORGANIZATION",owner_id:org,commercial_owner_ref:`organization/${org}`,author_refs:[`identity/${actor}`],revenue_beneficiary_ref:`identity/${actor}`,organization_direction_id:direction}]}});
+  if(pathname==="/v1/organizations/workspace-v1"&&method==="GET")return r.fulfill({headers:{"X-Organization-Identity":actor},json:{organizations:[{id:org,name:"Организация",status:"ACTIVE",directions:[directionRow]}]}});
+  if(pathname===`/v1/organizations/${org}/products/workspace-v1`&&method==="GET")return r.fulfill({headers:{"X-Organization-Identity":actor},json:{products:[{id:product,name:terms.product_name,status:"PUBLISHED",owner_type:"ORGANIZATION",owner_id:org,commercial_owner_ref:`organization/${org}`,author_refs:[`identity/${actor}`],revenue_beneficiary_ref:`identity/${actor}`,organization_direction_id:direction}]}});
   if(pathname===`/v1/organizations/${org}/products/${product}/consultation-package-terms`){
    if(method==="GET"){reads++;return r.fulfill({json:{identity_id:actor,product_id:product,checkout_state:blocked,eligible_offers:[{id:offer,service_name:terms.service_name,topic_id:"anxiety"}],...(saved?{terms}:{})}});}
    expect(method).toBe("POST");expect(r.request().headers()["x-apgic-request"]).toBe("consultation-package-v1");expect(r.request().headers()["x-checkout-identity"]).toBe(actor);expect(r.request().headers()["idempotency-key"]).toMatch(/^[a-z0-9-]{36}$/i);

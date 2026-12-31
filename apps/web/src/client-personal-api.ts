@@ -1,4 +1,4 @@
-import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,requestPagePath,requireRequestPage, type ClientPersonalPreferences, type ClientPersonalView} from "../../../packages/contracts/src/client-personal";
+import {parseClientPersonalView,upcomingPagePath,upcomingBookingPath,requireUpcomingPage,requireUpcomingBooking,requestPagePath,requireRequestPage, type ClientPersonalPreferences, type ClientPersonalView,type ConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal";
 
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn,type PersonalMutationTransport} from "../../../packages/contracts/src/client-personal-mutations";
 
@@ -11,14 +11,15 @@ async function check(response: Response): Promise<void> {
   }
   if (!response.ok) throw new PersonalAPIError("UNAVAILABLE","Сейчас не удалось получить данные. Повторите попытку.");
 }
-export async function loadClientPersonal(cursor = "", signal?: AbortSignal): Promise<ClientPersonalView> {
+export async function loadClientPersonal(cursor = "", signal?: AbortSignal, expectedIdentity?:string): Promise<ClientPersonalView> {
   const query = cursor ? `?history_cursor=${encodeURIComponent(cursor)}` : "";
   const response = await fetch("/v1/client/personal" + query, {
-    credentials: "include", cache: "no-store", headers: {Accept:"application/json"}, signal,
+    credentials: "include", cache: "no-store", redirect:"error", headers: {Accept:"application/json",...(expectedIdentity?{"X-Client-Personal-Identity":expectedIdentity}:{})}, signal,
   });
+  if(response.status===409&&cursor)throw new PersonalAPIError("STALE","История изменилась. Обновите список с начала.");
   await check(response);
-  try { return parseClientPersonalView(await response.json()); }
-  catch { throw new PersonalAPIError("INVALID","Сервер вернул некорректную историю."); }
+  try { const page=parseClientPersonalView(await response.json());if(expectedIdentity&&page.identity_id!==expectedIdentity)throw new PersonalAPIError("SESSION","Аккаунт изменился. Войдите повторно.");return page; }
+  catch(e) {if(e instanceof PersonalAPIError)throw e;throw new PersonalAPIError("INVALID","Сервер вернул некорректную историю."); }
 }
 const personalMutationTransport:PersonalMutationTransport=async(path,init)=>{
  const response=await fetch(path,{...init,credentials:"include",cache:"no-store"});
@@ -36,8 +37,8 @@ function mutationFailure(e:unknown):never{
 export async function saveClientPersonalPreferences(identity:string,previous:ClientPersonalPreferences,p:ClientPersonalPreferences):Promise<ClientPersonalPreferences>{
  try{return await saveConfirmedPersonalPreferences(personalMutationTransport,identity,previous,p);}catch(e){mutationFailure(e);}
 }
-export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<void>{
- try{await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
+export async function recordPersonalCheckIn(identity:string,input:import("../../../packages/contracts/src/client-personal").ClientPersonalCheckInInput):Promise<ConfirmedPersonalCheckIn>{
+ try{return await recordConfirmedPersonalCheckIn(personalMutationTransport,identity,input);}catch(e){mutationFailure(e);}
 }
 
 async function upcomingRead(path:string,identity:string,signal?:AbortSignal):Promise<unknown>{

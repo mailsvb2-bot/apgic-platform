@@ -168,6 +168,57 @@ func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Han
 	if err = json.Unmarshal(readUpcoming(exactPath(lastFirst.ID), owner, cookie, 200), &exact); err != nil || exact.Item != nil {
 		t.Fatal("cancelled anchor still active")
 	}
+	// Materialize enough synthetic, unfunded reservations and canonical
+	// cancellations to exercise the actual default Web/native history page.
+	// Never alter a paid booking or add a financial event for this fixture.
+	for i := 0; i < 22; i++ {
+		slot, hold, historical := id(), id(), id()
+		at := now.Add(72*time.Hour + time.Duration(i)*30*time.Minute)
+		execSQL("INSERT INTO booking_slots(id,specialist_identity_id,tenant_scope,starts_at,ends_at,exclusive) VALUES($1,$2,'tenant/ci-purchase-history',$3,$4,true)", slot, specialistID, at, at.Add(30*time.Minute))
+		var ok bool
+		var reason string
+		if e := store.db.QueryRowContext(ctx, "SELECT acquired,reason_code FROM apgic_acquire_slot_hold($1::uuid,$2::uuid,$3::uuid,$4,$5)", hold, slot, owner, now.Add(10*time.Minute), now).Scan(&ok, &reason); e != nil || !ok {
+			t.Fatalf("history hold %v %s", e, reason)
+		}
+		if e := store.db.QueryRowContext(ctx, "SELECT created,reason_code FROM apgic_create_booking_from_hold($1::uuid,$2::uuid,$3)", historical, hold, now).Scan(&ok, &reason); e != nil || !ok {
+			t.Fatalf("history booking %v %s", e, reason)
+		}
+		tx, e := store.db.BeginTx(ctx, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = tx.ExecContext(ctx, "SELECT id FROM bookings WHERE id=$1::uuid FOR UPDATE", historical); e != nil {
+			tx.Rollback()
+			t.Fatal(e)
+		}
+		if _, e = cancelUnfundedBookingTx(ctx, tx, historical); e != nil {
+			tx.Rollback()
+			t.Fatal(e)
+		}
+		if e = tx.Commit(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	historyPath := "/v1/client/personal?limit=2"
+	var history1, history2 clientpersonal.View
+	if e := json.Unmarshal(readUpcoming(historyPath, owner, cookie, 200), &history1); e != nil || len(history1.History) != 2 || history1.NextHistoryCursor == "" {
+		t.Fatalf("history first page %+v %v", history1, e)
+	}
+	if e := json.Unmarshal(readUpcoming(historyPath+"&history_cursor="+history1.NextHistoryCursor, owner, cookie, 200), &history2); e != nil || len(history2.History) < 1 {
+		t.Fatalf("history next page %+v %v", history2, e)
+	}
+	seenHistory := map[string]bool{}
+	for _, row := range append(history1.History, history2.History...) {
+		if seenHistory[row.ID] {
+			t.Fatal("duplicate personal history")
+		}
+		seenHistory[row.ID] = true
+	}
+	readUpcoming(historyPath+"&history_cursor="+history1.NextHistoryCursor, foreignID, foreign, 409)
+	readUpcoming(historyPath+"&history_cursor="+history1.NextHistoryCursor, owner, foreign, 403)
+	anchor := history1.History[len(history1.History)-1]
+	readUpcoming(historyPath+"&history_cursor="+clientpersonal.EncodeCursor(anchor.StartsAt.Add(time.Second), anchor.ID), owner, cookie, 409)
+	readUpcoming(historyPath+"&history_cursor="+clientpersonal.EncodeCursor(firstUpcoming.Items[3].StartsAt, firstUpcoming.Items[3].ID), owner, cookie, 409)
 	readConsultationPurchaseHistoryProof(t, api, nil, owner, "", 20, 401)
 	readConsultationPurchaseHistoryProof(t, api, foreign, owner, "", 20, 403)
 	foreignPage := readConsultationPurchaseHistoryProof(t, api, foreign, foreignID, "", 20, 200)

@@ -63,30 +63,49 @@ test("native hands off the exact priced offer without granting booking entitleme
 
 test("native checkout opens only for an active unexpired receipt of the selected slot",async()=>{
  const session={baseURL:"https://apgic.ru",sessionCookie:"synthetic"};
- const receipt={id:"hold",booking_id:"booking",client_identity_id:"owner",slot_id:"slot-1",state:"ACTIVE",
-  booking_state:"HELD",expires_at:new Date(Date.now()+60000).toISOString(),reason_code:""};
+ const owner="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",intent="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",offer="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+ const slot="dddddddd-dddd-4ddd-8ddd-dddddddddddd-slot-20270101T1030Z";
+ const receipt={id:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",booking_id:"ffffffff-ffff-4fff-8fff-ffffffffffff",client_identity_id:owner,slot_id:slot,help_intent_id:intent,offer_id:offer,state:"ACTIVE",
+  booking_state:"HELD",expires_at:new Date(Date.now()+60000).toISOString(),reason_code:"BOOK_HOLD_ACQUIRED"};
  let calls=0;
  const send:typeof fetch=async (input,init)=>{
   calls++;
-  assert.equal(String(input),"https://apgic.ru/v1/slot-holds");
-  assert.deepEqual(JSON.parse(String(init?.body)),{help_intent_id:"intent",slot_id:"slot-1"});
+  assert.equal(String(input),"https://apgic.ru/v1/slot-holds/confirmed-request");
+  assert.deepEqual(JSON.parse(String(init?.body)),{help_intent_id:intent,slot_id:slot,offer_id:offer});
   assert.equal(new Headers(init?.headers).get("Cookie"),"synthetic");
+  assert.equal(new Headers(init?.headers).get("X-Booking-Identity"),owner);
   return reply(receipt);
  };
- assert.deepEqual(await reserveNativePublicSlot(session,"intent","slot-1","owner",()=>true,send),receipt);
- for(const wrong of [{slot_id:"slot-2"},{state:"EXPIRED"},{booking_state:"CONFIRMED"},{expires_at:"2000-01-01"},{client_identity_id:""},{client_identity_id:"different-owner"}]){
-  await assert.rejects(reserveNativePublicSlot(session,"intent","slot-1","owner",()=>true,async()=>reply({...receipt,...wrong})),/Резерв не подтверждён/);
+ assert.deepEqual(await reserveNativePublicSlot(session,intent,slot,owner,offer,()=>true,send),receipt);
+ for(const wrong of [{slot_id:"slot-2"},{state:"EXPIRED"},{booking_state:"CONFIRMED"},{expires_at:"2000-01-01"},{client_identity_id:""},{client_identity_id:"different-owner"},{help_intent_id:"other"},{offer_id:"other"}]){
+  await assert.rejects(reserveNativePublicSlot(session,intent,slot,owner,offer,()=>true,async()=>reply({...receipt,...wrong})),/Резерв не подтверждён/);
  }
- await assert.rejects(reserveNativePublicSlot(session,"intent","slot-1","owner",()=>false,send),/Сеанс записи изменился/);
+ await assert.rejects(reserveNativePublicSlot(session,intent,slot,owner,offer,()=>false,send),/Сеанс записи изменился/);
  assert.equal(calls,1);
+ let methods:string[]=[];
+ const lost:typeof fetch=async(input,init)=>{
+   methods.push(init?.method??"GET");
+   if(init?.method==="POST")throw Error("lost ACK");
+   const q=new URL(String(input)).searchParams;
+   assert.equal(q.get("help_intent_id"),intent);assert.equal(q.get("slot_id"),slot);assert.equal(q.get("offer_id"),offer);
+   return reply(receipt);
+ };
+ assert.deepEqual(await reserveNativePublicSlot(session,intent,slot,owner,offer,()=>true,lost),receipt);
+ assert.deepEqual(methods,["POST","GET"]);
+ methods=[];
+ assert.deepEqual(await reserveNativePublicSlot(session,intent,slot,owner,offer,()=>true,lost,true),receipt);
+ assert.deepEqual(methods,["GET"]);
+
 });
+
 test("late reservation response from an earlier account view is discarded",async()=>{
- let active=true;
- const pending=reserveNativePublicSlot({baseURL:"https://apgic.ru"},"intent","slot-1","owner",()=>active,async()=>{
-  active=false;
-  return reply({id:"old"});
+ const owner="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",intent="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",offer="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+ const slot="dddddddd-dddd-4ddd-8ddd-dddddddddddd-slot-20270101T1030Z";
+ let active=true,calls=0;
+ const pending=reserveNativePublicSlot({baseURL:"https://apgic.ru"},intent,slot,owner,offer,()=>active,async()=>{
+  calls++;active=false;return reply({id:"old"});
  });
- await assert.rejects(pending,/Сеанс записи изменился/);
+ await assert.rejects(pending,/Сеанс записи изменился/);assert.equal(calls,1);
 });
 
 test("native can navigate the second verified page and refuses a stale or fabricated page",async()=>{

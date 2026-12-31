@@ -31,8 +31,9 @@ const sections:Array<{id:Section;title:string;symbol:string;hint:string}>=[
 const onboardingSections:SpecialistOnboardingSection[]=["profile","about","topics","documents","publication","offers"];
 export function SpecialistDashboard(){
  const [section,setSection]=useState<Section>("profile");
+ const [calendarOffer,setCalendarOffer]=useState("");
  const current=sections.find(item=>item.id===section)!;
- function navigate(next:Section){setSection(next);window.scrollTo({top:0,behavior:"instant"});}
+ function navigate(next:Section){setCalendarOffer("");setSection(next);window.scrollTo({top:0,behavior:"instant"});}
  return <main className="specialist-dashboard">
   <aside className="specialist-dashboard-sidebar" aria-label="Разделы специалиста">
    <a className="specialist-dashboard-brand" href="/" aria-label="APGIC — главная">
@@ -71,10 +72,10 @@ export function SpecialistDashboard(){
    <div className="specialist-dashboard-surface">
     <div className="specialist-dashboard-main">
      <div hidden={!onboardingSections.includes(section as SpecialistOnboardingSection)}>
-      <SpecialistOnboarding activeSection={onboardingSections.includes(section as SpecialistOnboardingSection)?section as SpecialistOnboardingSection:"profile"} onNavigate={navigate}/>
+      <SpecialistOnboarding activeSection={onboardingSections.includes(section as SpecialistOnboardingSection)?section as SpecialistOnboardingSection:"profile"} onNavigate={navigate} onOpenCalendar={offer=>{navigate("calendar");setCalendarOffer(offer)}}/>
      </div>
      {section==="overview"&&<SpecialistWorkspaceCalendar overview onOpenCalendar={()=>navigate("calendar")} onOpenGrowth={()=>navigate("growth")}/>}
-     {section==="calendar"&&<SpecialistWorkspaceCalendar/>}
+     {section==="calendar"&&<SpecialistWorkspaceCalendar preferredOffer={calendarOffer}/>}
      {section==="consultations"&&<section id="specialist-consultations"><SpecialistWorkspaceCalendar/><SpecialistConsultationAccess/><BookingNoticesView role="SPECIALIST"/></section>}
      {section==="offers"&&<ConsultationCheckoutReadinessView/>}
      {section==="finance"&&<><ConsultationCheckoutReadinessView/><SpecialistFinanceHistoryView/></>}

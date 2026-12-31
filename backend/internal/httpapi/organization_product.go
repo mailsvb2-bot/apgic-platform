@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
+	"github.com/mailsvb2-bot/apgic-platform/backend/internal/organization"
 )
 
 type organizationProductStore interface {
@@ -33,7 +34,7 @@ func registerOrganizationProducts(
 	now func() time.Time,
 ) {
 	registerConsultationPackageConfiguration(mux, store, sessions, sessionConfigErr)
-	mux.HandleFunc("GET /v1/organizations/{organizationID}/products", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "GET /v1/organizations/{organizationID}/products", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeProductRuntimeError(w, r, http.StatusServiceUnavailable, "PRODUCT_STORE_UNAVAILABLE", "Контур продуктов временно недоступен.")
 			return
@@ -41,6 +42,22 @@ func registerOrganizationProducts(
 		identityID, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
 		if !ok {
 			return
+		}
+		if organizationWorkspaceVersioned(r) {
+			// A member-scope check distinguishes an empty owned inventory
+			// from a foreign organization, even if it has no products.
+			reader, ok := store.(interface {
+				Organization(string, string) (organization.Snapshot, error)
+			})
+			if !ok {
+				writeProductRuntimeError(w, r, 503, "PRODUCT_STORE_UNAVAILABLE", "Контур продуктов временно недоступен.")
+				return
+			}
+			org, err := reader.Organization(identityID, r.PathValue("organizationID"))
+			if err != nil || org.ID != r.PathValue("organizationID") {
+				writeProductRuntimeError(w, r, 403, "ORGANIZATION_SCOPE_DENIED", "Организация не подтверждена.")
+				return
+			}
 		}
 		products, err := store.OrganizationProducts(identityID, strings.TrimSpace(r.PathValue("organizationID")))
 		if err != nil {
@@ -50,7 +67,7 @@ func registerOrganizationProducts(
 		writeJSON(w, http.StatusOK, map[string]any{"products": products})
 	})
 
-	mux.HandleFunc("POST /v1/organizations/{organizationID}/products", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "POST /v1/organizations/{organizationID}/products", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeProductRuntimeError(w, r, http.StatusServiceUnavailable, "PRODUCT_STORE_UNAVAILABLE", "Контур продуктов временно недоступен.")
 			return
@@ -82,7 +99,7 @@ func registerOrganizationProducts(
 		writeJSON(w, http.StatusCreated, product)
 	})
 
-	mux.HandleFunc("POST /v1/organizations/{organizationID}/products/{productID}/publish", func(w http.ResponseWriter, r *http.Request) {
+	registerOrganizationWorkspaceRoute(mux, "POST /v1/organizations/{organizationID}/products/{productID}/publish", sessions, sessionConfigErr, func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			writeProductRuntimeError(w, r, http.StatusServiceUnavailable, "PRODUCT_STORE_UNAVAILABLE", "Контур продуктов временно недоступен.")
 			return

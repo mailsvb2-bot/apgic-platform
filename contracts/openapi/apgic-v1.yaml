@@ -227,6 +227,66 @@ paths:
         '404': {description: Appeal unavailable.}
         '409': {description: Attempt or state conflict.}
         '503': {description: Store unavailable.}
+  /v1/academy/courses/{courseID}/versions/{versionID}/publish/confirmed-owner:
+    get:
+      operationId: readExactAcademyPublication
+      description: Exact signed author version receipt from the existing Academy publication owner. Never implies Commerce publication or learner admission.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact persisted author, course, version and state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, course_id, version_id, state]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access rejected}
+        '404': {description: Unavailable exact author version}
+        '409': {description: Current publication state does not permit this operation}
+        '503': {description: Store unavailable}
+    post:
+      operationId: publishExactAcademyVersion
+      description: Exact signed author version receipt from the existing Academy publication owner. Never implies Commerce publication or learner admission.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Exact persisted author, course, version and state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, course_id, version_id, state]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  course_id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Expected author or access rejected}
+        '404': {description: Unavailable exact author version}
+        '409': {description: Current publication state does not permit this operation}
+        '503': {description: Store unavailable}
   /v1/academy/lessons/{lessonID}/policy/confirmed-owner:
     get:
       operationId: readExactAuthorLessonPolicy
@@ -271,6 +331,54 @@ paths:
         '403': {description: Identity mismatch}
         '404': {description: Lesson not owned}
         '409': {description: Stale revision or immutable published rules}
+  /v1/academy/versions/{versionID}/prerequisites/confirmed-owner:
+    get:
+      operationId: readAuthorPrerequisites
+      description: Signed current author version rule and bounded own published free-course choices.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact current version prerequisites and bounded choices
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorPrerequisites'}
+        '401': {description: Signed session required}
+        '403': {description: Author mismatch}
+        '404': {description: Version not owned}
+        '409': {description: Continuation no longer available}
+    post:
+      operationId: changeAuthorPrerequisite
+      description: Exact expected revision of the existing draft prerequisite set; published rules are immutable.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: versionID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, prerequisite_version_id, action]
+              properties:
+                expected_revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                prerequisite_version_id: {type: string, format: uuid}
+                action: {type: string, enum: [ADD, REMOVE]}
+      responses:
+        '200':
+          description: Current committed prerequisite rules
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorPrerequisites'}
+        '400': {description: Invalid input}
+        '401': {description: Signed session required}
+        '403': {description: Author mismatch}
+        '404': {description: Version or eligible prerequisite not found}
+        '409': {description: Published rule, cycle, or stale revision}
   /v1/academy/enrollments/{enrollmentID}/cohorts:
     get:
       operationId: readMyAcademyCohortPage
@@ -627,11 +735,12 @@ paths:
   /v1/academy/courses:
     get:
       operationId: readAcademyPublicCourseCatalog
-      summary: Read the public course page or exact published course
-      description: Returns at most 100 courses in the canonical public ordering. Continuation and exact selection are mutually exclusive. Cursor binds the visible anchor and its title; a changed or hidden anchor requires a fresh read. No private author, lesson or payment details.
+      summary: Read or search the public course page, or exact published course
+      description: Returns at most 100 courses in the canonical public ordering. Optional q is a bounded literal search of public title and description. Exact selection cannot be combined with search or continuation. A search cursor binds the normalized query as well as the visible anchor and its title; a changed or hidden anchor requires a fresh read. No private author, lesson or payment details.
       parameters:
         - { name: after, in: query, schema: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' } }
         - { name: selected, in: query, schema: { type: string, format: uuid } }
+        - { name: q, in: query, schema: { type: string, minLength: 1, maxLength: 100 } }
       responses:
         '200':
           description: Public no-store course page
@@ -664,6 +773,27 @@ paths:
         '403': { description: Expected owner changed or continuation lacks owner fence }
         '404': { description: Course or cursor not visible to current author }
         '503': { description: Canonical owner unavailable }
+  /v1/academy/author/report:
+    get:
+      operationId: readAcademyAuthorReportPage
+      summary: Read bounded results and exact all-course teaching totals for the signed author
+      description: One read-only repeatable-read Academy snapshot. Continuation requires exact expected owner. Gross capture evidence remains the existing verified historical projection and is not net income, refunds, commissions or payout.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+        - {name: X-Academy-Identity, in: header, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Private no-store author report with all-owned-course totals and bounded continuation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademyAuthorReportPage'}
+        '400': {description: Invalid query}
+        '401': {description: Session required}
+        '403': {description: Author or expected owner denied}
+        '404': {description: Cursor not visible to signed author}
+        '503': {description: Owner unavailable}
   /v1/academy/my-enrollments:
     get:
       operationId: readAcademyEnrollmentPage
@@ -861,10 +991,59 @@ paths:
         '401': { description: Signed buyer required }
         '404': { description: Buyer has no such order }
         '503': { description: Canonical storage unavailable }
+  /v1/academy/courses/{courseID}/enroll-free:
+    get:
+      operationId: readAcademyExactFreeEnrollment
+      description: Read the existing exact free enrollment for the signed learner and selected course version. Never grants access or creates an enrollment.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: version_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Existing exact active free enrollment; private no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyFreeEnrollment' }
+        '400': { description: Invalid identifiers }
+        '401': { description: Signed session required }
+        '402': { description: Free entitlement revoked }
+        '403': { description: Current owner not confirmed }
+        '404': { description: Existing exact enrollment not found }
+        '409': { description: Enrollment is not active }
+        '503': { description: Canonical owner unavailable }
+    post:
+      operationId: enrollAcademyExactFreeVersion
+      description: Enroll the signed learner only in the selected current published free version through the existing Academy owner. No payment or other version fallback.
+      security:
+        - ClientSession: []
+      parameters:
+        - { name: courseID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Academy-Identity, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AcademyFreeEnrollmentRequest' }
+      responses:
+        '201':
+          description: Exact active free enrollment, idempotent for the same selected version.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcademyFreeEnrollment' }
+        '400': { description: Invalid identifiers or body }
+        '401': { description: Signed session required }
+        '402': { description: Current free access unavailable }
+        '403': { description: Current owner or request origin not confirmed }
+        '404': { description: Course not found }
+        '409': { description: Selected course version is no longer current or enrollment is not active }
+        '503': { description: Canonical owner unavailable }
   /v1/academy/courses/{courseID}/enroll-purchase:
     get:
       operationId: readAcademyExactPurchasedEnrollment
-      description: Read an existing enrollment after an ambiguous acknowledgement. Never creates an enrollment or grants access.
+      description: Read an existing historical enrollment by exact original order and entitlement, optionally exact version. Ambiguous multiple versions fail closed. Never creates an enrollment or grants access.
       security:
         - ClientSession: []
       parameters:
@@ -872,6 +1051,7 @@ paths:
         - { name: X-Checkout-Identity, in: header, required: true, schema: { type: string, format: uuid } }
         - { name: order_id, in: query, required: true, schema: { type: string, format: uuid } }
         - { name: entitlement_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: version_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Existing exact active enrollment; private no-store.
@@ -887,7 +1067,7 @@ paths:
         '503': { description: Canonical owner unavailable }
     post:
       operationId: enrollAcademyExactPurchasedCourse
-      description: Open the course belonging to a fresh verified historical order and exact entitlement through the canonical enrollment owner. No checkout or other entitlement fallback.
+      description: Open the existing historical enrollment or enroll in an explicitly selected current version when no prior enrollment exists. Legacy clients may omit version_id; prior enrollment is always recovered first. No checkout or other entitlement fallback.
       security:
         - ClientSession: []
       parameters:
@@ -1116,6 +1296,11 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '403':
           description: Supplied expected owner does not match the current signed session.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '409':
+          description: The exact cursor no longer identifies a visible booking in the signed owner's history; reload the first page.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -2123,6 +2308,9 @@ paths:
     get:
       operationId: getConsultationPackageConfiguration
       security: [{ ClientSession: [] }]
+      parameters:
+        - { name: offer_cursor, in: query, schema: { type: string, format: uuid } }
+        - { name: offers_revision, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
       responses:
         '200':
           description: Signed organization product owner and current configuration, eligible existing consultation offers.
@@ -2130,6 +2318,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ConsultationPackageConfiguration' }
         '403': { description: Current owner authority required. }
+        '409': { description: Eligible offers or current terms changed; restart from first page. }
     post:
       operationId: configureConsultationPackageTerms
       security: [{ ClientSession: [] }]
@@ -2170,6 +2359,345 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrganizationProduct'
+        '403':
+          description: Active Organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Product is not owned by the Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Product is already published or fails publication invariants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/workspace-v1:
+    get:
+      operationId: listOrganizationsWorkspace
+      description: Lists organizations visible to the signed Identity through ACTIVE membership. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      responses:
+        '200':
+          description: Organizations visible to the signed Identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - organizations
+                properties:
+                  organizations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+      parameters:
+      - name: X-Organization-Identity
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+    post:
+      operationId: createOrganizationWorkspace
+      description: Creates an Organization and atomically attaches the signed Identity as ACTIVE member and explicit ACTIVE owner. Creates a signed client session when absent. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationRequest'
+      responses:
+        '201':
+          description: Organization created with explicit ownership and membership
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+      parameters:
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+        description: Expected signed identity. First-organization POST accepts bootstrap only when no signed session exists.
+  /v1/organizations/{organizationID}/workspace-v1:
+    get:
+      operationId: getOrganizationWorkspace
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Organization visible to an ACTIVE member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '404':
+          description: Organization is absent or not visible to the signed Identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Expected account or organization scope denied.
+      description: ' Versioned exact signed workspace identity; same canonical owner. No legacy fallback.'
+  /v1/organizations/{organizationID}/directions/workspace-v1:
+    post:
+      operationId: createOrganizationDirectionWorkspace
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationDirectionRequest'
+      responses:
+        '201':
+          description: Universal organization direction created by an ACTIVE owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      description: ' Versioned exact signed workspace identity; same canonical owner. No legacy fallback.'
+  /v1/organizations/{organizationID}/directions/{directionID}/archive/workspace-v1:
+    post:
+      operationId: archiveOrganizationDirectionWorkspace
+      description: Archives a direction without deleting canonical or historical truth. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: directionID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Direction archived and preserved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSnapshot'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/{organizationID}/products/workspace-v1:
+    get:
+      operationId: listOrganizationProductsWorkspace
+      description: Lists canonical products owned by the Organization and visible through ACTIVE membership. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Organization products with explicit ownership and revenue roles
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - products
+                properties:
+                  products:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Expected account or organization scope denied.
+    post:
+      operationId: createOrganizationProductWorkspace
+      description: Creates an Organization-owned DRAFT product. Commercial owner, authors and revenue beneficiary are explicit request fields and are not inferred from owner_id. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationProductRequest'
+      responses:
+        '201':
+          description: Product draft created by an ACTIVE Organization owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
+        '403':
+          description: Active Organization ownership is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Direction is absent, archived, or belongs to another Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/organizations/{organizationID}/products/{productID}/publish/workspace-v1:
+    post:
+      operationId: publishOrganizationProductWorkspace
+      description: Publishes a product only after PostgreSQL validates explicit ownership/revenue roles and an ACTIVE direction owned by the same Organization. Versioned exact signed workspace identity; same canonical owner. No legacy fallback.
+      security:
+      - ClientSession: []
+      parameters:
+      - in: path
+        name: organizationID
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: productID
+        required: true
+        schema:
+          type: string
+      - name: X-Organization-Identity
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Expected signed identity; optional only for initial organization list.
+      responses:
+        '200':
+          description: Canonical PUBLISHED product with immutable publication audit evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationProduct'
+          headers:
+            X-Organization-Identity:
+              description: Current signed identity confirmed by the workspace handler.
+              schema:
+                type: string
+                format: uuid
         '403':
           description: Active Organization ownership is required
           content:
@@ -2374,6 +2902,119 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/specialist/offers/confirmed-owner:
+    get:
+      operationId: readSpecialistOfferRequest
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+    post:
+      operationId: createExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistBookableOfferCreateRequest' }
+      responses:
+        '201':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+  /v1/specialist/offers/{id}/confirmed-owner:
+    get:
+      operationId: readExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
+  /v1/specialist/offers/{id}/pause/confirmed-owner:
+    post:
+      operationId: pauseExactSpecialistOffer
+      description: Signed exact receipt from the original immutable specialist offer owner. No payment or booking mutation.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: X-Specialist-Schedule-Identity, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Exact immutable offer identity, owner and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, offer]
+                properties:
+                  identity_id: {type: string, format: uuid}
+                  request_id: {type: string, format: uuid}
+                  offer: { $ref: '#/components/schemas/SpecialistBookableOffer' }
+        '400': {description: Invalid request}
+        '401': {description: Signed session required}
+        '403': {description: Expected owner or scope rejected}
+        '404': {description: Exact offer receipt unavailable}
+        '409': {description: Conflicting command or ineligible publication}
+        '503': {description: Store unavailable}
   /v1/specialist/offers/readiness:
     get:
       operationId: readMyConsultationCheckoutReadiness
@@ -2740,6 +3381,217 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SpecialistPublishResult'
+  /v1/specialist/profile/session:
+    post:
+      operationId: startSpecialistOnboardingSession
+      description: Establish an anonymous canonical signed session before the first profile mutation. An existing or invalid session is rejected. No specialist profile is created.
+      responses:
+        '200':
+          description: New session receipt
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity_id, session_ready]
+                properties:
+                  identity_id: { type: string }
+                  session_ready: { type: boolean }
+        '403': { description: Origin denied or existing session must be refreshed }
+        '503': { description: Session unavailable }
+  /v1/specialist/profile/confirmed-owner:
+    get:
+      operationId: readSpecialistOnboardingProfile
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current canonical profile for the verified signed owner
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '404':
+          description: Verified signed owner has no profile
+          headers:
+            X-Specialist-Onboarding-Protocol:
+              schema: { type: string, enum: ["1"] }
+            X-Specialist-Onboarding-Identity:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+    put:
+      operationId: saveSpecialistOnboardingProfile
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistProfileUpsertRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/capabilities/confirmed-owner:
+    post:
+      operationId: declareSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/evidence/confirmed-owner:
+    post:
+      operationId: submitSpecialistOnboardingEvidence
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistEvidenceRequest' }
+      responses:
+        '201':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/publish/confirmed-owner:
+    post:
+      operationId: publishSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+        '409':
+          description: Fail-closed publication gate with policy reason codes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+  /v1/specialist/unpublish/confirmed-owner:
+    post:
+      operationId: unpublishSpecialistOnboardingCapability
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpecialistCapabilityRequest' }
+      responses:
+        '200':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistPublishResult' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
+  /v1/specialist/evidence/document/confirmed-owner:
+    post:
+      operationId: submitSpecialistOnboardingDocument
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Specialist-Onboarding-Identity
+          in: header
+          required: true
+          schema: { type: string }
+        - name: topic_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '201':
+          description: Canonical outcome for the verified signed owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpecialistProfile' }
+        '400': { description: Invalid request }
+        '401': { description: Signed session required }
+        '403': { description: Expected signed owner differs or is missing }
   /v1/help-intents:
     post:
       operationId: createHelpIntent
@@ -2917,6 +3769,75 @@ paths:
                 $ref: '#/components/schemas/SlotHold'
         '409':
           description: Slot already held
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /v1/slot-holds/confirmed-request:
+    post:
+      operationId: acquireExactSlotHold
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Booking-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExactHoldSelection'
+      responses:
+        '201':
+          description: Exact direct live reservation confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExactHoldReceipt'
+        '409':
+          description: Selected immutable offer or slot unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    get:
+      operationId: recoverExactSlotHold
+      security:
+        - ClientSession: []
+      parameters:
+        - name: X-Booking-Identity
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: help_intent_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: slot_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: offer_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Exact existing active reservation; never creates or expires records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExactHoldReceipt'
+        '404':
+          description: No exact reservation for this signed identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Reservation no longer active
           content:
             application/json:
               schema:
@@ -5093,6 +6014,26 @@ components:
         deadline_at: {type: string, format: date-time, nullable: true}
         max_attempts: {type: integer, minimum: 1, maximum: 100, nullable: true}
         submission_deadline: {type: string, format: date-time, nullable: true}
+    AcademyVersionPrerequisite:
+      type: object
+      required: [course_id, version_id, title, version_no]
+      properties:
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        title: {type: string}
+        version_no: {type: integer, minimum: 1}
+    AcademyAuthorPrerequisites:
+      type: object
+      required: [identity_id, course_id, version_id, state, revision, required, options]
+      properties:
+        identity_id: {type: string, format: uuid}
+        course_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        state: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+        revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+        required: {type: array, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
+        options: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
+        next_cursor: {type: string, format: uuid}
     AcademyLearnerCohortPage:
       type: object
       required: [identity_id, enrollment_id, version_id, cohorts]
@@ -5116,6 +6057,7 @@ components:
         members: { type: integer, minimum: 0 }
         is_member: { type: boolean }
         can_join: { type: boolean }
+        unmet_prerequisites: {type: array, items: {$ref: '#/components/schemas/AcademyVersionPrerequisite'}}
         starts_at: { type: string, format: date-time }
         enrollment_closes_at: { type: string, format: date-time }
     SpecialistWorkspaceView:
@@ -5395,6 +6337,7 @@ components:
       type: object
       required: [courses]
       properties:
+        search_query: { type: string, minLength: 1, maxLength: 100 }
         after_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
         next_cursor: { type: string, pattern: '^[0-9a-f-]{36}\.[0-9a-f]{64}$' }
         courses:
@@ -5414,6 +6357,49 @@ components:
               access_mode: { type: string, enum: [FREE, PAID] }
               price_minor: { type: integer }
               currency: { type: string, enum: [RUB] }
+    AcademyAuthorReportPage:
+      type: object
+      required: [identity_id, totals, courses, gross_captures, revenue_state]
+      properties:
+        identity_id: {type: string, format: uuid}
+        next_cursor: {type: string, format: uuid}
+        totals:
+          type: object
+          required: [course_count, enrollments, completed, active_access, pending_assessments, passed_assessments]
+          properties:
+            course_count: {type: integer, minimum: 0}
+            enrollments: {type: integer, minimum: 0}
+            completed: {type: integer, minimum: 0}
+            active_access: {type: integer, minimum: 0}
+            pending_assessments: {type: integer, minimum: 0}
+            passed_assessments: {type: integer, minimum: 0}
+        courses:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [course_id, title, enrollments, completed, active_access, pending_assessments, passed_assessments]
+            properties:
+              course_id: {type: string, format: uuid}
+              title: {type: string}
+              enrollments: {type: integer, minimum: 0}
+              completed: {type: integer, minimum: 0}
+              active_access: {type: integer, minimum: 0}
+              pending_assessments: {type: integer, minimum: 0}
+              passed_assessments: {type: integer, minimum: 0}
+        gross_captures:
+          type: array
+          items:
+            type: object
+            required: [course_id, currency, captured_count, captured_gross_minor, active_count, active_gross_minor]
+            properties:
+              course_id: {type: string, format: uuid}
+              currency: {type: string}
+              captured_count: {type: integer, minimum: 0}
+              captured_gross_minor: {type: integer, minimum: 0}
+              active_count: {type: integer, minimum: 0}
+              active_gross_minor: {type: integer, minimum: 0}
+        revenue_state: {type: string}
     AcademyAuthorCoursePage:
       type: object
       required: [identity_id, courses]
@@ -5438,6 +6424,25 @@ components:
               access_mode: { type: string }
               price_minor: { type: integer }
               currency: { type: string }
+    AcademyFreeEnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [version_id]
+      properties:
+        version_id: { type: string, format: uuid }
+    AcademyFreeEnrollment:
+      type: object
+      required: [id, identity_id, version_id, course_id, entitlement_id, state, access_state, enrolled_at]
+      properties:
+        id: { type: string, format: uuid }
+        identity_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        entitlement_id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        state: { type: string, enum: [ACTIVE, COMPLETED] }
+        access_state: { type: string, enum: [ACTIVE] }
+        enrolled_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
     AcademyPurchasedEnrollmentRequest:
       type: object
       additionalProperties: false
@@ -5445,6 +6450,7 @@ components:
       properties:
         order_id: { type: string, format: uuid }
         entitlement_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid, description: Selected current version for first enrollment or exact historical version }
     AcademyPurchasedEnrollment:
       type: object
       required: [id, identity_id, version_id, entitlement_id, state, access_state, enrolled_at]
@@ -6692,6 +7698,29 @@ components:
         booking_state: { type: string }
         expires_at: { type: string, format: date-time }
         reason_code: { type: string }
+    ExactHoldSelection:
+      type: object
+      additionalProperties: false
+      required: [help_intent_id, slot_id, offer_id]
+      properties:
+        help_intent_id: { type: string, format: uuid }
+        slot_id: { type: string }
+        offer_id: { type: string, format: uuid }
+    ExactHoldReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, booking_id, slot_id, client_identity_id, state, booking_state, expires_at, reason_code, help_intent_id, offer_id]
+      properties:
+        id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid }
+        slot_id: { type: string }
+        client_identity_id: { type: string, format: uuid }
+        state: { type: string }
+        booking_state: { type: string }
+        expires_at: { type: string, format: date-time }
+        reason_code: { type: string }
+        help_intent_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid }
     CheckoutOption:
       type: object
       additionalProperties: false
@@ -7381,6 +8410,9 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/ConsultationPackageOffer' }
+        configured_offer: { $ref: '#/components/schemas/ConsultationPackageOffer' }
+        offers_revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        next_offer_cursor: { type: string, format: uuid }
         checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
     ConsultationPackagePreparation:
       type: object
@@ -7497,7 +8529,8 @@ components:
       required: [event_id, registered, joined_participants, provider_join_facts, provider_leave_facts, media_ready_observations, total_connected_seconds, verified_evidence]
       properties:
         event_id: { type: string, format: uuid }
-        registered: { type: integer }
+        registered: { type: integer, description: "Current registration rows with state REGISTERED; not the historical attendance denominator." }
+        registration_history_count: { type: integer, description: "All retained registration rows, unique per event and identity, including cancellations. Missing on older server releases." }
         joined_participants: { type: integer }
         provider_join_facts: { type: integer }
         provider_leave_facts: { type: integer }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -135,7 +136,7 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 	}
 	before := count()
 	key := []byte(strings.Repeat("q", 32))
-	api := httpapi.New(httpapi.Options{Products: c, ClientPersonal: c, ClientSessionKey: key})
+	api := httpapi.New(httpapi.Options{Organizations: c, Products: c, ClientPersonal: c, ClientSessionKey: key})
 	server := httptest.NewTLSServer(api)
 	defer server.Close()
 	cookie := func(actor string) *http.Cookie {
@@ -520,6 +521,155 @@ func TestConsultationPackagePreparationSignedPostgres(t *testing.T) {
 		t.Fatalf("withdrawn service retained active preparation %+v", view)
 	}
 	call(foreign, "POST", prepPath, "paused-offer-key", fmt.Sprintf(`{"terms_id":%q}`, config.Terms.ID), 409, nil)
+	// Distinct legitimately qualified specialists, each one canonical live
+	// offer (never relax specialist_one_active_bookable_offer_per_topic).
+	ownerOrg, e := c.CreateOrganization(seller, "Offpage package organization")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ownerOrg, e = c.CreateOrganizationDirection(seller, ownerOrg.ID, "Consultations", "CONSULTATION")
+	if e != nil || len(ownerOrg.Directions) == 0 {
+		t.Fatalf("offpage direction %v", e)
+	}
+	ownerDraft := func(name string) commerce.ProductSnapshot {
+		v, e := c.CreateOrganizationProduct(seller, ownerOrg.ID, commerce.OrganizationProductDraft{Name: name, DirectionID: ownerOrg.Directions[0].ID, CommercialOwnerRef: "organization/" + ownerOrg.ID, AuthorRefs: []string{"identity/" + seller}, RevenueBeneficiaryRef: "identity/" + seller})
+		if e != nil {
+			t.Fatal(e)
+		}
+		v, e = c.PublishOrganizationProduct(seller, ownerOrg.ID, v.ID, time.Now().UTC())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	ownerPackage := ownerDraft("Offpage exact package")
+	owners := map[string]string{}
+	for idx := 0; idx < 52; idx++ {
+		actor := id()
+		if _, e = c.UpsertProfile(actor, fmt.Sprintf("Qualified offpage specialist %02d", idx), "PSYCHOLOGIST"); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = c.DeclareCapability(actor, "sleep"); e != nil {
+			t.Fatal(e)
+		}
+		pr, e := c.SubmitEvidence(actor, "sleep", "DIPLOMA", fmt.Sprintf("synthetic/offpage/%d", idx))
+		if e != nil || len(pr.Evidence) != 1 {
+			t.Fatalf("evidence %v", e)
+		}
+		if e = c.ReviewEvidence(pr.Evidence[0].ID, true, "reviewer:package-ci"); e != nil {
+			t.Fatal(e)
+		}
+		if e = c.ReviewProfile(actor, true, "reviewer:package-ci"); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = c.SavePublicDetails(ctx, actor, specialist.PublicDetails{Languages: []string{"ru"}}); e != nil {
+			t.Fatal(e)
+		}
+		if e = c.ReviewProfile(actor, true, "reviewer:package-ci"); e != nil {
+			t.Fatal(e)
+		}
+		published, e := c.Publish(actor, "sleep")
+		if e != nil || !published.Allowed {
+			t.Fatalf("publication %+v %v", published, e)
+		}
+		if _, e = c.db.ExecContext(ctx, `INSERT INTO organization_memberships(organization_id,identity_id,status) VALUES($1::uuid,$2::uuid,'ACTIVE')`, ownerOrg.ID, actor); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = c.db.ExecContext(ctx, `INSERT INTO organization_ownerships(organization_id,identity_id,status) VALUES($1::uuid,$2::uuid,'ACTIVE')`, ownerOrg.ID, actor); e != nil {
+			t.Fatal(e)
+		}
+		service := ownerDraft(fmt.Sprintf("Confirmed offpage service %02d", idx))
+		o, e := c.CreateBookableOffer(actor, service.ID, "sleep", 195000)
+		if e != nil {
+			t.Fatalf("exact distinct offer %d %v", idx, e)
+		}
+		owners[o.ID] = actor
+	}
+	ownerPath := "/v1/organizations/" + ownerOrg.ID + "/products/" + ownerPackage.ID + "/consultation-package-terms"
+	var ownerFirst, ownerNext, ownerReadback commerce.ConsultationPackageConfiguration
+	call(seller, "GET", ownerPath, "", "", 200, &ownerFirst)
+	if len(ownerFirst.EligibleOffers) != 50 || len(ownerFirst.OffersRevision) != 64 || ownerFirst.NextOfferCursor != ownerFirst.EligibleOffers[49].ID {
+		t.Fatalf("bounded owner first page %+v", ownerFirst)
+	}
+	ownerContinuation := ownerPath + "?offer_cursor=" + ownerFirst.NextOfferCursor + "&offers_revision=" + ownerFirst.OffersRevision
+	call(seller, "GET", ownerContinuation, "", "", 200, &ownerNext)
+	if len(ownerNext.EligibleOffers) != 2 || ownerNext.NextOfferCursor != "" || ownerNext.OffersRevision != ownerFirst.OffersRevision {
+		t.Fatalf("exact owner continuation %+v", ownerNext)
+	}
+	for _, o := range ownerNext.EligibleOffers {
+		if slices.ContainsFunc(ownerFirst.EligibleOffers, func(v commerce.ConsultationPackageOffer) bool { return v.ID == o.ID }) {
+			t.Fatal("owner pages overlap")
+		}
+	}
+	chosen := ownerNext.EligibleOffers[0]
+	call(foreign, "GET", ownerContinuation, "", "", 403, nil)
+	call(seller, "GET", ownerPath+"?offer_cursor="+ownerFirst.NextOfferCursor, "", "", 400, nil)
+	call(seller, "GET", ownerContinuation+"&offer_cursor="+ownerFirst.NextOfferCursor, "", "", 400, nil)
+	call(seller, "GET", ownerPath+"?offer_cursor="+id()+"&offers_revision="+ownerFirst.OffersRevision, "", "", 409, nil)
+	ownerBody := strings.Replace(input(0, 825000), offer.ID, chosen.ID, 1)
+	var ownerTerms commerce.ConsultationPackageTerms
+	call(seller, "POST", ownerPath, "owner-offpage-exact-key", ownerBody, 201, &ownerTerms)
+	call(seller, "GET", ownerPath, "", "", 200, &ownerReadback)
+	if ownerReadback.Terms == nil || ownerReadback.Terms.ID != ownerTerms.ID || ownerReadback.ConfiguredOffer == nil || ownerReadback.ConfiguredOffer.ID != chosen.ID || ownerReadback.OffersRevision == ownerFirst.OffersRevision {
+		t.Fatalf("missing offpage selected owner readback %+v", ownerReadback)
+	}
+	call(seller, "GET", ownerContinuation, "", "", 409, nil)
+	revisedContinuation := ownerPath + "?offer_cursor=" + ownerReadback.NextOfferCursor + "&offers_revision=" + ownerReadback.OffersRevision
+	// Verify the real signed owner workspace canonical route, not a mock.
+	var workspace struct {
+		Organizations []struct {
+			ID string `json:"id"`
+		} `json:"organizations"`
+	}
+	call(seller, "GET", "/v1/organizations/workspace-v1", "", "", 200, &workspace)
+	if !slices.ContainsFunc(workspace.Organizations, func(x struct {
+		ID string `json:"id"`
+	}) bool {
+		return x.ID == ownerOrg.ID
+	}) {
+		t.Fatal("signed owner workspace missing exact organization")
+	}
+	t.Log("CONSULTATION_PACKAGE_OWNER_SIGNED_API_PAGE_EXACT_OK")
+	if os.Getenv("APGIC_RUN_PACKAGE_RECOVERY_BROWSER") == "1" {
+		browserServer := httptest.NewServer(api)
+		defer browserServer.Close()
+		v := cookie(seller)
+		payload, e := json.Marshal(map[string]string{"identity": seller, "cookie": v.Name + "=" + v.Value, "organization": ownerOrg.Name, "product": ownerPackage.Name, "path": ownerPath, "chosen": chosen.ID, "other": ownerNext.EligibleOffers[1].ID})
+		if e != nil {
+			t.Fatal(e)
+		}
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-package-owner-offpage-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(runCtx, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_PACKAGE_RECOVERY_ORIGIN="+browserServer.URL, "APGIC_PACKAGE_OWNER_FIXTURE="+string(payload))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("real package owner pagination %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	// Current eligibility remains live and invalidates snapshot revision.
+	// Refresh because actual browser configuration may have advanced terms.
+	call(seller, "GET", ownerPath, "", "", 200, &ownerReadback)
+	revisedContinuation = ownerPath + "?offer_cursor=" + ownerReadback.NextOfferCursor + "&offers_revision=" + ownerReadback.OffersRevision
+	paused := ownerReadback.Terms.SpecialistOfferID
+	if _, e = c.PauseBookableOffer(owners[paused], paused); e != nil {
+		t.Fatal(e)
+	}
+	call(seller, "GET", revisedContinuation, "", "", 409, nil)
+	// Decode fresh: omitted optional fields must not retain an earlier
+	// successful response's pointers through Go's merge-style Unmarshal.
+	var pausedReadback commerce.ConsultationPackageConfiguration
+	call(seller, "GET", ownerPath, "", "", 200, &pausedReadback)
+	if pausedReadback.ConfiguredOffer != nil || pausedReadback.Terms == nil || pausedReadback.Terms.Eligible || pausedReadback.Terms.SpecialistOfferID != paused {
+		t.Fatalf("paused offer retained eligible owner selection %+v", pausedReadback)
+	}
+	t.Log("CONSULTATION_PACKAGE_OWNER_ELIGIBLE_PAGE_EXACT_OK")
+
 	if after := count(); before != after {
 		t.Fatalf("preparation created commercial side effect %s -> %s", before, after)
 	}

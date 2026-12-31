@@ -39,7 +39,9 @@ try{
    await card(fixture.tail).getByText("CANCELLED",{exact:true}).waitFor();
    const cancel=card(width===390?fixture.cancelPhone:fixture.cancelDesktop);
    await cancel.getByRole("button",{name:"Посещаемость",exact:true}).click();
-   await cancel.getByText(/Подтверждённое посещение: 0 участников из 0 регистраций/).waitFor();
+   await cancel.getByText("Подтверждённых данных об участии пока нет.",{exact:true}).waitFor();
+   await cancel.getByText("Текущих не отменённых регистраций: 0.",{exact:true}).waitFor();
+   await cancel.getByText("Всего зарегистрировавшихся (сохранённые записи): 0.",{exact:true}).waitFor();
    await cancel.getByRole("button",{name:"Отменить мероприятие",exact:true}).click();
    await cancel.getByText("CANCELLED",{exact:true}).waitFor();
    assert.equal(await cancel.getByRole("button",{name:"Отменить мероприятие",exact:true}).count(),0);

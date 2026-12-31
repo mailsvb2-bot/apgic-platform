@@ -2,8 +2,8 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,
-  type ClientPersonalCheckInInput,
+  personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  type ClientPersonalCheckInInput,type ConfirmedPersonalCheckIn,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
 import {loadClientPersonal,loadClientUpcoming,loadClientUpcomingBooking,loadClientRequestPage,saveClientPersonalPreferences,recordPersonalCheckIn,PersonalAPIError} from "./client-personal-api";
@@ -24,7 +24,7 @@ function formatDate(iso:string,zone:string) {
   try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}
   catch{return new Date(iso).toLocaleString("ru-RU");}
 }
-function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:string,booking:ClientPersonalBooking,onSaved:()=>void,onSessionLost:()=>void}){
+function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:string,booking:ClientPersonalBooking,onSaved:(receipt:ConfirmedPersonalCheckIn)=>void,onSessionLost:()=>void}){
   const [progress,setProgress]=useState<ClientPersonalCheckInInput["progress_code"]>("UNSURE");
   const [rating,setRating]=useState("");
   const [busy,setBusy]=useState(false);
@@ -39,9 +39,9 @@ function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:stri
     if(busy)return;
     setBusy(true);setError("");
     try{
-      await recordPersonalCheckIn(identity,{booking_id:booking.booking_id,progress_code:progress,
+      const receipt=await recordPersonalCheckIn(identity,{booking_id:booking.booking_id,progress_code:progress,
         ...(rating?{match_satisfaction:Number(rating)}:{})});
-      onSaved();
+      onSaved(receipt);
     }catch(cause){
       if(cause instanceof PersonalAPIError&&cause.reason==="SESSION"){
         onSessionLost();return;
@@ -68,7 +68,7 @@ function PersonalCheckIn({identity,booking,onSaved,onSessionLost}:{identity:stri
     {error?<p role="alert">{error}</p>:null}
   </form>;
 }
-function BookingList({identity,items,zone,onSaved,onSessionLost,onRescheduled,onRescheduleUnavailable}:{identity:string,items:ClientPersonalBooking[],zone:string,onSaved?:()=>void,onSessionLost?:()=>void,onRescheduled?:(appointment:RescheduleAppointment)=>void;onRescheduleUnavailable?:(bookingID:string)=>void}){
+function BookingList({identity,items,zone,onSaved,onSessionLost,onRescheduled,onRescheduleUnavailable}:{identity:string,items:ClientPersonalBooking[],zone:string,onSaved?:(receipt:ConfirmedPersonalCheckIn)=>void,onSessionLost?:()=>void,onRescheduled?:(appointment:RescheduleAppointment)=>void;onRescheduleUnavailable?:(bookingID:string)=>void}){
   if(!items.length)return <p className="personal-muted">Здесь пока нет записей.</p>;
   return <ul className="personal-booking-list">{items.map(item=>
     <li className="personal-booking" key={item.booking_id}>
@@ -194,28 +194,25 @@ export default function ClientPersonalView(){
   };
   const loadMore=async()=>{
     if(!data?.next_history_cursor||loadingMore)return;
-    const cursor=data.next_history_cursor;
-    const current=epoch.current;setLoadingMore(true);
+    const cursor=data.next_history_cursor,identity=data.identity_id,current=epoch.current;
+    setLoadingMore(true);setError("");
     try{
-      const value=await loadClientPersonal(cursor);
+      const value=await loadClientPersonal(cursor,AbortSignal.timeout(8000),identity);
       if(current!==epoch.current)return;
-      if(value.identity_id!==data.identity_id){revokeSession();return;}
-      setData(previous=>{
-        if(!previous||previous.identity_id!==value.identity_id)return previous;
-        const existing=new Set(previous.history.map(x=>x.booking_id));
-        return {...previous,
-          history:[...previous.history,...value.history.filter(x=>!existing.has(x.booking_id))],
-          next_history_cursor:value.next_history_cursor};
-      });
+      const merged=mergeHistoryPage(data,value,cursor);
+      setData(previous=>previous?.identity_id===identity&&previous.next_history_cursor===cursor?
+        {...previous,history:[...previous.history,...value.history],next_history_cursor:merged.next_history_cursor}:previous);
     }catch(e){
-      if(current===epoch.current){
-        if(e instanceof PersonalAPIError&&e.reason==="SESSION"){
-          epoch.current++;setData(null);setDraft(null);setStatus("unauthorized");
-        }
-        setError(e instanceof Error?e.message:"Не удалось загрузить историю.");
+      if(current!==epoch.current)return;
+      if(e instanceof PersonalAPIError&&e.reason==="SESSION"||(e as {status?:number})?.status===403){revokeSession();return;}
+      if(e instanceof PersonalAPIError&&e.reason==="STALE"||(e as {status?:number})?.status===409){
+        try{const fresh=await loadClientPersonal("",AbortSignal.timeout(8000),identity);if(current===epoch.current){
+          setData(previous=>previous?.identity_id===identity?{...previous,history:fresh.history,next_history_cursor:fresh.next_history_cursor}:previous);
+          setError("История изменилась. Список обновлён с начала.");}}
+        catch(cause){if(current===epoch.current){if(cause instanceof PersonalAPIError&&cause.reason==="SESSION")revokeSession();else setError("Не удалось обновить историю.");}}return;
       }
-    }
-    finally{if(current===epoch.current)setLoadingMore(false);}
+      setError(e instanceof Error?e.message:"Не удалось загрузить историю.");
+    }finally{if(current===epoch.current)setLoadingMore(false);}
   };
   const save=async(e:React.FormEvent)=>{
     e.preventDefault();
@@ -239,6 +236,7 @@ export default function ClientPersonalView(){
     }
     finally{if(current===epoch.current)setSaving(false);}
   };
+  const historyEpoch=epoch.current;
   return <section className="personal-main" aria-label="Личный кабинет клиента">
     {status==="loading"?<p role="status">Загружаем ваши записи с сервера…</p>:null}
     {status==="unauthorized"?<div role="alert" className="personal-empty"><p>{error}</p><a href="/#start">Начать подбор</a></div>:null}
@@ -290,9 +288,9 @@ export default function ClientPersonalView(){
       <ConsultationPackagePreparationView key={`consultation-packages-${data.identity_id}`} identity={data.identity_id} onSessionLost={revokeSession}/>
       <ReservationWithdrawalPanel expectedIdentity={data.identity_id} key={data.identity_id+":reservations"} onChanged={r=>{if(r.booking_materialized)void reload()}}/>
       <ClientWaitlist key={data.identity_id} identity={data.identity_id} bookings={data.upcoming} zone={data.preferences.time_zone} onSessionLost={revokeSession}/>
-      <section className="personal-section" id="personal-history" aria-labelledby="personal-history">
-        <h2 id="personal-history">История встреч</h2>
-        <BookingList identity={data.identity_id} items={data.history} zone={data.preferences.time_zone} onSaved={()=>void reload()} onSessionLost={revokeSession}/>
+      <section className="personal-section" id="personal-history" aria-labelledby="personal-history-heading">
+        <h2 id="personal-history-heading">История встреч</h2>
+        <BookingList identity={data.identity_id} items={data.history} zone={data.preferences.time_zone} onSaved={receipt=>{if(historyEpoch===epoch.current)setData(previous=>previous?reconcilePersonalCheckIn(previous,data.identity_id,receipt):previous);}} onSessionLost={()=>{if(historyEpoch===epoch.current)revokeSession();}}/>
         {data.next_history_cursor?<button type="button" disabled={loadingMore} onClick={()=>void loadMore()}>
           {loadingMore?"Загружаем…":"Показать более ранние записи"}
         </button>:null}

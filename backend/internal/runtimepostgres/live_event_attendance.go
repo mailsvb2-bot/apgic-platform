@@ -30,8 +30,9 @@ func (c *Checker) ReadLiveEventAttendance(ctx context.Context, actor, organizati
 	}
 	var summary liveevents.AttendanceSummary
 	summary.EventID = eventID
-	err = tx.QueryRowContext(ctx, `SELECT
- (SELECT count(*) FROM live_event_registrations r WHERE r.event_id=$1::uuid AND r.state='REGISTERED'),
+	err = tx.QueryRowContext(ctx, `WITH registrations AS (SELECT count(*) FILTER(WHERE state='REGISTERED') AS active, count(*) AS history
+ FROM live_event_registrations WHERE event_id=$1::uuid)
+ SELECT registrations.active,registrations.history,
  (SELECT count(DISTINCT identity_id) FROM live_event_attendance_snapshots
   WHERE event_id=$1::uuid),
  (SELECT count(*) FROM live_event_attendance_facts WHERE event_id=$1::uuid AND fact_type='JOINED'),
@@ -41,8 +42,8 @@ func (c *Checker) ReadLiveEventAttendance(ctx context.Context, actor, organizati
   SELECT DISTINCT ON(identity_id) connected_seconds
   FROM live_event_attendance_snapshots WHERE event_id=$1::uuid
   ORDER BY identity_id,observed_at DESC,id DESC
- ) latest_per_person)`, eventID).
-		Scan(&summary.Registered, &summary.JoinedParticipants, &summary.ProviderJoinFacts, &summary.ProviderLeaveFacts, &summary.MediaReadyObservations, &summary.TotalConnectedSeconds)
+ ) latest_per_person) FROM registrations`, eventID).
+		Scan(&summary.Registered, &summary.RegistrationHistoryCount, &summary.JoinedParticipants, &summary.ProviderJoinFacts, &summary.ProviderLeaveFacts, &summary.MediaReadyObservations, &summary.TotalConnectedSeconds)
 	if errors.Is(err, context.Canceled) {
 		return liveevents.AttendanceSummary{}, err
 	}

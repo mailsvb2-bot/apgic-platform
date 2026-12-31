@@ -16,7 +16,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
   let data:unknown={},status=200;
   if(method==="GET"){
    if(path==="/v1/academy/courses"||path==="/v1/academy/my-courses")data={courses:[course]};
-   else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+   else if(path==="/v1/academy/my-enrollments")data={identity_id:courseID,enrollments:[]};
    else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
    else if(path==="/v1/academy/bank/orders")data={identity_id:courseID,orders:[]};
    else if(path===`/v1/academy/courses/${courseID}/commercial-publication`)data={course_id:courseID,product_id:courseID,version_id:versionID,version_no:1,offer_revision:1,price_minor:course.price_minor,currency:"RUB",product_state:"PUBLISHED",seller_approved:false,can_publish:false,blocking_reason:"SELLER_NOT_APPROVED"};
@@ -37,9 +37,11 @@ test("author saves paid price; learner cannot fake bank payment; free course can
     data={course_id:courseID,...offer,currency:"RUB",revision:1};
    }else if(path===`/v1/academy/courses/${courseID}/checkout`){
     status=503;data={code:"ACADEMY_EXTERNAL_CHECKOUT_NOT_CONFIGURED",message_safe:"Оплата через Т-Банк пока не подключена."};
-   }else if(path===`/v1/academy/courses/${courseID}/enroll`){
-    status=201;data={id:"33333333-3333-4333-8333-333333333333",version_id:versionID,
-     state:"ACTIVE",access_state:"ACTIVE"};
+   }else if(path===`/v1/academy/courses/${courseID}/enroll-free`){
+    expect(request.headers()["x-academy-identity"]).toBe(courseID);
+    expect(body).toEqual({version_id:versionID});
+    status=201;data={id:"33333333-3333-4333-8333-333333333333",identity_id:courseID,course_id:courseID,version_id:versionID,
+     entitlement_id:"66666666-6666-4666-8666-666666666666",state:"ACTIVE",access_state:"ACTIVE"};
    }else{status=501;data={code:"UNMOCKED_MUTATION"}}
   }
   await route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
@@ -65,7 +67,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
  await expect(card.getByText(/2.499.*₽/)).toBeVisible();
  await card.getByRole("button",{name:"Купить курс"}).click();
  await expect(card.getByRole("alert")).toContainText("Т-Банк пока не подключена");
- expect(mutations.filter(x=>x.path.endsWith("/enroll"))).toHaveLength(0);
+ expect(mutations.filter(x=>x.path.endsWith("/enroll-free"))).toHaveLength(0);
  await page.getByRole("button",{name:"Мои курсы",exact:true}).click();
  await page.getByRole("button",{name:"Открыть редактор"}).click();
  await offer.getByLabel(/Открытый/).check();
@@ -74,7 +76,7 @@ test("author saves paid price; learner cannot fake bank payment; free course can
  await page.getByRole("button",{name:"Каталог",exact:true}).click();
  await expect(card.getByText(/Бесплатно/)).toBeVisible();
  await card.getByRole("button",{name:"Начать бесплатно"}).click();
- await expect.poll(()=>mutations.filter(x=>x.path.endsWith("/enroll")).length).toBe(1);
+ await expect.poll(()=>mutations.filter(x=>x.path.endsWith("/enroll-free")).length).toBe(1);
  expect(mutations.filter(x=>x.path.endsWith("/checkout"))).toHaveLength(1);
 });
 
@@ -88,12 +90,14 @@ test("R8 confirmed free enrollment survives lesson-read outage without duplicate
   access_mode:"FREE",price_minor:0,currency:"RUB"
  };
  const enrollment={id:"33333333-3333-4333-8333-333333333333",
-  course_id:courseID,course_title:"Бесплатный курс",version_id:versionID,
+  identity_id:courseID,entitlement_id:"66666666-6666-4666-8666-666666666666",course_id:courseID,course_title:"Бесплатный курс",version_id:versionID,
   version_no:1,state:"ACTIVE",access_state:"ACTIVE"};
  await page.route("**/v1/academy/**",async route=>{
   const request=route.request();
   const path=new URL(request.url()).pathname;
-  if(request.method()==="POST"&&path===`/v1/academy/courses/${courseID}/enroll`){
+  if(request.method()==="POST"&&path===`/v1/academy/courses/${courseID}/enroll-free`){
+   expect(request.headers()["x-academy-identity"]).toBe(courseID);
+   expect(request.postDataJSON()).toEqual({version_id:versionID});
    enrolPosts++;
    enrolled=true;
    return route.fulfill({status:201,json:enrollment});
@@ -103,7 +107,7 @@ test("R8 confirmed free enrollment survives lesson-read outage without duplicate
   let data:unknown={};
   if(path==="/v1/academy/courses")data={courses:[freeCourse]};
   else if(path==="/v1/academy/my-courses")data={courses:[]};
-  else if(path==="/v1/academy/my-enrollments")data={enrollments:enrolled?[enrollment]:[]};
+  else if(path==="/v1/academy/my-enrollments")data={identity_id:courseID,enrollments:enrolled?[enrollment]:[],...(new URL(request.url()).searchParams.has("selected")?{progress:{action:"REVIEW_REQUIRED",total:0,completed:0}}:{})};
   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
   else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
@@ -199,6 +203,8 @@ test("historical course enrollment blocks stale view and never falls back to unf
  const course={id:courseID,product_id:courseID,version_id:versionID,version_no:1,title:"Исходная покупка курса",description:"Практика",state:"PUBLISHED",access_mode:"PAID",price_minor:10000,currency:"RUB"};
  const paid={order_id:order,course_id:courseID,course_title:course.title,ordered_at:"2026-01-01T00:00:00Z",amount_minor:10000,currency:"RUB",payment_state:"SUCCEEDED",provider_reference_recorded:true,entitlement_active:true,entitlement_id:entitlement,requires_reconciliation:false,next_action:"OPEN_COURSE"};
  let armed=false,release=()=>{},received=()=>{};
+ let readMode:"old-missing"|"old-method"|"malformed"|"canonical-missing"="old-missing";
+ const historyReads:string[]=[];
  const waiting=new Promise<void>(r=>{received=r}),delayed=new Promise<void>(r=>{release=r});
  const writes:string[]=[];
  await page.route("**/v1/academy/**",async route=>{
@@ -207,8 +213,18 @@ test("historical course enrollment blocks stale view and never falls back to unf
    writes.push(path);
    expect(path).toBe(`/v1/academy/courses/${courseID}/enroll-purchase`);
    expect(request.headers()["x-checkout-identity"]).toBe(buyer);
-   expect(request.postDataJSON()).toEqual({order_id:order,entitlement_id:entitlement});
+   expect(request.postDataJSON()).toEqual({order_id:order,entitlement_id:entitlement,version_id:versionID});
    return route.fulfill({status:404,json:{message_safe:"Узел старой версии."}});
+  }
+  if(path===`/v1/academy/courses/${courseID}/enroll-purchase`){
+   expect(request.method()).toBe("GET");
+   expect(request.headers()["x-checkout-identity"]).toBe(buyer);
+   expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({order_id:order,entitlement_id:entitlement});
+   historyReads.push(readMode);
+   if(readMode==="old-missing")return route.fulfill({status:404,json:{message_safe:"Узел старой версии: нет чтения покупки."}});
+   if(readMode==="old-method")return route.fulfill({status:405,json:{message_safe:"Узел не поддерживает чтение покупки."}});
+   if(readMode==="malformed")return route.fulfill({json:{}});
+   return route.fulfill({status:404,json:{code:"ACADEMY_NOT_FOUND",message_safe:"Образовательный ресурс не найден."}});
   }
   if(path==="/v1/academy/courses")json={courses:[course]};
   else if(path==="/v1/academy/my-courses")json={courses:[]};
@@ -228,8 +244,18 @@ test("historical course enrollment blocks stale view and never falls back to unf
  await expect(start).toBeEnabled();armed=true;await start.click();await waiting;
  await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));release();
  await expect(page.getByRole("status").filter({hasText:"Проверка покупки прервана"})).toBeVisible();
- expect(writes).toEqual([]);
+ expect(writes).toEqual([]);expect(historyReads).toEqual([]);
  await start.click();
- await expect(page.getByRole("status").filter({hasText:"Узел старой версии"})).toBeVisible();
+ await expect(page.getByRole("status").filter({hasText:"Узел старой версии: нет чтения покупки."})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="old-method";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Узел не поддерживает чтение покупки."})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="malformed";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Зачисление по исходной покупке не подтверждено"})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="canonical-missing";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Узел старой версии."})).toBeVisible();
+ expect(historyReads).toEqual(["old-missing","old-method","malformed","canonical-missing"]);
  expect(writes).toEqual([`/v1/academy/courses/${courseID}/enroll-purchase`]);
 });

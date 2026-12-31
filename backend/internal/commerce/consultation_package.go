@@ -46,11 +46,14 @@ type ConsultationPackageOffer struct {
 	TopicID     string `json:"topic_id"`
 }
 type ConsultationPackageConfiguration struct {
-	IdentityID     string                     `json:"identity_id"`
-	ProductID      string                     `json:"product_id"`
-	Terms          *ConsultationPackageTerms  `json:"terms,omitempty"`
-	EligibleOffers []ConsultationPackageOffer `json:"eligible_offers"`
-	CheckoutState  string                     `json:"checkout_state"`
+	IdentityID      string                     `json:"identity_id"`
+	ProductID       string                     `json:"product_id"`
+	Terms           *ConsultationPackageTerms  `json:"terms,omitempty"`
+	EligibleOffers  []ConsultationPackageOffer `json:"eligible_offers"`
+	ConfiguredOffer *ConsultationPackageOffer  `json:"configured_offer,omitempty"`
+	OffersRevision  string                     `json:"offers_revision,omitempty"`
+	NextOfferCursor string                     `json:"next_offer_cursor,omitempty"`
+	CheckoutState   string                     `json:"checkout_state"`
 }
 type ConsultationPackagePreparation struct {
 	ID              string                   `json:"id"`

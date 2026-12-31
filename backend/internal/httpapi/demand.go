@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -270,6 +271,64 @@ func registerDemand(
 			return
 		}
 		writeJSON(w, http.StatusCreated, hold)
+	})
+
+	mux.HandleFunc("POST /v1/slot-holds/confirmed-request", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if service == nil {
+			writeDemandFailure(w, r, demand.ErrSpecialistSupplyUnavailable)
+			return
+		}
+		identity, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if len(r.Header.Values("X-Booking-Identity")) != 1 || r.Header.Get("X-Booking-Identity") != identity ||
+			!liveMutationAllowed(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Origin") == "") {
+			writeDemandFailure(w, r, demand.ErrBookingIdentityMismatch)
+			return
+		}
+		var selection demand.ExactHoldSelection
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		var trailing any
+		if dec.Decode(&selection) != nil || dec.Decode(&trailing) != io.EOF || r.URL.RawQuery != "" || !demand.ValidExactHoldSelection(selection) {
+			writeDemandError(w, r, 400, "BOOK_HOLD_INVALID", "Проверьте выбранное время и предложение.", false, nil)
+			return
+		}
+		receipt, err := service.AcquireExactLiveHold(r.Context(), identity, selection)
+		if err != nil {
+			writeDemandFailure(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, receipt)
+	})
+	mux.HandleFunc("GET /v1/slot-holds/confirmed-request", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if service == nil {
+			writeDemandFailure(w, r, demand.ErrSpecialistSupplyUnavailable)
+			return
+		}
+		identity, ok := trustedClientIdentity(w, r, sessions, sessionConfigErr, "")
+		if !ok {
+			return
+		}
+		if len(r.Header.Values("X-Booking-Identity")) != 1 || r.Header.Get("X-Booking-Identity") != identity {
+			writeDemandFailure(w, r, demand.ErrBookingIdentityMismatch)
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		selection := demand.ExactHoldSelection{HelpIntentID: q.Get("help_intent_id"), SlotID: q.Get("slot_id"), OfferID: q.Get("offer_id")}
+		if err != nil || len(q) != 3 || len(q["help_intent_id"]) != 1 || len(q["slot_id"]) != 1 || len(q["offer_id"]) != 1 || !demand.ValidExactHoldSelection(selection) {
+			writeDemandError(w, r, 400, "BOOK_HOLD_INVALID", "Проверьте выбранное время и предложение.", false, nil)
+			return
+		}
+		receipt, err := service.ReadExactLiveHold(r.Context(), identity, selection)
+		if err != nil {
+			writeDemandFailure(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, receipt)
 	})
 
 	mux.HandleFunc("GET /v1/slot-holds/{id}", func(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,6 @@
 "use client";
 
+import {exactHoldSelection,confirmExactHold,ExactHoldUnconfirmed,type ExactHoldSelection} from "../../../packages/contracts/src/exact-slot-hold";
 import ReservationWithdrawalPanel from "../src/reservation-withdrawal";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -211,6 +212,7 @@ export function Journey() {
   // replace a newer specialist or resurrect another client's checkout UI.
   const selectedAvailabilityRequest = useRef(0);
   const [hold, setHold] = useState<Hold | null>(null);
+  const [pendingExactHold,setPendingExactHold]=useState<ExactHoldSelection|null>(null);
   const [heldSlotID, setHeldSlotID] = useState("");
   const [acquiringSlotID, setAcquiringSlotID] = useState("");
   const [restoredHold, setRestoredHold] = useState<Hold | null>(null);
@@ -396,7 +398,7 @@ export function Journey() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   useEffect(()=>{
-    const revoke=()=>{++selectedAvailabilityRequest.current;setOptions([]);setInstruction(null);setOrderStatus(null);setHold(null);setRestoredHold(null);setActiveHoldUnverified(true);setCheckingActiveHold(false);setCheckingOrderStatus(false);setPending(false);};
+    const revoke=()=>{++selectedAvailabilityRequest.current;setPendingExactHold(null);setOptions([]);setInstruction(null);setOrderStatus(null);setHold(null);setRestoredHold(null);setActiveHoldUnverified(true);setCheckingActiveHold(false);setCheckingOrderStatus(false);setPending(false);};
     window.addEventListener("apgic:client-session-established",revoke);
     window.addEventListener("pagehide",revoke);
     return ()=>{++selectedAvailabilityRequest.current;window.removeEventListener("apgic:client-session-established",revoke);window.removeEventListener("pagehide",revoke);};
@@ -418,6 +420,7 @@ export function Journey() {
     // A new request invalidates the whole previous booking journey, even if
     // interpreting the replacement request fails.
     setIntent(null);
+    setPendingExactHold(null);
     setTopics([]);
     setMatches(null);
     setSearch(null);
@@ -452,7 +455,7 @@ export function Journey() {
 
   async function confirm(event: FormEvent) {
     event.preventDefault();
-    if (!intent) return;
+    if (!intent||pendingExactHold) return;
     ++selectedAvailabilityRequest.current;
     setSlotAvailability("IDLE");
     setCheckingActiveHold(false);
@@ -553,6 +556,7 @@ export function Journey() {
   }
 
   async function choose(card: MatchCard) {
+    if(pendingExactHold)return;
     const requestVersion = ++selectedAvailabilityRequest.current;
     setError("");
     setSlotAvailability("CHECKING");
@@ -613,9 +617,12 @@ export function Journey() {
     }
   }
 
-  async function acquire(slot: Slot) {
+  async function acquire(slot?: Slot) {
     // Never create a hold from a stale or unverified specialist slot card.
-    if (pending || acquiringSlotID || !intent || slotAvailability !== "AVAILABLE" || !slots.some((item) => item.id === slot.id)) return;
+    const previous=pendingExactHold;
+    if(pending||acquiringSlotID||!intent||(!previous&&(!slot||slotAvailability!=="AVAILABLE"||!slots.some(item=>item.id===slot.id))))return;
+    if(previous&&(previous.owner!==intent.client_identity_id||previous.intent!==intent.id))return;
+    const slotID=previous?.slot??slot!.id;
     // Invalidate all in-flight reads associated with a previous booking
     // even when the selected specialist did not change.
     const requestVersion = ++selectedAvailabilityRequest.current;
@@ -623,7 +630,7 @@ export function Journey() {
     setCheckingOrderStatus(false);
     setActiveHoldUnverified(false);
     setError("");
-    setAcquiringSlotID(slot.id);
+    setAcquiringSlotID(slotID);
     setPending(true);
     sessionStorage.removeItem("apgic:current-hold-id");
     setRestoredHold(null);
@@ -639,10 +646,17 @@ export function Journey() {
     setFulfillment(null);
     setSession(null);
     try {
-      const created = await postJSON<Hold>("/v1/slot-holds", {
-        help_intent_id: intent.id,
-        slot_id: slot.id,
-      });
+      let created:Hold;
+      if(intent.catalog_mode==="LIVE"){
+        const selection=previous??exactHoldSelection(intent.client_identity_id,intent.id,slotID,specialist?.offer_id??"");
+        setPendingExactHold(selection);
+        created=await confirmExactHold(selection,async(path,body,headers)=>{
+          const response=await fetch(path,{method:body===undefined?"GET":"POST",headers:{"Content-Type":"application/json",...headers},body:body===undefined?undefined:JSON.stringify(body),credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+          if(!response.ok)throw Object.assign(Error("Не удалось подтвердить резерв."),{status:response.status});
+          return response.json();
+        },()=>requestVersion===selectedAvailabilityRequest.current&&document.visibilityState==="visible",previous!==null);
+        if(requestVersion===selectedAvailabilityRequest.current)setPendingExactHold(null);
+      }else created=await postJSON<Hold>("/v1/slot-holds",{help_intent_id:intent.id,slot_id:slotID});
       if (requestVersion !== selectedAvailabilityRequest.current) return;
       if (!created.id || !created.booking_id || !["HELD", "PENDING_PAYMENT", "CONFIRMED"].includes(created.booking_state) || !Number.isFinite(Date.parse(created.expires_at))) {
         throw new Error("Сервер не подтвердил удержание слота.");
@@ -650,7 +664,7 @@ export function Journey() {
       sessionStorage.setItem("apgic:current-hold-id", created.id);
       setRestoredHold(null);
       setHold(created);
-      setHeldSlotID(slot.id);
+      setHeldSlotID(slotID);
       setActiveHoldUnverified(false);
       setInstruction(null);
       setOrderStatus(null);
@@ -663,7 +677,7 @@ export function Journey() {
         setOptions(payload.options);
       }
     } catch (cause) {
-      if (requestVersion === selectedAvailabilityRequest.current) setError(cause instanceof Error ? cause.message : "Слот не удержан.");
+      if(requestVersion===selectedAvailabilityRequest.current){if(!(cause instanceof ExactHoldUnconfirmed))setPendingExactHold(null);setError(cause instanceof Error?cause.message:"Слот не удержан.");}
     } finally {
       if (requestVersion === selectedAvailabilityRequest.current) {
         setAcquiringSlotID("");
@@ -1156,13 +1170,14 @@ export function Journey() {
               Повторить загрузку расписания
             </button>
           ) : null}
+          {pendingExactHold?<div role="status"><p>Резерв ещё не подтверждён.</p><button disabled={pending} type="button" onClick={()=>void acquire()}>Проверить резерв</button><button disabled={pending} type="button" onClick={()=>{setPendingExactHold(null);setError("Проверьте резерв в личном кабинете. Повторный запрос не отправлен.");}}>Закрыть проверку</button></div>:null}
           <ul className="slot-grid">
             {slots.map((slot) => (
               <li key={slot.id} className={isSelectedSlot(slot.id) ? "slot-selected" : acquiringSlotID === slot.id ? "slot-acquiring" : undefined}>
                 <span className="slot-day">{when(slot.starts_at).split(",")[0]}</span>
                 <strong>{when(slot.starts_at)}</strong>
                 <small>{slot.exclusive ? "Эксклюзивный слот" : "Доступное время"}</small>
-                <button type="button" data-slot-id={slot.id} onClick={() => acquire(slot)} disabled={pending || (isSelectedSlot(slot.id))} aria-pressed={isSelectedSlot(slot.id)}>
+                <button type="button" data-slot-id={slot.id} onClick={() => acquire(slot)} disabled={pending || !!pendingExactHold || (isSelectedSlot(slot.id))} aria-pressed={isSelectedSlot(slot.id)}>
                   {acquiringSlotID === slot.id ? "Резервируем…" : isSelectedSlot(slot.id) ? "✓ Время выбрано" : `Удержать слот ${when(slot.starts_at)}`}
                 </button>
               </li>

@@ -437,12 +437,12 @@ test("registered unverified specialists can be inspected without bypassing booki
 });
 
 test("specialist registration reports unreachable API without losing the form", async ({ page }) => {
-  await page.route("**/v1/specialist/profile", async route => {
+  await page.route("**/v1/specialist/profile/confirmed-owner", async route => {
     if (route.request().method() === "PUT") {
       await route.abort("failed");
       return;
     }
-    await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({
+    await route.fulfill({ status: 404, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"22222222-2222-4222-8222-222222222222"}, contentType: "application/json", body: JSON.stringify({
       code: "SPECIALIST_PROFILE_NOT_FOUND", message_safe: "Профиль ещё не создан."
     }) });
   });
@@ -578,8 +578,8 @@ test("specialist public editor proves saved state with canonical reload", async 
   let stored = { headline: "", about: "", experience_years: 0, languages: ["ru"], limitations: [] as string[] };
   let reads = 0,revision="a".repeat(64);
   const snapshot=()=>({identity_id:profile.identity_id,profile_id:profile.id,revision,details:stored});
-  await page.route("**/v1/specialist/profile", route => route.fulfill({
-    status: 200, contentType: "application/json", body: JSON.stringify(profile)
+  await page.route("**/v1/specialist/profile/confirmed-owner", route => route.fulfill({
+    status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":profile.identity_id}, contentType: "application/json", body: JSON.stringify(profile)
   }));
   await page.route("**/v1/specialist/public-details/confirmed-owner", async route => {
     if (route.request().method() === "PUT") {
@@ -640,9 +640,9 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
     const path = url.pathname;
     const json = request.postDataJSON?.() as Record<string, string> | undefined;
 
-    if (path === "/v1/specialist/profile" && request.method() === "GET") {
+    if (path === "/v1/specialist/profile/confirmed-owner" && request.method() === "GET") {
       if (!profile) {
-        await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({
+        await route.fulfill({ status: 404, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify({
           code: "SPECIALIST_PROFILE_NOT_FOUND",
           message_safe: "Профессиональный профиль ещё не создан.",
           correlation_id: "e2e",
@@ -650,11 +650,11 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
         }) });
         return;
       }
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/profile" && request.method() === "PUT") {
+    if (path === "/v1/specialist/profile/confirmed-owner" && request.method() === "PUT") {
       profile = {
         id: "specialist-e2e",
         identity_id: "identity-e2e",
@@ -666,22 +666,22 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
         evidence: [],
         published_topics: [],
       };
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/capabilities" && request.method() === "POST" && profile) {
+    if (path === "/v1/specialist/capabilities/confirmed-owner" && request.method() === "POST" && profile) {
       profile.capabilities = [{
         topic_id: json?.topic_id || "anxiety",
         evidence_state: "SELF_DECLARED",
         verification_state: "NOT_APPLICABLE",
         evidence_refs: [],
       }];
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(profile) });
+      await route.fulfill({ status: 200, headers:{"X-Specialist-Onboarding-Protocol":"1","X-Specialist-Onboarding-Identity":"identity-e2e"}, contentType: "application/json", body: JSON.stringify(profile) });
       return;
     }
 
-    if (path === "/v1/specialist/evidence" && request.method() === "POST" && profile) {
+    if (path === "/v1/specialist/evidence/confirmed-owner" && request.method() === "POST" && profile) {
       const reference = json?.reference || "";
       profile.review_state = "MANUAL_REVIEW";
       profile.capabilities = [{
@@ -702,7 +702,7 @@ test("specialist onboarding preserves evidence and publish boundaries", async ({
       return;
     }
 
-    if (path === "/v1/specialist/publish" && request.method() === "POST") {
+    if (path === "/v1/specialist/publish/confirmed-owner" && request.method() === "POST") {
       await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({
         allowed: false,
         reason_codes: ["PUBLISH_REVIEW_INCOMPLETE"],
@@ -828,30 +828,35 @@ test("organization workspace uses real organization lifecycle endpoints", async 
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const body = request.postDataJSON?.() as Record<string, string> | undefined;
+    const identity="00000000-0000-4000-8000-000000000100";
+    const headers={"X-Organization-Identity":identity};
+    if(request.method()==="POST")expect(request.headers()["x-organization-identity"]).toBe(identity);
 
-    if (path === "/v1/organizations" && request.method() === "GET") {
+    if (path === "/v1/organizations/workspace-v1" && request.method() === "GET") {
       await route.fulfill({
         status: 200,
+        headers,
         contentType: "application/json",
         body: JSON.stringify({ organizations: snapshot ? [snapshot] : [] }),
       });
       return;
     }
 
-    if (path === "/v1/organizations" && request.method() === "POST") {
-      snapshot = { id: "org-e2e", name: body?.name || "", status: "ACTIVE", directions: [] };
-      await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(snapshot) });
+    if (path === "/v1/organizations/workspace-v1" && request.method() === "POST") {
+      snapshot = { id: "00000000-0000-4000-8000-000000000101", name: body?.name || "", status: "ACTIVE", directions: [] };
+      await route.fulfill({ status: 201, headers, contentType: "application/json", body: JSON.stringify(snapshot) });
       return;
     }
-    if (path === "/v1/organizations/org-e2e/products" && request.method() === "GET") {
+    if (path === "/v1/organizations/00000000-0000-4000-8000-000000000101/products/workspace-v1" && request.method() === "GET") {
       await route.fulfill({
         status: 200,
+        headers,
         contentType: "application/json",
         body: JSON.stringify({ products }),
       });
       return;
     }
-    if (path === "/v1/organizations/org-e2e/products" && request.method() === "POST" && snapshot) {
+    if (path === "/v1/organizations/00000000-0000-4000-8000-000000000101/products/workspace-v1" && request.method() === "POST" && snapshot) {
       const requestBody = request.postDataJSON() as {
         name: string;
         direction_id: string;
@@ -860,7 +865,7 @@ test("organization workspace uses real organization lifecycle endpoints", async 
         revenue_beneficiary_ref: string;
       };
       const product: Product = {
-        id: "product-e2e",
+        id: "00000000-0000-4000-8000-000000000103",
         name: requestBody.name,
         status: "DRAFT",
         owner_type: "ORGANIZATION",
@@ -871,34 +876,34 @@ test("organization workspace uses real organization lifecycle endpoints", async 
         organization_direction_id: requestBody.direction_id,
       };
       products = [product];
-      await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(product) });
+      await route.fulfill({ status: 201, headers, contentType: "application/json", body: JSON.stringify(product) });
       return;
     }
     if (
-      path === "/v1/organizations/org-e2e/products/product-e2e/publish" &&
+      path === "/v1/organizations/00000000-0000-4000-8000-000000000101/products/00000000-0000-4000-8000-000000000103/publish/workspace-v1" &&
       request.method() === "POST" &&
       products.length
     ) {
       products = [{ ...products[0], status: "PUBLISHED", published_at: "2026-09-29T18:00:00Z" }];
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(products[0]) });
+      await route.fulfill({ status: 200, headers, contentType: "application/json", body: JSON.stringify(products[0]) });
       return;
     }
-    if (path === "/v1/organizations/org-e2e/directions" && request.method() === "POST" && snapshot) {
+    if (path === "/v1/organizations/00000000-0000-4000-8000-000000000101/directions/workspace-v1" && request.method() === "POST" && snapshot) {
       snapshot.directions.push({
-        id: "direction-e2e",
+        id: "00000000-0000-4000-8000-000000000102",
         organization_id: snapshot.id,
         name: body?.name || "",
         direction_type: body?.direction_type || "GENERAL",
         status: "ACTIVE",
       });
-      await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(snapshot) });
+      await route.fulfill({ status: 201, headers, contentType: "application/json", body: JSON.stringify(snapshot) });
       return;
     }
-    if (path === "/v1/organizations/org-e2e/directions/direction-e2e/archive" && request.method() === "POST" && snapshot) {
+    if (path === "/v1/organizations/00000000-0000-4000-8000-000000000101/directions/00000000-0000-4000-8000-000000000102/archive/workspace-v1" && request.method() === "POST" && snapshot) {
       snapshot.directions = snapshot.directions.map((direction) =>
-        direction.id === "direction-e2e" ? { ...direction, status: "ARCHIVED" } : direction
+        direction.id === "00000000-0000-4000-8000-000000000102" ? { ...direction, status: "ARCHIVED" } : direction
       );
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(snapshot) });
+      await route.fulfill({ status: 200, headers, contentType: "application/json", body: JSON.stringify(snapshot) });
       return;
     }
     await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ message_safe: "Не найдено" }) });
@@ -919,18 +924,18 @@ test("organization workspace uses real organization lifecycle endpoints", async 
   await expect(activeDirectionItem).toBeVisible();
 
   await page.getByLabel("Название продукта").fill("Первичная консультация");
-  await page.getByLabel("Направление продукта").selectOption("direction-e2e");
-  await page.getByLabel("Коммерческий владелец").fill("organization/org-e2e");
+  await page.getByLabel("Направление продукта").selectOption("00000000-0000-4000-8000-000000000102");
+  await page.getByLabel("Коммерческий владелец").fill("organization/00000000-0000-4000-8000-000000000101");
   await page.getByLabel("Авторы").fill("identity/specialist-e2e");
   await page.getByLabel("Получатель выручки").fill("identity/specialist-e2e");
   await page.getByRole("button", { name: "Создать черновик продукта" }).click();
-  await expect(page.getByText("DRAFT · направление direction-e2e")).toBeVisible();
-  await expect(page.getByText("Коммерческий владелец: organization/org-e2e")).toBeVisible();
+  await expect(page.getByText("DRAFT · направление 00000000-0000-4000-8000-000000000102")).toBeVisible();
+  await expect(page.getByText("Коммерческий владелец: organization/00000000-0000-4000-8000-000000000101")).toBeVisible();
   await expect(page.getByText("Авторы: identity/specialist-e2e")).toBeVisible();
   await expect(page.getByText("Получатель выручки: identity/specialist-e2e")).toBeVisible();
 
   await page.getByRole("button", { name: "Опубликовать" }).click();
-  const publishedProductItem = page.locator(".organization-products li").filter({ hasText: "PUBLISHED · направление direction-e2e" });
+  const publishedProductItem = page.locator(".organization-products li").filter({ hasText: "PUBLISHED · направление 00000000-0000-4000-8000-000000000102" });
   await expect(publishedProductItem).toHaveCount(1);
   await expect(publishedProductItem.locator(".product-published")).toHaveText("Опубликован");
   await expect(page.getByRole("status")).toContainText("опубликован");
@@ -942,7 +947,7 @@ test("organization workspace uses real organization lifecycle endpoints", async 
   await page.reload();
   await expect(page.getByRole("heading", { name: "Центр развития" })).toBeVisible();
   await expect(page.getByText("SERVICE · ARCHIVED")).toBeVisible();
-  const reloadedPublishedProductItem = page.locator(".organization-products li").filter({ hasText: "PUBLISHED · направление direction-e2e" });
+  const reloadedPublishedProductItem = page.locator(".organization-products li").filter({ hasText: "PUBLISHED · направление 00000000-0000-4000-8000-000000000102" });
   await expect(reloadedPublishedProductItem).toHaveCount(1);
   await expect(reloadedPublishedProductItem.locator(".product-published")).toHaveText("Опубликован");
   await expect(page.getByRole("status")).toContainText("Организации загружены");

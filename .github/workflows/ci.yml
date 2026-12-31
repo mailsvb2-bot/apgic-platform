@@ -426,7 +426,7 @@ jobs:
           for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
             psql -h 127.0.0.1 -U apgic -d apgic_organizer_history_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
-          (cd backend && go test ./internal/runtimepostgres -run '^TestLiveOrganizerHistoryPagePostgres$' -count=1 -v)
+          (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveOrganizerHistoryPagePostgres|TestLiveOrganizerAttendanceHistoryPostgres)$' -count=1 -v)
           (cd backend && go test ./internal/runtimepostgres -run '^TestFreeLiveRegistrationIncarnationJourneyPostgres$' -count=1 -v)
       - name: Prove signed consultation purchase history and verified refund readback
         shell: bash
@@ -544,7 +544,7 @@ jobs:
           for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
             psql -h 127.0.0.1 -U apgic -d apgic_curriculum_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
-          (cd backend && go test ./internal/httpapi -run '^TestAcademyAuthorCurriculumRecoveryPostgres$' -count=1 -v)
+          (cd backend && go test ./internal/httpapi -run '^TestAcademyAuthor(Curriculum|Publication)RecoveryPostgres$' -count=1 -v)
       - name: Prove signed Academy author cohort creation and learner join recovery
         shell: bash
         env:
@@ -892,6 +892,209 @@ jobs:
         env:
           APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_ci?sslmode=disable
         run: go test ./internal/runtimepostgres -run 'TestLivePricedSpecialistToDurableHoldAfterRestart|TestLivePaidConsultationWaitlistTransfer|TestInstantSignedCanonicalBookingSurvivesOfferExpiry|TestPublicOfferListPerTopicFairnessPostgres' -count=1
+      - name: Prove free organizer lifecycle after lost acknowledgement in signed browser
+        shell: bash
+        env:
+          APGIC_LIVE_ORGANIZER_LIFECYCLE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_organizer_lifecycle_test_ci?sslmode=disable
+          APGIC_RUN_LIVE_ORGANIZER_LIFECYCLE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_organizer_lifecycle_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_organizer_lifecycle_test_ci'" EXIT
+          # Exact clean public-catalog journey: do not inherit earlier fixtures.
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_organizer_lifecycle_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestLiveOrganizerLifecycleLostAckPostgres$' -count=1 -v | tee "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q '^--- PASS: TestLiveOrganizerLifecycleLostAckPostgres ' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q 'REAL_WEB_FREE_ORGANIZER_LIFECYCLE_LOST_ACK_OK 390' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+          grep -q 'REAL_WEB_FREE_ORGANIZER_LIFECYCLE_LOST_ACK_OK 1440' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+      - name: Prove signed organization account isolation and historical learner access
+        shell: bash
+        env:
+          APGIC_ORG_WORKSPACE_SCOPE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_org_workspace_scope_test_ci?sslmode=disable
+          APGIC_RUN_ORG_WORKSPACE_SCOPE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_org_workspace_scope_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_org_workspace_scope_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_org_workspace_scope_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestOrganizationWorkspaceSessionScopePostgres$' -count=1 -v | tee "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q '^--- PASS: TestOrganizationWorkspaceSessionScopePostgres ' "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q 'REAL_WEB_ORGANIZATION_WORKSPACE_SCOPE_OK 390' "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q 'REAL_WEB_ORGANIZATION_WORKSPACE_SCOPE_OK 1440' "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q "REAL_WEB_ORGANIZATION_BOOTSTRAP_DRAFT_OK 390" "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q "REAL_WEB_ORGANIZATION_BOOTSTRAP_DRAFT_OK 1440" "$RUNNER_TEMP/organization-workspace-scope.log"
+      - name: Prove exact free course enrollment and read-only recovery
+        shell: bash
+        env:
+          APGIC_ACADEMY_FREE_ENROLLMENT_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_free_enrollment_test_ci?sslmode=disable
+          APGIC_RUN_ACADEMY_FREE_ENROLLMENT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_free_enrollment_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_free_enrollment_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_free_enrollment_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestAcademyExactFreeEnrollmentPostgres$' -count=1 -v | tee "$RUNNER_TEMP/academy-free-enrollment.log"
+          grep -q '^--- PASS: TestAcademyExactFreeEnrollmentPostgres ' "$RUNNER_TEMP/academy-free-enrollment.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_EXACT_FREE_ENROLLMENT_OK $width" "$RUNNER_TEMP/academy-free-enrollment.log"
+            grep -q "REAL_SIGNED_NATIVE_FREE_ENROLLMENT_READBACK_OK $width" "$RUNNER_TEMP/academy-free-enrollment.log"
+          done
+      - name: Prove signed exact consultation reservations and read-only recovery
+        shell: bash
+        env:
+          APGIC_EXACT_SLOT_HOLD_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_exact_slot_hold_test_ci?sslmode=disable
+          APGIC_RUN_EXACT_SLOT_HOLD_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_exact_slot_hold_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_exact_slot_hold_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_exact_slot_hold_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestExactSlotHoldPostgres$' -count=1 -v | tee "$RUNNER_TEMP/exact-slot-hold.log"
+          grep -q '^--- PASS: TestExactSlotHoldPostgres ' "$RUNNER_TEMP/exact-slot-hold.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_EXACT_SLOT_HOLD_OK $width" "$RUNNER_TEMP/exact-slot-hold.log"
+            grep -q "REAL_SIGNED_NATIVE_EXACT_SLOT_HOLD_OK $width" "$RUNNER_TEMP/exact-slot-hold.log"
+          done
+      - name: Prove signed complete Academy teaching totals and historical report navigation
+        shell: bash
+        env:
+          APGIC_ACADEMY_REPORT_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_author_report_test_ci?sslmode=disable
+          APGIC_RUN_ACADEMY_REPORT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_author_report_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_author_report_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_author_report_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestAcademyAuthorReportPagePostgres$' -count=1 -v | tee "$RUNNER_TEMP/academy-author-report.log"
+          grep -q '^--- PASS: TestAcademyAuthorReportPagePostgres ' "$RUNNER_TEMP/academy-author-report.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_ACADEMY_AUTHOR_REPORT_OK $width" "$RUNNER_TEMP/academy-author-report.log"
+          done
+      - name: Prove signed Academy prerequisite configuration and learner admission
+        shell: bash
+        env:
+          APGIC_ACADEMY_PREREQUISITE_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_prerequisite_test_ci?sslmode=disable
+          APGIC_RUN_ACADEMY_PREREQUISITE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_prerequisite_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_prerequisite_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_prerequisite_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestAcademyAuthorPrerequisiteJourneyPostgres$' -count=1 -v | tee "$RUNNER_TEMP/academy-prerequisite.log"
+          grep -q '^--- PASS: TestAcademyAuthorPrerequisiteJourneyPostgres ' "$RUNNER_TEMP/academy-prerequisite.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_AUTHOR_PREREQUISITE_LEARNER_COHORT_OK $width" "$RUNNER_TEMP/academy-prerequisite.log"
+            grep -q "REAL_SIGNED_NATIVE_PREREQUISITE_READBACK_OK $width" "$RUNNER_TEMP/academy-prerequisite.log"
+          done
+      - name: Prove specialist onboarding owner fence and lost acknowledgement in signed browser
+        shell: bash
+        env:
+          APGIC_SPECIALIST_ONBOARDING_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_specialist_onboarding_test_ci?sslmode=disable
+          APGIC_RUN_SPECIALIST_ONBOARDING_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_specialist_onboarding_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_specialist_onboarding_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_specialist_onboarding_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestSpecialistOnboardingConfirmedOwnerPostgres$' -count=1 -v | tee "$RUNNER_TEMP/specialist-onboarding-owner.log"
+          grep -q '^--- PASS: TestSpecialistOnboardingConfirmedOwnerPostgres ' "$RUNNER_TEMP/specialist-onboarding-owner.log"
+          grep -q 'SPECIALIST_ONBOARDING_SIGNED_OWNER_EXACT_OK' "$RUNNER_TEMP/specialist-onboarding-owner.log"
+          for width in 390 1440; do
+            grep -q "REAL_SIGNED_SPECIALIST_ONBOARDING_LOST_ACK_OWNER_OK $width" "$RUNNER_TEMP/specialist-onboarding-owner.log"
+          done
+      - name: Prove complete financial no-show history in signed browser
+        shell: bash
+        env:
+          APGIC_NO_SHOW_HISTORY_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_no_show_history_test?sslmode=disable
+          APGIC_RUN_NO_SHOW_HISTORY_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_no_show_history_test'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_no_show_history_test'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_no_show_history_test -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestSignedNoShowFinanceHistoryPagination$' -count=1 -v | tee "$RUNNER_TEMP/no-show-history.log"
+          grep -q '^--- PASS: TestSignedNoShowFinanceHistoryPagination ' "$RUNNER_TEMP/no-show-history.log"
+          for width in 390 1440; do
+            grep -q "REAL_SIGNED_NO_SHOW_HISTORY_PAGING_OK $width" "$RUNNER_TEMP/no-show-history.log"
+          done
+      - name: Prove signed specialist offer recovery in isolated PostgreSQL
+        shell: bash
+        env:
+          APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_specialist_offer_test_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_specialist_offer_test_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_specialist_offer_test_ci'" EXIT
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestSpecialistOfferRecoveryPostgres$' -count=1 -v | tee "$RUNNER_TEMP/specialist-offer-recovery.log"
+          grep -q '^--- PASS: TestSpecialistOfferRecoveryPostgres ' "$RUNNER_TEMP/specialist-offer-recovery.log"
+      - name: Prove signed ordinary Duty presence readback
+        shell: bash
+        env:
+          APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_duty_presence_ci?sslmode=disable
+          APGIC_RUN_DUTY_PRESENCE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_duty_presence_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_duty_presence_ci'" EXIT
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestInstantSignedPresenceNormalBrowser$' -count=1 -v | tee "$RUNNER_TEMP/duty-presence.log"
+          grep -q '^--- PASS: TestInstantSignedPresenceNormalBrowser ' "$RUNNER_TEMP/duty-presence.log"
+          grep -q 'SIGNED_DUTY_PRESENCE_NORMAL_READBACK_OK' "$RUNNER_TEMP/duty-presence.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_DUTY_PRESENCE_NORMAL_OK $width" "$RUNNER_TEMP/duty-presence.log"
+          done
+      - name: Prove signed waitlist acceptance recovery in isolated PostgreSQL
+        shell: bash
+        env:
+          APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_wait_accept_test_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_wait_accept_test_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_wait_accept_test_ci'" EXIT
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestSpecificWaitlistAcceptanceRecoveryPostgres$' -count=1 -v | tee "$RUNNER_TEMP/waitlist-acceptance-recovery.log"
+          grep -q '^--- PASS: TestSpecificWaitlistAcceptanceRecoveryPostgres ' "$RUNNER_TEMP/waitlist-acceptance-recovery.log"
+      - name: Prove expired waitlist renewal via signed normal PostgreSQL user journeys
+        shell: bash
+        env:
+          APGIC_RUN_WAITLIST_RENEWAL_BROWSER: '1'
+          APGIC_SPECIALIST_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_wait_renew_test_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_wait_renew_test_ci TEMPLATE apgic_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_wait_renew_test_ci'" EXIT
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestSignedExpiredWaitlistRenewalNormalPostgres$' -count=1 -v | tee "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          grep -q '^--- PASS: TestSignedExpiredWaitlistRenewalNormalPostgres ' "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          grep -q 'SIGNED_WAITLIST_RENEWAL_NORMAL_NATIVE_CONTRACT_OK' "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_WAITLIST_RENEWAL_NORMAL_OK $width" "$RUNNER_TEMP/waitlist-renewal-normal.log"
+          done
       - name: Prove APGIC-MOBILE-013 contract compatibility and governed forced update
         working-directory: backend
         run: go test ./internal/clientcompat ./internal/httpapi -run 'TestCompatibility|TestSupportedPreviousContract|TestUnsupportedContract|TestMobileCompatibility' -count=1

@@ -1,5 +1,5 @@
 import type {ParticipantAttendance} from "./live-event-participant-attendance.ts";
-import type {LiveEventNotice} from "./generated/apgic-v1";
+import type {LiveEventNotice,LiveOrganizerAttendance} from "./generated/apgic-v1";
 /** R9 candidate contract: core owns registration; connector owns SFU media. */
 export type LiveEventState = "DRAFT"|"PUBLISHED"|"LIVE"|"COMPLETED"|"CANCELLED";
 export type LiveEventFormat = "WEBINAR"|"GROUP"|"WORKSHOP"|"QA"|"CONFERENCE";
@@ -30,14 +30,5 @@ export function hasLiveMediaTicket(value:LiveAccessEligibility):false {
  return false;
 }
 
-/** Distinct signed JOINED participants, never content or recording truth. */
-export type LiveAttendanceSummary = {
- event_id:string;
- registered:number;
- joined_participants:number;
- media_ready_observations:number;
- total_connected_seconds:number;
- provider_join_facts:number;
- provider_leave_facts:number;
- verified_evidence:boolean;
-};
+/** Media-ready snapshots are evidence of participation; JOINED facts alone are transport. */
+export type LiveAttendanceSummary = LiveOrganizerAttendance;

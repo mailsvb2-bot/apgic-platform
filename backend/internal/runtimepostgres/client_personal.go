@@ -12,6 +12,7 @@ import (
 )
 
 const clientPersonalTimeout = 5 * time.Second
+const historyBookingScopeSQL = ` AND (b.starts_at < $2 OR b.state IN ('CANCELLED','EXPIRED','COMPLETED','NO_SHOW'))`
 
 const clientPersonalBookingColumns = `SELECT b.id::text,b.state,b.starts_at,b.ends_at,
         COALESCE(sp.display_name,'Специалист'),COALESCE(sp.profession_code,''),
@@ -78,10 +79,21 @@ func (c *Checker) ReadClientPersonal(ctx context.Context, identityID string, lim
 	beforeAt := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 	beforeID := "ffffffff-ffff-ffff-ffff-ffffffffffff"
 	if cursor != nil {
+		// Validate the exact previously displayed anchor against the same
+		// signed owner and history scope in this repeatable-read snapshot.
+		// A moved appointment must restart, not silently skip intervening rows.
+		var anchor bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookings b WHERE b.client_identity_id=$1::uuid`+historyBookingScopeSQL+`
+ AND b.starts_at=$3::timestamptz AND b.id=$4::uuid)`, identityID, now.UTC(), cursor.StartsAt, cursor.BookingID).Scan(&anchor); err != nil {
+			return view, fmt.Errorf("validate personal history anchor: %w", err)
+		}
+		if !anchor {
+			return view, clientpersonal.ErrHistoryChanged
+		}
 		beforeAt = cursor.StartsAt
 		beforeID = cursor.BookingID
 	}
-	history, err := tx.QueryContext(ctx, clientPersonalBookingColumns+` AND (b.starts_at < $2 OR b.state IN ('CANCELLED','EXPIRED','COMPLETED','NO_SHOW'))
+	history, err := tx.QueryContext(ctx, clientPersonalBookingColumns+historyBookingScopeSQL+`
         AND (b.starts_at,b.id)<($3::timestamptz,$4::uuid)
         ORDER BY b.starts_at DESC,b.id DESC LIMIT $5`, identityID, now.UTC(), beforeAt, beforeID, limit+1)
 	if err != nil {
