@@ -2307,6 +2307,9 @@ paths:
     get:
       operationId: getConsultationPackageConfiguration
       security: [{ ClientSession: [] }]
+      parameters:
+        - { name: offer_cursor, in: query, schema: { type: string, format: uuid } }
+        - { name: offers_revision, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
       responses:
         '200':
           description: Signed organization product owner and current configuration, eligible existing consultation offers.
@@ -2314,6 +2317,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ConsultationPackageConfiguration' }
         '403': { description: Current owner authority required. }
+        '409': { description: Eligible offers or current terms changed; restart from first page. }
     post:
       operationId: configureConsultationPackageTerms
       security: [{ ClientSession: [] }]
@@ -8193,6 +8197,9 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/ConsultationPackageOffer' }
+        configured_offer: { $ref: '#/components/schemas/ConsultationPackageOffer' }
+        offers_revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        next_offer_cursor: { type: string, format: uuid }
         checkout_state: { type: string, enum: [BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED] }
     ConsultationPackagePreparation:
       type: object

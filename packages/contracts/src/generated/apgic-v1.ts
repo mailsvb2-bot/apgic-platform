@@ -824,8 +824,11 @@ export interface ConsultationJoinGrant {
 
 export interface ConsultationPackageConfiguration {
   checkout_state: "BLOCKED_CAPTURE_ALLOCATION_UNVERIFIED";
+  configured_offer?: ConsultationPackageOffer;
   eligible_offers: Array<ConsultationPackageOffer>;
   identity_id: string;
+  next_offer_cursor?: string;
+  offers_revision?: string;
   product_id: string;
   terms?: ConsultationPackageTerms;
 }

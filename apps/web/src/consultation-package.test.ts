@@ -37,3 +37,19 @@ test("bounded history cannot be mistaken for current preparation; independent cu
  assert.throws(()=>consultationPackagePagePath({offer:"?identity=other"}),/INVALID/);
  for(const invalid of [{...view,current_preparations:[]},{...view,current_preparations:[{...preparation,state:"CANCELLED"}]},{...view,current_preparations:[{...preparation,identity_id:b}]},{...view,next_preparation_cursor:c},{...view,next_offer_cursor:a}])assert.throws(()=>consultationPackageReadback(200,invalid,a));
 });
+
+test("owner eligible offer cursor is revision-bound and exact configured option survives offpage",async()=>{
+ const {consultationPackageConfigurationPath,consultationPackageConfigurationOptions}=await import("../../../packages/contracts/src/consultation-package.ts");
+ const configured={id:c,service_name:terms.service_name,topic_id:"sleep"};
+ const offers=Array.from({length:50},(_,i)=>({id:"00000000-0000-4000-8000-"+String(i+100).padStart(12,"0"),service_name:"Offer "+i,topic_id:"sleep"}));
+ const revision="a".repeat(64),cursor=offers[49].id;
+ const page={identity_id:a,product_id:b,checkout_state:consultationPackageBlocked,eligible_offers:offers,terms,configured_offer:configured,offers_revision:revision,next_offer_cursor:cursor};
+ assert.equal(consultationPackageConfigurationOptions(requireConsultationPackageConfiguration(page,b,a)).length,51);
+ assert.equal(consultationPackageConfigurationPath("/configuration",cursor,revision),"/configuration?offer_cursor="+cursor+"&offers_revision="+revision);
+ assert.throws(()=>consultationPackageConfigurationPath("/configuration",cursor),/INVALID/);
+ assert.throws(()=>requireConsultationPackageConfiguration(page,b,a,"b".repeat(64)),/INVALID/);
+ assert.throws(()=>requireConsultationPackageConfiguration({...page,configured_offer:undefined},b,a),/INVALID/);
+ assert.throws(()=>requireConsultationPackageConfiguration({...page,configured_offer:{...configured,id:b}},b,a),/INVALID/);
+ assert.throws(()=>requireConsultationPackageConfiguration({...page,next_offer_cursor:a},b,a),/INVALID/);
+ assert.throws(()=>requireConsultationPackageConfiguration({...page,terms:{...terms,eligible:false}},b,a),/INVALID/);
+});

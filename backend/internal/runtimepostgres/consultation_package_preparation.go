@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/commerce"
@@ -127,9 +128,18 @@ func (c *Checker) ConfigureConsultationPackage(ctx context.Context, actor, org, 
 	}
 	return saved, tx.Commit()
 }
-func (c *Checker) ReadConsultationPackageConfiguration(ctx context.Context, actor, org, product string) (commerce.ConsultationPackageConfiguration, error) {
+
+var consultationPackageOffersRevision = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (c *Checker) ReadConsultationPackageConfiguration(ctx context.Context, actor, org, product, cursor, revision string) (commerce.ConsultationPackageConfiguration, error) {
 	out := commerce.ConsultationPackageConfiguration{IdentityID: actor, ProductID: product, EligibleOffers: []commerce.ConsultationPackageOffer{}, CheckoutState: commerce.ConsultationPackageCheckoutBlocked}
-	tx, err := consultationPackageTx(ctx, c)
+	if (cursor == "") != (revision == "") || (cursor != "" && (!financeUUIDPattern.MatchString(cursor) || !consultationPackageOffersRevision.MatchString(revision))) {
+		return out, commerce.ErrConsultationPackageInvalid
+	}
+	if c == nil || c.db == nil {
+		return out, commerce.ErrConsultationPackageDenied
+	}
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return out, err
 	}
@@ -138,27 +148,48 @@ func (c *Checker) ReadConsultationPackageConfiguration(ctx context.Context, acto
 		return out, err
 	}
 	t, err := scanConsultationPackageTerms(tx.QueryRowContext(ctx, `SELECT `+consultationPackageTermColumns+` FROM consultation_package_terms t `+consultationPackageTermJoin+` WHERE t.product_id=$1::uuid ORDER BY t.revision DESC LIMIT 1`, product))
+	var termID, configuredID string
 	if err == nil {
 		out.Terms = &t
+		termID = t.ID
+		configuredID = t.SpecialistOfferID
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT o.id::text,p.name,o.topic_id FROM specialist_bookable_offers o JOIN products p ON p.id=o.product_id WHERE p.owner_type='ORGANIZATION' AND p.owner_id=$1::uuid AND apgic_consultation_package_offer_eligible($2::uuid,o.id) ORDER BY o.id LIMIT 50`, org, product)
+	// The same eligible projection determines the revision, continuation,
+	// bounded page and exact configured selection; a revoked or renamed
+	// offer invalidates old cursors rather than silently skipping entries.
+	const query = `WITH eligible AS MATERIALIZED (
+		SELECT o.id,p.name AS service_name,o.topic_id FROM specialist_bookable_offers o
+		JOIN products p ON p.id=o.product_id WHERE p.owner_type='ORGANIZATION' AND p.owner_id=$1::uuid
+		AND apgic_consultation_package_offer_eligible($2::uuid,o.id)
+	), page AS (
+		SELECT * FROM eligible WHERE nullif($6,'')::uuid IS NULL OR id>nullif($6,'')::uuid ORDER BY id LIMIT 51
+	)
+	SELECT encode(sha256(convert_to(jsonb_build_array($1::text,$2::text,$3::text,$4::text,
+		coalesce((SELECT jsonb_agg(jsonb_build_array(id,service_name,topic_id) ORDER BY id) FROM eligible),'[]'::jsonb))::text,'UTF8')),'hex'),
+		(nullif($6,'')::uuid IS NULL OR EXISTS (SELECT 1 FROM eligible WHERE id=nullif($6,'')::uuid)),
+		coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY id) FROM page),'[]'::jsonb)::text,
+		coalesce((SELECT to_jsonb(e) FROM eligible e WHERE id=nullif($5,'')::uuid),'null'::jsonb)::text`
+	var anchor bool
+	var page, selected string
+	err = tx.QueryRowContext(ctx, query, org, product, actor, termID, configuredID, cursor).Scan(&out.OffersRevision, &anchor, &page, &selected)
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var v commerce.ConsultationPackageOffer
-		if err = rows.Scan(&v.ID, &v.ServiceName, &v.TopicID); err != nil {
-			return out, err
-		}
-		out.EligibleOffers = append(out.EligibleOffers, v)
+	if !anchor || (revision != "" && revision != out.OffersRevision) {
+		return out, commerce.ErrConsultationPackageConflict
 	}
-	if err = rows.Err(); err != nil {
+	if err = json.Unmarshal([]byte(page), &out.EligibleOffers); err != nil {
 		return out, err
 	}
-	rows.Close()
+	if err = json.Unmarshal([]byte(selected), &out.ConfiguredOffer); err != nil {
+		return out, err
+	}
+	if len(out.EligibleOffers) > 50 {
+		out.EligibleOffers = out.EligibleOffers[:50]
+		out.NextOfferCursor = out.EligibleOffers[49].ID
+	}
 	return out, tx.Commit()
 }
 

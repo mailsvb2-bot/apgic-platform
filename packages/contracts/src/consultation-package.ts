@@ -46,12 +46,28 @@ export function requireConsultationPackageView(value:unknown,expectedIdentity:st
  if(v.next_offer_cursor!==undefined&&(!isUUID(v.next_offer_cursor)||v.offers.length!==50||v.offers[v.offers.length-1]?.id!==v.next_offer_cursor)||v.next_preparation_cursor!==undefined&&(!isUUID(v.next_preparation_cursor)||v.preparations.length!==50||v.preparations[v.preparations.length-1]?.id!==v.next_preparation_cursor))throw invalid();
  if(new Set(v.offers.map(x=>x.product_id)).size!==v.offers.length||new Set(v.preparations.map(x=>x.id)).size!==v.preparations.length||new Set(active.map(x=>x.terms.product_id)).size!==active.length)throw invalid();return v;
 }
-export function requireConsultationPackageConfiguration(value:unknown,expectedProduct:string,expectedIdentity?:string):ConsultationPackageConfiguration{
+const offersRevision=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+function validPackageOffer(o:ConsultationPackageConfiguration["eligible_offers"][number]){return !!o&&isUUID(o.id)&&typeof o.service_name==="string"&&!!o.service_name&&typeof o.topic_id==="string"&&!!o.topic_id;}
+export function consultationPackageConfigurationPath(path:string,cursor?:string,revision?:string):string{
+ if(cursor===undefined&&revision===undefined)return path;
+ if(!isUUID(cursor)||!offersRevision(revision))throw invalid();
+ return path+"?"+new URLSearchParams({offer_cursor:cursor,offers_revision:revision});
+}
+export function consultationPackageConfigurationOptions(v:ConsultationPackageConfiguration){
+ return v.configured_offer&&!v.eligible_offers.some(o=>o.id===v.configured_offer?.id)?[v.configured_offer,...v.eligible_offers]:v.eligible_offers;
+}
+export function requireConsultationPackageConfiguration(value:unknown,expectedProduct:string,expectedIdentity?:string,expectedRevision?:string):ConsultationPackageConfiguration{
  const v=value as ConsultationPackageConfiguration;if(!v||!isUUID(v.identity_id)||v.product_id!==expectedProduct||v.checkout_state!==consultationPackageBlocked||!Array.isArray(v.eligible_offers)||v.eligible_offers.length>50)throw invalid();
  if(expectedIdentity)owner(v.identity_id,expectedIdentity);
- for(const o of v.eligible_offers)if(!o||!isUUID(o.id)||typeof o.service_name!=="string"||!o.service_name||typeof o.topic_id!=="string"||!o.topic_id)throw invalid();
- if(new Set(v.eligible_offers.map(o=>o.id)).size!==v.eligible_offers.length)throw invalid();
- if(v.terms!==undefined){const t=requireConsultationPackageTerms(v.terms);if(t.product_id!==expectedProduct)throw invalid();}return v;
+ if(v.eligible_offers.some(o=>!validPackageOffer(o))||new Set(v.eligible_offers.map(o=>o.id)).size!==v.eligible_offers.length)throw invalid();
+ if(v.terms!==undefined){const t=requireConsultationPackageTerms(v.terms);if(t.product_id!==expectedProduct)throw invalid();}
+ if(v.offers_revision!==undefined&&!offersRevision(v.offers_revision)||expectedRevision!==undefined&&v.offers_revision!==expectedRevision)throw invalid();
+ if(v.next_offer_cursor!==undefined&&(!offersRevision(v.offers_revision)||!isUUID(v.next_offer_cursor)||v.eligible_offers.length!==50||v.eligible_offers[49]?.id!==v.next_offer_cursor))throw invalid();
+ if(v.configured_offer!==undefined){
+  const o=v.configured_offer, duplicate=v.eligible_offers.find(x=>x.id===o.id);
+  if(!offersRevision(v.offers_revision)||!validPackageOffer(o)||!v.terms?.eligible||v.terms.specialist_offer_id!==o.id||v.terms.service_name!==o.service_name||duplicate&&(duplicate.service_name!==o.service_name||duplicate.topic_id!==o.topic_id))throw invalid();
+ }else if(v.offers_revision!==undefined&&v.terms?.eligible)throw invalid();
+ return v;
 }
 export function consultationPackageReadback(status:number,value:unknown,identity:string):ConsultationPackageView{
  if(status===401||status===403)throw new Error("CONSULTATION_PACKAGE_SESSION_CHANGED");
