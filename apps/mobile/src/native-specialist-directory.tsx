@@ -2,11 +2,12 @@ import React, {useLayoutEffect, useRef, useState} from "react";
 import {ExactHoldUnconfirmed,type ExactHoldSelection,exactHoldSelection} from "../../../packages/contracts/src/exact-slot-hold.ts";
 import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
 import {AppState, Linking, Pressable, StyleSheet, Text, View} from "react-native";
+import WaitlistDurationFields from "./waitlist-duration-fields.tsx";
 import NativeConsultationCheckout from "./native-consultation-checkout.tsx";
 import {confirmedSpecialistTopics,selectConfirmedSpecialistTopic,PUBLIC_SPECIALIST_TOPIC_LABELS,PUBLIC_SPECIALIST_MAX_OFFSET,PUBLIC_SPECIALIST_PAGE_SIZE} from "../../../packages/contracts/src/public-marketplace.ts";
 import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access.ts";
 import {readPersonalSessionJSON} from "./client-personal-session.ts";
-import {specificWaitlistDays,specificWaitlistPreference,saveWaitlistPreference,type SpecificWaitlistDays,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
+import {defaultSpecificWaitlistDuration,validSpecificWaitlistDuration,specificWaitlistPreference,saveWaitlistPreference,type SpecificWaitlistDuration,type Hold} from "../../../packages/contracts/src/client-waitlist.ts";
 import {
  reserveNativePublicSlot,
  fetchNativePublicSpecialist,
@@ -37,7 +38,7 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
  const [operation,setOperation]=useState<"reservation"|"waitlist"|null>(null);
  const [hold,setHold]=useState<Hold|null>(null);
  const [pendingHold,setPendingHold]=useState<ExactHoldSelection|null>(null);
- const [waitlistDays,setWaitlistDays]=useState<SpecificWaitlistDays>(14);
+ const [waitlistDuration,setWaitlistDuration]=useState<SpecificWaitlistDuration>(defaultSpecificWaitlistDuration);
  const mutation=useRef(false);
  const waitCommand=useRef<ReturnType<typeof specificWaitlistPreference>|null>(null);
  const [waitAttempted,setWaitAttempted]=useState(false);
@@ -69,7 +70,7 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
   const specialistID=selected.id;
   try{
    const write=waitCommand.current===null;
-   const preference=waitCommand.current??specificWaitlistPreference(intentID,specialistID,waitlistDays);
+   const preference=waitCommand.current??specificWaitlistPreference(intentID,specialistID,waitlistDuration);
    waitCommand.current=preference;setWaitAttempted(true);
    await saveWaitlistPreference(async(path,method="GET",body)=>{
     const response=await readPersonalSessionJSON({baseURL,sessionCookie},path,{
@@ -88,7 +89,7 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
   authority.invalidate();mutation.current=false;setOperation(null);waitAuthority.invalidate();waitInFlight.current=false;waitCommand.current=null;setWaitAttempted(false);
   let active=true;
   const controller=new AbortController();
-  setProfiles([]);setHasMore(false);setSelected(null);setOffers(null);setHold(null);setPendingHold(null);setWaitlistDays(14);setLoading(true);setError("");setNotice("");setOffersUnavailable(false);
+  setProfiles([]);setHasMore(false);setSelected(null);setOffers(null);setHold(null);setPendingHold(null);setWaitlistDuration(defaultSpecificWaitlistDuration);setLoading(true);setError("");setNotice("");setOffersUnavailable(false);
   if(!topic){setLoading(false);return ()=>{active=false;controller.abort();authority.invalidate();detailRequest.current?.abort();};}
   void fetchNativeSpecialistDirectory(baseURL,topic,controller.signal,offset)
    .then(payload=>{if(active){setProfiles(payload.profiles);setHasMore(payload.has_more);setLoading(false);}})
@@ -107,7 +108,7 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
   authority.invalidate();detailRequest.current?.abort();
   const current=authority.capture();const controller=new AbortController();detailRequest.current=controller;
   // Never trust a cached search card to remain published after review/revocation.
-  setError("");setNotice("");setSelected(null);setOffers(null);setOffersUnavailable(false);setWaitlistDays(14);waitCommand.current=null;setWaitAttempted(false);
+  setError("");setNotice("");setSelected(null);setOffers(null);setOffersUnavailable(false);setWaitlistDuration(defaultSpecificWaitlistDuration);waitCommand.current=null;setWaitAttempted(false);
   try {
    const fresh=await fetchNativePublicSpecialist(baseURL,p.id,controller.signal);
    if(!current())return;
@@ -186,9 +187,8 @@ export function NativeSpecialistDirectory({baseURL,topics,intentID,clientIdentit
    {pendingHold?<View accessibilityLabel="Не подтверждённый резерв"><Pressable accessibilityRole="button" disabled={!!operation} onPress={()=>void reserve()}><Text>Проверить резерв</Text></Pressable><Pressable accessibilityRole="button" disabled={!!operation} onPress={()=>{setPendingHold(null);setNotice("Проверьте резерв в личном кабинете. Повторный запрос не отправлен.");}}><Text>Закрыть проверку</Text></Pressable></View>:null}
    {hold?<><NativeConsultationCheckout key={hold.id} baseURL={baseURL} hold={hold} sessionCookie={sessionCookie}/><Pressable accessibilityRole="button" onPress={returnToDirectory}><Text>Вернуться к списку (резерв остаётся до истечения срока)</Text></Pressable></>:null}
    {intentID&&clientIdentityID?<View accessibilityLabel="Срок ожидания" style={{gap:6}}>
-    <Text>Ожидать до</Text>
-    <View style={styles.pagination}>{specificWaitlistDays.map(value=><Pressable key={value} accessibilityRole="button" accessibilityState={{selected:waitlistDays===value,disabled:!!operation||!!hold||!!pendingHold}} disabled={!!operation||!!hold||!!pendingHold} style={[styles.topicChoice,waitlistDays===value&&styles.topicSelected]} onPress={()=>{if(value!==waitlistDays){waitCommand.current=null;setWaitAttempted(false);setNotice("");setWaitlistDays(value);}}}><Text>{value} дней</Text></Pressable>)}</View>
-    <Pressable accessibilityRole="button" disabled={!!operation||!!hold||!!pendingHold} style={styles.action} onPress={()=>void joinWaitlist()}><Text style={styles.actionText}>{operation==="waitlist"?"Сохраняем…":waitAttempted?"Проверить запрос":`В лист ожидания на ${waitlistDays} дней`}</Text></Pressable></View>:null}
+    <WaitlistDurationFields label="Срок ожидания" duration={waitlistDuration} disabled={!!operation||!!hold||!!pendingHold} onChange={value=>{waitCommand.current=null;setWaitAttempted(false);setNotice("");setWaitlistDuration(value);}}/>
+    <Pressable accessibilityRole="button" disabled={!!operation||!!hold||!!pendingHold||!validSpecificWaitlistDuration(waitlistDuration)} style={styles.action} onPress={()=>void joinWaitlist()}><Text style={styles.actionText}>{operation==="waitlist"?"Сохраняем…":waitAttempted?"Проверить запрос":"В лист ожидания"}</Text></Pressable></View>:null}
    <Text style={styles.note}>Цены и свободное время берутся из действующих предложений. Просмотр анкеты не резервирует слот и не создаёт оплату.</Text>
    {!offers || offers.offers.length===0?<Pressable accessibilityRole="button" accessibilityLabel="Описать запрос к выбранному специалисту"
      disabled={!!operation||!!hold||!!pendingHold} style={styles.action} onPress={()=>void Linking.openURL(specialistBookingHandoffURL(canonicalAPGICOrigin,selected.id))}>

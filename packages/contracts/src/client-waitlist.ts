@@ -71,11 +71,26 @@ export function waitlistStatus(entry:Entry, now=Date.now()):WaitlistStatus{
   return entry.status??(entry.candidates.length?"AVAILABLE":"WAITING");
 }
 
-export const specificWaitlistDays = [7,14,30] as const;
-export type SpecificWaitlistDays = typeof specificWaitlistDays[number];
-export function specificWaitlistPreference(intentID:string,specialistID:string,days:SpecificWaitlistDays,now=Date.now()){
-  if(!intentID||!specialistID||!specificWaitlistDays.includes(days))throw new Error("WAITLIST_INVALID");
-  return {mode:"SPECIFIC" as const,help_intent_id:intentID,specialist_id:specialistID,before:new Date(now+days*86400000).toISOString()};
+// Preserve the existing canonical demand-owner limit of 90 days. The UI
+// accepts any positive whole-minute duration within that limit, including
+// hour-only or mixed durations; days are elapsed 24-hour periods.
+export type SpecificWaitlistDuration = {days:string;hours:string;minutes:string};
+export const defaultSpecificWaitlistDuration:SpecificWaitlistDuration={days:"14",hours:"0",minutes:"0"};
+export function specificWaitlistMinutes(duration:SpecificWaitlistDuration|number):number{
+  const values=typeof duration==="number"?[String(duration),"0","0"]:[duration.days,duration.hours,duration.minutes];
+  const parts=values.map(value=>{if(!/^\d+$/.test(value))throw new Error("WAITLIST_INVALID");const n=Number(value);if(!Number.isSafeInteger(n))throw new Error("WAITLIST_INVALID");return n;});
+  const minutes=parts[0]*1440+parts[1]*60+parts[2];
+  if(!Number.isSafeInteger(minutes)||minutes<=0||minutes>90*1440)throw new Error("WAITLIST_INVALID");
+  return minutes;
+}
+export function validSpecificWaitlistDuration(duration:SpecificWaitlistDuration):boolean{
+  try{specificWaitlistMinutes(duration);return true;}catch{return false;}
+}
+export function specificWaitlistPreference(intentID:string,specialistID:string,duration:SpecificWaitlistDuration|number,now=Date.now()){
+  if(!intentID||!specialistID||!Number.isFinite(now))throw new Error("WAITLIST_INVALID");
+  const before=new Date(now+specificWaitlistMinutes(duration)*60000);
+  if(!Number.isFinite(before.getTime())||before.getUTCFullYear()<1||before.getUTCFullYear()>9999)throw new Error("WAITLIST_INVALID");
+  return {mode:"SPECIFIC" as const,help_intent_id:intentID,specialist_id:specialistID,before:before.toISOString()};
 }
 export function confirmedSpecificWaitlistPreference(value:unknown,expected:ReturnType<typeof specificWaitlistPreference>):boolean{
   if(!value||typeof value!=="object")return false;
@@ -151,9 +166,9 @@ export function canRenewExpiredSpecificWaitlist(entry:Entry,now=Date.now()):bool
   waitlistStatus(entry,now)==="EXPIRED"&&!!entry.request.help_intent_id&&!!entry.request.specialist_id&&
   typeof entry.specialist_name==="string"&&!!entry.specialist_name;
 }
-export async function renewExpiredSpecificWaitlist(request:WaitlistRequest,entry:Entry,days:SpecificWaitlistDays,current:()=>boolean,identity:string,now=Date.now()){
+export async function renewExpiredSpecificWaitlist(request:WaitlistRequest,entry:Entry,duration:SpecificWaitlistDuration|number,current:()=>boolean,identity:string,now=Date.now()){
  if(!canRenewExpiredSpecificWaitlist(entry,now))throw new Error("WAITLIST_RENEWAL_UNAVAILABLE");
- const preference=specificWaitlistPreference(entry.request.help_intent_id!,entry.request.specialist_id!,days,now);
+ const preference=specificWaitlistPreference(entry.request.help_intent_id!,entry.request.specialist_id!,duration,now);
  const result=await saveWaitlistPreference(request,preference,current,identity);
  if(result.entry.request.id!==entry.request.id)throw new Error("WAITLIST_RENEWAL_UNCONFIRMED");
  return result;

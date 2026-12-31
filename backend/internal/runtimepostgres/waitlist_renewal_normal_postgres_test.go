@@ -73,12 +73,14 @@ func TestSignedExpiredWaitlistRenewalNormalPostgres(t *testing.T) {
 	}
 	api := httpapi.New(httpapi.Options{Demand: service, Specialists: store, ClientPersonal: store, ClientSessionKey: []byte(strings.Repeat("r", 48))})
 	type scenario struct {
-		Owner  string `json:"owner"`
-		Cookie string `json:"cookie"`
-		ID     string `json:"id"`
-		Days   int    `json:"days"`
+		Owner   string `json:"owner"`
+		Cookie  string `json:"cookie"`
+		ID      string `json:"id"`
+		Days    int    `json:"days"`
+		Hours   int    `json:"hours"`
+		Minutes int    `json:"minutes"`
 	}
-	seed := func(days int) scenario {
+	seed := func(days, hours, minutes int) scenario {
 		t.Helper()
 		start := httptest.NewRequest(http.MethodPost, "https://apgic.ru/v1/help-intents", strings.NewReader(`{"free_text":"Synthetic consultation preference"}`))
 		start.Header.Set("Content-Type", "application/json")
@@ -100,9 +102,9 @@ func TestSignedExpiredWaitlistRenewalNormalPostgres(t *testing.T) {
 		if _, e = store.db.ExecContext(ctx, "UPDATE client_waitlist SET before_at=$2 WHERE id=$1::uuid", wait.ID, time.Now().UTC().Add(-time.Hour)); e != nil {
 			t.Fatal(e)
 		}
-		return scenario{intent.ClientIdentityID, cookies[0].Name + "=" + cookies[0].Value, wait.ID, days}
+		return scenario{intent.ClientIdentityID, cookies[0].Name + "=" + cookies[0].Value, wait.ID, days, hours, minutes}
 	}
-	scenarios := map[string]scenario{"native": seed(14), "mobile": seed(7), "desktop": seed(30)}
+	scenarios := map[string]scenario{"native": seed(0, 2, 37), "mobile": seed(3, 4, 15), "desktop": seed(42, 5, 20)}
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 	data, _ := json.Marshal(scenarios)
@@ -123,7 +125,7 @@ func TestSignedExpiredWaitlistRenewalNormalPostgres(t *testing.T) {
 		var rows, holds int
 		var id string
 		var before time.Time
-		if e = store.db.QueryRow("SELECT count(*),min(id::text),min(before_at) FROM client_waitlist WHERE identity_id=$1::uuid", scenario.Owner).Scan(&rows, &id, &before); e != nil || rows != 1 || id != scenario.ID || time.Until(before) < time.Duration(scenario.Days*24-1)*time.Hour {
+		if e = store.db.QueryRow("SELECT count(*),min(id::text),min(before_at) FROM client_waitlist WHERE identity_id=$1::uuid", scenario.Owner).Scan(&rows, &id, &before); e != nil || rows != 1 || id != scenario.ID || time.Until(before) < time.Duration(scenario.Days*1440+scenario.Hours*60+scenario.Minutes-1)*time.Minute {
 			t.Fatalf("exact renewal not stored: rows=%d %v", rows, e)
 		}
 		if e = store.db.QueryRow("SELECT count(*) FROM booking_holds WHERE client_identity_id=$1::uuid", scenario.Owner).Scan(&holds); e != nil || holds != 0 {

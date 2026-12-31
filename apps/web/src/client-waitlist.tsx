@@ -4,7 +4,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useAsyncControlFocus} from "./use-async-control-focus";
 import type {ClientPersonalBooking} from "../../../packages/contracts/src/client-personal";
 
-import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,specificWaitlistDays,specificWaitlistPreference,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,canRenewExpiredSpecificWaitlist,renewExpiredSpecificWaitlist,type SpecificWaitlistDays,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
+import {confirmSpecificWaitlistHold,readSpecificWaitlistHold,validEntries,waitlistStatus,waitlistNoticeText,defaultSpecificWaitlistDuration,validSpecificWaitlistDuration,specificWaitlistPreference,earlierWaitlistPreference,saveWaitlistPreference,withdrawWaitlistPreference,canRenewExpiredSpecificWaitlist,renewExpiredSpecificWaitlist,type SpecificWaitlistDuration,type Hold,type Entry} from "../../../packages/contracts/src/client-waitlist";
 import {confirmWaitlistTransfer,readOwnedBookingStatus} from "../../../packages/contracts/src/booking-status-client";
 import {createConsultationViewAuthority,validConsultationBookingID} from "../../../packages/contracts/src/consultation-access";
 class WaitlistError extends Error {
@@ -18,11 +18,15 @@ async function request(path:string,method="GET",body?:unknown,identity?:string){
   }
   return res.status===204?null:res.json();
 }
+function WaitlistDurationFields({duration,onChange,disabled,label}:{duration:SpecificWaitlistDuration;onChange:(value:SpecificWaitlistDuration)=>void;disabled:boolean;label:string}){
+ const fields=[["days","Дней"],["hours","Часов"],["minutes","Минут"]] as const;
+ return <fieldset disabled={disabled}><legend>{label}</legend>{fields.map(([key,title])=><label key={key}>{title} <input type="text" inputMode="numeric" aria-label={label+": "+title.toLowerCase()} value={duration[key]} onChange={event=>onChange({...duration,[key]:event.target.value})}/></label>)}<p>Положительный срок до 90 дней.</p>{!validSpecificWaitlistDuration(duration)&&<p role="status">Укажите ненулевой срок целыми числами, не более 90 дней.</p>}</fieldset>;
+}
 export function JoinSpecificWaitlist({intentID,specialistID,identity}:{intentID:string;specialistID:string;identity:string}){
   const lock=useRef(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
-  const [days,setDays]=useState<SpecificWaitlistDays>(14);
+  const [duration,setDuration]=useState<SpecificWaitlistDuration>(defaultSpecificWaitlistDuration);
   const authority=useRef(createConsultationViewAuthority()).current;
   const command=useRef<ReturnType<typeof specificWaitlistPreference>|null>(null);
   const [attempted,setAttempted]=useState(false);
@@ -39,15 +43,15 @@ export function JoinSpecificWaitlist({intentID,specialistID,identity}:{intentID:
     lock.current=true;setBusy(true);setMessage("");
     const write=command.current===null;
     try{
-      const preference=command.current??specificWaitlistPreference(intentID,specialistID,days);
+      const preference=command.current??specificWaitlistPreference(intentID,specialistID,duration);
       command.current=preference;setAttempted(true);
       await saveWaitlistPreference((path,method,body)=>request(path,method,body,identity),preference,current,identity,write);
       if(current())setMessage("Текущий запрос подтверждён. Подходящее время появится в личном кабинете.");
     }catch{if(current())setMessage("Сохранение не подтверждено. Проверьте текущий запрос, не отправляя его повторно.");}
     finally{if(current()){lock.current=false;setBusy(false);}}
   }
-  return <div><label>Ожидать до <select disabled={busy} value={days} onChange={e=>{const value=Number(e.target.value) as SpecificWaitlistDays;if(specificWaitlistDays.includes(value)&&value!==days){command.current=null;setAttempted(false);setMessage("");setDays(value);}}}>{specificWaitlistDays.map(value=><option key={value} value={value}>{value} дней</option>)}</select></label>
-    <button type="button" disabled={busy} onClick={()=>void join()}>{attempted?"Проверить запрос":"В лист ожидания"}</button>
+  return <div><WaitlistDurationFields label="Срок ожидания" duration={duration} disabled={busy} onChange={value=>{command.current=null;setAttempted(false);setMessage("");setDuration(value);}}/>
+    <button type="button" disabled={busy||!validSpecificWaitlistDuration(duration)} onClick={()=>void join()}>{attempted?"Проверить запрос":"В лист ожидания"}</button>
     {message?<p role="status">{message} <a href="/personal">Личный кабинет</a></p>:null}</div>;
 }
 
@@ -56,7 +60,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
-  const [renewDays,setRenewDays]=useState<Record<string,SpecificWaitlistDays>>({}),[notice,setNotice]=useState("");
+  const [renewDurations,setRenewDurations]=useState<Record<string,SpecificWaitlistDuration>>({}),[notice,setNotice]=useState("");
   const focus=useAsyncControlFocus(busy);
   const lock=useRef(false);
   const authority=useRef(createConsultationViewAuthority()).current;
@@ -81,7 +85,7 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
     finally{if(current()){lock.current=false;setBusy(false);}}
   }
   useEffect(()=>{
-    authority.invalidate();lock.current=false;setRenewDays({});
+    authority.invalidate();lock.current=false;setRenewDurations({});
     void run(reload);
     const changed=()=>{authority.invalidate();lock.current=false;setEntries(null);setBusy(false);if(document.visibilityState==="visible")void run(reload);};
     document.addEventListener("visibilitychange",changed);
@@ -138,9 +142,9 @@ export default function ClientWaitlist({bookings,zone,onSessionLost,identity}:{b
         })}>{e.request.mode==="EARLIER"?"Перенести запись":"Принять время"}</button>
       </li>)}</ul>}
       {canRenewExpiredSpecificWaitlist(e)&&<div>
-        <label>Новый срок от сегодняшнего дня <select aria-label={entryLabel("Новый срок ожидания",e)} disabled={busy} value={renewDays[e.request.id]??14} onChange={event=>{const days=Number(event.target.value) as SpecificWaitlistDays;if(specificWaitlistDays.includes(days))setRenewDays(previous=>({...previous,[e.request.id]:days}));}}>{specificWaitlistDays.map(days=><option key={days} value={days}>{days} дней</option>)}</select></label>
-        <button type="button" aria-label={entryLabel("Возобновить ожидание",e)} disabled={busy} onClick={()=>void run(async current=>{
-          const result=await renewExpiredSpecificWaitlist(scopedRequest,e,renewDays[e.request.id]??14,current,identity);
+        <WaitlistDurationFields label={entryLabel("Новый срок ожидания",e)} duration={renewDurations[e.request.id]??defaultSpecificWaitlistDuration} disabled={busy} onChange={value=>setRenewDurations(previous=>({...previous,[e.request.id]:value}))}/>
+        <button type="button" aria-label={entryLabel("Возобновить ожидание",e)} disabled={busy||!validSpecificWaitlistDuration(renewDurations[e.request.id]??defaultSpecificWaitlistDuration)} onClick={()=>void run(async current=>{
+          const result=await renewExpiredSpecificWaitlist(scopedRequest,e,renewDurations[e.request.id]??defaultSpecificWaitlistDuration,current,identity);
           if(current()){setEntries(result.entries);setNotice("Ожидание возобновлено до "+format(result.entry.request.before)+".");}
         })}>Возобновить ожидание</button>
       </div>}
