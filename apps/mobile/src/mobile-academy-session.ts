@@ -3,10 +3,12 @@ import {academyAuthorityRejected} from "../../../packages/contracts/src/academy-
 // Keep one explicit policy for all native Academy requests.
 export class AcademyAccessError extends Error {
  readonly status:number;
- constructor(status:number,message:string){
+ readonly code?:string;
+ constructor(status:number,message:string,code?:string){
   super(message);
   this.name="AcademyAccessError";
   this.status=status;
+  this.code=code;
  }
 }
 export function academySessionRejected(error:unknown):boolean {

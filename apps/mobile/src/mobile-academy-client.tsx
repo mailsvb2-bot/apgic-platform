@@ -57,7 +57,7 @@ export async function academyRequest<T>(
  }
  if(!response.ok){
   const err=(value??{}) as {message_safe?:string;code?:string};
-  throw new AcademyAccessError(response.status,err.message_safe||err.code||"ACADEMY_UNAVAILABLE");
+  throw new AcademyAccessError(response.status,err.message_safe||err.code||"ACADEMY_UNAVAILABLE",typeof err.code==="string"?err.code:undefined);
  }
  return value as T;
 }

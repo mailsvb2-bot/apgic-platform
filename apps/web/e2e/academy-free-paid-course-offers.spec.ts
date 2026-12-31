@@ -203,6 +203,8 @@ test("historical course enrollment blocks stale view and never falls back to unf
  const course={id:courseID,product_id:courseID,version_id:versionID,version_no:1,title:"Исходная покупка курса",description:"Практика",state:"PUBLISHED",access_mode:"PAID",price_minor:10000,currency:"RUB"};
  const paid={order_id:order,course_id:courseID,course_title:course.title,ordered_at:"2026-01-01T00:00:00Z",amount_minor:10000,currency:"RUB",payment_state:"SUCCEEDED",provider_reference_recorded:true,entitlement_active:true,entitlement_id:entitlement,requires_reconciliation:false,next_action:"OPEN_COURSE"};
  let armed=false,release=()=>{},received=()=>{};
+ let readMode:"old-missing"|"old-method"|"malformed"|"canonical-missing"="old-missing";
+ const historyReads:string[]=[];
  const waiting=new Promise<void>(r=>{received=r}),delayed=new Promise<void>(r=>{release=r});
  const writes:string[]=[];
  await page.route("**/v1/academy/**",async route=>{
@@ -211,8 +213,18 @@ test("historical course enrollment blocks stale view and never falls back to unf
    writes.push(path);
    expect(path).toBe(`/v1/academy/courses/${courseID}/enroll-purchase`);
    expect(request.headers()["x-checkout-identity"]).toBe(buyer);
-   expect(request.postDataJSON()).toEqual({order_id:order,entitlement_id:entitlement});
+   expect(request.postDataJSON()).toEqual({order_id:order,entitlement_id:entitlement,version_id:versionID});
    return route.fulfill({status:404,json:{message_safe:"Узел старой версии."}});
+  }
+  if(path===`/v1/academy/courses/${courseID}/enroll-purchase`){
+   expect(request.method()).toBe("GET");
+   expect(request.headers()["x-checkout-identity"]).toBe(buyer);
+   expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({order_id:order,entitlement_id:entitlement});
+   historyReads.push(readMode);
+   if(readMode==="old-missing")return route.fulfill({status:404,json:{message_safe:"Узел старой версии: нет чтения покупки."}});
+   if(readMode==="old-method")return route.fulfill({status:405,json:{message_safe:"Узел не поддерживает чтение покупки."}});
+   if(readMode==="malformed")return route.fulfill({json:{}});
+   return route.fulfill({status:404,json:{code:"ACADEMY_NOT_FOUND",message_safe:"Образовательный ресурс не найден."}});
   }
   if(path==="/v1/academy/courses")json={courses:[course]};
   else if(path==="/v1/academy/my-courses")json={courses:[]};
@@ -232,8 +244,18 @@ test("historical course enrollment blocks stale view and never falls back to unf
  await expect(start).toBeEnabled();armed=true;await start.click();await waiting;
  await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));release();
  await expect(page.getByRole("status").filter({hasText:"Проверка покупки прервана"})).toBeVisible();
- expect(writes).toEqual([]);
+ expect(writes).toEqual([]);expect(historyReads).toEqual([]);
  await start.click();
- await expect(page.getByRole("status").filter({hasText:"Узел старой версии"})).toBeVisible();
+ await expect(page.getByRole("status").filter({hasText:"Узел старой версии: нет чтения покупки."})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="old-method";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Узел не поддерживает чтение покупки."})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="malformed";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Зачисление по исходной покупке не подтверждено"})).toBeVisible();
+ expect(writes).toEqual([]);
+ readMode="canonical-missing";await start.click();
+ await expect(page.getByRole("status").filter({hasText:"Узел старой версии."})).toBeVisible();
+ expect(historyReads).toEqual(["old-missing","old-method","malformed","canonical-missing"]);
  expect(writes).toEqual([`/v1/academy/courses/${courseID}/enroll-purchase`]);
 });

@@ -162,7 +162,10 @@ export async function confirmPurchasedEnrollment(order:BankStatus,course:string,
   return enrollment;
  }catch(error){
   if(!current())return null;
-  if((error as {status?:number}|null)?.status!==404)throw error;
+  // An old node or gateway can return an untyped 404 for this route.
+  // Only the canonical Academy absence is proof that a first enrollment may start.
+  const rejection=error as {status?:number;code?:string}|null;
+  if(rejection?.status!==404||rejection.code!=="ACADEMY_NOT_FOUND")throw error;
  }
  const version=await selectVersion();
  if(!current())return null;

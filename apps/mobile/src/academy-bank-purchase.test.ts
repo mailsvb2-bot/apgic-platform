@@ -141,7 +141,7 @@ test("native historical purchase opens exact existing enrollment by GET, first e
   if(path==="/v1/academy/courses")return currentCatalog;
   assert.equal(headers?.["X-Checkout-Identity"],buyer);
   if(method==="POST"){writes++;assert.equal(path,"/v1/academy/courses/"+course+"/enroll-purchase");assert.deepEqual(body,{order_id:order,entitlement_id:paid.entitlement_id,version_id:testVersion});committed=true;return testEnrollment;}
-  if(path.includes("/enroll-purchase?")){if(!committed)throw new AcademyAccessError(404,"not found");return {...testEnrollment,version_id:historyVersion||testVersion};}
+  if(path.includes("/enroll-purchase?")){if(!committed)throw new AcademyAccessError(404,"not found","ACADEMY_NOT_FOUND");return {...testEnrollment,version_id:historyVersion||testVersion};}
   if(path==="/v1/academy/bank/orders"){historyReads++;return {identity_id:buyer,orders:[]};}
   assert.equal(path,"/v1/academy/bank/orders/"+order);return paid;
  };
@@ -158,7 +158,7 @@ test("native historical purchase opens exact existing enrollment by GET, first e
   await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>{if(method==="POST"){attempts++;throw failure;}return request(path,method,body,headers);},order,course,buyer,()=>true));
   assert.equal(attempts,1);
  }
- for(const failure of [new AcademyAccessError(409,"ambiguous"),new AcademyAccessError(403,"foreign"),new Error("network")]){
+ for(const failure of [new AcademyAccessError(409,"ambiguous"),new AcademyAccessError(403,"foreign"),new AcademyAccessError(404,"old read route"),new AcademyAccessError(405,"old method"),new AcademyAccessError(404,"gateway","ROUTE_NOT_FOUND"),new Error("network")]){
   let attempts=0;
   await assert.rejects(openNativePurchasedCourse(async(path,method,body,headers)=>{if(method==="POST")attempts++;if(path.includes("/enroll-purchase?"))throw failure;return request(path,method,body,headers);},order,course,buyer,()=>true));
   assert.equal(attempts,0);
@@ -188,7 +188,7 @@ test("lost committed purchase enrollment response is recovered without another w
  let committed=false,writes=0,reads=0;
  const result=await openNativePurchasedCourse(async(path,method)=>{
   if(method==="POST"){writes++;committed=true;throw Error("lost acknowledged enrollment");}
-  if(path.includes("/enroll-purchase?")){reads++;if(!committed)throw new AcademyAccessError(404,"missing");assert.equal(new URL("http://x"+path).searchParams.get("version_id"),testVersion);return enrollment;}
+  if(path.includes("/enroll-purchase?")){reads++;if(!committed)throw new AcademyAccessError(404,"missing","ACADEMY_NOT_FOUND");assert.equal(new URL("http://x"+path).searchParams.get("version_id"),testVersion);return enrollment;}
   if(path==="/v1/academy/courses")return currentCatalog;
   if(path==="/v1/academy/bank/orders")return {identity_id:buyer,orders:[paid]};
   return paid;
@@ -203,7 +203,7 @@ test("ambiguous purchase cannot fabricate success without exact current readback
   let current=true,writes=0,reads=0;
   const operation=openNativePurchasedCourse(async(path,method)=>{
    if(method==="POST"){writes++;if(mode==="invalidate")current=false;throw Error("lost ACK");}
-   if(path.includes("/enroll-purchase?")){reads++;if(reads===1)throw new AcademyAccessError(404,"missing");if(mode==="foreign")throw new AcademyAccessError(403,"owner changed");if(mode==="missing")throw new AcademyAccessError(404,"not committed");if(mode==="refund")throw new AcademyAccessError(402,"revoked");return {...enrollment,course_id:undefined};}
+   if(path.includes("/enroll-purchase?")){reads++;if(reads===1)throw new AcademyAccessError(404,"missing","ACADEMY_NOT_FOUND");if(mode==="foreign")throw new AcademyAccessError(403,"owner changed");if(mode==="missing")throw new AcademyAccessError(404,"not committed");if(mode==="refund")throw new AcademyAccessError(402,"revoked");return {...enrollment,course_id:undefined};}
    if(path==="/v1/academy/courses")return currentCatalog;
    return path==="/v1/academy/bank/orders"?{identity_id:buyer,orders:[paid]}:paid;
   },order,course,buyer,()=>current);

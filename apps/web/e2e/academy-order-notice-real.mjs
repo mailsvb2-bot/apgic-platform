@@ -50,7 +50,7 @@ const nativePurchaseRequest=cookie=>async(path,method,body,headers,signal)=>{
   assert.equal(headers["X-Checkout-Identity"],fixture.ownerID);assert.deepEqual(body,{order_id:fixture.order,entitlement_id:exact.entitlement_id,version_id:fixture.originalVersion});
  }
  const res=await fetch(api+path,{method,headers:{Cookie:cookie,"Content-Type":"application/json",...headers},cache:"no-store",signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
- const value=await res.json();if(!res.ok)throw Object.assign(Error("Native exact request denied"),{status:res.status});return value;
+ const value=await res.json();if(!res.ok)throw Object.assign(Error("Native exact request denied"),{status:res.status,code:value?.code});return value;
 };
 if(coldNative){
  let reads=0;
