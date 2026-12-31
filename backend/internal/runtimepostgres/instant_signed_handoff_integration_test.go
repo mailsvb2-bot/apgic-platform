@@ -30,6 +30,15 @@ import (
 	"github.com/mailsvb2-bot/apgic-platform/backend/internal/specialist"
 )
 
+// dutyFixtureTimezone leaves the positive test scenario at least two hours
+// before local midnight, without changing production Duty schedule rules.
+func dutyFixtureTimezone(now time.Time) string {
+	if now.UTC().Hour() >= 22 {
+		return "Asia/Tokyo"
+	}
+	return "UTC"
+}
+
 // A signed synthetic provider is confined to this process. No real bank
 // request occurs. The live marketplace, checkout, capture, entitlement,
 // Duty handoff, original paid booking reconnect, and signed HTTP owners are real PostgreSQL.
@@ -122,21 +131,38 @@ func TestInstantSignedCanonicalBookingSurvivesOfferExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
+	policy := specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, policy); err != nil {
+		t.Fatal(err)
+	}
+	// The daily schedule owner must reject the entire 70-minute Duty
+	// horizon when it crosses local midnight, including the failing CI instant.
+	boundary := time.Date(2026, 12, 31, 23, 13, 0, 0, time.UTC)
+	assertDutyWindow := func(at time.Time, want bool) {
+		t.Helper()
+		var allowed bool
+		if e := store.db.QueryRowContext(ctx, `SELECT apgic_duty_schedule_allows($1::uuid,$2)`, specialistIdentityID, at).Scan(&allowed); e != nil || allowed != want {
+			t.Fatalf("Duty window at %s in %s: allowed=%v want=%v err=%v", at, policy.Timezone, allowed, want, e)
+		}
+	}
+	assertDutyWindow(boundary.Add(-2*time.Hour), true)
+	assertDutyWindow(boundary, false)
+	policy.Timezone = "Asia/Tokyo"
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, policy); err != nil {
+		t.Fatal(err)
+	}
+	assertDutyWindow(boundary, true)
+	// Use a single clock reference for the positive signed handoff.
+	nowForSlot := time.Now().UTC()
+	policy.Timezone = dutyFixtureTimezone(nowForSlot)
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, policy); err != nil {
 		t.Fatal(err)
 	}
 	// The canonical slot publisher needs strictly more than 15 minutes
 	// advance notice; R3 readiness opens 15 minutes before the appointment.
 	// Use a real short wait (bounded) between the two legitimate operations.
-	start := time.Now().UTC().Add(15*time.Minute + 10*time.Second).Truncate(time.Second)
+	start := nowForSlot.Add(15*time.Minute + 10*time.Second).Truncate(time.Second)
 	end := start.Add(5 * time.Minute)
-	if end.Day() != start.Day() {
-		end = time.Date(start.Year(), start.Month(), start.Day()+1, 0, 0, 0, 0, time.UTC).Add(-time.Second)
-		if !end.After(start) {
-			start = end.Add(time.Second)
-			end = start.Add(5 * time.Minute)
-		}
-	}
 	source, err := store.AddBookableSlot(specialistIdentityID, offer.ID, start, end)
 	if err != nil {
 		t.Fatal(err)

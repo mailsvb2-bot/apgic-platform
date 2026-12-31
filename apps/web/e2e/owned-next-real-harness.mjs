@@ -80,6 +80,6 @@ export async function startOwnedNext({api,readyPath,prefix="apg-real-web-"}){
   if(childExited)throw childError;
   const bound=proxy.address();
   if(!bound||typeof bound==="string")throw Error("Owned TLS proxy did not bind");
-  return {tlsBase:`https://127.0.0.1:${bound.port}`,close:stop};
+  return {httpBase:origin,tlsBase:`https://127.0.0.1:${bound.port}`,close:stop};
  }catch(error){await stop();throw error;}
 }

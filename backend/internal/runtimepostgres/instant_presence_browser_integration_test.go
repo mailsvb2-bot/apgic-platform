@@ -112,7 +112,7 @@ func TestInstantSignedPresenceNormalBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: "UTC", WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
+	if err = store.SaveSchedulePolicy(ctx, specialistIdentityID, specialist.SchedulePolicy{Timezone: dutyFixtureTimezone(time.Now()), WorkingDays: 127, StartMinute: 0, EndMinute: 1440, MaxMeetings: 100}); err != nil {
 		t.Fatal(err)
 	}
 
