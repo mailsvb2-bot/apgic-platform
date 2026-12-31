@@ -242,6 +242,7 @@ func TestAcademyExactFreeEnrollmentPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", harness)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "APGIC_ACADEMY_FREE_ORIGIN="+server.URL, "APGIC_ACADEMY_FREE_FIXTURE="+string(payload))
 	output, e := cmd.CombinedOutput()
 	if e != nil {
