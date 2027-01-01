@@ -400,6 +400,8 @@ jobs:
           APGIC_PUBLIC_ACADEMY_CATALOG_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_public_catalog_ci?sslmode=disable
           APGIC_LIVE_ORGANIZER_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_public_catalog_ci?sslmode=disable
           APGIC_LIVE_COMMERCIAL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_live_commercial_ci?sslmode=disable
+          APGIC_RUN_REFUND_OPERATOR_BROWSER: '1'
+          APGIC_RUN_LIVE_PURCHASE_BROWSER: '1'
         run: |
           set -euo pipefail
           # Durable synthetic paid registrations and refund evidence are not
@@ -412,7 +414,35 @@ jobs:
           psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_public_catalog_ci TEMPLATE apgic_live_commercial_ci'
           (cd backend && go test ./internal/runtimepostgres -run '^(TestPublicLiveEventCatalogPostgres|TestAcademyPublicCatalogPostgres)$' -count=1 -v)
           (cd backend && go test ./internal/runtimepostgres -run '^TestLiveOrganizerAuthorityJourneyPostgres$' -count=1 -v)
-          (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres|TestVerifiedLiveEventCaptureAndLateRefundPostgres)$' -count=1 -v)
+          (cd backend && go test ./internal/runtimepostgres -run '^(TestLiveCommercialDraftProductIsolationPostgres|TestLiveEventSeatReservationAndCanonicalOrderPostgres|TestVerifiedLiveEventCaptureAndLateRefundPostgres)$' -count=1 -v) | tee "$RUNNER_TEMP/live-commercial-browser.log"
+          grep -q '^--- PASS: TestVerifiedLiveEventCaptureAndLateRefundPostgres ' "$RUNNER_TEMP/live-commercial-browser.log"
+          for width in 390 1440; do
+            for phase in requested confirmed; do
+              grep -q "REAL_WEB_EVENT_REFUND_OPERATOR_OK $phase $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            done
+            grep -q "REAL_WEB_PAID_CALENDAR_OK $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            grep -q "REAL_WEB_SEAT_RESERVE_CANCEL_OK $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            grep -q "REAL_WEB_FREE_EVENT_CANCEL_NOTICE_OK $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            grep -q "REAL_WEB_FREE_CALENDAR_AND_SWITCH_OK $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            grep -q "REAL_WEB_FREE_HISTORY_AND_GRANT_OK $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            for phase in cancel confirmed; do
+              grep -q "REAL_WEB_ORGANIZER_REFUND_OK $phase $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            done
+            for buyer in 0 1 2; do
+              grep -q "REAL_WEB_HISTORY_OK $buyer $width" "$RUNNER_TEMP/live-commercial-browser.log"
+            done
+          done
+          grep -q 'REAL_NATIVE_PAID_CALENDAR_OK' "$RUNNER_TEMP/live-commercial-browser.log"
+          grep -q 'REAL_NATIVE_SEAT_RESERVE_CANCEL_OK' "$RUNNER_TEMP/live-commercial-browser.log"
+          grep -q 'REAL_NATIVE_FREE_EVENT_CANCEL_NOTICE_OK' "$RUNNER_TEMP/live-commercial-browser.log"
+          grep -q 'REAL_NATIVE_FREE_CALENDAR_OK' "$RUNNER_TEMP/live-commercial-browser.log"
+          grep -q 'REAL_NATIVE_FREE_HISTORY_AND_CATALOG_HANDOFF_OK' "$RUNNER_TEMP/live-commercial-browser.log"
+          for buyer in 0 1 2; do
+            grep -q "REAL_NATIVE_HISTORY_OK $buyer" "$RUNNER_TEMP/live-commercial-browser.log"
+          done
+          for phase in cancel confirmed; do
+            grep -q "REAL_NATIVE_ORGANIZER_REFUND_OK $phase" "$RUNNER_TEMP/live-commercial-browser.log"
+          done
       - name: Prove signed organizer history and free registration lifecycle
         shell: bash
         env:
