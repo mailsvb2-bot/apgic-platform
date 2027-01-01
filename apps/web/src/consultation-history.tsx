@@ -3,7 +3,7 @@
 import {useLayoutEffect,useRef,useState} from "react";
 import type {ConsultationTimeline as Timeline} from "../../../packages/contracts/src/generated/apgic-v1";
 import {consultationTimelineFactLabel,consultationTimelineRecoveryLabel,consultationTimelineMessage,consultationTimelineStateLabel,requireConsultationTimeline} from "../../../packages/contracts/src/consultation-timeline";
-import {createConsultationViewAuthority} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,readBoundedConsultationEvidence} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationHistory({bookingID}:{bookingID:string}) {
   const [timeline,setTimeline]=useState<Timeline|null>(null);
@@ -21,17 +21,16 @@ export default function ConsultationHistory({bookingID}:{bookingID:string}) {
     authority.invalidate();const current=authority.capture();
     setTimeline(null);setStatus("CHECKING");
     try{
-      const response=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/timeline`,{
-        credentials:"include",cache:"no-store",headers:{Accept:"application/json"},
-      });
-      if(!current())return;
-      if(response.status===401||response.status===403){setStatus("DENIED");return}
-      if(response.status===404){setStatus("ABSENT");return}
-      if(!response.ok){setStatus("ERROR");return}
-      const payload=requireConsultationTimeline(await response.json(),bookingID);
+      const payload=await readBoundedConsultationEvidence(bookingID,signal=>fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/timeline`,{
+        credentials:"include",cache:"no-store",headers:{Accept:"application/json"},signal,redirect:"error",
+      }),requireConsultationTimeline);
       if(!current())return;
       setTimeline(payload);setStatus("IDLE");
-    }catch{if(current())setStatus("ERROR")}
+    }catch(error){
+      if(!current())return;
+      const code=error instanceof Error?error.message:"";
+      setStatus(code==="CONSULT_SESSION_REQUIRED"?"DENIED":code==="CONSULT_NOT_FOUND"?"ABSENT":"ERROR");
+    }
   }
   return <section className="journey-stage" aria-label="Хронология сеанса">
     <h3>История проведения консультации</h3>

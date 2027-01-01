@@ -41,6 +41,33 @@ test("native reads canonical signed timeline without mutation, validates failure
  }
  await assert.rejects(readConsultationTimeline(config,booking,async()=>({status:200,json:async()=>({...timeline,booking_id:owner})})),/CONSULT_TIMELINE_INVALID/);
 });
+test("stalled native history transport and response body both expire; a fresh read recovers",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const config={baseURL:"https://apg.invalid",sessionCookie:"cookie=test",expectedIdentity:owner};
+ for(const bodyStall of [false,true]){
+  let captured:AbortSignal|undefined,reads=0,bodyReads=0;
+  let release:(value:any)=>void=()=>{};
+  const stalled=new Promise<any>(resolve=>{release=resolve;});
+  const old=readConsultationTimeline(config,booking,async(_url,init)=>{
+   reads++;captured=init.signal;
+   if(bodyStall)return {status:200,json:()=>{bodyReads++;return stalled;}};
+   return stalled;
+  });
+  const denied=assert.rejects(old,/CONSULT_EVIDENCE_TIMEOUT/);
+  await Promise.resolve();
+  t.mock.timers.tick(8000);
+  await denied;
+  assert.equal(reads,1);assert.equal(captured?.aborted,true);
+  assert.equal(bodyReads,bodyStall?1:0);
+  const current=await readConsultationTimeline(config,booking,async()=>({status:200,json:async()=>timeline}));
+  assert.equal(current.booking_id,booking);
+  // A transport that ignores abort can still finish, but the timed-out
+  // promise remains rejected and cannot replace the verified fresh read.
+  release(bodyStall?timeline:{status:200,json:async()=>timeline});
+  await Promise.resolve();
+  await denied;
+ }
+});
 test("late timeline from previous screen cannot be rendered after owner/background invalidation",async()=>{
  const authority=createConsultationViewAuthority();const old=authority.capture();
  const promise=Promise.resolve(requireConsultationTimeline(timeline,booking));

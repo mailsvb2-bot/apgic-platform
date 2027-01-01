@@ -1,6 +1,6 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
-import {requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
+import {readBoundedConsultationEvidence,requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
 import {requireConsultationTimeline} from "../../../packages/contracts/src/consultation-timeline.ts";
 import type { ConsultationTimeline, ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
@@ -9,7 +9,7 @@ export type ConsultationReadiness = ConsultationReadySnapshot;
 export type ConsultationResult = ProviderConsultationResult;
 export type ClientOutcome = ConsultationOutcome;
 type Transport = (url: string, init: {
-  method: string; credentials: "include"; cache: "no-store"; headers: Record<string,string>; body?: string;
+  method: string; credentials: "include"; cache: "no-store"; headers: Record<string,string>; body?: string; signal?:AbortSignal; redirect?:"error";
 }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
 function expectedParticipant(config:ConsultationClientConfig):Record<string,string>{
@@ -70,9 +70,12 @@ export async function readProviderConsultationResult(config: ConsultationClientC
   return requireProviderConsultationResult(v,bookingID);
 }
 export async function readConsultationTimeline(config:ConsultationClientConfig,bookingID:string,
-  request?:Transport):Promise<ConsultationTimeline> {
-  const value=await execute(config,bookingID,"timeline","GET",request);
-  return requireConsultationTimeline(value,bookingID);
+  request:Transport=transportDefault):Promise<ConsultationTimeline> {
+  const url=endpoint(config,bookingID,"timeline");
+  return readBoundedConsultationEvidence(bookingID,signal=>request(url,{
+    method:"GET",credentials:"include",cache:"no-store",redirect:"error",signal,
+    headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})},
+  }),requireConsultationTimeline);
 }
 export async function readClientOutcome(config:ConsultationClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
   const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
