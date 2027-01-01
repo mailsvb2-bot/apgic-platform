@@ -52,7 +52,43 @@ def collect(timeout: float, command: list[str]) -> int:
     return 0
 
 
+
+def reconnect(timeout: float, idb: str, udid: str) -> int:
+    """Refresh only this simulator's idb client association, never the app."""
+    deadline = time.monotonic() + timeout
+    for action in ("disconnect", "connect"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 124
+        try:
+            process = subprocess.Popen(
+                [idb, action, udid], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+        except OSError:
+            return 1
+        try:
+            # Give the reconnect a chance even if the stale disconnect hangs.
+            status = process.wait(timeout=remaining / 2 if action == "disconnect" else remaining)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=2)
+            status = 124
+        if action == "connect":
+            print(f"iOS AXBridge scoped reconnect status {status}", file=sys.stderr)
+            return 0 if status == 0 else 1
+    return 1
+
+
 def main() -> int:
+    if len(sys.argv) == 5 and sys.argv[1] == "--reconnect":
+        timeout = float(sys.argv[2])
+        if not 0 < timeout <= 15:
+            raise ValueError("expected bounded AXBridge reconnect timeout")
+        return reconnect(timeout, sys.argv[3], sys.argv[4])
     timeout = float(sys.argv[1])
     if not 0 < timeout <= 15:
         raise ValueError("expected bounded AXBridge timeout (0 < timeout <= 15 seconds)")

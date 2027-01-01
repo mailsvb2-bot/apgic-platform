@@ -63,6 +63,7 @@ launch_registered_app() {
 mock_idb() {
   local reason=REMOTE_CONFIG_APPLIED status=PASS
   if [[ "$PHASE" == LAST_KNOWN_SAFE ]]; then reason=REMOTE_CONFIG_FETCH_FAILED; fi
+  if [[ "$MODE" == no-ax && "$PHASE" == LAST_KNOWN_SAFE ]]; then return 1; fi
   if [[ "$MODE" == mixed && "$PHASE" == LAST_KNOWN_SAFE ]]; then status=RUNNING; fi
   printf '[{"AXLabel":"remote-config-e2e:%s"},{"AXLabel":"remote-config-source:%s"},{"AXLabel":"remote-config-reason:%s"},{"AXLabel":"remote-config-capability:REALTIME_CONSULTATION:DISABLED"}]' "$status" "$PHASE" "$reason"
 }
@@ -86,6 +87,13 @@ ax_snapshot() { mock_idb >"$1"; }
         result = self.run_ios('mixed')
         self.assertEqual(result.returncode, 92, result.stderr)
         self.assertIn('did not preserve last-known-safe', result.stderr)
+
+    def test_missing_ax_evidence_is_not_a_product_cache_verdict_or_pass(self):
+        result = self.run_ios('no-ax')
+        self.assertEqual(result.returncode, 92, result.stderr)
+        self.assertIn('no fresh AXBridge observation after restart', result.stderr)
+        self.assertNotIn('did not preserve last-known-safe', result.stderr)
+        self.assertNotIn('restart last-known-safe: PASS', result.stdout)
 
     def test_real_launch_crash_cannot_be_accepted(self):
         result = self.run_ios('crash')

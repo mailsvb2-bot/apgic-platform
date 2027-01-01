@@ -45,7 +45,16 @@ try{
    await reservations.getByRole("button",{name:"Проверить резервы"}).click();
    let releaseWrite,enteredWrite;
    const pendingWrite=new Promise(resolve=>{enteredWrite=resolve;}),writeGate=new Promise(resolve=>{releaseWrite=resolve;});
-   await p.route("**/v1/client/reservations/"+f.hold+"/withdrawal",async route=>{enteredWrite();await writeGate;await route.continue();});
+   let receiptReads=0;
+    await p.route("**/v1/client/reservations/"+f.hold+"/withdrawal*",async route=>{
+     if(route.request().method()==="POST"){
+      enteredWrite();await writeGate;
+      if(width===390){const committed=await route.fetch();assert.ok(committed.ok());await route.abort("failed");return;}
+      await route.continue();return;
+     }
+     if(width===390&&++receiptReads===1){const receipt=await route.fetch();assert.ok(receipt.ok());await route.abort("failed");return;}
+     await route.continue();
+    });
    try{
     await reservations.getByRole("button",{name:"Снять неоплаченный резерв"}).click();
     await pendingWrite;
@@ -56,7 +65,15 @@ try{
     assert.equal(await p.getByRole("button",{name:"Проверить актуальный статус"}).isDisabled(),true);
     assert.equal(await reservations.getByRole("button",{name:/Проверить резервы|Проверяем/}).isDisabled(),true);
    }finally{releaseWrite();}
+   if(width===390){
+    await reservations.getByRole("button",{name:"Проверить то же снятие резерва",exact:true}).waitFor();
+    assert.equal(await p.getByRole("button",{name:"Проверить актуальный статус"}).isDisabled(),true);
+    assert.equal(await reservations.getByRole("button",{name:"Снять неоплаченный резерв"}).count(),0);
+    await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await reservations.getByRole("button",{name:"Проверить то же снятие резерва",exact:true}).click();
+   }
    await p.getByRole("heading",{name:"Запись отменена"}).waitFor();
+   if(width===390)assert.equal(receiptReads,2);
    assert.equal((await readOwnedBookingStatus(session,f.booking)).state,"CANCELLED");
    assert.deepEqual(writes,[["POST","/v1/client/reservations/"+f.hold+"/withdrawal"]]);
    await earlier.bringToFront();

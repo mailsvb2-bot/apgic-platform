@@ -31,19 +31,20 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
   const [order, setOrder] = useState<OrderStatus | null>(null);
   const [orderStatus, setOrderStatus] = useState<"CHECKING" | "VERIFIED" | "NO_CHECKOUT" | "UNAVAILABLE">("CHECKING");
   const [withdrawing, setWithdrawing] = useState(false);
-  const lifecycle = useRef<{ refresh: () => void; startWithdrawal: () => (() => void) | null } | null>(null);
+  const [withdrawalUnknown, setWithdrawalUnknown] = useState(false);
+  const lifecycle = useRef<{ refresh: () => void; startWithdrawal: () => ((unresolved:boolean) => void) | null } | null>(null);
 
   useEffect(() => {
     let active = true;
     let lastBookingState: BookingState | null = null;
-    let withdrawalPending = false, refreshPending = false;
+    let withdrawalPending = false, withdrawalUnresolved = false, refreshPending = false;
     const controller = new AbortController();
     const clear = () => {
-      setStatus("CHECKING"); setView(null); setOrder(null); setOrderStatus("CHECKING"); setWithdrawing(false);
+      setStatus("CHECKING"); setView(null); setOrder(null); setOrderStatus("CHECKING"); setWithdrawing(false); setWithdrawalUnknown(false);
     };
     const refresh = (sessionChanged = false) => {
       if (!active) return;
-      if (withdrawalPending && !sessionChanged) { refreshPending = true; return; }
+      if ((withdrawalPending || withdrawalUnresolved) && !sessionChanged) { refreshPending = true; return; }
       // Invalidate the current reads synchronously, before React's next effect.
       active = false; controller.abort(); clear(); setRetry(value => value + 1);
     };
@@ -51,11 +52,13 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
       refresh: () => refresh(),
       startWithdrawal: () => {
         if (!active || withdrawalPending) return null;
-        withdrawalPending = true; setWithdrawing(true);
-        return () => {
+        withdrawalPending = true; setWithdrawing(true); setWithdrawalUnknown(false);
+        return (unresolved: boolean) => {
           if (!active) return;
-          withdrawalPending = false; setWithdrawing(false);
-          if (refreshPending) refresh();
+          withdrawalPending = false; withdrawalUnresolved = unresolved;
+          setWithdrawing(false); setWithdrawalUnknown(unresolved);
+          // Do not unmount the exact readback owner while its receipt is unknown.
+          if (refreshPending && !unresolved) refresh();
         };
       },
     };
@@ -197,7 +200,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
         </section>
       ) : null}
       <button type="button" onClick={() => visibleLifecycle?.refresh()}
-        disabled={status === "CHECKING" || withdrawing}>Проверить актуальный статус</button>
+        disabled={status === "CHECKING" || withdrawing || withdrawalUnknown}>Проверить актуальный статус</button>
       <p><a href="/">Вернуться на главную</a></p>
     </main>
   );

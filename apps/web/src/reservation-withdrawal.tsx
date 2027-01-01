@@ -1,12 +1,16 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {readReservations,readReservationPage,beginReservationWithdrawal,confirmReservationWithdrawal,withdrawalDefinitivelyRejected,reservationLine,type ReservationWithdrawal,type ReservationWithdrawalAttempt,type ReservationRequest} from "../../../packages/contracts/src/reservation-withdrawal";
-export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onChanged,onMutationStart,disabled=false}:{holdID?:string;expectedIdentity?:string;onChanged?:(item:ReservationWithdrawal)=>void;onMutationStart?:()=> (()=>void)|null;disabled?:boolean}){
+export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onChanged,onMutationStart,disabled=false}:{holdID?:string;expectedIdentity?:string;onChanged?:(item:ReservationWithdrawal)=>void;onMutationStart?:()=> ((unresolved:boolean)=>void)|null;disabled?:boolean}){
  const [rows,setRows]=useState<ReservationWithdrawal[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[next,setNext]=useState(""),[incomplete,setIncomplete]=useState(false);
  const generation=useRef(0),lock=useRef(false),pending=useRef<ReservationWithdrawalAttempt|null>(null);
  const [awaiting,setAwaiting]=useState(false);
  const setAttempt=(value:ReservationWithdrawalAttempt|null)=>{pending.current=value;setAwaiting(!!value)};
- useEffect(()=>{const clear=(scopeChanged=false)=>{generation.current++;lock.current=false;if(scopeChanged)setAttempt(null);setRows(null);setNext("");setIncomplete(false);setBusy(false);setError(pending.current?"Снятие резерва не подтверждено. Проверьте то же действие без повторной отправки.":"")};
+ useEffect(()=>{const clear=(scopeChanged=false)=>{
+   // A focus/visibility change is not a new identity or a completed mutation.
+   // Keep the exact owner attempt fenced until its request settles.
+   if(!scopeChanged&&lock.current&&pending.current){setRows(null);setNext("");setIncomplete(false);return}
+   generation.current++;lock.current=false;if(scopeChanged)setAttempt(null);setRows(null);setNext("");setIncomplete(false);setBusy(false);setError(pending.current?"Снятие резерва не подтверждено. Проверьте то же действие без повторной отправки.":"")};
   const reset=()=>clear(true),conceal=()=>clear();
   reset();window.addEventListener("apgic:client-session-established",reset);window.addEventListener("pagehide",reset);window.addEventListener("focus",conceal);
   const visibility=()=>{if(document.visibilityState!=="visible")conceal()};document.addEventListener("visibilitychange",visibility);
@@ -16,7 +20,7 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
   if(disabled||lock.current||document.visibilityState!=="visible")return;
   const previous=pending.current;
   if((recover||abandon)?!previous:!!previous)return;
-  const mutation=item||recover;
+  const mutation=item||recover||abandon;
   const settled=mutation&&onMutationStart?onMutationStart():undefined;
   if(mutation&&onMutationStart&&!settled)return;
   if(abandon)setAttempt(null);
@@ -33,7 +37,7 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
     const attempt=item?await beginReservationWithdrawal(request,item,current):previous!;
     if(!current())return;setAttempt(attempt);
     const result=await confirmReservationWithdrawal(request,attempt,current);
-    if(!current())return;setAttempt(null);setRows([result]);onChanged?.(result);
+    if(!current())return;setAttempt(null);if(document.visibilityState==="visible")setRows([result]);onChanged?.(result);
    }
    else if(holdID){const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
    else{const page=await readReservationPage(request,expectedIdentity,after);if(current()){setRows(page.items);setNext(page.nextCursor);setIncomplete(!page.complete&&!page.nextCursor)}}
@@ -41,10 +45,10 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
    if(item&&withdrawalDefinitivelyRejected(cause))setAttempt(null);
    setError(pending.current?"Снятие резерва не подтверждено. Проверьте то же действие без повторной отправки.":"Не удалось подтвердить состояние. Проверьте резерв заново.");
   }}
-  finally{if(current()){lock.current=false;setBusy(false)}settled?.()}
+  finally{if(current()){lock.current=false;setBusy(false)}settled?.(current()&&pending.current!==null)}
  };
  return <section aria-label="Управление резервом консультации"><h3>{holdID?"Управление резервом":"Мои резервы консультаций"}</h3>
-  {!awaiting?<button type="button" disabled={disabled||busy} onClick={()=>void run()}>{busy?"Проверяем…":"Проверить резервы"}</button>:<>
+  {(!awaiting||busy)?<button type="button" disabled={disabled||busy||awaiting} onClick={()=>void run()}>{busy?"Проверяем…":"Проверить резервы"}</button>:<>
    <button type="button" disabled={disabled||busy} onClick={()=>void run(undefined,undefined,true)}>Проверить то же снятие резерва</button>
    <button type="button" disabled={disabled||busy} onClick={()=>void run(undefined,undefined,false,true)}>Вернуться к текущим резервам без повтора</button>
   </>}
