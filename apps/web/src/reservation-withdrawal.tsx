@@ -1,7 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {readReservations,readReservationPage,withdrawReservation,reservationLine,type ReservationWithdrawal,type ReservationRequest} from "../../../packages/contracts/src/reservation-withdrawal";
-export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onChanged,disabled=false}:{holdID?:string;expectedIdentity?:string;onChanged?:(item:ReservationWithdrawal)=>void;disabled?:boolean}){
+export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onChanged,onMutationStart,disabled=false}:{holdID?:string;expectedIdentity?:string;onChanged?:(item:ReservationWithdrawal)=>void;onMutationStart?:()=> (()=>void)|null;disabled?:boolean}){
  const [rows,setRows]=useState<ReservationWithdrawal[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[next,setNext]=useState(""),[incomplete,setIncomplete]=useState(false);
  const generation=useRef(0),lock=useRef(false);
  useEffect(()=>{const clear=()=>{generation.current++;lock.current=false;setRows(null);setNext("");setIncomplete(false);setBusy(false);setError("")};
@@ -10,7 +10,10 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
   return()=>{generation.current++;window.removeEventListener("apgic:client-session-established",clear);window.removeEventListener("pagehide",clear);window.removeEventListener("focus",clear);document.removeEventListener("visibilitychange",visibility)};
  },[holdID,expectedIdentity]);
  const run=async(item?:ReservationWithdrawal,after?:string)=>{
-  if(disabled||lock.current)return;lock.current=true;setBusy(true);setError("");setRows(null);setNext("");setIncomplete(false);
+  if(disabled||lock.current)return;
+  const settled=item&&onMutationStart?onMutationStart():undefined;
+  if(item&&onMutationStart&&!settled)return;
+  lock.current=true;setBusy(true);setError("");setRows(null);setNext("");setIncomplete(false);
   const epoch=generation.current,current=()=>epoch===generation.current;
   const request:ReservationRequest=async(path,init)=>{
    if(!current())throw Error("SESSION_CHANGED");const controller=new AbortController();let timeout:ReturnType<typeof setTimeout>|undefined;
@@ -22,7 +25,7 @@ export default function ReservationWithdrawalPanel({holdID,expectedIdentity,onCh
    else if(holdID){const fresh=await readReservations(request,holdID,expectedIdentity);if(current())setRows(fresh)}
    else{const page=await readReservationPage(request,expectedIdentity,after);if(current()){setRows(page.items);setNext(page.nextCursor);setIncomplete(!page.complete&&!page.nextCursor)}}
   }catch{if(current())setError("Не удалось подтвердить состояние. Проверьте резерв заново.")}
-  finally{if(current()){lock.current=false;setBusy(false)}}
+  finally{if(current()){lock.current=false;setBusy(false)}settled?.()}
  };
  return <section aria-label="Управление резервом консультации"><h3>{holdID?"Управление резервом":"Мои резервы консультаций"}</h3>
   <button type="button" disabled={disabled||busy} onClick={()=>void run()}>{busy?"Проверяем…":"Проверить резервы"}</button>

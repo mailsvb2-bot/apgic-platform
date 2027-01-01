@@ -16,8 +16,8 @@ try{
   try{
    const split=f.owner.indexOf("=");await c.addCookies([{name:f.owner.slice(0,split),value:f.owner.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);
    await c.route("**/*",route=>new URL(route.request().url()).origin===tlsBase?route.continue():route.abort());
-   const p=await c.newPage();p.setDefaultTimeout(15000);const writes=[];
-   p.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/v1/")&&r.method()!=="GET")writes.push([r.method(),new URL(r.url()).pathname]);});
+   const p=await c.newPage();p.setDefaultTimeout(15000);const writes=[];let detailReads=0;
+   p.on("request",r=>{const path=new URL(r.url()).pathname;if(path.startsWith("/v1/")&&r.method()!=="GET")writes.push([r.method(),path]);if(path==="/v1/bookings/"+f.booking&&r.method()==="GET")detailReads++;});
    await p.goto(tlsBase+"/?resume_hold="+f.hold);
    const startOptions=p.waitForResponse(r=>new URL(r.url()).pathname==="/v1/slot-holds/"+f.hold+"/checkout-options");
    await p.getByRole("button",{name:"Продолжить оформление и оплату"}).click();
@@ -33,12 +33,45 @@ try{
    assert.equal(await p.locator(".payment-options button").count(),0);
    await link.click();await p.getByRole("heading",{name:"Время временно удерживается"}).waitFor();
    await p.getByText("Заказ на оплату ещё не создан либо недоступен. Подтверждения списания нет.",{exact:true}).waitFor();
+   // The owner also has the same booking open in a second tab (an ordinary
+   // return to an earlier browser tab after changing the appointment).
+   const earlier=await c.newPage();earlier.setDefaultTimeout(15000);
+   const earlierWrites=[];earlier.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/v1/")&&r.method()!=="GET")earlierWrites.push(r.method());});
+   await earlier.goto(tlsBase+"/bookings/"+f.booking);
+   await earlier.getByRole("heading",{name:"Время временно удерживается"}).waitFor();
+   await earlier.getByText("Заказ на оплату ещё не создан либо недоступен. Подтверждения списания нет.",{exact:true}).waitFor();
+   await p.bringToFront();
    const reservations=p.getByRole("region",{name:"Управление резервом консультации"});
    await reservations.getByRole("button",{name:"Проверить резервы"}).click();
-   await reservations.getByRole("button",{name:"Снять неоплаченный резерв"}).click();
+   let releaseWrite,enteredWrite;
+   const pendingWrite=new Promise(resolve=>{enteredWrite=resolve;}),writeGate=new Promise(resolve=>{releaseWrite=resolve;});
+   await p.route("**/v1/client/reservations/"+f.hold+"/withdrawal",async route=>{enteredWrite();await writeGate;await route.continue();});
+   try{
+    await reservations.getByRole("button",{name:"Снять неоплаченный резерв"}).click();
+    await pendingWrite;
+    const readsBeforeFocus=detailReads;
+    await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(detailReads,readsBeforeFocus,"do not read old pre-commit state during withdrawal");
+    assert.equal(await p.getByRole("button",{name:"Проверить актуальный статус"}).isDisabled(),true);
+    assert.equal(await reservations.getByRole("button",{name:/Проверить резервы|Проверяем/}).isDisabled(),true);
+   }finally{releaseWrite();}
    await p.getByRole("heading",{name:"Запись отменена"}).waitFor();
    assert.equal((await readOwnedBookingStatus(session,f.booking)).state,"CANCELLED");
    assert.deepEqual(writes,[["POST","/v1/client/reservations/"+f.hold+"/withdrawal"]]);
+   await earlier.bringToFront();
+   await earlier.evaluate(()=>window.dispatchEvent(new Event("focus")));
+   await earlier.getByRole("heading",{name:"Запись отменена"}).waitFor({timeout:5000});
+   assert.equal(await earlier.getByRole("heading",{name:"Время временно удерживается"}).count(),0);
+   assert.equal(await earlier.getByRole("region",{name:"Управление резервом консультации"}).count(),0);
+   assert.deepEqual(earlierWrites,[]);
+   const renewed=earlier.waitForResponse(r=>new URL(r.url()).pathname==="/v1/bookings/"+f.booking&&r.request().method()==="GET");
+   await earlier.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+   assert.ok((await renewed).ok());
+   await earlier.getByRole("heading",{name:"Запись отменена"}).waitFor();
+   assert.deepEqual(earlierWrites,[]);
+   console.log("REAL_WEB_BOOKING_DETAIL_RETURN_REFRESH_OK",width);
+   await earlier.close();
    console.log("REAL_WEB_ACTIVE_BOOKING_DETAIL_HANDOFF_OK",width);
   }finally{await c.close()}
  }}finally{await browser.close()}

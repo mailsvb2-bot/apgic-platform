@@ -5,6 +5,30 @@ const bookingStates = new Set(['HELD','PENDING_PAYMENT','CONFIRMED','CANCELLED',
 const consultationStates = new Set(['SCHEDULED','READY','IN_PROGRESS','RECOVERING','TECHNICAL_FAILURE','COMPLETED']);
 const timestamp = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
+/** Bound a read-only consultation evidence request including the response body.
+ * The deadline rejects even on native transports that do not honor abort.
+ * No write, automatic retry or fallback evidence belongs to this helper. */
+export async function readBoundedConsultationEvidence<T>(
+  bookingID:string, request:(signal:AbortSignal)=>Promise<{status:number;json():Promise<unknown>}>,
+  requireValue:(value:unknown,bookingID:string)=>T,
+):Promise<T>{
+  if(!validConsultationBookingID(bookingID))throw Error("CONSULT_BOOKING_ID_INVALID");
+  const controller=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    return await Promise.race([
+      (async()=>{
+        const response=await request(controller.signal);
+        if(response.status===401||response.status===403)throw Error("CONSULT_SESSION_REQUIRED");
+        if(response.status===404)throw Error("CONSULT_NOT_FOUND");
+        if(response.status<200||response.status>=300)throw Error("CONSULT_UNAVAILABLE");
+        return requireValue(await response.json(),bookingID);
+      })(),
+      new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error("CONSULT_EVIDENCE_TIMEOUT"));},8000);}),
+    ]);
+  }finally{if(timer!==undefined)clearTimeout(timer);}
+}
+
 export function validConsultationBookingID(value: string): boolean { return bookingIDPattern.test(value); }
 export function requireConsultationReadiness(data: unknown, id: string): ConsultationReadySnapshot {
   const r = data as Partial<ConsultationReadySnapshot> | null;
