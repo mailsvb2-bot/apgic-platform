@@ -212,3 +212,23 @@ test("private outcome stalled read, precondition and committed write expire; onl
  const recorded=await submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>result,async(value)=>{writes++;assert.deepEqual(value,draft);return {...committed,idempotent:true};});
  assert.equal(recorded?.idempotent,true);assert.equal(writes,2);
 });
+
+test("canonical native readiness and result reads bound both response headers and body and permit a fresh explicit read",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const completed={booking_id:id,state:"COMPLETED",provider_instance_id:"provider",completion_evidence_ref:"signed-completed"};
+ for(const [reader,payload] of [[readConsultationReadiness,ready],[readProviderConsultationResult,completed]] as const){
+  for(const body of [false,true]){
+   let captured:AbortSignal|undefined,reads=0;
+   const pending=reader(cfg,id,async(_,init)=>{
+    captured=init.signal;reads++;assert.equal(init.redirect,"error");
+    if(body)return {status:200,json:()=>new Promise(()=>{})};
+    return new Promise(()=>{});
+   });
+   const rejected=assert.rejects(pending,/CONSULT_EVIDENCE_TIMEOUT/);
+   await Promise.resolve();t.mock.timers.tick(8000);
+   await rejected;assert.equal(captured?.aborted,true);assert.equal(reads,1);
+   const fresh=await reader(cfg,id,async()=>({status:200,json:async()=>payload}));assert.equal(fresh.booking_id,id);
+  }
+ }
+ await assert.rejects(readProviderConsultationResult(cfg,id,async()=>({status:200,json:async()=>({...completed,state:"SCHEDULED",completion_evidence_ref:17})})),/CONSULT_RESULT_INVALID/);
+});

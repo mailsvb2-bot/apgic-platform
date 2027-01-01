@@ -94,6 +94,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         if (!active || !current()) return;
         if (ownedBookingID && ready.role !== expectedRole) throw new Error("CONSULT_NOT_FOUND");
         setReadiness(ready);
+        setStatus(previous=>previous==="Не удалось проверить запись. Повторите запрос."?"":previous);
         if(pendingReady.current&&consultationOwnReadinessConfirmed(ready,pendingReady.current)){pendingReady.current=null;setStatus(consultationReadinessMessage(ready));}
         // Never synthesize completed from the booking's state or a timeout.
         try {

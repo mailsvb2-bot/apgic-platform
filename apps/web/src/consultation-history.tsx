@@ -32,7 +32,7 @@ export default function ConsultationHistory({bookingID}:{bookingID:string}) {
       setStatus(code==="CONSULT_SESSION_REQUIRED"?"DENIED":code==="CONSULT_NOT_FOUND"?"ABSENT":"ERROR");
     }
   }
-  return <section className="journey-stage" aria-label="Хронология сеанса">
+  return <section id="consultation-history" className="journey-stage" aria-label="Хронология сеанса">
     <h3>История проведения консультации</h3>
     <p>Подтверждённые сервером факты проведения и восстановления связи. Браузер не устанавливает итог самостоятельно.</p>
     <button type="button" disabled={status==="CHECKING"} onClick={()=>void refresh()}>

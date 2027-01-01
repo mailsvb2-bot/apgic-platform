@@ -104,6 +104,46 @@ try{
    await p.getByRole("button",{name:"Создать черновик продукта",exact:true}).click();
    const saved=await productResponse;assert.equal(saved.status(),201);assert.equal(saved.request().headers()["x-organization-identity"],identity);assert.equal((await saved.json()).status,"DRAFT");
    await p.getByText("Synthetic browser draft "+width,{exact:true}).waitFor();
+   // An owner who already has a product must be able to create a second
+   // organization without a new account. All writes use the same signed identity.
+   const secondName="Synthetic second organization "+width;
+   await p.getByLabel("Название организации").fill(secondName,{timeout:5000});
+   const secondResponse=p.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/v1/organizations/workspace-v1");
+   await p.getByRole("button",{name:"Создать организацию",exact:true}).click();
+   const secondCreated=await secondResponse;assert.equal(secondCreated.status(),201);assert.equal(secondCreated.request().headers()["x-organization-identity"],identity);assert.equal(secondCreated.headers()["x-organization-identity"],identity);
+   const secondID=(await secondCreated.json()).id;assert.notEqual(secondID,orgID);
+   await p.getByRole("heading",{name:secondName,exact:true}).waitFor();
+   const selector=p.getByLabel("Текущая организация");assert.equal(await selector.inputValue(),secondID);
+   await p.getByText("Продуктов пока нет.",{exact:true}).waitFor();assert.equal(await p.getByText("Synthetic browser draft "+width,{exact:true}).count(),0);
+   await selector.selectOption(orgID);await p.getByText("Synthetic browser draft "+width,{exact:true}).waitFor();
+   await p.reload();await selector.waitFor();await selector.selectOption(secondID);await p.getByRole("heading",{name:secondName,exact:true}).waitFor();
+   await p.getByText("Продуктов пока нет.",{exact:true}).waitFor();
+   assert.equal(await p.getByLabel("Название организации").inputValue(),"");
+   const exactOrganizations=await p.evaluate(async owner=>{
+    const response=await fetch("/v1/organizations/workspace-v1",{cache:"no-store",headers:{"X-Organization-Identity":owner}});
+    return {status:response.status,owner:response.headers.get("X-Organization-Identity"),data:await response.json()};
+   },identity);
+   assert.equal(exactOrganizations.status,200);assert.equal(exactOrganizations.owner,identity);
+   assert.deepEqual(exactOrganizations.data.organizations.map(o=>o.id).sort(),[orgID,secondID].sort());
+   // An uncertain response must not make another organization implicitly or
+   // leave the form enabled until the canonical signed list is recovered.
+   const thirdName="Synthetic uncertain organization "+width;let thirdID,thirdPosts=0;
+   await p.route("**/v1/organizations/workspace-v1",async route=>{
+    if(route.request().method()!=="POST")return route.continue();
+    thirdPosts++;const response=await route.fetch();assert.equal(response.status(),201);
+    assert.equal(response.headers()["x-organization-identity"],identity);thirdID=(await response.json()).id;await route.abort("failed");
+   });
+   await p.getByLabel("Название организации").fill(thirdName);
+   await p.getByRole("button",{name:"Создать организацию",exact:true}).click();
+   await p.getByText(/Создание организации не подтверждено/).waitFor();
+   assert.equal(await p.getByRole("button",{name:"Создать организацию",exact:true}).isEnabled(),false);
+   await p.getByRole("button",{name:"Повторить загрузку организаций"}).click();
+   await selector.locator("option").filter({hasText:thirdName}).waitFor({state:"attached"});
+   await selector.selectOption(thirdID);await p.getByRole("heading",{name:thirdName,exact:true}).waitFor();
+   await p.getByText("Продуктов пока нет.",{exact:true}).waitFor();
+   assert.equal(thirdPosts,1);assert.equal(await selector.locator("option").count(),3);
+   assert.equal(await p.getByLabel("Название организации").inputValue(),"");
+   console.log("REAL_WEB_ORGANIZATION_MULTIPLE_OWNED_OK",width);
    console.log("REAL_WEB_ORGANIZATION_BOOTSTRAP_DRAFT_OK",width);
   });
   console.log("REAL_WEB_ORGANIZATION_WORKSPACE_SCOPE_OK",width);
