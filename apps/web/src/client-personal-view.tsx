@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {
-  personalDateTime,personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  personalDateTime,personalBookingLabel,personalConsultationLabel,consultationPurchaseSummary,personalProgressLabel,reconcilePersonalPreferences,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,type ConfirmedPersonalCheckIn,
   type ClientPersonalBooking,type ClientPersonalView,type ClientPersonalPreferences,
 } from "../../../packages/contracts/src/client-personal";
@@ -218,8 +218,7 @@ export default function ClientPersonalView(){
     try{
       const actual=await saveClientPersonalPreferences(data.identity_id,data.preferences,draft);
       if(current!==epoch.current)return;
-      setData(previous=>previous?.identity_id===data.identity_id?
-        {...previous,preferences:actual}:previous);
+      setData(previous=>previous?reconcilePersonalPreferences(previous,data.identity_id,actual):previous);
       setDraft(actual);
     }catch(e){
       if(current===epoch.current){
@@ -295,16 +294,16 @@ export default function ClientPersonalView(){
         <h2 id="personal-profile">Персональные настройки</h2>
         <form className="personal-preferences" onSubmit={e=>void save(e)}>
           <label>Как к вам обращаться
-            <input maxLength={80} autoComplete="nickname" value={draft?.display_name??""}
+            <input maxLength={80} autoComplete="nickname" disabled={saving} value={draft?.display_name??""}
               onChange={e=>setDraft(p=>p?{...p,display_name:e.target.value}:p)}/>
           </label>
           <label>Язык
-            <select value={draft?.locale??"ru"} onChange={e=>setDraft(p=>p?{...p,locale:e.target.value as "ru"|"en"}:p)}>
+            <select disabled={saving} value={draft?.locale??"ru"} onChange={e=>setDraft(p=>p?{...p,locale:e.target.value as "ru"|"en"}:p)}>
               <option value="ru">Русский</option><option value="en">English</option>
             </select>
           </label>
           <label>Часовой пояс
-            <select value={draft?.time_zone??"Europe/Moscow"} onChange={e=>setDraft(p=>p?{...p,time_zone:e.target.value}:p)}>
+            <select disabled={saving} value={draft?.time_zone??"Europe/Moscow"} onChange={e=>setDraft(p=>p?{...p,time_zone:e.target.value}:p)}>
               {Array.from(new Set(["Europe/Moscow","Europe/Amsterdam","Asia/Yekaterinburg","Asia/Novosibirsk","Asia/Vladivostok","UTC",draft?.time_zone].filter((x):x is string=>Boolean(x)))).map(zone=><option key={zone} value={zone}>{zone}</option>)}
             </select>
           </label>

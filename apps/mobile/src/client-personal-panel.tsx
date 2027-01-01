@@ -20,7 +20,7 @@ import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-pa
 import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalHistoryPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalDateTime,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  parseClientPersonalView,personalDateTime,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalPreferences,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
@@ -180,14 +180,16 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const save=async()=>{
-    if(status!=="ready"||!view||!editing||busy||mutationInFlight.current)return;
+    if(status!=="ready"||!view||!editing||busy||pagingInFlight.current||mutationInFlight.current)return;
     mutationInFlight.current=true;
-    const generation=epoch.current;
+    const generation=epoch.current,identity=view.identity_id;
     setBusy(true);setMessage("");
     try{
-      await saveConfirmedPersonalPreferences((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),view.identity_id,view.preferences,editing);
+      const actual=await saveConfirmedPersonalPreferences((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),identity,view.preferences,editing);
       if(generation!==epoch.current)return;
-      await load();
+      setView(previous=>previous?reconcilePersonalPreferences(previous,identity,actual):previous);
+      setEditing(actual);
+      setMessage("Ваше имя подтверждено сервером.");
     }catch(cause){if(generation===epoch.current){
       if(cause instanceof PersonalMutationError&&(cause.reason==="SESSION"||cause.reason==="STALE")){await load();setMessage("Аккаунт или настройки изменились. Проверьте актуальные данные.");}
       else setMessage("Не удалось подтвердить сохранение. Обновите кабинет перед повтором.");
@@ -289,10 +291,10 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <NativePurchasedEntitlementsPanel key={view.identity_id+":free-live-event-registrations"} kind="free-live-event-registrations" baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <ClientDeletionRequest key={`client-deletion:${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
-        maxLength={80} value={editing?.display_name??""}
+        maxLength={80} editable={!busy&&!paging} value={editing?.display_name??""}
         onChangeText={value=>setEditing(p=>p?{...p,display_name:value}:p)}
         style={{borderWidth:1,padding:12,borderRadius:8}}/>
-      <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void save()} style={{padding:12,borderWidth:1,borderRadius:8,minHeight:48}}>
+      <Pressable accessibilityRole="button" disabled={busy||paging} onPress={()=>void save()} style={{padding:12,borderWidth:1,borderRadius:8,minHeight:48}}>
         <Text>{busy?"Сохраняем…":"Сохранить имя"}</Text>
       </Pressable>
     </>:null}
