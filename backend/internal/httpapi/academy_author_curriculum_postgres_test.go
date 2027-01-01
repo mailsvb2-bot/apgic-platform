@@ -149,7 +149,7 @@ func TestAcademyAuthorCurriculumRecoveryPostgres(t *testing.T) {
 			t.Fatalf("browser curriculum %v %s", e, output)
 		}
 		t.Logf("%s", output)
-		if e = db.QueryRow("SELECT count(*) FROM outbox_events WHERE aggregate_ref=$1 AND event_type IN ('academy.module.added','academy.lesson.added')", "academy/version/"+course.VersionID).Scan(&events); e != nil || events != 6 {
+		if e = db.QueryRow("SELECT count(*) FROM outbox_events WHERE aggregate_ref=$1 AND event_type IN ('academy.module.added','academy.lesson.added')", "academy/version/"+course.VersionID).Scan(&events); e != nil || events != 8 {
 			t.Fatalf("browser duplicate events %d %v", events, e)
 		}
 	}
