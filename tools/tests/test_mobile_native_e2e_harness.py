@@ -496,7 +496,11 @@ class MobileNativeE2EHarnessTest(unittest.TestCase):
         self.assertIn("android-device-matrix.json", android_script)
 
         self.assertIn("assert_accessibility_runtime() {", ios_script)
-        self.assertIn("--api axbridge", ios_script)
+        self.assertIn('ax_snapshot "$target"', ios_script)
+        self.assertIn('python3 "$ROOT/tools/ios_native_ax_probe.py"', ios_script)
+        ios_probe = self._read("ios_native_ax_probe.py")
+        self.assertIn('"ui", "describe-all", "--udid"', ios_probe)
+        self.assertIn('"--api", "axbridge", "--json", "--nested"', ios_probe)
         self.assertIn("content_size accessibility-extra-extra-large", ios_script)
         self.assertIn("ios-accessibility-large-text.json", ios_script)
 

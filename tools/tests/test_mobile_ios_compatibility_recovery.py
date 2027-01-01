@@ -70,9 +70,10 @@ mock_idb() {
   fi
   printf '%s\n' '[{"AXLabel":"installation-e2e:PASS"},{"AXLabel":"installation-e2e-state:REVOKED"},{"AXLabel":"installation-e2e-generation:2"}]'
 }
+ax_snapshot() { mock_idb >"$1"; }
 trap 'echo "SUPPORTED=$SUPPORTED UNSUPPORTED=$UNSUPPORTED REBOOTS=$REBOOTS"; [[ "$FIRST_ID" != "$LAST_ID" ]] && echo "FRESH_ID=yes" || echo "FRESH_ID=no"' EXIT
 """
-            for name in ("json_has_ax_label", "describe_compatibility_evidence", "assert_compatibility_policy"):
+            for name in ("ax_poll_begin", "ax_poll_active", "json_has_ax_label", "describe_compatibility_evidence", "assert_compatibility_policy"):
                 script += "\n" + shell_function(source, name) + "\n"
             script += "\nassert_compatibility_policy\n"
             return subprocess.run(

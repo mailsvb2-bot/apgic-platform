@@ -1,19 +1,18 @@
 // Normal authenticated availability setting and exact readback on isolated PG.
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 const api=process.env.APGIC_DUTY_PRESENCE_ORIGIN,fixture=JSON.parse(process.env.APGIC_DUTY_PRESENCE_FIXTURE||"null");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.ok(fixture);
-const port=43638,base="http://localhost:"+port,path="/v1/instant/presence";
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/specialist/now",prefix:"apg-duty-presence-"});
+// The production Duty origin policy explicitly permits HTTP loopback only.
+const base="http://localhost:"+new URL(web.httpBase).port,path="/v1/instant/presence";
 async function signedPresence(){
  const response=await fetch(api+path,{headers:{"Cookie":fixture.cookie}});
  assert.equal(response.status,200);return response.json();
 }
-function browserCookie(cookie){const i=cookie.indexOf("=");return {name:cookie.slice(0,i),value:cookie.slice(i+1),url:"https://localhost:"+port,secure:true,httpOnly:true,sameSite:"Lax"};}
+function browserCookie(cookie){const i=cookie.indexOf("=");return {name:cookie.slice(0,i),value:cookie.slice(i+1),url:base.replace("http:","https:"),secure:true,httpOnly:true,sameSite:"Lax"};}
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/specialist/now")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const width of [1440,390]){
@@ -50,4 +49,4 @@ try{
   }finally{await context.close();}
  }
  }finally{await browser.close();}
-}finally{web.kill("SIGTERM");}
+}finally{await web.close();}

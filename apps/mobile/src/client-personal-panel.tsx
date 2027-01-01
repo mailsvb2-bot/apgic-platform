@@ -20,12 +20,10 @@ import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-pa
 import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalHistoryPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  parseClientPersonalView,personalDateTime,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
-
-function personalRequestDate(iso:string,zone:string){try{return new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:zone}).format(new Date(iso));}catch{return new Date(iso).toLocaleString("ru-RU");}}
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
 export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
@@ -217,7 +215,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     {status==="error"?<Text accessibilityRole="alert">{message}</Text>:null}
     {view?<><Text>Предстоящие записи: {view.upcoming.length}</Text>
       {view.upcoming.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
-        <Text>{x.specialist_name}</Text><Text>{new Date(x.starts_at).toLocaleString("ru-RU")}</Text>
+        <Text>{x.specialist_name}</Text><Text>Начало: {personalDateTime(x.starts_at,view.preferences.time_zone)}</Text><Text>Окончание: {personalDateTime(x.ends_at,view.preferences.time_zone)}</Text>
         <Text>{personalBookingLabel[x.state]}</Text>
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
@@ -234,6 +232,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <Text style={{fontWeight:"700"}}>История встреч</Text>
       {view.history.map(x=><View key={x.booking_id} style={{paddingVertical:7}}>
         <Text>{x.specialist_name} · {personalBookingLabel[x.state]}</Text>
+        <Text>Начало: {personalDateTime(x.starts_at,view.preferences.time_zone)}</Text><Text>Окончание: {personalDateTime(x.ends_at,view.preferences.time_zone)}</Text>
         {x.consultation_purchase?consultationPurchaseSummary(x.consultation_purchase).map(line=><Text key={line}>{line}</Text>):null}
         {bookingReportEligible(x.state)?<NativeBookingServiceReport key={view.identity_id+":"+x.booking_id+":report"} baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id}/>:null}
         {x.client_progress?<Text>{personalProgressLabel[x.client_progress]}{x.match_satisfaction?` · Контакт со специалистом: ${x.match_satisfaction} из 5`:""}</Text>:null}
@@ -269,19 +268,19 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
        {view.requests.length===0&&<Text>Ваши запросы появятся здесь после первого обращения.</Text>}
        {view.requests.map(item=><View key={item.id} style={{paddingVertical:6}}>
         <Text>{item.state==="CONFIRMED"?"Подтверждённый запрос":"Черновик запроса"}</Text>
-        <Text>{personalRequestDate(item.created_at,view.preferences.time_zone)}</Text>
+        <Text>{personalDateTime(item.created_at,view.preferences.time_zone)}</Text>
         <Text>{item.topics.length?item.topics.join(" · "):"Темы ещё не подтверждены"}</Text>
        </View>)}
        {(view.next_request_cursor||(!requestsChecked&&view.requests.length>=10))&&<Pressable accessibilityRole="button" disabled={paging||busy} onPress={()=>void loadMoreRequests()} style={{padding:12,minHeight:48,borderWidth:1,borderRadius:8}}><Text>{paging?"Загружаем…":view.next_request_cursor?"Показать более ранние запросы":"Проверить все запросы"}</Text></Pressable>}
       </View>
-      <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
+      <NativeConsultationPackagePreparation key={`consultation-packages-${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} zone={view.preferences.time_zone} onSessionLost={revokeSession}/>
       <NativeBookingNotices key={view.identity_id+":booking-notices"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeSpecialistFinanceHistoryPanel key={view.identity_id+":finance"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <NativeConsultationCheckoutReadinessPanel key={view.identity_id+":checkout-readiness"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <View accessibilityLabel="Мои покупки" style={{gap:10}}>
        <Text accessibilityRole="header" style={{fontWeight:"700",fontSize:18}}>Мои покупки</Text>
        <Text>Исходные заказы, подтверждённая оплата и доступ. Подготовленный заказ не означает списание.</Text>
-       <NativeConsultationPurchaseHistory key={view.identity_id+":consultation-purchases"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} consultationEnabled={consultationEnabled} selected={selectedPurchaseBooking} onSelect={selectPurchaseBooking} onSessionLost={revokeSession} onMediaObservation={onMediaObservation}/>
+       <NativeConsultationPurchaseHistory key={view.identity_id+":consultation-purchases"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} zone={view.preferences.time_zone} consultationEnabled={consultationEnabled} selected={selectedPurchaseBooking} onSelect={selectPurchaseBooking} onSessionLost={revokeSession} onMediaObservation={onMediaObservation}/>
       <NativeAcademyPersonalPurchases key={view.identity_id+":academy-purchases"} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       {(["subscriptions","ai-packages","live-event-purchases"] as const).map(kind=><NativePurchasedEntitlementsPanel key={view.identity_id+":"+kind} kind={kind} baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>)}
       </View>

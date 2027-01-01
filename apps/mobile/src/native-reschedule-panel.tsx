@@ -1,3 +1,4 @@
+import {personalDateTime} from "../../../packages/contracts/src/client-personal.ts";
 import React,{useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {absoluteRescheduleDraft,rescheduleDeviceZone,rescheduleAnchorMatches,relativeRescheduleDraft,relativeDraftMatches,requireRescheduleDecisionReceipt,type RelativeRescheduleDraft,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
@@ -18,7 +19,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  const session={baseURL,sessionCookie},rows=snapshot?.requests??[];
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
  const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;
- const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
+ const format=(s:string)=>personalDateTime(s,rescheduleDeviceZone());
  const context=[labelContext,format(startsAt)].filter(Boolean).join(" · ");
  const label=(action:string)=>action+": "+context;
  const actions={ACCEPTED:"Согласиться",DECLINED:"Отклонить",CANCELLED:"Отозвать"};

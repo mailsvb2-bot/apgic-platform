@@ -1,4 +1,4 @@
-import type {LiveOrganizerAttendance,LiveOrganizerAttendanceSync} from "./generated/apgic-v1.ts";
+import type {LiveOrganizerAttendance,LiveOrganizerAttendanceSync,LiveOrganizerDraftInput,LiveOrganizerEvent} from "./generated/apgic-v1.ts";
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const organizerPageLimit=50;
 export type OrganizerPosition={after:string;previous:string[];selected:string};
@@ -21,6 +21,18 @@ export function requireOrganizerPage<T extends OrganizerEventIdentity>(data:unkn
  }
  if(selected&&(row.events.length!==1||row.events[0].id!==selected||row.next_cursor!==undefined))throw Error("Выбранное мероприятие не подтверждено.");
  if(row.next_cursor!==undefined&&(row.events.length!==organizerPageLimit||row.next_cursor!==row.events.at(-1)?.id))throw Error("Продолжение списка не подтверждено.");
+ return row;
+}
+
+// A draft is confirmed only when its saved fields match the exact submitted
+// request and the same selected event has been read from the signed organizer.
+export function requireOrganizerCreatedDraft<T extends LiveOrganizerEvent>(data:unknown,input:LiveOrganizerDraftInput,organization:string,expectedID?:string):T{
+ const row=data as T|null;
+ if(!row||!uuid.test(row.id)||row.organization_id!==organization||(expectedID&&row.id!==expectedID)||row.state!=="DRAFT"||
+ row.title!==input.title.trim()||row.description!==(input.description??"").trim()||row.format!==input.format||
+ !Number.isFinite(Date.parse(input.starts_at))||!Number.isFinite(Date.parse(input.ends_at))||
+ Date.parse(row.starts_at)!==Date.parse(input.starts_at)||Date.parse(row.ends_at)!==Date.parse(input.ends_at)||
+ row.capacity!==input.capacity||row.price_minor!==input.price_minor||row.currency!==input.currency||(row.product_id??"")!==(input.product_id??""))throw Error("Сохранение точного черновика не подтверждено.");
  return row;
 }
 

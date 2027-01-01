@@ -113,5 +113,12 @@ for(const crossMonth of [false,true])for(const useRelative of [false,true])test(
  await expect(section.getByText("UTC",{exact:true})).toBeVisible();
  await expect(section.getByLabel("Месяц")).toHaveValue(earlier.toISOString().slice(0,7));
  const label=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"}).format(earlier);
- await expect(section.getByText(label,{exact:false})).toBeVisible();
+ // The date also appears in the nested proposal history and its current-time
+ // status. Only the exact linked calendar row proves the outer booking moved.
+ const currentLink=specialist.getByRole("link",{name:"Открыть консультацию",exact:true}).and(specialist.locator(`a[href="/specialist/consultations/${booking}"]`));
+ const currentRow=section.getByRole("listitem").filter({has:currentLink});
+ await expect(currentRow).toHaveCount(1);
+ await expect(currentRow).toBeVisible();
+ await expect(currentRow.getByRole("link",{name:"Открыть консультацию",exact:true})).toHaveAttribute("href",`/specialist/consultations/${booking}`);
+ await expect.poll(()=>currentRow.evaluate(row=>Array.from(row.childNodes).filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent??"").join("").replace(/\s+/g," ").trim())).toBe(`${label} · Тревога и стресс · Запись подтверждена ·`.replace(/\s+/g," ").trim());
 });

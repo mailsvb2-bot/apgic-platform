@@ -66,7 +66,7 @@ try{
    await page.getByLabel("Название",{exact:true}).fill(title);
    await page.getByLabel("Начало",{exact:true}).fill(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,16));
    const create=page.getByRole("button",{name:"Создать черновик"});await create.click();
-   await page.locator(".live-events-panel [role=alert]").waitFor();await create.click();
+   await page.locator(".live-events-panel [role=alert]").waitFor();await page.getByRole("button",{name:"Проверить создание черновика",exact:true}).click();
    await page.getByText(`Черновик «${title}» создан и сохранён.`,{exact:true}).waitFor();
    assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
    await page.getByRole("heading",{name:title,exact:true}).waitFor();assert.equal(await page.getByRole("heading",{name:title,exact:true}).count(),1);

@@ -1,4 +1,5 @@
 "use client";
+import {personalDateTime} from "../../../packages/contracts/src/client-personal";
 import {useEffect,useId,useRef,useState} from "react";
 import {useAsyncControlFocus} from "./use-async-control-focus";
 import {BookingCalendarExportLink} from "./booking-calendar-export";
@@ -15,7 +16,7 @@ export default function BookingReschedulePanel({bookingID,startsAt,endsAt,labelC
  const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
  useEffect(()=>{focus.clear();generation.current++;working.current=false;retry.current=null;setSnapshot(null);setBusy(false);setOpen(false);setError("");clearAbsolute();setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");return()=>{generation.current++;};},[bookingID]);
  const path="/v1/bookings/"+encodeURIComponent(bookingID)+"/reschedule-requests";
- const format=(s:string)=>new Date(s).toLocaleString("ru-RU");
+ const format=(s:string)=>personalDateTime(s,rescheduleDeviceZone());
  const rows=snapshot?.requests??[];
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
  const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;

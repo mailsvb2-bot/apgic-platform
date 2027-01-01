@@ -3,7 +3,8 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {requireLiveEntryGrant} from "../../../../../packages/contracts/src/free-live-entry";
-import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,requireOrganizerAttendance,organizerAttendanceLines,requireOrganizerAttendanceSync,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
+import {firstOrganizerPosition,organizerPagePath,requireOrganizerPage,freeOrganizerTarget,uncertainOrganizerTransition,requireFreeOrganizerTransition,readFreeOrganizerTransition,requireOrganizerAttendance,organizerAttendanceLines,requireOrganizerAttendanceSync,requireOrganizerCreatedDraft,type OrganizerPosition} from "../../../../../packages/contracts/src/live-organizer-page";
+import type {LiveOrganizerDraftInput,LiveOrganizerEvent} from "../../../../../packages/contracts/src/generated/apgic-v1";
 import type {LiveAttendanceSummary} from "../../../../../packages/contracts/src/r9-live-events";
 
 type MediaGrant={join_url:string;expires_at:string;role:string};
@@ -14,6 +15,7 @@ function eventAction(id:string,action:string){return `/v1/live-events/${encodeUR
 function ownerHeaders(scope:OrganizerScope){return {"X-Live-Identity":scope.identity,"X-Live-Organization":scope.organization};}
 function validateGrant(grant:MediaGrant){try{requireLiveEntryGrant(grant,"host");return true;}catch{return false;}}
 type LifecycleAttempt={scope:OrganizerScope;event:LiveEvent;target:string};
+type CreateAttempt={scope:OrganizerScope;input:LiveOrganizerDraftInput;body:string;key:string;eventID?:string};
 type Organization = { id: string; name: string };
 type Product = { id: string; name: string; status: string };
 type EventState = "DRAFT" | "PUBLISHED" | "LIVE" | "COMPLETED" | "CANCELLED";
@@ -59,7 +61,7 @@ export default function ManageLiveEvents() {
   const [participants, setParticipants] = useState<Record<string, string[]>>({});
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [format, setFormat] = useState("WEBINAR");
+  const [format, setFormat] = useState<LiveOrganizerDraftInput["format"]>("WEBINAR");
   const [start, setStart] = useState("");
   const [duration, setDuration] = useState(60);
   const [capacity, setCapacity] = useState(25);
@@ -78,9 +80,10 @@ export default function ManageLiveEvents() {
   const scopeRef=useRef<OrganizerScope|null>(null),generation=useRef(0),activeOrg=useRef(""),working=useRef(false);
   const pendingLifecycle=useRef<LifecycleAttempt|null>(null);
   const [unconfirmedLifecycle,setUnconfirmedLifecycle]=useState<LifecycleAttempt|null>(null);
-  const pendingCreate=useRef<{scope:OrganizerScope;body:string;key:string}|null>(null);
+  const pendingCreate=useRef<CreateAttempt|null>(null);
+  const [unconfirmedCreate,setUnconfirmedCreate]=useState(false);
   const clearPrivate=useCallback(()=>{
-    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;pendingLifecycle.current=null;setUnconfirmedLifecycle(null);positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
+    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;setUnconfirmedCreate(false);pendingLifecycle.current=null;setUnconfirmedLifecycle(null);positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
     setScope(null);setBusy(false);setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});setProducts([]);setProduct("");setProductOrg("");setNotice("");setError("");
     setTitle("");setDescription("");setStart("");setDuration(60);setCapacity(25);setPaid(false);setPrice("");
   },[]);
@@ -152,8 +155,43 @@ export default function ManageLiveEvents() {
     const done=()=>{if(current()){working.current=false;setBusy(false);}};
     return {known,current,read,fail,done};
   }
+  async function confirmCreate(attempt:CreateAttempt,op:NonNullable<ReturnType<typeof begin>>,retry:boolean){
+    if(attempt.scope!==op.known||!op.current())return;
+    if(!attempt.eventID){
+      try{
+        const result=await op.read<unknown>(ownerPath(op.known.organization),{method:"POST",signal:AbortSignal.timeout(15000),headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key},body:attempt.body});
+        if(!op.current())return;
+        attempt.eventID=requireOrganizerCreatedDraft(result,attempt.input,op.known.organization).id;
+      }catch(error){
+        const status=(error as {status?:number})?.status;
+        if(!retry&&op.current()&&(status===400||status===409)){pendingCreate.current=null;setUnconfirmedCreate(false);}
+        throw error;
+      }
+    }
+    const selected={after:"",previous:[],selected:attempt.eventID};
+    const page=requireOrganizerPage<LiveOrganizerEvent>(await op.read<unknown>(organizerPagePath(op.known.organization,selected),{signal:AbortSignal.timeout(15000)}),op.known.organization,op.known.identity,attempt.eventID);
+    if(!op.current())return;
+    const result=requireOrganizerCreatedDraft(page.events[0],attempt.input,op.known.organization,attempt.eventID);
+    readEpoch.current++;
+    clearEventCapabilities();setItems([result]);positionRef.current=selected;setPosition(selected);setNextCursor("");
+    pendingCreate.current=null;setUnconfirmedCreate(false);
+    setTitle("");setDescription("");setFormat("WEBINAR");setStart("");setDuration(60);setCapacity(25);setPaid(false);setPrice("");setProduct("");
+    setNotice(result.price_minor>0?`Платный черновик «${result.title}» сохранён. Публикация, бронирование места и оплата заблокированы до подключения коммерческого контура.`:`Черновик «${result.title}» создан и сохранён.`);
+  }
+  function createFailure(op:NonNullable<ReturnType<typeof begin>>,error:unknown){
+    if(!op.current())return;
+    const status=(error as {status?:number})?.status;
+    if(!pendingCreate.current||status===401||status===403||status===404){op.fail(error);return;}
+    setError("Сохранение черновика не подтверждено. Проверьте тот же запрос; новый черновик пока не создаётся.");
+  }
+  async function retryCreate(){
+    const attempt=pendingCreate.current;if(!attempt)return;
+    const op=begin();if(!op)return;
+    try{await confirmCreate(attempt,op,true);}catch(error){createFailure(op,error);}finally{op.done()}
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if(pendingCreate.current)return;
     const op=begin();if(!op)return;
     try{
       const startDate=new Date(start);
@@ -165,20 +203,11 @@ export default function ManageLiveEvents() {
         priceMinor=Number(match[1])*100+Number((match[2]||"").padEnd(2,"0"));
         if(!Number.isSafeInteger(priceMinor)||priceMinor<=0||priceMinor>10000000000)throw Error("Стоимость участия должна быть больше нуля и не более 100 000 000 ₽.");
       }
-      const body=JSON.stringify({title,description,format,starts_at:startDate.toISOString(),ends_at:new Date(startDate.getTime()+duration*60000).toISOString(),capacity,price_minor:priceMinor,currency:"RUB",...(paid?{product_id:product}:{})});
-      if(pendingCreate.current&&pendingCreate.current.body!==body)throw Error("Создание предыдущего черновика не подтверждено. Восстановите исходные поля и повторите проверку, не создавая новый запрос.");
-      const attempt=pendingCreate.current??{scope:op.known,body,key:crypto.randomUUID()+crypto.randomUUID()};
-      pendingCreate.current=attempt;
-      let result:LiveEvent;
-      try{
-        result=await op.read<LiveEvent>(ownerPath(op.known.organization),{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key},body:attempt.body});
-      }catch(error){const status=(error as {status?:number})?.status;if(op.current()&&(status===400||status===409))pendingCreate.current=null;throw error;}
-      if(!op.current())return;
-      if(result.organization_id!==org||!uuid.test(result.id))throw Error("Сохранение черновика не подтверждено.");
-      pendingCreate.current=null;
-      setNotice(result.price_minor>0?`Платный черновик «${result.title}» сохранён. Публикация, бронирование места и оплата заблокированы до подключения коммерческого контура.`:`Черновик «${result.title}» создан и сохранён.`);
-      await refresh(op.known,{after:"",previous:[],selected:result.id});
-    }catch(e){op.fail(e)}finally{op.done()}
+      const input:LiveOrganizerDraftInput={title,description,format,starts_at:startDate.toISOString(),ends_at:new Date(startDate.getTime()+duration*60000).toISOString(),capacity,price_minor:priceMinor,currency:"RUB",...(paid?{product_id:product}:{})};
+      const attempt={scope:op.known,input,body:JSON.stringify(input),key:crypto.randomUUID()+crypto.randomUUID()};
+      pendingCreate.current=attempt;setUnconfirmedCreate(true);
+      await confirmCreate(attempt,op,false);
+    }catch(error){createFailure(op,error)}finally{op.done()}
   }
   async function prepareMedia(item:LiveEvent){
     const op=begin(item);if(!op)return;
@@ -380,9 +409,10 @@ export default function ManageLiveEvents() {
       })}</ul>
       <h2>Создать мероприятие</h2>
       <form className="live-form" onSubmit={e => void submit(e)}>
+        <fieldset disabled={busy||unconfirmedCreate} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,280px),1fr))",gap:"1rem",gridColumn:"1 / -1",border:0,padding:0,margin:0,minWidth:0}}>
         <label>Название<input required minLength={5} maxLength={160} value={title} onChange={e => setTitle(e.target.value)} /></label>
         <label>Описание<textarea maxLength={4000} value={description} onChange={e => setDescription(e.target.value)} /></label>
-        <label>Формат<select value={format} onChange={e => setFormat(e.target.value)}>
+        <label>Формат<select value={format} onChange={e => setFormat(e.target.value as LiveOrganizerDraftInput["format"])}>
           <option value="WEBINAR">Вебинар</option>
           <option value="GROUP">Групповая встреча</option>
           <option value="WORKSHOP">Мастер-класс</option>
@@ -399,8 +429,10 @@ export default function ManageLiveEvents() {
           <label>Стоимость участия, ₽<input required inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
           <p>Используйте отдельный продукт, не связанный с курсом, консультацией или другим активным мероприятием. Цена закрепляется за этим черновиком. Деньги не списываются, место не резервируется, публикация недоступна.</p>
         </>}
-        <button disabled={busy || !!unconfirmedLifecycle || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
+        </fieldset>
+        <button disabled={busy || unconfirmedCreate || !!unconfirmedLifecycle || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
       </form>
+      {unconfirmedCreate&&<div className="live-action-row" role="status"><p>Поля черновика сохранены до проверки исходного запроса.</p><button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void retryCreate()}>Проверить создание черновика</button></div>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
     </section>
