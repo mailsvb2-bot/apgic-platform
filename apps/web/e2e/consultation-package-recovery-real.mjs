@@ -1,13 +1,7 @@
 // Actual signed isolated PostgreSQL fixture only; no external provider or payment.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
 import {consultationPackageReadback,consultationPackagePagePath,consultationPackageOfferPrepared,consultationPackageVisiblePreparations,consultationPackagePath} from "../../../packages/contracts/src/consultation-package.ts";
 const api=process.env.APGIC_PACKAGE_RECOVERY_ORIGIN,fixture=JSON.parse(process.env.APGIC_PACKAGE_RECOVERY_FIXTURE||"null");
@@ -19,14 +13,9 @@ const first=await read({});assert.equal(first.offers.length,50);assert.equal(fir
 const older=await read({offer:first.next_offer_cursor,preparation:first.next_preparation_cursor});assert.equal(older.preparations.length,3);assert.ok(consultationPackageOfferPrepared(older,product));assert.equal(consultationPackageVisiblePreparations(older).find(p=>p.id===active).state,"STALE_TERMS");assert.equal(consultationPackageVisiblePreparations(older).filter(p=>p.id===active).length,1);
 const denied=await readPersonalSessionJSON({baseURL:api,sessionCookie:foreign.cookie},consultationPackagePath,{headers},()=>true);assert.equal(denied.status,403);
 console.log("REAL_NATIVE_PACKAGE_HISTORY_AND_CURRENT_OWNER_OK");
-const port=43393,base=`http://127.0.0.1:${port}`,tlsBase="https://127.0.0.1:43394";
-const temp=mkdtempSync(join(tmpdir(),"apg-package-recovery-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);});
-await new Promise(resolve=>proxy.listen(43394,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-package-recovery-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  const install=async(context,cookie)=>{const split=cookie.indexOf("=");await context.clearCookies();await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);};
@@ -69,4 +58,4 @@ try{
   const configured=await ownerContext.request.post(target,{headers:{Origin:tlsBase,"Sec-Fetch-Site":"same-origin","X-Checkout-Identity":fixture.owner.identity,"X-APGIC-Request":"consultation-package-v1","Idempotency-Key":"synthetic-package-browser-configuration"},data:fixture.configuration});assert.equal(configured.status(),201);const saved=await configured.json();assert.equal(saved.revision,2);assert.equal(saved.amount_minor,950000);const readback=await ownerContext.request.get(target,{headers:{"X-Checkout-Identity":fixture.owner.identity}});assert.equal(readback.status(),200);assert.equal((await readback.json()).terms.id,saved.id);console.log("REAL_WEB_PACKAGE_SAME_ORIGIN_CONFIGURE_OK");
  }finally{await ownerContext.close();}
  }finally{await browser.close();}
-}finally{web.kill("SIGTERM");await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

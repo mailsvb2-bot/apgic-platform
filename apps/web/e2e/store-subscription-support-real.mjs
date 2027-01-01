@@ -1,27 +1,19 @@
 // Local signed PostgreSQL subscription pagination and operator support proof.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
 import {createHmac} from "node:crypto";
-import {mkdtempSync,readFileSync,rmSync,existsSync,chmodSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
+import {existsSync,chmodSync} from "node:fs";
+import {join} from "node:path";
 import {readNativeSubscriptionObservationPage} from "../../mobile/src/native-subscription-observation-page.ts";
 const api=process.env.APGIC_STORE_SUPPORT_TEST_ORIGIN,data=JSON.parse(process.env.APGIC_STORE_SUPPORT_TEST_DATA||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
-const port=43378,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43379";
-const temp=mkdtempSync(join(tmpdir(),"apg-store-support-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem"),state=join(temp,"operator-state.json");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);});
-await new Promise(resolve=>proxy.listen(43379,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-store-support-tls-"});
+const {tlsBase}=web;
+const state=join(web.tempDir,"operator-state.json");
 function totp(secret){const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",bytes=[];let bits=0,value=0;for(const c of secret){const n=alphabet.indexOf(c);assert.ok(n>=0);value=(value<<5)|n;bits+=5;if(bits>=8){bytes.push((value>>(bits-8))&255);bits-=8;}}const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));const hash=createHmac("sha1",Buffer.from(bytes)).update(counter).digest(),offset=hash.at(-1)&15;return String((hash.readUInt32BE(offset)&0x7fffffff)%1000000).padStart(6,"0");}
 async function setCookie(context,value){const split=value.indexOf("=");await context.addCookies([{name:value.slice(0,split),value:value.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);}
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const native={baseURL:api,sessionCookie:data.owner_cookie};
  const first=await readNativeSubscriptionObservationPage(native,data.owner,data.entitlement,"",()=>true);
  const second=await readNativeSubscriptionObservationPage(native,data.owner,data.entitlement,first.next_cursor,()=>true);
@@ -80,4 +72,4 @@ try{
   }finally{await ops.close()}
  }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");proxy.close();rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

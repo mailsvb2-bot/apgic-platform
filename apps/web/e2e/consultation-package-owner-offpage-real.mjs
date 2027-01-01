@@ -1,23 +1,12 @@
 // Actual signed isolated PostgreSQL fixture; no real checkout or provider.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 const api=process.env.APGIC_PACKAGE_RECOVERY_ORIGIN,fixture=JSON.parse(process.env.APGIC_PACKAGE_OWNER_FIXTURE||"null");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.ok(fixture);
-const port=43571,base=`http://127.0.0.1:${port}`,tlsBase="https://127.0.0.1:43572";
-const temp=mkdtempSync(join(tmpdir(),"apg-package-owner-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);});
-await new Promise(resolve=>proxy.listen(43572,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/organization",prefix:"apg-package-owner-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/organization")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
@@ -47,4 +36,4 @@ try{
   }finally{await context.close();}
  }
  }finally{await browser.close();}
-}finally{web.kill("SIGTERM");await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

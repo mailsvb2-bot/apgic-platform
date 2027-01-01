@@ -1,29 +1,15 @@
 // Actual isolated signed PostgreSQL + production Next + desktop/mobile browser.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {readNativeConsultationPurchases} from "../../mobile/src/native-consultation-purchases.ts";
 import {consultationPurchaseMayOpen,parseClientPersonalView,mergeUpcomingPage,mergeHistoryPage} from "../../../packages/contracts/src/client-personal.ts";
 import {readPersonalSessionJSON,readPersonalUpcomingPage,resolvePersonalUpcomingFocus,readPersonalHistoryPage} from "../../mobile/src/client-personal-session.ts";
 const api=process.env.APGIC_PURCHASE_HISTORY_TEST_ORIGIN, buyers=JSON.parse(process.env.APGIC_PURCHASE_HISTORY_TEST_BUYERS||"[]"),order=process.env.APGIC_PURCHASE_HISTORY_TEST_ORDER,booking=process.env.APGIC_PURCHASE_HISTORY_TEST_BOOKING;
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(buyers.length,2);
-const port=Number(process.env.APGIC_PURCHASE_HISTORY_WEB_PORT||43378),tlsPort=Number(process.env.APGIC_PURCHASE_HISTORY_TLS_PORT||43379);
-assert.ok(Number.isInteger(port)&&port>1024&&port<65536&&Number.isInteger(tlsPort)&&tlsPort>1024&&tlsPort<65536&&port!==tlsPort);
-const base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:"+tlsPort;
-const temp=mkdtempSync(join(tmpdir(),"apg-purchase-history-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(resolve=>proxy.listen(tlsPort,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-purchase-history-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
- assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
   for(const [index,buyer] of buyers.entries()){
@@ -88,4 +74,4 @@ try{
    console.log("REAL_NATIVE_CONSULTATION_PURCHASE_HISTORY_OK",index);
   }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}

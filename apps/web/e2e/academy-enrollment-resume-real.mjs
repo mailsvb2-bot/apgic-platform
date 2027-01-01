@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 const api=process.env.APGIC_ACADEMY_RESUME_ORIGIN;
 const fixture=JSON.parse(process.env.APGIC_ACADEMY_RESUME_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -34,14 +28,9 @@ const nativeRecorded=await confirmAcademyLesson(fixture.buyer,nativeInitial.enro
 assert.equal(nativeWrites,1);assert.equal(nativeRecorded.confirmed,true);assert.equal(nativeRecorded.acknowledged,false);
 console.log("REAL_NATIVE_LESSON_PROGRESS_LOST_ACK_OK");
 
-const port=43388,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43389";
-const temp=mkdtempSync(join(tmpdir(),"apg-academy-resume-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(r=>proxy.listen(43389,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/academy",prefix:"apg-academy-resume-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/academy")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{for(const width of [390,1440]){
   const context=await browser.newContext({viewport:{width,height:844},ignoreHTTPSErrors:true});
@@ -67,4 +56,4 @@ try{
   }finally{await context.close()}
  }}finally{await browser.close()}
  const done=await native(signedRead(fixture.owner),"",fixture.enrollment,fixture.buyer);assert.equal(done.progress.action,"COMPLETE_COURSE");assert.equal(done.progress.completed,1);console.log("REAL_NATIVE_ACADEMY_RESUME_PROGRESS_OK");
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}

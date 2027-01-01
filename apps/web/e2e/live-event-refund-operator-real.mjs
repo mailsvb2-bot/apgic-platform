@@ -1,22 +1,13 @@
 // Actual isolated PostgreSQL + signed session and enrolled TOTP browser journey.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
+import {existsSync,chmodSync} from "node:fs";
 import {createHmac} from "node:crypto";
-import {mkdtempSync,readFileSync,rmSync,existsSync,chmodSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 const api=process.env.APGIC_REFUND_OPERATOR_ORIGIN,users=JSON.parse(process.env.APGIC_REFUND_OPERATOR_USERS||"[]"),id=process.env.APGIC_REFUND_OPERATOR_ID,foreign=process.env.APGIC_REFUND_OPERATOR_FOREIGN,phase=process.env.APGIC_REFUND_OPERATOR_PHASE;
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(users.length,1);const statePath=process.env.APGIC_REFUND_OPERATOR_STATE;assert.ok(statePath);assert.ok(["requested","confirmed"].includes(phase));
-const port=43375,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43376";
-const temp=mkdtempSync(join(tmpdir(),"apg-event-refund-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);});
-await new Promise(resolve=>proxy.listen(43376,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-event-refund-tls-"});
+const {tlsBase}=web;
 function totp(secret){
  const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",bytes=[];let bits=0,value=0;
  for(const c of secret){const n=alphabet.indexOf(c);assert.ok(n>=0);value=(value<<5)|n;bits+=5;if(bits>=8){bytes.push((value>>(bits-8))&255);bits-=8;}}
@@ -26,7 +17,6 @@ function totp(secret){
 }
 async function setCookie(context,value){const split=value.indexOf("=");await context.addCookies([{name:value.slice(0,split),value:value.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);}
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const [index,width] of [390,1440].entries()){
@@ -66,4 +56,4 @@ try{
   }finally{await context.close()}
  }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");proxy.close();rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

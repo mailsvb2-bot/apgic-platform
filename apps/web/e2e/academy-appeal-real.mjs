@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
 import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {academyAppealDecision} from "../../../packages/contracts/src/academy-access.ts";
 import {confirmedAcademyAppealPath,readConfirmedAcademyAppealQueue,readConfirmedAcademyAppealReceipt} from "../../../packages/contracts/src/academy-appeal-confirmed.ts";
 const api=process.env.APGIC_APPEAL_TEST_ORIGIN,fixture=JSON.parse(process.env.APGIC_APPEAL_TEST_FIXTURE||"{}");
@@ -22,13 +17,10 @@ const before=await readConfirmedAcademyAppealQueue(ownerRequest,fixture.ownerID)
 assert.ok(work);assert.equal(work.attempt_id,fixture.attemptID);assert.equal(work.state,"SUBMITTED");assert.ok(!work.reason&&!work.response_text);
 const claim={owner:fixture.ownerID,decision:academyAppealDecision(work,"UNDER_REVIEW","")};
 await assert.rejects(readConfirmedAcademyAppealReceipt(ownerRequest,claim),e=>e.status===404);
-const port=43381,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43382";
-const temp=mkdtempSync(join(tmpdir(),"apg-appeal-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
 let posts=0,appPosts=0,legacy=0,dropped=0,failedRead=0,terminal=false;
 // Faults are injected only in the local browser transport, after the actual
 // terminal POST reached and returned from the existing PostgreSQL owner.
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
+const proxyHandler=(req,res,base)=>{
  const path=new URL(req.url,base).pathname;
  if(path===legacyPath)legacy++;
  if(path===strictPath&&req.method==="POST")posts++;
@@ -48,11 +40,10 @@ const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,re
   res.writeHead(out.statusCode??502,out.headers);out.pipe(res);
  });
  u.on("error",()=>{if(!res.destroyed){res.writeHead(502);res.end();}});req.pipe(u);
-});
-await new Promise(r=>proxy.listen(43382,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+};
+const web=await startOwnedNext({api,readyPath:"/",prefix:"apg-appeal-tls-",proxyHandler});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250));}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
   const open=async viewport=>{
@@ -104,4 +95,4 @@ try{
    console.log("REAL_SIGNED_NATIVE_APPEAL_RECEIPT_OK",JSON.stringify({appPosts,posts,dropped,failedRead,legacy}));
   }finally{await mobile.context.close();}
  }finally{await browser.close();}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

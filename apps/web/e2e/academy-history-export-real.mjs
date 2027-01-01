@@ -1,14 +1,9 @@
 // Actual signed API + isolated PostgreSQL + production Next. Local synthetic
 // records only; native browser handoff is an injected sink, not a physical phone.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {readFileSync} from "node:fs";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {openNativeAcademyHistoryExport} from "../../mobile/src/native-academy-history-export.ts";
 import {requireAcademyLearningHistory,academyLearningHistoryPage} from "../../../packages/contracts/src/academy-learning-history.ts";
 const api=process.env.APGIC_ACADEMY_HISTORY_ORIGIN,fixture=JSON.parse(process.env.APGIC_ACADEMY_HISTORY_FIXTURE||"{}");assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -18,13 +13,9 @@ let reads=0,opens=0;await assert.rejects(openNativeAcademyHistoryExport({baseURL
  reads++;const headers=new Headers(init?.headers);if(reads===2)headers.set("Cookie",fixture.foreign);return fetch(url,{...init,headers});
 }));assert.equal(opens,0);assert.equal(reads,2);
 console.log("REAL_NATIVE_SIGNED_ACADEMY_HISTORY_HANDOFF_AND_SWITCH_OK");
-const port=43415,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43416";
-const temp=mkdtempSync(join(tmpdir(),"apg-academy-history-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode??502,r.headers);r.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});await new Promise(r=>proxy.listen(43416,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:academyLearningHistoryPage,prefix:"apg-academy-history-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+academyLearningHistoryPage)).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
@@ -49,4 +40,4 @@ try{
   }finally{await context.close()}
  }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}
