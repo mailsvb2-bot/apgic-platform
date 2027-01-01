@@ -33,7 +33,13 @@ if kind=="ndk":
     executable(dest/"toolchains/llvm/prebuilt/linux-x86_64/bin/clang","clang version synthetic")
 else:
     bad=os.environ["MODE"]=="always-bad" or attempt==1
-    executable(dest/"bin/cmake","cmake version "+("3.22.0" if bad else version))
+    cmake=dest/"bin/cmake"
+    cmake.parent.mkdir(parents=True,exist_ok=True)
+    patch=0 if bad else 1
+    import json
+    capabilities=json.dumps({"version":{"major":3,"minor":22,"patch":patch,"string":f"3.22.{patch}-g123abc"}})
+    cmake.write_text("#!/bin/sh\\nif [ x$1 = x-E ]; then\\n echo '"+capabilities+"'\\nelse\\n echo 'cmake version 3.22."+str(patch)+"-g123abc'\\nfi\\n")
+    cmake.chmod(0o700)
     executable(dest/"bin/ninja","1.11.0")
 '''
 

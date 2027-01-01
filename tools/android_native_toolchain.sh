@@ -22,16 +22,34 @@ revision() {
 }
 verify_component() {
   local kind="$1" version="$2" dir="$3"
-  test "$(revision "$dir")" = "$version" || return 1
+  local installed
+  installed="$(revision "$dir" || true)"
+  if [[ "$installed" != "$version" ]]; then
+    printf 'Android %s package revision: expected %s, observed %s\n' "$kind" "$version" "${installed:-missing}" >&2
+    return 1
+  fi
   case "$kind" in
     ndk)
       local clang="$dir/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
       test -x "$clang" && "$clang" --version >/dev/null
       ;;
     cmake)
-      test -x "$dir/bin/cmake" && test -x "$dir/bin/ninja" &&
-      test "$("$dir/bin/cmake" --version | sed -n '1p')" = "cmake version $version" &&
-      "$dir/bin/ninja" --version >/dev/null
+      if [[ ! -x "$dir/bin/cmake" || ! -x "$dir/bin/ninja" ]]; then
+        echo "Android CMake or Ninja executable missing" >&2; return 1
+      fi
+      # CMake's human-readable version may include a vendor suffix. Its
+      # capabilities JSON is the authoritative numeric version contract.
+      "$dir/bin/cmake" -E capabilities | python3 -c '
+import json, sys
+try:
+    version = json.load(sys.stdin)["version"]
+    actual = ".".join(str(version[k]) for k in ("major", "minor", "patch"))
+except (ValueError, KeyError, TypeError) as exc:
+    sys.exit(f"Invalid CMake capabilities: {exc}")
+print(f"CMake capabilities version: {actual} (expected {sys.argv[1]})")
+sys.exit(0 if actual == sys.argv[1] else 1)
+' "$version" && "$dir/bin/ninja" --version
+
       ;;
     *) return 1 ;;
   esac
