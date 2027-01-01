@@ -158,7 +158,7 @@ func (f *eventRefundOperatorFixture) browser(refund, foreign, phase, admin strin
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := execCommand.CommandContext(ctx, "node", harness)
-	cmd.Env = append(os.Environ(), "APGIC_REFUND_OPERATOR_ORIGIN="+server.URL, "APGIC_REFUND_OPERATOR_USERS="+string(data), "APGIC_REFUND_OPERATOR_ID="+refund, "APGIC_REFUND_OPERATOR_FOREIGN="+stranger.Name+"="+stranger.Value, "APGIC_REFUND_OPERATOR_PHASE="+phase, "APGIC_REFUND_OPERATOR_STATE="+f.browserState)
+	cmd.Env = append(os.Environ(), "APGIC_REFUND_OPERATOR_ORIGIN="+server.URL, "APGIC_REFUND_OPERATOR_USERS="+string(data), "APGIC_REFUND_OPERATOR_ID="+refund, "APGIC_REFUND_OPERATOR_FOREIGN="+stranger.Name+"="+stranger.Value, "APGIC_REFUND_OPERATOR_FOREIGN_ID="+foreign, "APGIC_REFUND_OPERATOR_PHASE="+phase, "APGIC_REFUND_OPERATOR_STATE="+f.browserState)
 	output, e := cmd.CombinedOutput()
 	if e != nil {
 		f.t.Fatalf("actual signed refund operator journey: %v %s", e, output)

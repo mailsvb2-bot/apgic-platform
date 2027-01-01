@@ -4,8 +4,8 @@ import {existsSync,chmodSync} from "node:fs";
 import {createHmac} from "node:crypto";
 import {chromium} from "@playwright/test";
 import {startOwnedNext} from "./owned-next-real-harness.mjs";
-const api=process.env.APGIC_REFUND_OPERATOR_ORIGIN,users=JSON.parse(process.env.APGIC_REFUND_OPERATOR_USERS||"[]"),id=process.env.APGIC_REFUND_OPERATOR_ID,foreign=process.env.APGIC_REFUND_OPERATOR_FOREIGN,phase=process.env.APGIC_REFUND_OPERATOR_PHASE;
-assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(users.length,1);const statePath=process.env.APGIC_REFUND_OPERATOR_STATE;assert.ok(statePath);assert.ok(["requested","confirmed"].includes(phase));
+const api=process.env.APGIC_REFUND_OPERATOR_ORIGIN,users=JSON.parse(process.env.APGIC_REFUND_OPERATOR_USERS||"[]"),id=process.env.APGIC_REFUND_OPERATOR_ID,foreign=process.env.APGIC_REFUND_OPERATOR_FOREIGN,foreignIdentity=process.env.APGIC_REFUND_OPERATOR_FOREIGN_ID,phase=process.env.APGIC_REFUND_OPERATOR_PHASE;
+assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);assert.equal(users.length,1);const statePath=process.env.APGIC_REFUND_OPERATOR_STATE;assert.ok(statePath);assert.ok(foreignIdentity&&foreignIdentity!==users[0].identity);assert.ok(["requested","confirmed"].includes(phase));
 const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-event-refund-tls-"});
 const {tlsBase}=web;
 function totp(secret){
@@ -50,8 +50,22 @@ try{
    assert.equal(await panel.getByRole("button",{name:/Отправить|Повторить Cancel|Выплатить/}).count(),0);
    if(!hasState){await context.storageState({path:statePath});chmodSync(statePath,0o600);}
    await setCookie(context,foreign);await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
-   await panel.getByText(id,{exact:true}).waitFor({state:"detached"});assert.equal(await panel.getByText(id,{exact:true}).count(),0);
-   await check.click();await panel.getByText("Доступ к доказательствам больше не подтверждён.",{exact:true}).waitFor();
+   // The canonical financial shell revokes its entire private region on
+   // account change; a foreign user must not be offered a readback button.
+   await page.getByRole("alert").filter({hasText:"Доступ запрещён. Нужна действующая сессия финансового оператора с выданным полномочием."}).waitFor();
+   await panel.waitFor({state:"detached"});
+   assert.equal(await panel.count(),0);assert.equal(await check.count(),0);
+   assert.equal(await page.getByText(id,{exact:true}).count(),0);
+   // Direct readback remains forbidden for the exact replacement identity,
+   // even with the prior session's refund ID and retained browser state.
+   const denied=await page.evaluate(async({refund,identity})=>{
+    const personal=await fetch("/v1/client/personal",{credentials:"include",cache:"no-store"});
+    const signed=await personal.json();
+    const response=await fetch("/v1/finance/operations/live-event-refunds/"+refund,{credentials:"include",cache:"no-store",headers:{"X-Finance-Identity":identity}});
+    const body=await response.text();
+    return {personalStatus:personal.status,exactIdentity:signed.identity_id===identity,status:response.status,leaked:body.includes(refund)};
+   },{refund:id,identity:foreignIdentity});
+   assert.deepEqual(denied,{personalStatus:200,exactIdentity:true,status:403,leaked:false});
    console.log("REAL_WEB_EVENT_REFUND_OPERATOR_OK",phase,width);
   }finally{await context.close()}
  }
