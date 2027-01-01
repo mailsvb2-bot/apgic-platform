@@ -264,3 +264,23 @@ test("client report requires explicit ratings and fresh completion, reconciles l
  role="SPECIALIST";await send.click();await expect(region.getByText("Доступ к завершённой консультации больше не подтверждён.")).toBeVisible();
  await expect(region.getByRole("heading",{name:"Мой отклик после консультации"})).toHaveCount(0);expect(postCount).toBe(2);
 });
+
+
+test("ordinary committed readiness with lost reply reads canonical receipt without repeating POST",async({page})=>{
+  const id="00000000-0000-4000-8000-000000000911";
+  let posts=0, reads=0, ready=false;
+  await page.route(`**/v1/bookings/${id}`,r=>r.fulfill({json:{booking_id:id,hold_id:"hold-ready",state:"CONFIRMED",hold_expires_at:"2026-10-12T10:00:00Z",starts_at:"2026-10-12T10:15:00Z",ends_at:"2026-10-12T11:15:00Z"}}));
+  await page.route(`**/v1/bookings/${id}/order`,r=>r.fulfill({json:{order_id:"order-ready",booking_id:id,booking_state:"CONFIRMED",payment_state:"CAPTURED",amount_minor:150000,currency:"RUB",provider_id:"external-psp",payment_method:"SBP"}}));
+  await page.route(`**/v1/consultations/${id}/ready`,async r=>{
+    if(r.request().method()==="POST"){posts++;ready=true;return r.abort("failed");}
+    reads++;return r.fulfill({json:{booking_id:id,role:"CLIENT",booking_state:"CONFIRMED",opens_at:"2026-10-12T10:00:00Z",closes_at:"2026-10-12T11:15:00Z",specialist_ready_at:"2026-10-12T10:01:00Z",...(ready?{client_ready_at:"2026-10-12T10:02:00Z"}:{})}});
+  });
+  await page.route(`**/v1/consultations/${id}/result`,r=>r.fulfill({status:404,body:"{}"}));
+  await page.goto(`/bookings/${id}`);
+  const region=page.getByRole("region",{name:"Готовность участников и личный отклик"});
+  await expect(region.getByRole("button",{name:"Я готов"})).toBeVisible(); const before=reads;
+  await region.getByRole("button",{name:"Я готов"}).click();
+  await expect(region.getByText("Готовность обеих сторон подтверждена сервером. Можно запросить вход в комнату.")).toBeVisible();
+  await expect(region.getByRole("button",{name:"Получить вход в консультацию"})).toBeVisible();
+  expect(posts).toBe(1);expect(reads).toBe(before+1);
+});

@@ -16,7 +16,7 @@ import {
   type ConsultationResult,
 } from "./consultation-journey-client.ts";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,consultationJoinMustRenewKey,validConsultationBookingID,consultationMayReportOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access.ts";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinMustRenewKey,validConsultationBookingID,consultationMayReportOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access.ts";
 // The idempotency key is a correlation reference, NOT an authorization
 // credential. Permission and expiry are checked on every APGIC request.
 // Use a process-scoped monotonic sequence plus wall-clock label to avoid
@@ -67,8 +67,9 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
   const pendingKey = useRef<string | null>(null);
   const authority = useRef(createConsultationViewAuthority()).current;
   const locked = useRef(false);
+  const pendingReady=useRef<ConsultationReadiness["role"]|null>(null);
   useLayoutEffect(() => {
-    authority.invalidate(); locked.current = false;
+    authority.invalidate(); locked.current = false; pendingReady.current=null;
     setBusy(false);setReadiness(null);setVerified(null);setOutcome(null);setFormOpen(false);setOutcomeStatus("");
     pendingFeedback.current=null;setOutcomePending(false);setProgress(null);setSatisfaction(null);setOutcomeRead("loading");
     return () => authority.invalidate();
@@ -93,6 +94,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
         if (!active || !current()) return;
         if (ownedBookingID && ready.role !== expectedRole) throw new Error("CONSULT_NOT_FOUND");
         setReadiness(ready);
+        if(pendingReady.current&&consultationOwnReadinessConfirmed(ready,pendingReady.current)){pendingReady.current=null;setStatus(consultationReadinessMessage(ready));}
         // Never synthesize completed from the booking's state or a timeout.
         try {
           const observedAt = Date.now();
@@ -160,15 +162,16 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
   }
 
   async function becomeReady() {
-    if (reviewOnly||!bookingID || !enabled || locked.current) return;
+    if (reviewOnly||!bookingID || !enabled || locked.current || !readiness) return;
+    const role=readiness.role;pendingReady.current=null;
     authority.invalidate();
     const current = authority.capture();
     locked.current = true; setBusy(true); setStatus("");
     try {
-      const value = await confirmConsultationReadiness(config, bookingID);
-      if (!current()) return;
-      setReadiness(value);
-      setStatus("Готовность подтверждена сервером. Ожидаем второго участника.");
+      const value=await confirmConsultationReadinessWithReadback(bookingID,role,current,()=>confirmConsultationReadiness(config,bookingID),()=>readConsultationReadiness(config,bookingID),()=>{pendingReady.current=role;});
+      if (!current()||!value) return;
+      pendingReady.current=null;setReadiness(value);
+      setStatus(consultationReadinessMessage(value));
     } catch (error) {
       if (current()) { setReadiness(null); setVerified(null); setStatus("Готовность не подтверждена. Проверьте статус и время записи."); if(ownedBookingID&&error instanceof Error&&["CONSULT_SESSION_REQUIRED","CONSULT_NOT_FOUND","CONSULT_ACCESS_CHANGED"].includes(error.message))onAccessLost?.(); }
     } finally {
@@ -182,6 +185,7 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     authority.invalidate();
     const current = authority.capture();
     locked.current = true; setBusy(true); setStatus("");
+    pendingReady.current=null;
     try {
       const key = pendingKey.current ?? createNativeJoinKey(bookingID, readiness.role);
       pendingKey.current = key;

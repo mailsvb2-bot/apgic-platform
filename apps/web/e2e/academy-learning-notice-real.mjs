@@ -1,13 +1,7 @@
 // Real signed isolated Academy owner and PostgreSQL. No external notification
 // provider or personal records; native transport exercises actual API reads.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 import {nativeAcademyNoticeRequest} from "../../mobile/src/native-academy-notices.ts";
 import {academyLearningNoticeLabels,readAcademyLearningNoticePage,readAcademyNoticePreferences,saveAcademyNoticePreferences} from "../../../packages/contracts/src/academy-learning-notices.ts";
@@ -20,13 +14,8 @@ const off=native(fixture.off),prefs=await readAcademyNoticePreferences(off,fixtu
 const disabled=await saveAcademyNoticePreferences(off,fixture.offID,{...prefs.preferences,enabled:false});assert.equal(disabled.preferences.enabled,false);assert.equal((await readAcademyLearningNoticePage(off,"",fixture.offID)).items.length,0);
 await saveAcademyNoticePreferences(off,fixture.offID,prefs.preferences);assert.equal((await readAcademyLearningNoticePage(off,"",fixture.offID)).items.length,0);
 console.log("REAL_NATIVE_SIGNED_ACADEMY_LEARNING_NOTICES_OK");
-const port=43425,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43426";
-const temp=mkdtempSync(join(tmpdir(),"apg-academy-learning-notice-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode??502,r.headers);r.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});await new Promise(r=>proxy.listen(43426,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/academy",prefix:"apg-academy-learning-notice-"}),{tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/academy")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
@@ -41,8 +30,24 @@ try{
    assert.equal(await panel.getByText("Уведомление создано. Внешняя доставка не настроена.",{exact:true}).count(),7);
    assert.equal(await panel.getByText("SYNTHETIC_ANSWER_NEVER_NOTICE",{exact:false}).count(),0);
    await panel.getByRole("button",{name:"Настроить уведомления"}).click();await panel.getByRole("checkbox",{name:"Разрешить уведомления"}).waitFor();
+   // Keep the history visible while saving; only the auxiliary GET fails.
+   // The POST and its signed canonical preference readback are never intercepted.
+   await check.click();await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).waitFor();
+   let posts=0,history503=0;
+   await page.route("**/v1/academy/me/notifications",route=>{if(route.request().method()==="POST")posts++;return route.continue()});
+   await page.unroute("**/v1/academy/me/learning-notices**");
+   await page.route("**/v1/academy/me/learning-notices**",route=>{history503++;assert.equal(route.request().headers()["x-academy-notification-identity"],fixture.ownerID);return route.fulfill({status:503,body:"Synthetic history projection temporarily unavailable"});});
    await panel.getByRole("checkbox",{name:"Разрешить уведомления"}).uncheck();await panel.getByRole("button",{name:"Сохранить согласия"}).click();await panel.getByText("Настройки уведомлений сохранены.",{exact:true}).waitFor();
-   await check.click();await panel.getByText("Уведомления об обучении отключены.",{exact:true}).waitFor();assert.equal(await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).count(),0);
+   await panel.getByText("История уведомлений временно недоступна.",{exact:true}).waitFor();
+   const confirmed=await readAcademyNoticePreferences(native(fixture.owner),fixture.ownerID);
+   assert.equal(confirmed.preferences.enabled,false);assert.equal(posts,1);assert.equal(history503,1);
+   assert.equal(await panel.getByRole("checkbox",{name:"Разрешить уведомления"}).isChecked(),false);
+   assert.equal(await panel.getByText("Не удалось подтвердить уведомления текущего аккаунта. Повторите проверку.",{exact:true}).count(),0);
+   assert.equal(await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).count(),0);
+   await page.unroute("**/v1/academy/me/learning-notices**");
+   await check.click();await panel.getByText("Уведомления об обучении отключены.",{exact:true}).waitFor();assert.equal(posts,1);assert.equal(await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).count(),0);
+   await page.unroute("**/v1/academy/me/notifications");
+   console.log("REAL_WEB_ACADEMY_PREFERENCE_HISTORY_503_OK",viewport.width);
    await panel.getByRole("checkbox",{name:"Разрешить уведомления"}).check();for(const name of ["События обучения","Результаты проверки","Сертификаты"])await panel.getByRole("checkbox",{name}).check();await panel.getByRole("button",{name:"Сохранить согласия"}).click();await panel.getByText("Настройки уведомлений сохранены.",{exact:true}).waitFor();
    await check.click();await panel.getByText(academyLearningNoticeLabels.ACADEMY_CERTIFICATE_REVOKED,{exact:true}).waitFor();assert.equal(await panel.getByText("Уведомление создано. Внешняя доставка не настроена.",{exact:true}).count(),7);
    // Actual signed owner changes while a GET is in flight. No old receipts
@@ -92,4 +97,4 @@ try{
   }finally{await context.close()}
  }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close()}

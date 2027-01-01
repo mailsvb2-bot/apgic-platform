@@ -20,6 +20,32 @@ export function consultationMayRequestRoom(r: ConsultationReadySnapshot | null):
   return Boolean(r && r.booking_state === 'CONFIRMED' && r.client_ready_at && r.specialist_ready_at &&
     r.consultation_state !== 'COMPLETED' && r.consultation_state !== 'TECHNICAL_FAILURE');
 }
+export function consultationOwnReadinessConfirmed(r: ConsultationReadySnapshot, role: ConsultationReadySnapshot['role']): boolean {
+  return r.role === role && r.booking_state === 'CONFIRMED' && r.consultation_state !== 'COMPLETED' &&
+    r.consultation_state !== 'TECHNICAL_FAILURE' && Boolean(role === 'CLIENT' ? r.client_ready_at : r.specialist_ready_at);
+}
+export function consultationReadinessMessage(r: ConsultationReadySnapshot): string {
+  return consultationMayRequestRoom(r) ? 'Готовность обеих сторон подтверждена сервером. Можно запросить вход в комнату.' : 'Ваша готовность подтверждена сервером.';
+}
+export function consultationReadinessReplyAmbiguous(error: unknown): boolean {
+  return error instanceof TypeError || error instanceof SyntaxError ||
+    error instanceof Error && ['CONSULT_UNAVAILABLE','CONSULT_READINESS_INVALID'].includes(error.message);
+}
+export async function confirmConsultationReadinessWithReadback(id: string, role: ConsultationReadySnapshot['role'], current: () => boolean,
+  write: () => Promise<unknown>, read: () => Promise<unknown>, onAmbiguous: () => void = () => {}): Promise<ConsultationReadySnapshot|null> {
+  if (!current()) return null;
+  let payload: ConsultationReadySnapshot;
+  try { payload = requireConsultationReadiness(await write(), id); }
+  catch (error) {
+    if (!current()) return null;
+    if (!consultationReadinessReplyAmbiguous(error)) throw error;
+    onAmbiguous();
+    payload = requireConsultationReadiness(await read(), id);
+  }
+  if (!current()) return null;
+  if (!consultationOwnReadinessConfirmed(payload, role)) throw new Error('CONSULT_READINESS_UNCONFIRMED');
+  return payload;
+}
 export function requireConsultationRoomGrant(data: unknown, id: string, now = Date.now()): ConsultationJoinGrant {
   const g = data as Partial<ConsultationJoinGrant> | null;
   if (!g || g.booking_id !== id || g.credential_scope !== 'ROOM_JOIN' ||

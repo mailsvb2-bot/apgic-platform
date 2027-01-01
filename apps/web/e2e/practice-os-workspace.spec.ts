@@ -123,6 +123,29 @@ test("Practice OS reaches commercial and distribution owners on mobile",async({p
  await expect(page.getByRole("heading",{name:"Моя доступность"})).toBeVisible();
 });
 
+test("finance owner sees the provider chain and operational exception as separate readback facts", async ({page}) => {
+ let matched = false;
+ await page.route("**/v1/finance/orders/"+order+"/status", route=>route.fulfill({json:{
+   order_id:order,currency:"RUB",total_amount_minor:20000,platform_fee_minor:2000,beneficiary_amount_minor:18000,
+   settlement_status:"PROVIDER_SETTLED",payout_status:"PROVIDER_PAID_OUT",
+   reconciliation_outcome:matched?"MATCHED":"MISMATCH",discrepancy_status:"RESOLVED",
+   discrepancy_resolution_kind:matched?"SUPERSEDED_BY_MATCHED_RECONCILIATION":"OPERATIONAL_EXCEPTION_ACCEPTED",
+   disputed_amount_minor:0,execution_owner:"EXTERNAL_PROVIDER",
+   revenue_assurance:matched?"PASS":"PASS_WITH_EXCEPTION",
+   revenue_reason_code:matched?"REVENUE_RECONCILED":"REVENUE_TYPED_EXCEPTION"
+ }}));
+ await page.goto("/orders/"+order+"/finance");
+ const view=page.getByRole("region",{name:"Финансовый статус заказа"});
+ const refresh=view.getByRole("button",{name:"Проверить расчёт и выплату"});
+ await refresh.click();
+ await expect(view.getByText("Цепочка подтверждений собрана с зарегистрированным расхождением; это не успешная сверка.",{exact:true})).toBeVisible();
+ await expect(view.getByText("Расхождение закрыто как операционное исключение, не как успешная сверка.",{exact:true})).toBeVisible();
+ matched=true;
+ await refresh.click();
+ await expect(view.getByText("Цепочка финансовых подтверждений и сверка подтверждены.",{exact:true})).toBeVisible();
+ await expect(view.getByText("Расхождение закрыто по результату повторной сверки.",{exact:true})).toBeVisible();
+});
+
  test("operational overview distinguishes unavailable data from an empty practice",async({page})=>{
  let unavailable=true;
  await page.route("**/v1/specialist/schedule-policy",r=>r.fulfill({json:{identity_id:"123e4567-e89b-42d3-a456-426614174000",policy:null}}));

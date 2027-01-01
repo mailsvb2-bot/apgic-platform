@@ -114,6 +114,21 @@ def manifest_sha256(bound: dict[str, dict[str, str]]) -> str:
     return digest.hexdigest()
 
 
+def frozen_canon_metadata_matches(registry: dict, coverage: dict, *, root: Path) -> bool:
+    """The two frozen companions have distinct schemas, each with its own immutable metadata."""
+    frozen_registry = yaml.safe_load((root / "canon/baseline/APGIC_Requirement_Registry_v7_FINAL.yaml").read_text(encoding="utf-8"))
+    frozen_coverage = json.loads((root / "canon/baseline/APGIC_Canon_Coverage_v7_FINAL.json").read_text(encoding="utf-8"))
+    if not all(isinstance(doc, dict) for doc in (registry, coverage, frozen_registry, frozen_coverage)):
+        return False
+    registry_meta = registry.get("meta")
+    coverage_meta = coverage.get("meta")
+    if not isinstance(registry_meta, dict) or not isinstance(coverage_meta, dict) or not registry_meta or not coverage_meta:
+        return False
+    return (registry_meta == frozen_registry.get("meta") and
+            coverage_meta == frozen_coverage.get("meta") and
+            all(key in registry_meta and registry_meta[key] == value for key, value in coverage_meta.items()))
+
+
 def build_canonical_binding() -> dict:
     requirement_paths = [ROOT / rel for rel in CANON_BINDING_FILES]
     requirement_artifacts = bind_artifacts(requirement_paths)
@@ -122,10 +137,9 @@ def build_canonical_binding() -> dict:
     coverage_path = ROOT / "canon/requirements/coverage.json"
     registry = yaml.safe_load(registry_path.read_text(encoding="utf-8")) or {}
     coverage = json.loads(coverage_path.read_text(encoding="utf-8"))
-    registry_meta = registry.get("meta") or {}
-    coverage_meta = coverage.get("meta") or {}
-    if registry_meta != coverage_meta:
-        fail("working requirement registry and coverage meta differ")
+    if not frozen_canon_metadata_matches(registry, coverage, root=ROOT):
+        fail("working requirement registry or coverage meta differs from its frozen v7 companion")
+    registry_meta = registry["meta"]
 
     canon_rel = "canon/APGIC_Единое_каноническое_ТЗ_исполняемый_канон_v7_FINAL.docx"
     expected_canon_sha = registry_meta.get("canonical_docx_sha256")

@@ -14,7 +14,7 @@ import {bankPaymentURL,bankUUID,requireBankStatus,confirmPurchasedEnrollment,typ
 import "./academy-workspace.css";
 import {academyCertificatePagePath,requireAcademyCertificatePage,requireAcademyOwnedCertificate,academyReadVerificationPath,academyCompletionCertificate,academyEnrollmentCertificatePath,academyConfirmedCompletionPath,academyFinishWithReadback,type AcademyLearnerCertificate} from "../../../../packages/contracts/src/academy-completion.ts";
 import {academyEnrollmentPagePath,requireAcademyEnrollmentPage,academyProgressLabel,academyMergeExactEnrollment,requireAcademyCurrentEnrollment,academyConfirmedEnrollmentReplacement,academyChangedEnrollment,AcademyEnrollmentChanged,type EnrollmentProgress} from "../../../../packages/contracts/src/academy-enrollment-resume";
-import {readAcademyPublication,confirmAcademyPublication,type AcademyPublicationScope} from "../../../../packages/contracts/src/academy-publication";
+import {readAcademyPublication,confirmAcademyPublication,confirmAcademyOriginalRights,type AcademyPublicationScope} from "../../../../packages/contracts/src/academy-publication";
 import AcademyAuthorPrerequisitesEditor from "../../src/academy-author-prerequisites";
 import AcademyAuthorLessonPolicyEditor from "../../src/academy-author-lesson-policy";
 import {curriculumIntent,confirmCurriculum,type CurriculumIntent,type CurriculumInput} from "../../../../packages/contracts/src/academy-curriculum-request";
@@ -1022,18 +1022,16 @@ export default function AcademyPage(){
   if(!current()||(readOnly&&(!publicationPending||publicationPending.owner!==scope.owner||publicationPending.course!==scope.course||publicationPending.version!==scope.version)))return;
   publicationLock.current=true;setBusy(true);setPublishError("");setNotice("");
   const request=(path:string,body:unknown|undefined,headers:Record<string,string>)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error");
+  let publicationRequested=readOnly;
   try{
    let result=await readAcademyPublication(request,scope);
    if(!current())return;
    if(!readOnly&&result.state==="DRAFT"){
-    const rightsPath=`/v1/academy/courses/${selected.id}/versions/${selected.version_id}/rights/original`,headers={"X-Academy-Identity":owner};
-    if(!rightsRecorded)await api<{id:string}>(rightsPath,{provenance_ref:rightsSource.trim(),acknowledged:true},headers);
-    if(!current())return;
-    const stored=await api<{confirmed:boolean;provenance_ref:string}>(rightsPath,undefined,headers);
-    if(!current())return;
-    if(!stored.confirmed){setRightsRecorded(false);throw Object.assign(Error("Права не сохранены для текущего содержания. Подтвердите их снова после проверки уроков."),{status:409});}
+    const stored=await confirmAcademyOriginalRights(request,scope,rightsSource,current);
+    if(!stored||!current())return;
+    if(!stored.confirmed||!stored.provenance_ref){setRightsRecorded(false);throw Error("Права не подтверждены для текущего содержания.");}
     setRightsSource(stored.provenance_ref);setRightsRecorded(true);
-    setPublicationPending(scope);
+    setPublicationPending(scope);publicationRequested=true;
     result=await confirmAcademyPublication(request,scope);
    }
    if(!current())return;
@@ -1048,6 +1046,7 @@ export default function AcademyPage(){
    if(!current())return;
    const code=(error as {status?:number})?.status;
    if(code===401||code===403){invalidateIdentityViews();return;}
+   if(!publicationRequested){setPublicationPending(null);setRightsRecorded(false);setPublishError("Подготовка публикации пока не подтверждена. Проверьте права и точную версию курса перед повторным запросом.");return;}
    if(code===400||code===409||code===422){setPublicationPending(null);setPublishError("Публикация не выполнена: "+(error instanceof Error?error.message:"Проверьте содержание курса."));}
    else{setPublishError("Публикация пока не подтверждена. Проверьте состояние точной версии без повторной записи.");setPublicationPending(scope);}
   }finally{publicationLock.current=false;setBusy(false);}
@@ -1417,11 +1416,11 @@ export default function AcademyPage(){
       <p>Один раз укажите, откуда материалы курса, и подтвердите своё право их публиковать.</p>
       <label htmlFor="academy-original-rights">Источник материалов</label>
       <input id="academy-original-rights" ref={rightsInputRef} value={rightsSource}
-       aria-describedby="academy-original-rights-hint"
+       aria-describedby="academy-original-rights-hint" disabled={busy}
        placeholder="Например: мои авторские лекции и видеозаписи"
        onChange={e=>{setRightsSource(e.target.value);setRightsRecorded(false);setRightsFeedback("");setPublishError("")}}/>
       <p id="academy-original-rights-hint">Назовите источник материалов как удобно, например «№1» или «мои лекции». Галочка сама по себе не сохраняет подтверждение.</p>
-      <label className="academy-rights-checkbox"><input type="checkbox" checked={rightsAgreed}
+      <label className="academy-rights-checkbox"><input type="checkbox" checked={rightsAgreed} disabled={busy}
        onChange={e=>{setRightsAgreed(e.target.checked);setRightsFeedback("");setPublishError("")}}/>
        Подтверждаю авторство и право публикации</label>
       <button type="button" className="academy-blue-button" disabled={busy||publicationPending!==null}
@@ -1440,26 +1439,25 @@ export default function AcademyPage(){
          setRightsFeedback("Сначала добавьте хотя бы один урок.");
          return;
         }
-        setBusy(true);
+        const owner=authorOwner.current;if(!owner){setRightsFeedback("Владелец авторских курсов не подтверждён.");return;}
+        const scope={owner,course:course.id,version:course.version_id},epoch=projectionEpoch.current,identity=identityEpoch.current,source=rightsSource.trim();
+        const current=()=>epoch===projectionEpoch.current&&identity===identityEpoch.current&&authorOwner.current===owner&&projection.current?.kind==="author"&&projection.current.id===scope.course&&projection.current.version===scope.version;
+        if(!current()||publicationLock.current||busy)return;
+        publicationLock.current=true;setBusy(true);
         try{
-         await api<{id:string}>(`/v1/academy/courses/${course.id}/versions/${course.version_id}/rights/original`,
-          {provenance_ref:rightsSource.trim(),acknowledged:true});
-         const checked=await api<{confirmed:boolean;provenance_ref:string}>(
-          `/v1/academy/courses/${course.id}/versions/${course.version_id}/rights/original`);
-         if(!checked.confirmed){
-          throw new Error("Подтверждение не найдено в сохранённых данных этой версии. Проверьте уроки и повторите.");
-         }
-         // Repeated submissions return the original immutable signed record.
-         // Readback, not the editable text, determines exact-version validity.
-         setRightsSource(checked.provenance_ref);
-         setRightsRecorded(true);
-         setRightsFeedback(checked.provenance_ref===rightsSource.trim()
+         const checked=await confirmAcademyOriginalRights((path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),scope,source,current);
+         if(!checked||!current())return;
+         if(!checked.confirmed||!checked.provenance_ref)throw Error("Подтверждение не найдено в сохранённых данных этой версии. Проверьте уроки и повторите.");
+         setRightsSource(checked.provenance_ref);setRightsRecorded(true);
+         setRightsFeedback(checked.provenance_ref===source
           ?"Права подтверждены. Теперь можно опубликовать курс."
           :"Права уже подтверждены для этой версии. Используется ранее сохранённый источник: «"+checked.provenance_ref+"».");
         }catch(error){
+         if(!current())return;
+         if([401,403].includes((error as {status?:number})?.status??0)){invalidateIdentityViews();return;}
          setRightsRecorded(false);
          setRightsFeedback(error instanceof Error?error.message:"Не удалось сохранить подтверждение.");
-        }finally{setBusy(false)}
+        }finally{publicationLock.current=false;setBusy(false)}
        }}>Подтвердить права</button>
       {rightsFeedback&&<p className={rightsRecorded?"academy-inline-result":"academy-inline-error"} role="status">{rightsFeedback}</p>}
      </section>}

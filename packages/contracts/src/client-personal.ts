@@ -126,6 +126,12 @@ export function parseClientPersonalView(value: unknown): ClientPersonalView {
   }
   return {...v,requests:(v.requests as ClientPersonalRequest[]).map(requestMetadata)} as ClientPersonalView;
 }
+// A confirmed preference receipt owns only these profile fields. Preserve
+// loaded pages and independent booking/history operations on the same owner.
+export function reconcilePersonalPreferences(view:ClientPersonalView,identity:string,receipt:ClientPersonalPreferences):ClientPersonalView {
+ if(view.identity_id!==identity)return view;
+ return {...view,preferences:receipt};
+}
 // A signed reschedule snapshot already owns the exact current appointment.
 // Patch only the matching confirmed booking's interval. Do not reload/unmount
 // the entire personal workspace and destroy an unrelated payment readback,

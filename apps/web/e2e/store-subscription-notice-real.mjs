@@ -2,33 +2,15 @@
 // Invoked only by TestSignedStoreSubscriptionWebhookNoticeJourney with explicit
 // APGIC_RUN_STORE_NOTICE_BROWSER=1, never against a deployed API.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 import {readNativeEntitlementHistory} from "../../mobile/src/native-purchased-entitlements.ts";
 const api=process.env.APGIC_STORE_NOTICE_TEST_ORIGIN;
 const buyers=JSON.parse(process.env.APGIC_STORE_NOTICE_TEST_BUYERS||"[]");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
 assert.equal(buyers.length,2);
-const port=43368,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43369";
-const temp=mkdtempSync(join(tmpdir(),"apg-store-notice-tls-"));
-const cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
- const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});
- upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);
-});
-await new Promise(resolve=>proxy.listen(43369,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
-try {
- let ready=false;
- for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
- assert.ok(ready,"Next production application did not start");
+const {tlsBase,close}=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-store-notice-tls-"});
+try{
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const [index,buyer] of buyers.entries()){
@@ -89,4 +71,4 @@ try {
    console.log("REAL_NATIVE_STORE_NOTICE_OK",index);
  }
  }finally{await browser.close()}
-}finally {web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}
+}finally{await close()}

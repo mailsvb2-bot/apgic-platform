@@ -20,13 +20,13 @@ import NativePurchasedEntitlementsPanel from "./native-purchased-entitlements-pa
 import {readPersonalSessionJSON,readPersonalBookingScope,readPersonalUpcomingPage,readPersonalUpcomingBooking,readPersonalRequestPage,readPersonalHistoryPage,readPersonalUpcomingFirstPageSelection,resolvePersonalUpcomingFocus} from "./client-personal-session.ts";
 import {PersonalMutationError,saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
 import {
-  parseClientPersonalView,personalDateTime,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
+  parseClientPersonalView,personalDateTime,personalBookingLabel,consultationPurchaseSummary,personalProgressLabel,personalConsultationMayOpen,reconcilePersonalPreferences,reconcilePersonalAppointment,reconcilePersonalCheckIn,personalBookingScope,mergeUpcomingPage,mergeUpcomingExact,mergeRequestPage,mergeHistoryPage,
   type ClientPersonalCheckInInput,
   type ClientPersonalView,type ClientPersonalPreferences,type ClientUpcomingPage,
 } from "../../../packages/contracts/src/client-personal.ts";
 
 // Server-owned data only, never persisted on the device or sent to telemetry.
-export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void}) {
+export default function ClientPersonalPanel({baseURL,consultationEnabled=true,sessionCookie,onMediaObservation,initialFocus}:{baseURL:string;consultationEnabled?:boolean;sessionCookie?:string;onMediaObservation?:(value:MediaObservation|null)=>void;initialFocus?:{identity:string;bookingID:string}|null}) {
   const [resumeHold,setResumeHold]=useState<Hold|null>(null);
   const [selectedBooking,setSelectedBooking]=useState<string|null>(null);
   const [selectedPurchaseBooking,setSelectedPurchaseBooking]=useState<string|null>(null);
@@ -42,7 +42,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
   const scopeRead=useRef<{epoch:number;promise:Promise<ClientPersonalView>}|null>(null);
   const pagingInFlight=useRef(false);
   const mutationInFlight=useRef(false);
-  const load=useCallback(async(focusBooking?:string)=>{
+  const load=useCallback(async(focusBooking?:string,expectedIdentity?:string)=>{
     const generation=++epoch.current;
     pagingInFlight.current=false;
     mutationInFlight.current=false;
@@ -56,7 +56,9 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       const value=parseClientPersonalView(response.value);
       if(generation!==epoch.current)return;
       let resolved=value;
-      if(focusBooking){
+      if(focusBooking&&expectedIdentity!==undefined&&value.identity_id!==expectedIdentity){
+        setMessage("Аккаунт изменился. Откройте нужную запись из актуального кабинета.");
+      }else if(focusBooking){
         try{
           const focus=await resolvePersonalUpcomingFocus({baseURL,sessionCookie},value,focusBooking,()=>generation===epoch.current);
           if(generation!==epoch.current)return;
@@ -75,7 +77,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       setMessage("Не получилось получить историю с сервера.");setStatus("error");
     }
   },[baseURL,sessionCookie]);
-  useLayoutEffect(()=>{void load();return()=>{epoch.current++;};},[load]);
+  useLayoutEffect(()=>{void load(initialFocus?.bookingID,initialFocus?.identity);return()=>{epoch.current++;};},[load,initialFocus]);
   const revokeSession=useCallback(()=>{epoch.current++;setRatings({});setResumeHold(null);setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");},[]);
   const revalidateBookingScope=async(bookingID:string)=>{
     const generation=epoch.current,identity=view?.identity_id;
@@ -178,14 +180,16 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
     }finally{if(current()){pagingInFlight.current=false;setPaging(false);}}
   };
   const save=async()=>{
-    if(status!=="ready"||!view||!editing||busy||mutationInFlight.current)return;
+    if(status!=="ready"||!view||!editing||busy||pagingInFlight.current||mutationInFlight.current)return;
     mutationInFlight.current=true;
-    const generation=epoch.current;
+    const generation=epoch.current,identity=view.identity_id;
     setBusy(true);setMessage("");
     try{
-      await saveConfirmedPersonalPreferences((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),view.identity_id,view.preferences,editing);
+      const actual=await saveConfirmedPersonalPreferences((path,init)=>readPersonalSessionJSON({baseURL,sessionCookie},path,init,()=>generation===epoch.current),identity,view.preferences,editing);
       if(generation!==epoch.current)return;
-      await load();
+      setView(previous=>previous?reconcilePersonalPreferences(previous,identity,actual):previous);
+      setEditing(actual);
+      setMessage("Ваше имя подтверждено сервером.");
     }catch(cause){if(generation===epoch.current){
       if(cause instanceof PersonalMutationError&&(cause.reason==="SESSION"||cause.reason==="STALE")){await load();setMessage("Аккаунт или настройки изменились. Проверьте актуальные данные.");}
       else setMessage("Не удалось подтвердить сохранение. Обновите кабинет перед повтором.");
@@ -226,7 +230,7 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
         {x.state==="CONFIRMED"&&Date.parse(x.starts_at)>Date.now()?<NativeReschedulePanel baseURL={baseURL} sessionCookie={sessionCookie} bookingID={x.booking_id} labelContext={x.specialist_name} startsAt={x.starts_at} endsAt={x.ends_at} onChanged={appointment=>{if(appointment.state==="CONFIRMED")setView(previous=>previous?reconcilePersonalAppointment(previous,appointment):previous);else void load();}} onUnavailable={bookingID=>void revalidateBookingScope(bookingID)} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}}/>:null}
       </View>)}
       <NativeReservationWithdrawal expectedIdentity={view.identity_id} key={view.identity_id+":reservations"} baseURL={baseURL} sessionCookie={sessionCookie} onChanged={r=>{setResumeHold(null);if(r.booking_materialized)void load()}} onResume={r=>setResumeHold({id:r.hold_id,booking_id:r.booking_id,booking_state:r.state,expires_at:r.expires_at})}/>
-      {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
+      {resumeHold?<View style={{gap:8}}><NativeConsultationCheckout key={view.identity_id+":"+resumeHold.id} baseURL={baseURL} sessionCookie={sessionCookie} hold={resumeHold} onConfirmed={consultationEnabled?()=>void load(resumeHold.booking_id,view.identity_id):undefined} onSessionLost={revokeSession}/><Pressable accessibilityRole="button" onPress={()=>setResumeHold(null)}><Text>Закрыть оформление</Text></Pressable></View>:null}
       {(view.next_upcoming_cursor||(!upcomingChecked&&view.upcoming.length>=30))?<Pressable accessibilityRole="button" disabled={busy||paging} onPress={()=>void loadMoreUpcoming()}><Text>{paging?"Загружаем…":view.next_upcoming_cursor?"Показать следующие записи":"Проверить все предстоящие записи"}</Text></Pressable>:null}
       <ClientWaitlistPanel key={`client-waitlist:${view.identity_id}`} identity={view.identity_id} baseURL={baseURL} sessionCookie={sessionCookie} bookings={view.upcoming} onSessionLost={()=>{epoch.current++;setSelectedBooking(null);setSelectedPurchaseBooking(null);setView(null);setEditing(null);setStatus("auth");}} onChanged={bookingID=>void load(bookingID)}/>
       <Text style={{fontWeight:"700"}}>История встреч</Text>
@@ -287,10 +291,10 @@ export default function ClientPersonalPanel({baseURL,consultationEnabled=true,se
       <NativePurchasedEntitlementsPanel key={view.identity_id+":free-live-event-registrations"} kind="free-live-event-registrations" baseURL={baseURL} sessionCookie={sessionCookie} identity={view.identity_id} onSessionLost={revokeSession}/>
       <ClientDeletionRequest key={`client-deletion:${view.identity_id}`} baseURL={baseURL} sessionCookie={sessionCookie} source={Platform.OS==="ios"?"IOS":"ANDROID"}/>
       <TextInput accessibilityLabel="Как к вам обращаться" placeholder="Ваше имя"
-        maxLength={80} value={editing?.display_name??""}
+        maxLength={80} editable={!busy&&!paging} value={editing?.display_name??""}
         onChangeText={value=>setEditing(p=>p?{...p,display_name:value}:p)}
         style={{borderWidth:1,padding:12,borderRadius:8}}/>
-      <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void save()} style={{padding:12,borderWidth:1,borderRadius:8,minHeight:48}}>
+      <Pressable accessibilityRole="button" disabled={busy||paging} onPress={()=>void save()} style={{padding:12,borderWidth:1,borderRadius:8,minHeight:48}}>
         <Text>{busy?"Сохраняем…":"Сохранить имя"}</Text>
       </Pressable>
     </>:null}

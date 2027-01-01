@@ -124,6 +124,47 @@ export function isFinanceOrderStatus(value: unknown, orderID: string): value is 
   );
 }
 
+// Revenue assurance is a separate APGIC reconciliation proof, not another
+// provider action. Legacy responses without the exact outcome/reason pair
+// deliberately remain unconfirmed, even when a payout was observed.
+export function describeRevenueAssurance(
+  status: Pick<FinanceOrderStatus, "revenue_assurance" | "revenue_reason_code" | "settlement_status" | "payout_status" | "reconciliation_outcome">,
+): string {
+  const hasProviderProof = status.settlement_status === "PROVIDER_SETTLED" && status.payout_status === "PROVIDER_PAID_OUT";
+  if (status.revenue_assurance === "PASS" && status.revenue_reason_code === "REVENUE_RECONCILED" &&
+      hasProviderProof && status.reconciliation_outcome === "MATCHED") {
+    return "Цепочка финансовых подтверждений и сверка подтверждены.";
+  }
+  if (status.revenue_assurance === "PASS_WITH_EXCEPTION" && status.revenue_reason_code === "REVENUE_TYPED_EXCEPTION" &&
+      hasProviderProof && status.reconciliation_outcome === "MISMATCH") {
+    return "Цепочка подтверждений собрана с зарегистрированным расхождением; это не успешная сверка.";
+  }
+  if (status.revenue_assurance === "BLOCK") {
+    switch (status.revenue_reason_code) {
+      case "REVENUE_EVIDENCE_MISSING": return "Не все финансовые подтверждения получены.";
+      case "REVENUE_RECONCILIATION_MISSING": return "Финансовая цепочка ещё не подтверждена сверкой.";
+      case "REVENUE_UNTYPED_MISMATCH": return "Расхождение требует подтверждённого основания.";
+      case "REVENUE_APGIC_CUSTODY_FORBIDDEN": return "Финансовое завершение не подтверждено; требуется проверка финансовой службы.";
+    }
+  }
+  return "Полное финансовое завершение пока не подтверждено.";
+}
+
+// A closed discrepancy records an operational decision, which does not
+// necessarily constitute a matched reconciliation or a new provider fact.
+export function describeDiscrepancy(
+  status: Pick<FinanceOrderStatus, "discrepancy_status" | "discrepancy_resolution_kind">,
+): string {
+  if (status.discrepancy_status === "NONE") return "Нет зарегистрированных расхождений";
+  if (status.discrepancy_status === "OPEN") return "Расхождение на разборе у финансовой службы";
+  switch (status.discrepancy_resolution_kind) {
+    case "PROVIDER_CORRECTION_CONFIRMED": return "Расхождение закрыто: подтверждено исправление реестра провайдера.";
+    case "SUPERSEDED_BY_MATCHED_RECONCILIATION": return "Расхождение закрыто по результату повторной сверки.";
+    case "OPERATIONAL_EXCEPTION_ACCEPTED": return "Расхождение закрыто как операционное исключение, не как успешная сверка.";
+    default: return "Расхождение закрыто; основание пока не подтверждено.";
+  }
+}
+
 type FinanceRequest = (url: string, init?: {
   credentials?: "include";
   headers?: Record<string, string>;

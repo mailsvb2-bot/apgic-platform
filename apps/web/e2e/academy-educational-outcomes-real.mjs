@@ -1,11 +1,5 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 import {readEducationalOutcomes} from "../../../packages/contracts/src/academy-educational-outcomes.ts";
 import {confirmAcademyGrade,requireAcademyReviewQueue,academyReviewQueuePagePath} from "../../../packages/contracts/src/academy-review-confirmation.ts";
@@ -40,14 +34,8 @@ const recovered=await confirmAcademyGrade(async(path,body,owner,signal)=>{
 },academyReviewDecision(gradeWork,90,"academy/grade/exact-lost-ack"),f.authorID,()=>true);
 assert.equal(nativeWrites,1);assert.equal(nativeReceipts,1);assert.equal(recovered.id,f.nativeGrade);
 console.log("REAL_NATIVE_AUTHOR_GRADE_LOST_ACK_OK");
-const port=43390,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43391";
-const temp=mkdtempSync(join(tmpdir(),"apg-outcomes-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(r=>proxy.listen(43391,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const {tlsBase,close}=await startOwnedNext({api,readyPath:"/academy",prefix:"apg-outcomes-tls-"});
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/academy")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  async function session(width,cookie,work){
   const c=await browser.newContext({viewport:{width,height:844},ignoreHTTPSErrors:true});
@@ -117,4 +105,4 @@ try{
    console.log("REAL_WEB_AUTHOR_GRADE_LOST_ACK_OK",width);
   });
  }}finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await close()}

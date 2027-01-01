@@ -165,3 +165,20 @@ test("selected specialist appointment binds subsequent readiness and join to exa
  assert.equal(reads,2);
  await assert.rejects(readConsultationReadiness({...cfg,expectedIdentity:"not-a-uuid"},id,async()=>{throw Error("transport must not run");}),/CONSULT_PARTICIPANT_INVALID/);
 });
+
+test("ordinary committed readiness with lost ACK recovers exact server receipt once",async()=>{
+  const {confirmConsultationReadinessWithReadback,consultationReadinessMessage}=await import('../../../packages/contracts/src/consultation-access.ts');
+  for(const role of ['CLIENT','SPECIALIST'] as const){
+    const calls:string[]=[];
+    const value={...ready,role,client_ready_at:ready.opens_at,specialist_ready_at:ready.opens_at};
+    const transport=async (_:string,init:{method:string})=>{
+      calls.push(init.method);
+      if(init.method==='POST')throw new TypeError('ordinary lost acknowledgement');
+      return {status:200,async json(){return value;}};
+    };
+    const saved=await confirmConsultationReadinessWithReadback(id,role,()=>true,
+      ()=>confirmConsultationReadiness(cfg,id,transport),()=>readConsultationReadiness(cfg,id,transport));
+    assert.deepEqual(calls,['POST','GET']);
+    assert.ok(saved);assert.equal(saved.role,role);assert.match(consultationReadinessMessage(saved),/обеих сторон/);
+  }
+});
