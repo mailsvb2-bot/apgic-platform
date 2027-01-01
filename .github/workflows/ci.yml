@@ -1009,6 +1009,8 @@ jobs:
           grep -q 'REAL_WEB_ORGANIZATION_WORKSPACE_SCOPE_OK 1440' "$RUNNER_TEMP/organization-workspace-scope.log"
           grep -q "REAL_WEB_ORGANIZATION_BOOTSTRAP_DRAFT_OK 390" "$RUNNER_TEMP/organization-workspace-scope.log"
           grep -q "REAL_WEB_ORGANIZATION_BOOTSTRAP_DRAFT_OK 1440" "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q "REAL_WEB_ORGANIZATION_MULTIPLE_OWNED_OK 390" "$RUNNER_TEMP/organization-workspace-scope.log"
+          grep -q "REAL_WEB_ORGANIZATION_MULTIPLE_OWNED_OK 1440" "$RUNNER_TEMP/organization-workspace-scope.log"
       - name: Prove exact free course enrollment and read-only recovery
         shell: bash
         env:
