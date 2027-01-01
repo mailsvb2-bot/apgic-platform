@@ -38,10 +38,10 @@ function readOrThrow(status: number) {
 function transportDefault(url: string, init: Parameters<Transport>[1]) {
   return fetch(url, init);
 }
-async function execute(config: ConsultationClientConfig, bookingID: string,
-  segment: "ready" | "result" | "outcome" | "timeline", method: "GET" | "POST",
-  request: Transport = transportDefault, body?: string,signal?:AbortSignal): Promise<unknown> {
-  const response = await request(endpoint(config, bookingID, segment), {
+function sendConsultationRequest(config:ConsultationClientConfig,bookingID:string,
+  segment:"ready"|"result"|"outcome"|"timeline",method:"GET"|"POST",
+  request:Transport=transportDefault,body?:string,signal?:AbortSignal){
+  return request(endpoint(config,bookingID,segment),{
     method, credentials: "include", cache: "no-store",
     headers: { Accept: "application/json", ...expectedParticipant(config),
       ...(config.sessionCookie ? { Cookie: config.sessionCookie } : {}),
@@ -49,6 +49,11 @@ async function execute(config: ConsultationClientConfig, bookingID: string,
       ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? {body} : {}),...(signal?{signal,redirect:"error" as const}:{}),
   });
+}
+async function execute(config: ConsultationClientConfig, bookingID: string,
+  segment: "ready" | "result" | "outcome" | "timeline", method: "GET" | "POST",
+  request: Transport = transportDefault, body?: string,signal?:AbortSignal): Promise<unknown> {
+  const response=await sendConsultationRequest(config,bookingID,segment,method,request,body,signal);
   if(segment==="ready" && method==="POST" && response.status===409) throw Error("CONSULT_READY_WINDOW_CLOSED");
   if(segment==="ready" && method==="POST" && response.status>=400 && response.status<500 && ![401,403,404].includes(response.status)) throw Error("CONSULT_READINESS_UNCONFIRMED");
   readOrThrow(response.status);
@@ -56,8 +61,8 @@ async function execute(config: ConsultationClientConfig, bookingID: string,
 }
 export async function readConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
   request?: Transport,signal?:AbortSignal): Promise<ConsultationReadiness> {
-  const v = await execute(config, bookingID, "ready", "GET", request,undefined,signal);
-  return requireConsultationReadiness(v, bookingID);
+  if(signal)return requireConsultationReadiness(await execute(config,bookingID,"ready","GET",request,undefined,signal),bookingID);
+  return readBoundedConsultationEvidence(bookingID,s=>sendConsultationRequest(config,bookingID,"ready","GET",request,undefined,s),requireConsultationReadiness);
 }
 export async function confirmConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
@@ -66,8 +71,8 @@ export async function confirmConsultationReadiness(config: ConsultationClientCon
 }
 export async function readProviderConsultationResult(config: ConsultationClientConfig, bookingID: string,
   request?: Transport,signal?:AbortSignal): Promise<ConsultationResult> {
-  const v = await execute(config, bookingID, "result", "GET", request,undefined,signal);
-  return requireProviderConsultationResult(v,bookingID);
+  if(signal)return requireProviderConsultationResult(await execute(config,bookingID,"result","GET",request,undefined,signal),bookingID);
+  return readBoundedConsultationEvidence(bookingID,s=>sendConsultationRequest(config,bookingID,"result","GET",request,undefined,s),requireProviderConsultationResult);
 }
 export async function readConsultationTimeline(config:ConsultationClientConfig,bookingID:string,
   request:Transport=transportDefault):Promise<ConsultationTimeline> {

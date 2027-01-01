@@ -115,6 +115,7 @@ export function requireProviderConsultationResult(data:unknown,id:string):Provid
   const r=data as Partial<ProviderConsultationResult>|null;
   if(!r||r.booking_id!==id||!validConsultationBookingID(id)||!consultationStates.has(r.state??'')||
     typeof r.provider_instance_id!=='string'||!r.provider_instance_id.trim()||
+    (r.completion_evidence_ref!==undefined&&typeof r.completion_evidence_ref!=='string')||
     (r.state==='COMPLETED'&&(typeof r.completion_evidence_ref!=='string'||!r.completion_evidence_ref.trim())))throw new Error('CONSULT_RESULT_INVALID');
   return r as ProviderConsultationResult;
 }

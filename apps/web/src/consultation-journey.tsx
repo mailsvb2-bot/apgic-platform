@@ -7,7 +7,7 @@ import type {
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,readBoundedConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,readBoundedConsultationEvidence,consultationMayReportOutcome,readBoundedConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -47,20 +47,24 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
       const current = authority.capture();
       reading = true;
       try {
-        const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`, {
-          credentials: "include", cache: "no-store",
-        });
-        if (!response.ok) throw new Error("UNAVAILABLE");
-        const payload = requireConsultationReadiness(await response.json(), bookingID);
+        const payload = await readBoundedConsultationEvidence(bookingID,signal=>fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/ready`,{
+          credentials:"include",cache:"no-store",signal,redirect:"error",
+        }),requireConsultationReadiness);
         if (!active || !current()) return;
         setReady(payload);
+        setStatus(previous=>previous==="Готовность пока нельзя проверить."?"":previous);
         if(pendingReady.current&&consultationOwnReadinessConfirmed(payload,pendingReady.current)){pendingReady.current=null;setStatus(consultationReadinessMessage(payload));}
         if (!consultationMayRequestRoom(payload)) setJoinGrant(null);
-        const result = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`, {credentials:"include",cache:"no-store"});
-        if (!active || !current()) return;
-        if (result.status === 401 || result.status === 403) throw new Error("UNAVAILABLE");
-        if (!result.ok) {setVerifiedCompletion(false);setOutcome(null);return;}
-        const data = requireProviderConsultationResult(await result.json(),bookingID);
+        let data;
+        try{
+          data=await readBoundedConsultationEvidence(bookingID,signal=>fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`,{credentials:"include",cache:"no-store",signal,redirect:"error"}),requireProviderConsultationResult);
+        }catch(error){
+          if(!active||!current())return;
+          if(error instanceof Error&&["CONSULT_NOT_FOUND","CONSULT_UNAVAILABLE"].includes(error.message)){
+            setVerifiedCompletion(false);setOutcome(null);return;
+          }
+          throw error;
+        }
         if (!active || !current()) return;
         const ended = data.state === "COMPLETED";
         const terminal=ended||data.state==="TECHNICAL_FAILURE";
