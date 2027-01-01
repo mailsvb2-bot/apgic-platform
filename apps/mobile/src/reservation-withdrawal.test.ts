@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readReservations,readReservationPage,withdrawReservation,requireReservation,type ReservationWithdrawal} from "../../../packages/contracts/src/reservation-withdrawal.ts";
+import {readReservations,readReservationPage,withdrawReservation,beginReservationWithdrawal,confirmReservationWithdrawal,requireReservation,type ReservationWithdrawal} from "../../../packages/contracts/src/reservation-withdrawal.ts";
 const hold="00000000-0000-4000-8000-000000000001",booking="00000000-0000-4000-8000-000000000002",time="2026-12-26T12:00:00Z";
 const row:ReservationWithdrawal={hold_id:hold,booking_id:booking,booking_materialized:false,state:"HELD",starts_at:time,expires_at:time,can_withdraw:true,reason:"NO_ORDER",revision:"a".repeat(64)};
 test("withdrawal requires exact durable terminal receipt and never trusts a paid preview",async()=>{
@@ -53,4 +53,24 @@ test("ordinary terminal state, foreign receipt and invalidated context cannot cl
   },row,()=>current);
   await assert.rejects(operation);assert.equal(writes,1);assert.equal(reads,mode==="cancelled-context"?0:1);
  }
+});
+
+
+test("two lost withdrawal responses retain the same owner revision and recover only by GET",async()=>{
+ const terminal:ReservationWithdrawal={...row,state:"CANCELLED",can_withdraw:false,reason:"TERMINAL",revision:"b".repeat(64)};
+ let writes=0,reads=0,active=true;
+ const request=async(path:string,init?:RequestInit)=>{
+  if(init?.method==="POST"){writes++;assert.deepEqual(JSON.parse(String(init.body)),{revision:row.revision});throw Error("lost committed acknowledgement");}
+  reads++;assert.equal(path,"/v1/client/reservations/"+hold+"/withdrawal?receipt_revision="+row.revision);
+  if(reads===1)throw Error("lost receipt acknowledgement");
+  return {ok:true,status:200,value:terminal};
+ };
+ const attempt=await beginReservationWithdrawal(request,row,()=>active);
+ await assert.rejects(confirmReservationWithdrawal(request,attempt,()=>active),/lost receipt/);
+ assert.equal((await confirmReservationWithdrawal(request,attempt,()=>active)).state,"CANCELLED");
+ assert.equal(writes,1);assert.equal(reads,2);
+ active=false;await assert.rejects(confirmReservationWithdrawal(request,attempt,()=>active),/CONTEXT_CHANGED/);
+ assert.equal(reads,2);
+ const observed=await beginReservationWithdrawal(async()=>({ok:true,status:200,value:terminal}),row);
+ await assert.rejects(confirmReservationWithdrawal(async()=>({ok:true,status:200,value:{...terminal,revision:"c".repeat(64)}}),observed),/RESERVATION_INVALID/);
 });

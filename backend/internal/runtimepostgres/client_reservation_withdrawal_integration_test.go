@@ -212,10 +212,12 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 	request(seller, "POST", path, body, 404)
 	request(client, "POST", path, `{"revision":"`+strings.Repeat("a", 64)+`"}`, 409)
 	if os.Getenv("APGIC_RUN_RESERVATION_WITHDRAWAL_BROWSER") == "1" {
+		scopeOwner := createDeletionOwner(t, store)
+		scopeHold, _ := fixtureHold(scopeOwner, start.Add(303*time.Hour))
 		server := httptest.NewServer(api)
 		defer server.Close()
 		signed := func(actor string) string { c := cookie(actor); return c.Name + "=" + c.Value }
-		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign), "pager": signed(pager), "page_hold": lastHold, "page_actor": pager, "owner_id": client, "mobile_owner": signed(mobileOwner), "mobile_owner_id": mobileOwner, "mobile_hold": mobileHold, "mobile_booking": mobileBooking, "native_owner": signed(nativeOwner), "native_owner_id": nativeOwner, "native_hold": nativeHold})
+		payload, _ := json.Marshal(map[string]string{"hold": hold, "booking": initial.BookingID, "owner": signed(client), "foreign": signed(foreign), "pager": signed(pager), "page_hold": lastHold, "page_actor": pager, "owner_id": client, "mobile_owner": signed(mobileOwner), "mobile_owner_id": mobileOwner, "mobile_hold": mobileHold, "mobile_booking": mobileBooking, "native_owner": signed(nativeOwner), "native_owner_id": nativeOwner, "native_hold": nativeHold, "scope_owner": signed(scopeOwner), "scope_owner_id": scopeOwner, "scope_hold": scopeHold})
 		harness, e := filepath.Abs("../../../apps/web/e2e/reservation-withdrawal-real.mjs")
 		if e != nil {
 			t.Fatal(e)
@@ -229,6 +231,10 @@ func TestClientReservationWithdrawalSignedJourney(t *testing.T) {
 			t.Fatalf("real withdrawal %v %s", e, output)
 		}
 		t.Logf("%s", output)
+		var scopeAuditCount int
+		if e = store.db.QueryRowContext(ctx, "SELECT count(*) FROM audit_records WHERE action='BOOKING_WITHDRAWAL' AND old_state->>'hold_id'=$1", scopeHold).Scan(&scopeAuditCount); e != nil || scopeAuditCount != 1 {
+			t.Fatalf("scope withdrawal audit count %d %v", scopeAuditCount, e)
+		}
 	}
 	anchor := firstPage.Items[49]
 	request(pager, "POST", listPath+"/"+anchor.HoldID+"/withdrawal", `{"revision":"`+anchor.Revision+`"}`, 200)

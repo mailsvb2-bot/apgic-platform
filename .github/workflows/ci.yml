@@ -795,6 +795,27 @@ jobs:
           for width in 390 1440; do
             grep -q "REAL_SIGNED_WEB_CONSULTATION_OUTCOME_STALL_OK $width" "$RUNNER_TEMP/consultation-outcome.log"
           done
+      - name: Prove unpaid reservation withdrawal and exact receipt recheck through signed clients
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_RESERVATION_WITHDRAWAL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_reservation_recheck_ci?sslmode=disable
+          APGIC_RUN_RESERVATION_WITHDRAWAL_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_reservation_recheck_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_reservation_recheck_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_reservation_recheck_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestClientReservationWithdrawalSignedJourney$' -count=1 -v) | tee "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q '^--- PASS: TestClientReservationWithdrawalSignedJourney ' "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q 'REAL_NATIVE_WITHDRAWAL_RECEIPT_RECHECK_OK' "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q 'REAL_WEB_WITHDRAWAL_RECEIPT_SCOPE_RESET_OK 390' "$RUNNER_TEMP/reservation-recheck.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_WITHDRAWAL_RECEIPT_RECHECK_OK $width" "$RUNNER_TEMP/reservation-recheck.log"
+            grep -q "REAL_WEB_RESERVATION_WITHDRAWAL_OK $width" "$RUNNER_TEMP/reservation-recheck.log"
+          done
       - name: Prove signed consultation readiness receipt after lost browser acknowledgement
         shell: bash
         env:
