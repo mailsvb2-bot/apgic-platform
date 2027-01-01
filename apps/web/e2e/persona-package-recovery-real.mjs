@@ -1,29 +1,15 @@
 // Isolated real signed HTTP + production Next + synthetic connector. No external navigation.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {listNativePersonas,readNativeActivePersona} from "../../mobile/src/mobile-persona-client.ts";
 
 const api=process.env.APGIC_PERSONA_RECOVERY_TEST_ORIGIN;
 const fixture=JSON.parse(process.env.APGIC_PERSONA_RECOVERY_TEST_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
 assert.match(fixture.identity,/^[0-9a-f-]{36}$/);
-const base="http://127.0.0.1:48928",tls="https://127.0.0.1:48929";
-const temp=mkdtempSync(join(tmpdir(),"apg-persona-browser-"));
-const cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
- const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});
- upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);
-});
-await new Promise(resolve=>proxy.listen(48929,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port","48928"],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/avatar",prefix:"apg-persona-browser-"});
+const {tlsBase:tls}=web;
 const signed = cookie => (url,init={}) => fetch(url,{...init,headers:{...(init.headers||{}),Cookie:cookie}});
 async function setCookie(context,value){
  const split=value.indexOf("=");
@@ -31,9 +17,6 @@ async function setCookie(context,value){
  await context.addCookies([{name:value.slice(0,split),value:value.slice(split+1),url:tls,secure:true,httpOnly:true,sameSite:"Lax"}]);
 }
 try{
- let ready=false;
- for(let i=0;i<80;i++){try{if((await fetch(base+"/avatar")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
- assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const [index,viewport] of [{width:1440,height:900},{width:390,height:844}].entries()){
@@ -86,4 +69,4 @@ try{
   }finally{await context.close()}
  }
  }finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(resolve=>web.once("exit",resolve));await new Promise(resolve=>proxy.close(resolve));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}

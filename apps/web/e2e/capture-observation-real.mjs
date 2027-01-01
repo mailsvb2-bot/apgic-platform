@@ -1,25 +1,17 @@
 // Local signed PostgreSQL bank capture scheduling proof.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
 import {createHmac} from "node:crypto";
-import {mkdtempSync,readFileSync,rmSync,existsSync,chmodSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
+import {existsSync,chmodSync} from "node:fs";
+import {join} from "node:path";
 const api=process.env.APGIC_CAPTURE_OBSERVATION_ORIGIN,data=JSON.parse(process.env.APGIC_CAPTURE_OBSERVATION_DATA||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
-const port=43384,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43385";
-const temp=mkdtempSync(join(tmpdir(),"apg-capture-observation-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem"),state=join(temp,"operator-state.json");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const upstream=request(base+req.url,{method:req.method,headers:req.headers},result=>{res.writeHead(result.statusCode??502,result.headers);result.pipe(res)});upstream.on("error",()=>{res.writeHead(502);res.end()});req.pipe(upstream);});
-await new Promise(resolve=>proxy.listen(43385,"127.0.0.1",resolve));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/finance/operations",prefix:"apg-capture-observation-tls-"});
+const {tlsBase}=web;
+const state=join(web.tempDir,"operator-state.json");
 async function setCookie(context,value){const split=value.indexOf("=");await context.addCookies([{name:value.slice(0,split),value:value.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}]);}
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/finance/operations")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{for(const width of [390,1440]){
   const context=await browser.newContext({viewport:{width,height:844},ignoreHTTPSErrors:true});
@@ -46,4 +38,4 @@ try{
    console.log("REAL_WEB_CAPTURE_OBSERVATION_OK",width);
   }finally{await context.close()}
  }}finally{await browser.close()}
-}finally{web.kill("SIGTERM");proxy.close();rmSync(temp,{recursive:true,force:true});}
+}finally{await web.close();}

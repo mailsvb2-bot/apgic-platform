@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
 import {chromium} from "@playwright/test";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {academyCertificatePagePath,requireAcademyCertificatePage,academyReadVerificationPath} from "../../../packages/contracts/src/academy-completion.ts";
 const api=process.env.APGIC_CERTIFICATE_HISTORY_ORIGIN,f=JSON.parse(process.env.APGIC_CERTIFICATE_HISTORY_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -23,14 +17,9 @@ const verified=await academyReadVerificationPath(oldest,f.learnerID,()=>true,own
 assert.equal(verified.certificate.id,f.oldest);
 await assert.rejects(academyReadVerificationPath(oldest,f.learnerID,()=>true,other));
 console.log("REAL_SIGNED_NATIVE_CERTIFICATE_HISTORY_OK",seen.size);
-const port=43402,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43403";
-const temp=mkdtempSync(join(tmpdir(),"apg-certificate-history-tls-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(r=>proxy.listen(43403,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/academy",prefix:"apg-certificate-history-tls-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/academy")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  async function session(width,cookie,work){
   const c=await browser.newContext({viewport:{width,height:844},ignoreHTTPSErrors:true});
@@ -62,4 +51,4 @@ try{
    }
   });console.log("REAL_WEB_ACADEMY_CERTIFICATE_HISTORY_OK",width);
  }}finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close();}
