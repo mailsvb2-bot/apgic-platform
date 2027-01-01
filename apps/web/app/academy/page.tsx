@@ -160,8 +160,8 @@ export default function AcademyPage(){
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
  const [title,setTitle]=useState("");
  const [description,setDescription]=useState("");
- const [curriculumPending,setCurriculumPending]=useState<CurriculumIntent|null>(null);
- const curriculumLock=useRef(false);
+ const [curriculumPending,setCurriculumPending]=useState<(CurriculumIntent&{confirmedItemID?:string})|null>(null);
+ const curriculumLock=useRef<symbol|null>(null);
  const [moduleTitle,setModuleTitle]=useState("");
  const [structureAction,setStructureAction]=useState<"overview"|"module"|"lesson">("overview");
  const [lessonTitle,setLessonTitle]=useState("");
@@ -225,6 +225,7 @@ export default function AcademyPage(){
  const identityEpoch=useRef(0);
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);setCurriculumPending(null);setPublicationPending(null);
+  if(curriculumLock.current){curriculumLock.current=null;setBusy(false);}
   setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -1059,19 +1060,36 @@ export default function AcademyPage(){
   try{if(!intent){if(readOnly||retry)return;intent=curriculumIntent(owner,selected.id,selected.version_id,module,crypto.randomUUID(),input);}
    if(intent.owner!==owner||intent.course!==selected.id||intent.version!==selected.version_id||!current())return;
   }catch(error){setNotice(error instanceof Error?error.message:"Проверьте материал.");return;}
-  if(curriculumPending&&!readOnly&&!retry)return;
-  curriculumLock.current=true;setBusy(true);setCurriculumPending(intent);setNotice("");
+  if(curriculumPending&&(!readOnly&&!retry||curriculumPending.confirmedItemID&&!readOnly))return;
+  const lock=Symbol();curriculumLock.current=lock;setBusy(true);setCurriculumPending(intent);setNotice("");
   try{const item=await confirmCurriculum(intent,(path,body,headers)=>api<unknown>(path,body,headers,AbortSignal.timeout(15000),"error"),current,readOnly);
    if(!item||!current())return;
-   if(!await loadOutline(selected))return;
-   if(authorOwner.current!==owner||identityEpoch.current!==identity)return;
+   if(intent.confirmedItemID&&intent.confirmedItemID!==item.id)throw Error("Сохранённый материал не совпадает с прежним подтверждением.");
+   // The exact receipt has already been confirmed. Keep the same intent
+   // until the ordinary author outline includes that committed material.
+   // Reloading the whole editor here would destroy recovery on a failed GET.
+   intent={...intent,confirmedItemID:item.id};setCurriculumPending(intent);
+   const outline=await api<AuthorOutline>(`/v1/academy/courses/${selected.id}/versions/${selected.version_id}/outline`,undefined,{"X-Academy-Identity":owner},AbortSignal.timeout(15000),"error");
+   if(!current())return;
+   if(!academyAuthorOutlineIsValid(selected.version_id,outline))throw Error("Не удалось подтвердить программу курса.");
+   if(outline.state!=="DRAFT"){
+    invalidateProjection();setNotice("Материал был сохранён, но версия курса изменилась. Откройте актуальный курс.");void refresh();return;
+   }
+   const visible=intent.module?outline.lessons.some(lesson=>lesson.id===item.id&&lesson.module_id===intent!.module&&lesson.kind===item.kind&&lesson.title===item.title&&lesson.ordinal===item.ordinal):
+    outline.modules.some(module=>module.id===item.id&&module.version_id===selected.version_id&&module.title===item.title&&module.ordinal===item.ordinal);
+   if(!visible)throw Error("Сохранённый материал пока не найден в актуальной программе.");
+   authorOutline.current=outline;setModules(outline.modules);setLessons(outline.lessons);setCurriculumPending(null);
    if(!intent.module){setModuleTitle("");setModuleID(item.id);setStructureAction("lesson");setNotice("Модуль добавлен и подтверждён сервером. Теперь создайте первый урок.");}
    else{setLessonTitle("");setLessonBody("");setModuleID(intent.module);setStructureAction("overview");setNotice("Урок добавлен и подтверждён сервером.");
     if(item.kind==="VIDEO"){setEditorStep("media");setFocusedVideoLessonID(item.id);window.requestAnimationFrame(()=>document.getElementById("academy-media-editor")?.scrollIntoView({behavior:"smooth",block:"start"}));}}
   }catch(error){if(!current())return;const code=(error as {status?:number})?.status;if(code===401||code===403){invalidateIdentityViews();return;}
+   if(intent.confirmedItemID){
+    if(code===404){invalidateProjection();setNotice("Материал был сохранён, но доступ к версии курса больше не подтверждён.");return;}
+    setNotice("Материал сохранён. Программа курса пока не подтверждена. Обновите её без повторной записи.");return;
+   }
    if(!readOnly&&!retry&&(code===400||code===409||code===422)){setCurriculumPending(null);setNotice("Материал не сохранён. Обновите программу курса перед новым запросом.");return;}
    setNotice("Сохранение материала пока не подтверждено. Проверьте то же сохранение или повторите только тот же запрос.");
-  }finally{curriculumLock.current=false;setBusy(false);}
+  }finally{if(curriculumLock.current===lock){curriculumLock.current=null;setBusy(false);}}
  }
  async function addModule(event:FormEvent){event.preventDefault();await commitCurriculum("",{title:moduleTitle,ordinal:Math.max(0,...modules.map(m=>m.ordinal))+1});}
  async function addLesson(event:FormEvent){event.preventDefault();if(!moduleID)return;await commitCurriculum(moduleID,{title:lessonTitle,ordinal:Math.max(0,...lessons.filter(x=>x.module_id===moduleID).map(x=>x.ordinal))+1,kind:lessonKind,body:lessonKind==="READING"?lessonBody:"",passing_score:lessonKind==="ASSESSMENT"?passingScore:0,rubric_version:lessonKind==="ASSESSMENT"?"human-review-v1":""});}
@@ -1284,12 +1302,12 @@ export default function AcademyPage(){
    <button type="button" className="academy-return" onClick={()=>navigate("courses")}>← Все курсы</button>
    <p className="academy-overline">Версия {course.version_no} · {course.state==="DRAFT"?"Черновик":"Опубликован"}</p>
    <h1>{course.title}</h1>
-   <div className="academy-action-buttons"><button type="button" className="academy-blue-button" disabled={busy} onClick={()=>void openAuthorPreview(course)}>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>{editorStep==="preview"&&<button type="button" onClick={()=>setEditorStep("structure")}>Вернуться к редактированию</button>}</div>
+   <div className="academy-action-buttons"><button type="button" className="academy-blue-button" disabled={busy||Boolean(curriculumPending)} onClick={()=>void openAuthorPreview(course)}>{course.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>{editorStep==="preview"&&<button type="button" onClick={()=>setEditorStep("structure")}>Вернуться к редактированию</button>}</div>
    {authorOwner.current&&<AcademyAuthorPrerequisitesEditor key={course.version_id+":"+course.state+":"+authorOwner.current} scope={{owner:authorOwner.current,course:course.id,version:course.version_id}} onSessionLost={invalidateIdentityViews}/>}
    <nav className="academy-steps" aria-label="Редактирование курса">
-    <button type="button" aria-current={editorStep==="structure"?"step":undefined} onClick={()=>setEditorStep("structure")}>1. Уроки</button>
-    <button type="button" aria-current={editorStep==="media"?"step":undefined} disabled={!modules.length||course.state!=="DRAFT"} onClick={()=>setEditorStep("media")}>2. Видео</button>
-    <button type="button" aria-current={editorStep==="publish"?"step":undefined} disabled={!lessons.length} onClick={()=>setEditorStep("publish")}>3. Публикация</button>
+    <button type="button" aria-current={editorStep==="structure"?"step":undefined} disabled={Boolean(curriculumPending)} onClick={()=>setEditorStep("structure")}>1. Уроки</button>
+    <button type="button" aria-current={editorStep==="media"?"step":undefined} disabled={!modules.length||course.state!=="DRAFT"||Boolean(curriculumPending)} onClick={()=>setEditorStep("media")}>2. Видео</button>
+    <button type="button" aria-current={editorStep==="publish"?"step":undefined} disabled={!lessons.length||Boolean(curriculumPending)} onClick={()=>setEditorStep("publish")}>3. Публикация</button>
    </nav>
    {editorStep==="preview"&&<section className="academy-structure" aria-label="Предпросмотр курса">
     <section className="panel academy-outline-tree">
@@ -1322,17 +1340,17 @@ export default function AcademyPage(){
     <section className="panel academy-outline-tree" aria-label="Дерево курса">
      <div className="academy-tree-heading">
       <div><p className="academy-overline">Содержание</p><h2>Модули и уроки</h2></div>
-      <button type="button" disabled={busy||course.state!=="DRAFT"}
+      <button type="button" disabled={busy||course.state!=="DRAFT"||Boolean(curriculumPending)}
        onClick={()=>setStructureAction("module")}>＋ Модуль</button>
      </div>
      {modules.length===0?<div className="academy-empty-outline">
       <strong>Пока нет модулей</strong>
       <p>Начните с раздела курса. Например: «Основы», затем добавьте в него уроки.</p>
-      <button type="button" disabled={busy||course.state!=="DRAFT"} onClick={()=>setStructureAction("module")}>Создать первый модуль</button>
+      <button type="button" disabled={busy||course.state!=="DRAFT"||Boolean(curriculumPending)} onClick={()=>setStructureAction("module")}>Создать первый модуль</button>
      </div>:<div className="academy-module-list">
       {[...modules].sort((a,b)=>a.ordinal-b.ordinal).map(m=><article key={m.id} className={moduleID===m.id?"academy-module-selected":""}>
        <button type="button" className="academy-module-heading" aria-current={moduleID===m.id?"true":undefined}
-        onClick={()=>{setModuleID(m.id);setStructureAction("overview")}}>
+        disabled={Boolean(curriculumPending)} onClick={()=>{setModuleID(m.id);setStructureAction("overview")}}>
         <span className="academy-module-number">{m.ordinal}</span><strong>{m.title}</strong>
         <small>{lessons.filter(l=>l.module_id===m.id).length} ур.</small>
        </button>
@@ -1341,11 +1359,11 @@ export default function AcademyPage(){
          <span className="academy-lesson-icon" aria-hidden="true">{l.kind==="VIDEO"?"▶":l.kind==="READING"?"▤":"✓"}</span>
          <span className="academy-lesson-name">{i+1}. {l.title}<small>{l.kind==="VIDEO"?"Видеоурок":l.kind==="READING"?"Текст":"Задание"}</small></span>
          {l.kind==="VIDEO"&&<button type="button" className="academy-lesson-video"
-          disabled={busy} onClick={()=>{if(course.state==="DRAFT"){setFocusedVideoLessonID(l.id);setEditorStep("media")}else void openAuthorPreview(course,l.id)}}>
+          disabled={busy||Boolean(curriculumPending)} onClick={()=>{if(course.state==="DRAFT"){setFocusedVideoLessonID(l.id);setEditorStep("media")}else void openAuthorPreview(course,l.id)}}>
           Видео →</button>}
         </div>)}
        {course.state==="DRAFT"&&<button type="button" className="academy-add-lesson"
-        onClick={()=>{setModuleID(m.id);setStructureAction("lesson")}}>＋ Добавить урок</button>}
+        disabled={Boolean(curriculumPending)} onClick={()=>{setModuleID(m.id);setStructureAction("lesson")}}>＋ Добавить урок</button>}
       </article>)}
      </div>}
     </section>
@@ -1360,10 +1378,10 @@ export default function AcademyPage(){
        <span><strong>{modules.length}</strong> модулей</span><span><strong>{lessons.length}</strong> уроков</span>
        <span><strong>{lessons.filter(l=>l.kind==="VIDEO").length}</strong> видеоуроков</span>
       </div>
-      <button type="button" className="academy-blue-button" disabled={busy||course.state!=="DRAFT"}
+      <button type="button" className="academy-blue-button" disabled={busy||course.state!=="DRAFT"||Boolean(curriculumPending)}
        onClick={()=>setStructureAction(modules.length?"lesson":"module")}>
        {modules.length?"＋ Добавить урок":"＋ Создать модуль"}</button>
-      {modules.length>0&&<button type="button" className="academy-secondary-action" onClick={()=>setStructureAction("module")} disabled={busy||course.state!=="DRAFT"}>Добавить ещё модуль</button>}
+      {modules.length>0&&<button type="button" className="academy-secondary-action" onClick={()=>setStructureAction("module")} disabled={busy||course.state!=="DRAFT"||Boolean(curriculumPending)}>Добавить ещё модуль</button>}
      </>}
      {structureAction==="module"&&<form className="academy-compact-form" onSubmit={addModule}>
       <p className="academy-overline">Новый раздел</p><h2>Добавить модуль</h2>
@@ -1393,7 +1411,7 @@ export default function AcademyPage(){
       <div className="academy-action-buttons"><button type="submit" className="academy-blue-button" disabled={busy||Boolean(curriculumPending)||!moduleID||course.state!=="DRAFT"||!lessonTitle.trim()}>Сохранить урок</button>
        <button type="button" disabled={Boolean(curriculumPending)} onClick={()=>setStructureAction("overview")}>Отмена</button></div>
      </form>}
-     {curriculumPending&&<div role="status"><p>Проверяется сохранение материала: {curriculumPending.input.title}</p><button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,true)}>Проверить сохранение материала</button><button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,false,true)}>Повторить тот же запрос материала</button></div>}
+     {curriculumPending&&<div role="status"><p>{curriculumPending.confirmedItemID?"Сохранение подтверждено, проверяется программа: ":"Проверяется сохранение материала: "}{curriculumPending.input.title}</p><button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,true)}>{curriculumPending.confirmedItemID?"Обновить программу без повторной записи":"Проверить сохранение материала"}</button>{!curriculumPending.confirmedItemID&&<button type="button" disabled={busy} onClick={()=>void commitCurriculum(curriculumPending.module,curriculumPending.input,false,true)}>Повторить тот же запрос материала</button>}</div>}
     </section>
     <div className="academy-extra-settings">
      <h2>Дополнительные настройки</h2>
@@ -1407,7 +1425,7 @@ export default function AcademyPage(){
      </section></details>}
     </div>
    </div>}
-   {editorStep==="structure"&&<div className="academy-next"><button type="button" className="academy-blue-button" disabled={!modules.length||course.state!=="DRAFT"} onClick={()=>setEditorStep("media")}>Далее: видео →</button></div>}
+   {editorStep==="structure"&&<div className="academy-next"><button type="button" className="academy-blue-button" disabled={!modules.length||course.state!=="DRAFT"||Boolean(curriculumPending)} onClick={()=>setEditorStep("media")}>Далее: видео →</button></div>}
    {editorStep==="media"&&course.state==="DRAFT"&&<CloudMediaEditor key={`${course.id}:${course.version_id}`} courseId={course.id} versionId={course.version_id} modules={mediaModuleOptions} focusedLessonId={focusedVideoLessonID} lessons={mediaLessonOptions}/>}
    {editorStep==="media"&&<div className="academy-next"><button type="button" onClick={()=>setEditorStep("structure")}>← К урокам</button><button type="button" className="academy-blue-button" onClick={()=>setEditorStep("publish")}>Далее: публикация →</button></div>}
    {editorStep==="publish"&&<section className="panel academy-publish-overview"><h2>1. Проверьте содержание курса</h2><p>Модулей: {modules.length} · уроков: {lessons.length} · видеоуроков: {lessons.filter(l=>l.kind==="VIDEO").length}</p><p>Перед публикацией проверьте содержание и прикреплённые видео. После публикации эта версия станет неизменяемой.</p><div className="academy-publish-review-actions"><button type="button" onClick={()=>setEditorStep("structure")}>Проверить уроки</button><button type="button" onClick={()=>{if(course.state==="DRAFT")setEditorStep("media");else void openAuthorPreview(course,lessons.find(l=>l.kind==="VIDEO")?.id)}}>Проверить видео</button><button type="button" onClick={()=>void openAuthorPreview(course)}>Открыть предпросмотр</button></div></section>}
