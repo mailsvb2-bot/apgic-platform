@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ConsultationResultView from "./consultation-result";
 import ConsultationJourney from "./consultation-journey";
 import ConsultationHistory from "./consultation-history";
@@ -30,14 +30,49 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
   const [status, setStatus] = useState<"CHECKING" | "READY" | "DENIED" | "NOT_FOUND" | "UNAVAILABLE">("CHECKING");
   const [order, setOrder] = useState<OrderStatus | null>(null);
   const [orderStatus, setOrderStatus] = useState<"CHECKING" | "VERIFIED" | "NO_CHECKOUT" | "UNAVAILABLE">("CHECKING");
+  const [withdrawing, setWithdrawing] = useState(false);
+  const lifecycle = useRef<{ refresh: () => void; startWithdrawal: () => (() => void) | null } | null>(null);
 
   useEffect(() => {
     let active = true;
+    let lastBookingState: BookingState | null = null;
+    let withdrawalPending = false, refreshPending = false;
     const controller = new AbortController();
-    setStatus("CHECKING");
-    setView(null);
-    setOrder(null);
-    setOrderStatus("CHECKING");
+    const clear = () => {
+      setStatus("CHECKING"); setView(null); setOrder(null); setOrderStatus("CHECKING"); setWithdrawing(false);
+    };
+    const refresh = (sessionChanged = false) => {
+      if (!active) return;
+      if (withdrawalPending && !sessionChanged) { refreshPending = true; return; }
+      // Invalidate the current reads synchronously, before React's next effect.
+      active = false; controller.abort(); clear(); setRetry(value => value + 1);
+    };
+    const currentLifecycle = {
+      refresh: () => refresh(),
+      startWithdrawal: () => {
+        if (!active || withdrawalPending) return null;
+        withdrawalPending = true; setWithdrawing(true);
+        return () => {
+          if (!active) return;
+          withdrawalPending = false; setWithdrawing(false);
+          if (refreshPending) refresh();
+        };
+      },
+    };
+    lifecycle.current = currentLifecycle;
+    const foreground = () => {
+      // Only prepayment appointments are rechecked on return to a tab. Do not
+      // remount the active consultation journey merely because a room popup
+      // changes window focus. Its media/readiness owner revalidates separately.
+      if (document.visibilityState === "visible" && (lastBookingState === "HELD" || lastBookingState === "PENDING_PAYMENT")) refresh();
+    };
+    const pageshow = (event: PageTransitionEvent) => { if (event.persisted) foreground(); };
+    const session = () => refresh(true);
+    window.addEventListener("focus", foreground);
+    document.addEventListener("visibilitychange", foreground);
+    window.addEventListener("pageshow", pageshow);
+    window.addEventListener("apgic:client-session-established", session);
+    clear();
     void (async () => {
       try {
         const response = await fetch(`/v1/bookings/${encodeURIComponent(bookingID)}`, {
@@ -62,6 +97,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
         }
         const payload = requireOwnedBookingStatus(await response.json(), bookingID);
         if (!active) return;
+        lastBookingState = payload.state;
         // A verified appointment is independently useful even when the external
         // payment projection is slow or unavailable. Never block its history
         // on that read; a new room grant still requires verified order evidence.
@@ -99,10 +135,16 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
     return () => {
       active = false;
       controller.abort();
+      if (lifecycle.current === currentLifecycle) lifecycle.current = null;
+      window.removeEventListener("focus", foreground);
+      document.removeEventListener("visibilitychange", foreground);
+      window.removeEventListener("pageshow", pageshow);
+      window.removeEventListener("apgic:client-session-established", session);
     };
   }, [bookingID, retry]);
 
   const booking = view?.id === bookingID ? view.booking : null;
+  const visibleLifecycle = lifecycle.current;
   const paidEntitlement = orderStatus === "VERIFIED" &&
     order?.payment_state === "CAPTURED" &&
     !order.refund_state &&
@@ -134,7 +176,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           {booking.starts_at ? <p>Начало: {new Date(booking.starts_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.ends_at ? <p>Окончание: {new Date(booking.ends_at).toLocaleString("ru-RU")}.</p> : null}
           {booking.state==="CONFIRMED"&&booking.ends_at&&Date.parse(booking.ends_at)>Date.now()?<p><BookingCalendarExportLink bookingID={bookingID}/></p>:null}
-          {["HELD","PENDING_PAYMENT","CONFIRMED"].includes(booking.state)&&<ReservationWithdrawalPanel holdID={booking.hold_id} onChanged={()=>setRetry(v=>v+1)}/>}
+          {["HELD","PENDING_PAYMENT","CONFIRMED"].includes(booking.state)&&<ReservationWithdrawalPanel holdID={booking.hold_id} disabled={withdrawing} onMutationStart={()=>visibleLifecycle?.startWithdrawal()??null} onChanged={()=>visibleLifecycle?.refresh()}/>}
           {orderStatus==="VERIFIED"&&isResumableConsultationOrder({id:booking.hold_id,booking_id:booking.booking_id,booking_state:booking.state,expires_at:booking.hold_expires_at},order)?<p><a href={"/?resume_hold="+encodeURIComponent(booking.hold_id)}>Проверить и продолжить ранее начатую оплату</a></p>:null}
           {booking.state === "HELD" || booking.state === "PENDING_PAYMENT" ?
             <p>Это ещё не подтверждённая консультация. Не совершайте повторную оплату без проверки заказа.</p> : null}
@@ -154,8 +196,8 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
             <><ConsultationHistory key={bookingID + "-history"} bookingID={bookingID} /><BookingServiceReport key={bookingID + "-report"} bookingID={bookingID}/></> : null}
         </section>
       ) : null}
-      <button type="button" onClick={() => setRetry((value) => value + 1)}
-        disabled={status === "CHECKING"}>Проверить актуальный статус</button>
+      <button type="button" onClick={() => visibleLifecycle?.refresh()}
+        disabled={status === "CHECKING" || withdrawing}>Проверить актуальный статус</button>
       <p><a href="/">Вернуться на главную</a></p>
     </main>
   );

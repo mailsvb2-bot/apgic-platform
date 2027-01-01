@@ -993,6 +993,7 @@ jobs:
           grep -q '^--- PASS: TestActiveBookingDetailHandoffPostgres ' "$RUNNER_TEMP/active-booking-handoff.log"
           for width in 390 1440; do
             grep -q "REAL_WEB_ACTIVE_BOOKING_DETAIL_HANDOFF_OK $width" "$RUNNER_TEMP/active-booking-handoff.log"
+            grep -q "REAL_WEB_BOOKING_DETAIL_RETURN_REFRESH_OK $width" "$RUNNER_TEMP/active-booking-handoff.log"
           done
       - name: Prove signed complete Academy teaching totals and historical report navigation
         shell: bash
