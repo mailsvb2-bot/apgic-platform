@@ -610,6 +610,28 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 		}
 		t.Logf("%s", output)
 	}
+	if os.Getenv("APGIC_RUN_CONSULTATION_OUTCOME_BROWSER") == "1" {
+		server := httptest.NewServer(secondAPI)
+		defer server.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": intent.ClientIdentityID, "ownerCookie": sessionCookie.Name + "=" + sessionCookie.Value, "booking": hold.BookingID})
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-outcome-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		chain, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(chain, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_OUTCOME_ORIGIN="+server.URL, "APGIC_OUTCOME_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("actual outcome journey: %v %s", e, output)
+		}
+		t.Logf("%s", output)
+		var count int
+		if e := restarted.db.QueryRowContext(ctx, "SELECT count(*) FROM consultation_client_outcomes WHERE booking_id=$1::uuid", hold.BookingID).Scan(&count); e != nil || count != 3 {
+			t.Fatalf("private outcome write count=%d %v", count, e)
+		}
+	}
 	if apiResult.State != "COMPLETED" || apiResult.ProviderInstanceID != fallbackID || apiResult.CompletionEvidenceRef != "provider-evidence/ENDED/SYSTEM" {
 		t.Fatalf("wrong HTTP restart result: %#v", apiResult)
 	}
