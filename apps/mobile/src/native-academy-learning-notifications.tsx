@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import {AppState,Pressable,Text,View} from "react-native";
-import {academyPreferenceLabels,academyLearningNoticeLabels,readAcademyNoticePreferences,saveAcademyNoticePreferences,readAcademyLearningNoticePage,normalizeAcademyNoticePreferences,type AcademyNoticePreferences,type AcademyLearningNoticePage} from "../../../packages/contracts/src/academy-learning-notices.ts";
+import {academyPreferenceLabels,academyLearningNoticeLabels,readAcademyNoticePreferences,saveAcademyNoticePreferences,readAcademyLearningNoticePage,refreshAcademyLearningNoticePageAfterPreferenceSave,normalizeAcademyNoticePreferences,type AcademyNoticePreferences,type AcademyLearningNoticePage} from "../../../packages/contracts/src/academy-learning-notices.ts";
 import {nativeAcademyNoticeRequest} from "./native-academy-notices.ts";
 import type {PersonalSession} from "./client-personal-session.ts";
 export default function NativeAcademyLearningNotifications({baseURL,sessionCookie}:PersonalSession){
@@ -14,9 +14,9 @@ export default function NativeAcademyLearningNotifications({baseURL,sessionCooki
   const timer=setTimeout(()=>ctrl.abort(),10000);
   try{const request=nativeAcademyNoticeRequest({baseURL,sessionCookie},current,fetch,ctrl.signal);
    if(kind==="prefs"){const r=await readAcademyNoticePreferences(request,expected);if(current()){owner.current=r.identity;setPrefs(r.preferences);}}
-   else if(kind==="save"&&draft&&expected){const r=await saveAcademyNoticePreferences(request,expected,draft);if(current()){owner.current=r.identity;setPrefs(r.preferences);setStatus("Настройки уведомлений сохранены.");}if(wasOpen&&current()){path.current=[""];const result=await readAcademyLearningNoticePage(request,"",r.identity);if(current())setPage(result);}}
+   else if(kind==="save"&&draft&&expected){const r=await saveAcademyNoticePreferences(request,expected,draft);const history=wasOpen&&current()?await refreshAcademyLearningNoticePageAfterPreferenceSave(request,r):undefined;if(current()){owner.current=r.identity;setPrefs(r.preferences);setStatus("Настройки уведомлений сохранены.");if(wasOpen){path.current=[""];setPage(history??null);if(history===null)setError("История уведомлений временно недоступна.");}}}
    else if(kind==="history"){const r=await readAcademyLearningNoticePage(request,path.current.at(-1)??"",expected);if(current()){owner.current=r.identity_id;setPage(r);}}
-  }catch{if(active.current===ctrl&&latest.current===scope){setPrefs(null);setPage(null);owner.current=undefined;path.current=[""];setError("Не удалось подтвердить уведомления текущего аккаунта. Повторите проверку.");}}
+  }catch{if(active.current===ctrl&&latest.current===scope){setPrefs(null);setPage(null);owner.current=undefined;path.current=[""];setStatus("");setError("Не удалось подтвердить уведомления текущего аккаунта. Повторите проверку.");}}
   finally{clearTimeout(timer);if(active.current===ctrl){active.current=null;setBusy(false);ctrl.abort();}}
  }
  return <View style={{gap:8}} accessibilityLabel="Уведомления об обучении"><Text>Уведомления создаются для выбранных категорий. Внешняя доставка не настроена.</Text>

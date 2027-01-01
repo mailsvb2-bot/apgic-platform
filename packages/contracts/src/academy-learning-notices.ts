@@ -33,9 +33,23 @@ export async function saveAcademyNoticePreferences(request:AcademyNoticeRequest,
  try{const r=await request(academyPreferencePath,{method:"POST",headers:{"X-Academy-Notification-Identity":identity,"Content-Type":"application/json"},body:JSON.stringify(desired)});if(r.status===401||r.status===403)check(r);}catch(error){if(error instanceof Error&&error.message==="ACADEMY_NOTICE_SESSION_CHANGED")throw error;}
  const readback=await readAcademyNoticePreferences(request,identity);if(Object.keys(desired).some(k=>desired[k as keyof AcademyNoticePreferences]!==readback.preferences[k as keyof AcademyNoticePreferences]))throw Error("ACADEMY_NOTICE_SAVE_UNCONFIRMED");return readback;
 }
-export async function readAcademyLearningNoticePage(request:AcademyNoticeRequest,cursor="",expected?:string){
- if(cursor&&!id(cursor))throw Error("ACADEMY_NOTICE_INVALID");const identity=await owner(request,expected);const r=await request(academyLearningNoticePath+"?limit=20"+(cursor?"&cursor="+encodeURIComponent(cursor):""),{headers:{"X-Academy-Notification-Identity":identity}});check(r);const page=requireAcademyLearningNoticePage(r.value,identity);
+class AcademyLearningNoticeHistoryUnavailable extends Error{constructor(){super("ACADEMY_NOTICE_UNAVAILABLE");}}
+async function readAcademyLearningNoticeSnapshot(request:AcademyNoticeRequest,cursor="",expected?:string){
+ if(cursor&&!id(cursor))throw Error("ACADEMY_NOTICE_INVALID");const identity=await owner(request,expected);const r=await request(academyLearningNoticePath+"?limit=20"+(cursor?"&cursor="+encodeURIComponent(cursor):""),{headers:{"X-Academy-Notification-Identity":identity}});if(r.status===503)throw new AcademyLearningNoticeHistoryUnavailable();check(r);const page=requireAcademyLearningNoticePage(r.value,identity);
  const {preferences}=await readAcademyNoticePreferences(request,identity);
  const category=(purpose:AcademyLearningNotice["purpose"])=>purpose==="ACADEMY_ASSESSMENT_REVIEWED"?preferences.assessment_results:purpose==="ACADEMY_CERTIFICATE_ISSUED"||purpose==="ACADEMY_CERTIFICATE_REVOKED"?preferences.certificate_updates:preferences.learning_updates;
- if(page.enabled!==preferences.enabled||page.items.some(item=>!preferences.enabled||!category(item.purpose)))throw Error("ACADEMY_NOTICE_PREFERENCE_CHANGED");return page;
+ if(page.enabled!==preferences.enabled||page.items.some(item=>!preferences.enabled||!category(item.purpose)))throw Error("ACADEMY_NOTICE_PREFERENCE_CHANGED");return {page,preferences};
+}
+export async function readAcademyLearningNoticePage(request:AcademyNoticeRequest,cursor="",expected?:string){
+ return (await readAcademyLearningNoticeSnapshot(request,cursor,expected)).page;
+}
+// The optional history projection is not part of the confirmed preference write.
+// Only a temporary 503 at the history endpoint is recoverable here, and only
+// after freshly reconfirming the same owner and the exact saved preferences.
+export async function refreshAcademyLearningNoticePageAfterPreferenceSave(request:AcademyNoticeRequest,receipt:{identity:string;preferences:AcademyNoticePreferences}):Promise<AcademyLearningNoticePage|null>{
+ let page:AcademyLearningNoticePage|null=null,preferences:AcademyNoticePreferences;
+ try{const snapshot=await readAcademyLearningNoticeSnapshot(request,"",receipt.identity);page=snapshot.page;preferences=snapshot.preferences;}
+ catch(error){if(!(error instanceof AcademyLearningNoticeHistoryUnavailable))throw error;preferences=(await readAcademyNoticePreferences(request,receipt.identity)).preferences;}
+ if(Object.keys(academyPreferenceLabels).some(k=>receipt.preferences[k as keyof AcademyNoticePreferences]!==preferences[k as keyof AcademyNoticePreferences]))throw Error("ACADEMY_NOTICE_PREFERENCE_CHANGED");
+ return page;
 }
