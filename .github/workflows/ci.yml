@@ -724,6 +724,25 @@ jobs:
             grep -q "REAL_SIGNED_WEB_CONSULTATION_TIMELINE_STALL_RECOVERY_OK $width" "$RUNNER_TEMP/consultation-timeline.log"
             grep -q "REAL_SIGNED_WEB_CONSULTATION_TIMELINE_OK $width" "$RUNNER_TEMP/consultation-timeline.log"
           done
+      - name: Prove private consultation outcome timeout and exact idempotent retry
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_CONNECTOR_DELIVERY_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_consultation_outcome_ci?sslmode=disable
+          APGIC_RUN_CONSULTATION_OUTCOME_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_consultation_outcome_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_consultation_outcome_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_consultation_outcome_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestSignedConsultationPersistsAcrossAPIStoreRestart$' -count=1 -v) | tee "$RUNNER_TEMP/consultation-outcome.log"
+          grep -q '^--- PASS: TestSignedConsultationPersistsAcrossAPIStoreRestart ' "$RUNNER_TEMP/consultation-outcome.log"
+          grep -q 'REAL_SIGNED_NATIVE_CONSULTATION_OUTCOME_OK' "$RUNNER_TEMP/consultation-outcome.log"
+          for width in 390 1440; do
+            grep -q "REAL_SIGNED_WEB_CONSULTATION_OUTCOME_STALL_OK $width" "$RUNNER_TEMP/consultation-outcome.log"
+          done
       - name: Prove signed consultation readiness receipt after lost browser acknowledgement
         shell: bash
         env:
@@ -952,6 +971,25 @@ jobs:
           grep -q '^--- PASS: TestLiveOrganizerDraftReceiptPostgres ' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
           grep -q 'REAL_WEB_ORGANIZER_DRAFT_RECEIPT_OK 390' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
           grep -q 'REAL_WEB_ORGANIZER_DRAFT_RECEIPT_OK 1440' "$RUNNER_TEMP/organizer-lifecycle-recovery.log"
+      - name: Prove signed organizer history continuation and transient read recovery
+        shell: bash
+        env:
+          APGIC_LIVE_ORGANIZER_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_organizer_history_browser_test_ci?sslmode=disable
+          APGIC_RUN_ORGANIZER_HISTORY_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_organizer_history_browser_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_organizer_history_browser_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_organizer_history_browser_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/runtimepostgres -run '^TestLiveOrganizerHistoryPagePostgres$' -count=1 -v | tee "$RUNNER_TEMP/organizer-history-browser.log"
+          grep -q '^--- PASS: TestLiveOrganizerHistoryPagePostgres ' "$RUNNER_TEMP/organizer-history-browser.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_ORGANIZER_TRANSIENT_PAGE_RECOVERY_OK $width" "$RUNNER_TEMP/organizer-history-browser.log"
+            grep -q "REAL_WEB_ORGANIZER_ALL_253_AND_EXACT_TAIL_OK $width" "$RUNNER_TEMP/organizer-history-browser.log"
+          done
       - name: Prove signed organization account isolation and historical learner access
         shell: bash
         env:

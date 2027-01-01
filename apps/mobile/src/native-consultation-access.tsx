@@ -151,8 +151,8 @@ export default function NativeConsultationAccess({baseURL, sessionCookie, enable
     try{
       const draft=pendingFeedback.current??prepareConsultationOutcome(bookingID,progress,satisfaction,outcome);
       pendingFeedback.current=draft;setOutcomePending(true);
-      const saved=await submitVerifiedConsultationOutcome(bookingID,draft,current,()=>readConsultationReadiness(config,bookingID),()=>readProviderConsultationResult(config,bookingID),
-        value=>recordClientOutcome(config,bookingID,value.progress,value.match_satisfaction,value.idempotency_key));
+      const saved=await submitVerifiedConsultationOutcome(bookingID,draft,current,signal=>readConsultationReadiness(config,bookingID,undefined,signal),signal=>readProviderConsultationResult(config,bookingID,undefined,signal),
+        (value,signal)=>recordClientOutcome(config,bookingID,value.progress,value.match_satisfaction,value.idempotency_key,undefined,signal));
       if(!current()||!saved)return;
       setOutcome(saved);pendingFeedback.current=null;setOutcomePending(false);setFormOpen(false);setProgress(null);setSatisfaction(null);setOutcomeStatus("Ваш отклик сохранён.");
     }catch(error){if(current()){
