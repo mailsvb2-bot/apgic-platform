@@ -15,6 +15,7 @@ function eventAction(id:string,action:string){return `/v1/live-events/${encodeUR
 function ownerHeaders(scope:OrganizerScope){return {"X-Live-Identity":scope.identity,"X-Live-Organization":scope.organization};}
 function validateGrant(grant:MediaGrant){try{requireLiveEntryGrant(grant,"host");return true;}catch{return false;}}
 type LifecycleAttempt={scope:OrganizerScope;event:LiveEvent;target:string};
+type PageAttempt={scope:OrganizerScope;target:OrganizerPosition};
 type CreateAttempt={scope:OrganizerScope;input:LiveOrganizerDraftInput;body:string;key:string;eventID?:string};
 type Organization = { id: string; name: string };
 type Product = { id: string; name: string; status: string };
@@ -47,7 +48,7 @@ const transitions: Partial<Record<EventState, { action: string; label: string }>
 };
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const result = await fetch(url, { cache: "no-store", credentials: "include", ...init });
-  const payload = await result.json().catch(() => ({}));
+  const payload = await result.json().catch(error => { if(result.ok&&init.signal?.aborted)throw error;return {}; });
   if (!result.ok) throw Object.assign(new Error(payload?.message_safe || payload?.error?.message || `Ошибка ${result.status}`),{status:result.status});
   return payload as T;
 }
@@ -82,8 +83,10 @@ export default function ManageLiveEvents() {
   const [unconfirmedLifecycle,setUnconfirmedLifecycle]=useState<LifecycleAttempt|null>(null);
   const pendingCreate=useRef<CreateAttempt|null>(null);
   const [unconfirmedCreate,setUnconfirmedCreate]=useState(false);
+  const pendingPage=useRef<PageAttempt|null>(null);
+  const [unconfirmedPage,setUnconfirmedPage]=useState<PageAttempt|null>(null);
   const clearPrivate=useCallback(()=>{
-    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;setUnconfirmedCreate(false);pendingLifecycle.current=null;setUnconfirmedLifecycle(null);positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
+    generation.current++;readEpoch.current++;scopeRef.current=null;working.current=false;pendingCreate.current=null;setUnconfirmedCreate(false);pendingLifecycle.current=null;setUnconfirmedLifecycle(null);pendingPage.current=null;setUnconfirmedPage(null);positionRef.current=firstOrganizerPosition();setPosition(positionRef.current);setNextCursor("");
     setScope(null);setBusy(false);setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});setProducts([]);setProduct("");setProductOrg("");setNotice("");setError("");
     setTitle("");setDescription("");setStart("");setDuration(60);setCapacity(25);setPaid(false);setPrice("");
   },[]);
@@ -109,21 +112,40 @@ export default function ManageLiveEvents() {
     window.addEventListener("apgic:client-session-established",update);window.addEventListener("pageshow",update);document.addEventListener("visibilitychange",visible);
     return()=>{generation.current++;scopeRef.current=null;window.removeEventListener("apgic:client-session-established",update);window.removeEventListener("pageshow",update);document.removeEventListener("visibilitychange",visible);};
   },[loadOrganizations,clearPrivate]);
-  const refresh=useCallback(async(expected?:OrganizerScope,target:OrganizerPosition=positionRef.current)=>{
+  const refresh=useCallback(async(expected?:OrganizerScope,target:OrganizerPosition=positionRef.current,recoverPage=false)=>{
     if(!org)return;
     const token=generation.current,requested=org,requestEpoch=++readEpoch.current;
     const current=()=>requestEpoch===readEpoch.current&&token===generation.current&&activeOrg.current===requested&&document.visibilityState==="visible";
+    let received=false;
     try{
-      const data=requireOrganizerPage<LiveEvent>(await request<unknown>(organizerPagePath(requested,target),{headers:expected?ownerHeaders(expected):{"X-Live-Organization":requested}}),requested,expected?.identity,target.selected);
+      const raw=await request<unknown>(organizerPagePath(requested,target),{headers:expected?ownerHeaders(expected):{"X-Live-Organization":requested},signal:AbortSignal.timeout(15000)});
+      received=true;
+      const data=requireOrganizerPage<LiveEvent>(raw,requested,expected?.identity,target.selected);
       if(!current())return;
       const nextScope=expected??{identity:data.identity_id,organization:requested,generation:token};
       scopeRef.current=nextScope;setScope(nextScope);setItems(data.events);positionRef.current=target;setPosition(target);setNextCursor(data.next_cursor??"");
-    }catch(e){if(current()){clearPrivate();setError(e instanceof Error?e.message:"Список мероприятий недоступен.");}}
+      if(recoverPage){pendingPage.current=null;setUnconfirmedPage(null);}
+    }catch(e){if(current()){
+      // A transport failure does not invalidate the unchanged signed owner or
+      // the unfinished draft. Hide stale cards/capabilities and require the
+      // very same cursor to be read again; authorization or malformed owner
+      // evidence still clears all private state as before.
+      if(recoverPage&&expected&&!received&&uncertainOrganizerTransition(e)){
+        setError("Страница мероприятий пока не подтверждена. Повторите её загрузку без изменения мероприятий.");
+      }else{clearPrivate();setError(e instanceof Error?e.message:"Список мероприятий недоступен.");}
+    }}
   },[org,clearPrivate]);
-  async function movePage(target:OrganizerPosition){
-   const op=begin();if(!op)return;
-   setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});
-   try{await refresh(op.known,target);}catch(e){op.fail(e)}finally{op.done()}
+  async function movePage(target:OrganizerPosition,retry=false){
+   const existing=pendingPage.current;
+   if(retry?(!existing||existing.target!==target):!!existing)return;
+   const op=begin(undefined,false,retry);if(!op)return;
+   const attempt=existing??{scope:op.known,target};
+   try{
+    if(attempt.scope!==op.known||!op.current())return;
+    pendingPage.current=attempt;setUnconfirmedPage(attempt);
+    setItems([]);setAttendance({});setMediaPrepared({});setHostGrants({});setParticipants({});
+    await refresh(op.known,attempt.target,true);
+   }catch(e){op.fail(e)}finally{op.done()}
   }
   useEffect(()=>{void refresh()},[refresh]);
   useEffect(()=>{
@@ -141,9 +163,9 @@ export default function ManageLiveEvents() {
     const timer=window.setInterval(()=>setHostGrants(old=>Object.fromEntries(Object.entries(old).filter(([,grant])=>validateGrant(grant)))),1000);
     return()=>window.clearInterval(timer);
   },[hostGrants]);
-  function begin(item?:LiveEvent,verifyPending=false){
+  function begin(item?:LiveEvent,verifyPending=false,verifyPage=false){
     const known=scopeRef.current;
-    if(!known||known.organization!==org||working.current||(pendingLifecycle.current&&!verifyPending)||document.visibilityState!=="visible"||(item&&item.organization_id!==known.organization))return null;
+    if(!known||known.organization!==org||working.current||(pendingLifecycle.current&&!verifyPending)||(pendingPage.current&&!verifyPage)||document.visibilityState!=="visible"||(item&&item.organization_id!==known.organization))return null;
     working.current=true;setBusy(true);setError("");setNotice("");
     const current=()=>scopeRef.current===known&&generation.current===known.generation&&document.visibilityState==="visible";
     const read=<T,>(path:string,init:RequestInit={})=>request<T>(path,{...init,headers:{...init.headers,...ownerHeaders(known)}});
@@ -349,7 +371,7 @@ export default function ManageLiveEvents() {
         </select>
       </label>}
       <h2>Ваши мероприятия</h2>
-      {scope&&(position.selected||position.previous.length>0||nextCursor)&&<nav aria-label="Страницы мероприятий" className="live-action-row">
+      {scope&&!unconfirmedPage&&(position.selected||position.previous.length>0||nextCursor)&&<nav aria-label="Страницы мероприятий" className="live-action-row">
        {position.selected?<button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void movePage(firstOrganizerPosition())}>Вернуться к списку мероприятий</button>:<>
         <span>Страница {position.previous.length+1}</span>
         {position.previous.length>0&&<button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void movePage({after:position.previous.at(-1)??"",previous:position.previous.slice(0,-1),selected:""})}>Предыдущие мероприятия</button>}
@@ -357,7 +379,8 @@ export default function ManageLiveEvents() {
        </>}
       </nav>}
 
-      {scope&&items.length===0&&<p>Пока нет сохранённых мероприятий.</p>}
+      {scope&&unconfirmedPage&&<div role="status" className="live-action-row"><p>Проверяется запрошенная страница мероприятий. Поля черновика сохранены.</p><button type="button" disabled={busy} onClick={()=>void movePage(unconfirmedPage.target,true)}>Повторить загрузку страницы мероприятий</button></div>}
+      {scope&&!unconfirmedPage&&items.length===0&&<p>Пока нет сохранённых мероприятий.</p>}
       {!scope&&<p role="status">Полномочия организатора не подтверждены.</p>}
       {org&&!scope&&<button type="button" onClick={()=>void refresh()}>Обновить мероприятия</button>}
       <ul className="live-events-grid">{scope&&scope.organization===org&&items.map(item => {
@@ -409,7 +432,7 @@ export default function ManageLiveEvents() {
       })}</ul>
       <h2>Создать мероприятие</h2>
       <form className="live-form" onSubmit={e => void submit(e)}>
-        <fieldset disabled={busy||unconfirmedCreate} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,280px),1fr))",gap:"1rem",gridColumn:"1 / -1",border:0,padding:0,margin:0,minWidth:0}}>
+        <fieldset disabled={busy||unconfirmedCreate||!!unconfirmedPage} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,280px),1fr))",gap:"1rem",gridColumn:"1 / -1",border:0,padding:0,margin:0,minWidth:0}}>
         <label>Название<input required minLength={5} maxLength={160} value={title} onChange={e => setTitle(e.target.value)} /></label>
         <label>Описание<textarea maxLength={4000} value={description} onChange={e => setDescription(e.target.value)} /></label>
         <label>Формат<select value={format} onChange={e => setFormat(e.target.value as LiveOrganizerDraftInput["format"])}>
@@ -430,9 +453,9 @@ export default function ManageLiveEvents() {
           <p>Используйте отдельный продукт, не связанный с курсом, консультацией или другим активным мероприятием. Цена закрепляется за этим черновиком. Деньги не списываются, место не резервируется, публикация недоступна.</p>
         </>}
         </fieldset>
-        <button disabled={busy || unconfirmedCreate || !!unconfirmedLifecycle || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
+        <button disabled={busy || unconfirmedCreate || !!unconfirmedLifecycle || !!unconfirmedPage || !scope || scope.organization!==org || (paid && (productOrg!==org || !product))} type="submit">Создать черновик</button>
       </form>
-      {unconfirmedCreate&&<div className="live-action-row" role="status"><p>Поля черновика сохранены до проверки исходного запроса.</p><button type="button" disabled={busy||!!unconfirmedLifecycle} onClick={()=>void retryCreate()}>Проверить создание черновика</button></div>}
+      {unconfirmedCreate&&<div className="live-action-row" role="status"><p>Поля черновика сохранены до проверки исходного запроса.</p><button type="button" disabled={busy||!!unconfirmedLifecycle||!!unconfirmedPage} onClick={()=>void retryCreate()}>Проверить создание черновика</button></div>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
     </section>
