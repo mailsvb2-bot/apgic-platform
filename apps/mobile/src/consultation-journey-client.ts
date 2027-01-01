@@ -1,6 +1,6 @@
 // R3 shared server business truth, never local proof of provider attendance.
 import type { BookingClientConfig } from "./mobile-booking-client.ts";
-import {readBoundedConsultationEvidence,requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
+import {readBoundedConsultationEvidence,readBoundedConsultationOutcome,requireConsultationReadiness,requireConsultationRoomGrant,consultationJoinAuthorityChanged,consultationMayRequestRoom,requireProviderConsultationResult,requireConsultationOutcome, type ProviderConsultationResult, type ConsultationOutcome} from "../../../packages/contracts/src/consultation-access.ts";
 import {requireConsultationTimeline} from "../../../packages/contracts/src/consultation-timeline.ts";
 import type { ConsultationTimeline, ConsultationReadySnapshot } from "../../../packages/contracts/src/generated/apgic-v1";
 
@@ -38,26 +38,31 @@ function readOrThrow(status: number) {
 function transportDefault(url: string, init: Parameters<Transport>[1]) {
   return fetch(url, init);
 }
-async function execute(config: ConsultationClientConfig, bookingID: string,
-  segment: "ready" | "result" | "outcome" | "timeline", method: "GET" | "POST",
-  request: Transport = transportDefault, body?: string): Promise<unknown> {
-  const response = await request(endpoint(config, bookingID, segment), {
+function sendConsultationRequest(config:ConsultationClientConfig,bookingID:string,
+  segment:"ready"|"result"|"outcome"|"timeline",method:"GET"|"POST",
+  request:Transport=transportDefault,body?:string,signal?:AbortSignal){
+  return request(endpoint(config,bookingID,segment),{
     method, credentials: "include", cache: "no-store",
     headers: { Accept: "application/json", ...expectedParticipant(config),
       ...(config.sessionCookie ? { Cookie: config.sessionCookie } : {}),
       ...(method === "POST" ? { "X-APGIC-Request": "consultation-v1" } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}) },
-    ...(body ? {body} : {}),
+    ...(body ? {body} : {}),...(signal?{signal,redirect:"error" as const}:{}),
   });
+}
+async function execute(config: ConsultationClientConfig, bookingID: string,
+  segment: "ready" | "result" | "outcome" | "timeline", method: "GET" | "POST",
+  request: Transport = transportDefault, body?: string,signal?:AbortSignal): Promise<unknown> {
+  const response=await sendConsultationRequest(config,bookingID,segment,method,request,body,signal);
   if(segment==="ready" && method==="POST" && response.status===409) throw Error("CONSULT_READY_WINDOW_CLOSED");
   if(segment==="ready" && method==="POST" && response.status>=400 && response.status<500 && ![401,403,404].includes(response.status)) throw Error("CONSULT_READINESS_UNCONFIRMED");
   readOrThrow(response.status);
   return response.json();
 }
 export async function readConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
-  request?: Transport): Promise<ConsultationReadiness> {
-  const v = await execute(config, bookingID, "ready", "GET", request);
-  return requireConsultationReadiness(v, bookingID);
+  request?: Transport,signal?:AbortSignal): Promise<ConsultationReadiness> {
+  if(signal)return requireConsultationReadiness(await execute(config,bookingID,"ready","GET",request,undefined,signal),bookingID);
+  return readBoundedConsultationEvidence(bookingID,s=>sendConsultationRequest(config,bookingID,"ready","GET",request,undefined,s),requireConsultationReadiness);
 }
 export async function confirmConsultationReadiness(config: ConsultationClientConfig, bookingID: string,
   request?: Transport): Promise<ConsultationReadiness> {
@@ -65,9 +70,9 @@ export async function confirmConsultationReadiness(config: ConsultationClientCon
   return requireConsultationReadiness(v, bookingID);
 }
 export async function readProviderConsultationResult(config: ConsultationClientConfig, bookingID: string,
-  request?: Transport): Promise<ConsultationResult> {
-  const v = await execute(config, bookingID, "result", "GET", request);
-  return requireProviderConsultationResult(v,bookingID);
+  request?: Transport,signal?:AbortSignal): Promise<ConsultationResult> {
+  if(signal)return requireProviderConsultationResult(await execute(config,bookingID,"result","GET",request,undefined,signal),bookingID);
+  return readBoundedConsultationEvidence(bookingID,s=>sendConsultationRequest(config,bookingID,"result","GET",request,undefined,s),requireProviderConsultationResult);
 }
 export async function readConsultationTimeline(config:ConsultationClientConfig,bookingID:string,
   request:Transport=transportDefault):Promise<ConsultationTimeline> {
@@ -78,18 +83,15 @@ export async function readConsultationTimeline(config:ConsultationClientConfig,b
   }),requireConsultationTimeline);
 }
 export async function readClientOutcome(config:ConsultationClientConfig,bookingID:string,request:Transport=transportDefault):Promise<ClientOutcome|null>{
-  const response=await request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}});
-  if(response.status===404)return null;
-  readOrThrow(response.status);
-  return requireConsultationOutcome(await response.json(),bookingID);
+  return readBoundedConsultationOutcome(bookingID,signal=>request(endpoint(config,bookingID,"outcome"),{method:"GET",credentials:"include",cache:"no-store",redirect:"error",signal,headers:{Accept:"application/json",...expectedParticipant(config),...(config.sessionCookie?{Cookie:config.sessionCookie}:{})}}));
 }
 export async function recordClientOutcome(config: ConsultationClientConfig, bookingID: string, progress: number,
-  satisfaction: number, idempotencyKey: string, request?: Transport): Promise<ClientOutcome> {
+  satisfaction: number, idempotencyKey: string, request?: Transport,signal?:AbortSignal): Promise<ClientOutcome> {
   if (!Number.isInteger(progress) || progress < -2 || progress > 2 ||
       !Number.isInteger(satisfaction) || satisfaction < 1 || satisfaction > 5 ||
       idempotencyKey.length < 16 || idempotencyKey.length > 128) throw new Error("CONSULT_OUTCOME_INVALID");
   const v = await execute(config,bookingID,"outcome","POST",request,
-    JSON.stringify({progress,match_satisfaction:satisfaction,idempotency_key:idempotencyKey}));
+    JSON.stringify({progress,match_satisfaction:satisfaction,idempotency_key:idempotencyKey}),signal);
   return requireConsultationOutcome(v,bookingID,{progress,match_satisfaction:satisfaction});
 }
 

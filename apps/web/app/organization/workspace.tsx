@@ -122,7 +122,7 @@ export function OrganizationWorkspace() {
       const result=await op.call(workspacePath(),identity,{method:"POST",body:JSON.stringify({name:organizationName})});
       const created=requireWorkspaceOrganization(result.payload);
       if(!op.current())return;
-      owner.current=result.identity;resetFields(created);setOrganizations(current=>[...current.filter(item=>item.id!==created.id),created]);setOrganizationName(created.name);
+      owner.current=result.identity;resetFields(created);setOrganizations(current=>[...current.filter(item=>item.id!==created.id),created]);setOrganizationName("");
       if(await loadProducts(op,result.identity,created.id)&&op.current())setNotice("Организация создана. Вы добавлены как активный владелец.");
     }catch(e){if(op.current()&&uncertain(e)&&!denied(e)){invalidate("Создание организации не подтверждено. Повторите загрузку, не создавая новую организацию вслепую.");}else fail(op,e,"Не удалось создать организацию.");}
     finally{op.done();}
@@ -218,23 +218,27 @@ export function OrganizationWorkspace() {
           </section>
         ) : null}
 
-        {!organization ? (
-          <form className="panel specialist-form" onSubmit={createOrganization}>
-            <h3>1. Создать организацию</h3>
-            <label htmlFor="organization-name">Название организации</label>
-            <input
-              id="organization-name"
-              value={organizationName}
-              onChange={(event) => setOrganizationName(event.target.value)}
-              placeholder="Например, Центр развития"
-              required
-            />
-            <button type="submit" disabled={busy || !organizationsReady}>Создать организацию</button>
-            {!busy && !organizationsReady ? (
-              <button type="button" onClick={() => void loadOrganizations()}>Повторить загрузку организаций</button>
-            ) : null}
-          </form>
-        ) : (
+        {/* The existing owner can create another independent organization using
+            the same signed identity. Creation selects the new organization;
+            other organizations remain accessible through the existing selector. */}
+        <form className="panel specialist-form" onSubmit={createOrganization}>
+          <h3>{organization?"Создать ещё одну организацию":"1. Создать организацию"}</h3>
+          {organization?<p className="form-help">После создания откроется новая организация. Вернуться к текущей можно через список организаций.</p>:null}
+          <label htmlFor="organization-name">Название организации</label>
+          <input
+            id="organization-name"
+            value={organizationName}
+            disabled={busy || !organizationsReady}
+            onChange={(event) => setOrganizationName(event.target.value)}
+            placeholder="Например, Центр развития"
+            required
+          />
+          <button type="submit" disabled={busy || !organizationsReady}>Создать организацию</button>
+          {!busy && !organizationsReady ? (
+            <button type="button" onClick={() => void loadOrganizations()}>Повторить загрузку организаций</button>
+          ) : null}
+        </form>
+        {organization ? (
           <>
             <section className="panel organization-summary" aria-labelledby="organization-summary-title">
               <h3 id="organization-summary-title">{organization.name}</h3>
@@ -386,7 +390,7 @@ export function OrganizationWorkspace() {
               </section>
             ) : null}
           </>
-        )}
+        ) : null}
       </div>
     </section>
   );

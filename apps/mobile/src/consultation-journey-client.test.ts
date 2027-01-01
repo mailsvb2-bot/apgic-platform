@@ -182,3 +182,53 @@ test("ordinary committed readiness with lost ACK recovers exact server receipt o
     assert.ok(saved);assert.equal(saved.role,role);assert.match(consultationReadinessMessage(saved),/обеих сторон/);
   }
 });
+test("private outcome stalled read, precondition and committed write expire; only explicit same-key retry writes",async t=>{
+ const {prepareConsultationOutcome,submitVerifiedConsultationOutcome,createConsultationViewAuthority}=await import('../../../packages/contracts/src/consultation-access.ts');
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const completedReady={...ready,role:"CLIENT",booking_state:"COMPLETED",consultation_state:"COMPLETED"} as const;
+ const result={booking_id:id,state:"COMPLETED",provider_instance_id:"provider",completion_evidence_ref:"signed-complete"} as const;
+ const authority=createConsultationViewAuthority(),draft=prepareConsultationOutcome(id,1,4,null);
+ let captured:AbortSignal|undefined;
+ for(const stallBody of [false,true]){
+  const old=readClientOutcome(cfg,id,async(_,init)=>{
+   captured=init.signal;
+   if(stallBody)return {status:200,json:()=>new Promise(()=>{})};
+   return new Promise(()=>{});
+  });
+  const denied=assert.rejects(old,/CONSULT_EVIDENCE_TIMEOUT/);
+  await Promise.resolve();t.mock.timers.tick(8000);await denied;assert.equal(captured?.aborted,true);
+ }
+ assert.equal(await readClientOutcome(cfg,id,async()=>({status:404,json:async()=>null})),null);
+ let writes=0,preconditionSignal:AbortSignal|undefined;
+ const unavailable=submitVerifiedConsultationOutcome(id,draft,authority.capture(),signal=>{preconditionSignal=signal;return new Promise(()=>{});},async()=>result,async()=>{writes++;throw Error("unexpected");});
+ const denied=assert.rejects(unavailable,/CONSULT_EVIDENCE_TIMEOUT/);
+ t.mock.timers.tick(8000);await denied;assert.equal(preconditionSignal?.aborted,true);assert.equal(writes,0);
+ const committed={booking_id:id,progress:1,match_satisfaction:4,reported_at:"2026-10-12T11:10:00Z",idempotent:false};
+ let begin!:()=>void;const started=new Promise<void>(r=>{begin=r;});
+ const original=submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>result,async(value,signal)=>{writes++;assert.deepEqual(value,draft);captured=signal;begin();return new Promise(()=>{});});
+ const rejected=assert.rejects(original,/CONSULT_EVIDENCE_TIMEOUT/);
+ await started;t.mock.timers.tick(8000);await rejected;assert.equal(captured?.aborted,true);assert.equal(writes,1);
+ const read=await readClientOutcome(cfg,id,async()=>({status:200,json:async()=>committed}));assert.equal(read?.progress,1);
+ const recorded=await submitVerifiedConsultationOutcome(id,draft,authority.capture(),async()=>completedReady,async()=>result,async(value)=>{writes++;assert.deepEqual(value,draft);return {...committed,idempotent:true};});
+ assert.equal(recorded?.idempotent,true);assert.equal(writes,2);
+});
+
+test("canonical native readiness and result reads bound both response headers and body and permit a fresh explicit read",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const completed={booking_id:id,state:"COMPLETED",provider_instance_id:"provider",completion_evidence_ref:"signed-completed"};
+ for(const [reader,payload] of [[readConsultationReadiness,ready],[readProviderConsultationResult,completed]] as const){
+  for(const body of [false,true]){
+   let captured:AbortSignal|undefined,reads=0;
+   const pending=reader(cfg,id,async(_,init)=>{
+    captured=init.signal;reads++;assert.equal(init.redirect,"error");
+    if(body)return {status:200,json:()=>new Promise(()=>{})};
+    return new Promise(()=>{});
+   });
+   const rejected=assert.rejects(pending,/CONSULT_EVIDENCE_TIMEOUT/);
+   await Promise.resolve();t.mock.timers.tick(8000);
+   await rejected;assert.equal(captured?.aborted,true);assert.equal(reads,1);
+   const fresh=await reader(cfg,id,async()=>({status:200,json:async()=>payload}));assert.equal(fresh.booking_id,id);
+  }
+ }
+ await assert.rejects(readProviderConsultationResult(cfg,id,async()=>({status:200,json:async()=>({...completed,state:"SCHEDULED",completion_evidence_ref:17})})),/CONSULT_RESULT_INVALID/);
+});

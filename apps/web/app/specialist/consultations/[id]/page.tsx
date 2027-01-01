@@ -12,7 +12,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
     <h1>Моя консультация — рабочее место специалиста</h1>
     <p>Откройте запись по её идентификатору. Перед входом сервис проверит вашу роль специалиста, подтверждение записи, действующее право и готовность обеих сторон.</p>
     <ConsultationJourney bookingID={id}/>
-    <ConsultationResultView bookingID={id}/>
+    <ConsultationResultView bookingID={id} audience="SPECIALIST"/>
     <ConsultationHistory bookingID={id}/>
     <BookingServiceReport key={id+"-specialist-report"} bookingID={id} role="SPECIALIST"/>
     <p><a href="/specialist">Вернуться в кабинет специалиста</a></p>

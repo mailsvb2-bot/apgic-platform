@@ -3,6 +3,8 @@ package runtimepostgres
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -609,6 +611,60 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 			t.Fatalf("actual timeline journey: %v %s", e, output)
 		}
 		t.Logf("%s", output)
+	}
+	if os.Getenv("APGIC_RUN_CONSULTATION_RESULT_BROWSER") == "1" {
+		var specialistID string
+		if e := restarted.db.QueryRowContext(ctx, "SELECT bs.specialist_identity_id::text FROM bookings b JOIN booking_slots bs ON bs.id=b.slot_id WHERE b.id=$1::uuid", hold.BookingID).Scan(&specialistID); e != nil {
+			t.Fatal(e)
+		}
+		nonce, e := persistentid.New()
+		if e != nil {
+			t.Fatal(e)
+		}
+		// Sign only the isolated, existing conformance specialist fixture with the
+		// test key already used by the local signed client API.
+		payload := "v2." + base64.RawURLEncoding.EncodeToString([]byte(specialistID+"|"+nonce+"|"+strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)))
+		mac := hmac.New(sha256.New, sessionKey)
+		mac.Write([]byte(payload))
+		specialistCookie := "__Host-apgic_session=" + payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		server := httptest.NewServer(secondAPI)
+		defer server.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": intent.ClientIdentityID, "ownerCookie": sessionCookie.Name + "=" + sessionCookie.Value, "specialist": specialistID, "specialistCookie": specialistCookie, "booking": hold.BookingID})
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-result-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		chain, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(chain, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_RESULT_ORIGIN="+server.URL, "APGIC_RESULT_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("actual result continuation: %v %s", e, output)
+		}
+		t.Logf("%s", output)
+	}
+	if os.Getenv("APGIC_RUN_CONSULTATION_OUTCOME_BROWSER") == "1" {
+		server := httptest.NewServer(secondAPI)
+		defer server.Close()
+		fixture, _ := json.Marshal(map[string]string{"owner": intent.ClientIdentityID, "ownerCookie": sessionCookie.Name + "=" + sessionCookie.Value, "booking": hold.BookingID})
+		harness, e := filepath.Abs("../../../apps/web/e2e/consultation-outcome-real.mjs")
+		if e != nil {
+			t.Fatal(e)
+		}
+		chain, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(chain, "node", harness)
+		cmd.Env = append(os.Environ(), "APGIC_OUTCOME_ORIGIN="+server.URL, "APGIC_OUTCOME_FIXTURE="+string(fixture))
+		output, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("actual outcome journey: %v %s", e, output)
+		}
+		t.Logf("%s", output)
+		var count int
+		if e := restarted.db.QueryRowContext(ctx, "SELECT count(*) FROM consultation_client_outcomes WHERE booking_id=$1::uuid", hold.BookingID).Scan(&count); e != nil || count != 3 {
+			t.Fatalf("private outcome write count=%d %v", count, e)
+		}
 	}
 	if apiResult.State != "COMPLETED" || apiResult.ProviderInstanceID != fallbackID || apiResult.CompletionEvidenceRef != "provider-evidence/ENDED/SYSTEM" {
 		t.Fatalf("wrong HTTP restart result: %#v", apiResult)

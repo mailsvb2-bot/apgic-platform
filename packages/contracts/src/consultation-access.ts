@@ -5,30 +5,32 @@ const bookingStates = new Set(['HELD','PENDING_PAYMENT','CONFIRMED','CANCELLED',
 const consultationStates = new Set(['SCHEDULED','READY','IN_PROGRESS','RECOVERING','TECHNICAL_FAILURE','COMPLETED']);
 const timestamp = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
-/** Bound a read-only consultation evidence request including the response body.
- * The deadline rejects even on native transports that do not honor abort.
- * No write, automatic retry or fallback evidence belongs to this helper. */
+/** Bound a consultation request including its response body. The deadline
+ * rejects even if a native transport does not honor cancellation. It does
+ * not authorize a retry or treat a timed-out mutation as failed. */
+async function boundedConsultationOperation<T>(request:(signal:AbortSignal)=>Promise<T>):Promise<T>{
+  const controller=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    return await Promise.race([
+      request(controller.signal),
+      new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error("CONSULT_EVIDENCE_TIMEOUT"));},8000);}),
+    ]);
+  }finally{if(timer!==undefined)clearTimeout(timer);}
+}
 export async function readBoundedConsultationEvidence<T>(
   bookingID:string, request:(signal:AbortSignal)=>Promise<{status:number;json():Promise<unknown>}>,
   requireValue:(value:unknown,bookingID:string)=>T,
 ):Promise<T>{
   if(!validConsultationBookingID(bookingID))throw Error("CONSULT_BOOKING_ID_INVALID");
-  const controller=new AbortController();
-  let timer:ReturnType<typeof setTimeout>|undefined;
-  try{
-    return await Promise.race([
-      (async()=>{
-        const response=await request(controller.signal);
-        if(response.status===401||response.status===403)throw Error("CONSULT_SESSION_REQUIRED");
-        if(response.status===404)throw Error("CONSULT_NOT_FOUND");
-        if(response.status<200||response.status>=300)throw Error("CONSULT_UNAVAILABLE");
-        return requireValue(await response.json(),bookingID);
-      })(),
-      new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error("CONSULT_EVIDENCE_TIMEOUT"));},8000);}),
-    ]);
-  }finally{if(timer!==undefined)clearTimeout(timer);}
+  return boundedConsultationOperation(async signal=>{
+    const response=await request(signal);
+    if(response.status===401||response.status===403)throw Error("CONSULT_SESSION_REQUIRED");
+    if(response.status===404)throw Error("CONSULT_NOT_FOUND");
+    if(response.status<200||response.status>=300)throw Error("CONSULT_UNAVAILABLE");
+    return requireValue(await response.json(),bookingID);
+  });
 }
-
 export function validConsultationBookingID(value: string): boolean { return bookingIDPattern.test(value); }
 export function requireConsultationReadiness(data: unknown, id: string): ConsultationReadySnapshot {
   const r = data as Partial<ConsultationReadySnapshot> | null;
@@ -113,6 +115,7 @@ export function requireProviderConsultationResult(data:unknown,id:string):Provid
   const r=data as Partial<ProviderConsultationResult>|null;
   if(!r||r.booking_id!==id||!validConsultationBookingID(id)||!consultationStates.has(r.state??'')||
     typeof r.provider_instance_id!=='string'||!r.provider_instance_id.trim()||
+    (r.completion_evidence_ref!==undefined&&typeof r.completion_evidence_ref!=='string')||
     (r.state==='COMPLETED'&&(typeof r.completion_evidence_ref!=='string'||!r.completion_evidence_ref.trim())))throw new Error('CONSULT_RESULT_INVALID');
   return r as ProviderConsultationResult;
 }
@@ -127,6 +130,18 @@ export function requireConsultationOutcome(data:unknown,id:string,expected?:Pick
     (expected&&(r.progress!==expected.progress||r.match_satisfaction!==expected.match_satisfaction)))throw new Error('CONSULT_OUTCOME_INVALID');
   return r as ConsultationOutcome;
 }
+/** The existing outcome read can legitimately return 404 before the first
+ * report. Bound the response without turning unavailable into an empty result. */
+export async function readBoundedConsultationOutcome(id:string,request:(signal:AbortSignal)=>Promise<{status:number;json():Promise<unknown>}>):Promise<ConsultationOutcome|null>{
+  if(!validConsultationBookingID(id))throw Error("CONSULT_BOOKING_ID_INVALID");
+  return boundedConsultationOperation(async signal=>{
+    const response=await request(signal);
+    if(response.status===404)return null;
+    if(response.status===401||response.status===403)throw Error("CONSULT_SESSION_REQUIRED");
+    if(response.status<200||response.status>=300)throw Error("CONSULT_UNAVAILABLE");
+    return requireConsultationOutcome(await response.json(),id);
+  });
+}
 /** An explicit new report is anchored to the last observed server record.
  * Same booking + prior report + chosen values replays even across a lost
  * acknowledgement/restart; a later intentional report has a new anchor.
@@ -137,14 +152,14 @@ export function prepareConsultationOutcome(id:string,progress:number,satisfactio
   return {progress,match_satisfaction:satisfaction,idempotency_key:`client-feedback:v1:${id}:${anchor}:${progress}:${satisfaction}`};
 }
 export async function submitVerifiedConsultationOutcome(id:string,draft:ConsultationOutcomeDraft,current:()=>boolean,
-  readReady:()=>Promise<ConsultationReadySnapshot>,readResult:()=>Promise<ProviderConsultationResult>,write:(draft:ConsultationOutcomeDraft)=>Promise<unknown>):Promise<ConsultationOutcome|null>{
+  readReady:(signal:AbortSignal)=>Promise<ConsultationReadySnapshot>,readResult:(signal:AbortSignal)=>Promise<ProviderConsultationResult>,write:(draft:ConsultationOutcomeDraft,signal:AbortSignal)=>Promise<unknown>):Promise<ConsultationOutcome|null>{
   if(!current())return null;
   if(!validConsultationBookingID(id)||!Number.isInteger(draft.progress)||draft.progress < -2||draft.progress > 2||
     !Number.isInteger(draft.match_satisfaction)||draft.match_satisfaction < 1||draft.match_satisfaction > 5||
     typeof draft.idempotency_key!=="string"||draft.idempotency_key.length<16||draft.idempotency_key.length>128||/\s/.test(draft.idempotency_key))throw new Error('CONSULT_OUTCOME_INVALID');
-  const ready=requireConsultationReadiness(await readReady(),id);if(!current())return null;
-  const result=requireProviderConsultationResult(await readResult(),id);if(!current())return null;
+  const ready=requireConsultationReadiness(await boundedConsultationOperation(readReady),id);if(!current())return null;
+  const result=requireProviderConsultationResult(await boundedConsultationOperation(readResult),id);if(!current())return null;
   if(!consultationMayReportOutcome(ready,result,id))throw new Error('CONSULT_ACCESS_CHANGED');
-  const receipt=requireConsultationOutcome(await write(draft),id,draft);
+  const receipt=requireConsultationOutcome(await boundedConsultationOperation(signal=>write(draft,signal)),id,draft);
   return current()?receipt:null;
 }

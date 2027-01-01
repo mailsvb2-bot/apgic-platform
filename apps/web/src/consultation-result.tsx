@@ -1,15 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createConsultationViewAuthority,readBoundedConsultationEvidence,requireProviderConsultationResult } from "../../../packages/contracts/src/consultation-access";
 import VerifiedSpecialistFeedbackView from "./verified-specialist-feedback";
 import type { ConsultationResult } from "../../../packages/contracts/src/generated/apgic-v1";
 
 // Read-only projection of the canonical PostgreSQL consultation. This component
 // never creates provider facts, payment capture, or a local completion state.
-const KNOWN_STATES = new Set<ConsultationResult["state"]>([
-  "SCHEDULED", "READY", "IN_PROGRESS", "RECOVERING", "TECHNICAL_FAILURE", "COMPLETED",
-]);
-
 const STATE_LABELS: Record<ConsultationResult["state"], string> = {
   SCHEDULED: "Запланирована",
   READY: "Участники готовы",
@@ -19,72 +16,32 @@ const STATE_LABELS: Record<ConsultationResult["state"], string> = {
   COMPLETED: "Завершена",
 };
 
-function isResult(value: unknown, bookingID: string): value is ConsultationResult {
-  if (!value || typeof value !== "object") return false;
-  const data = value as Partial<ConsultationResult>;
-  return (
-    data.booking_id === bookingID &&
-    typeof data.state === "string" &&
-    KNOWN_STATES.has(data.state as ConsultationResult["state"]) &&
-    typeof data.provider_instance_id === "string" &&
-    data.provider_instance_id.trim().length > 0 &&
-    (data.completion_evidence_ref === undefined || typeof data.completion_evidence_ref === "string") &&
-    (data.state !== "COMPLETED" || (
-      typeof data.completion_evidence_ref === "string" &&
-      data.completion_evidence_ref.trim().length > 0
-    ))
-  );
-}
-
-export default function ConsultationResultView({ bookingID }: { bookingID: string }) {
+export default function ConsultationResultView({ bookingID,audience="CLIENT" }: { bookingID:string;audience?:"CLIENT"|"SPECIALIST" }) {
   const [result, setResult] = useState<ConsultationResult | null>(null);
   const [state, setState] = useState<"IDLE" | "LOADING" | "READY" | "NOT_FOUND" | "DENIED" | "ERROR">("IDLE");
-  // A stale asynchronous read must never show the outcome of a previous booking.
-  const requestEpoch = useRef(0);
-  useEffect(() => {
-    requestEpoch.current += 1;
-    setResult(null);
-    setState("IDLE");
-    const clear=()=>{requestEpoch.current++;setResult(null);setState("IDLE");};
+  const authority=useRef(createConsultationViewAuthority()).current;
+  useLayoutEffect(() => {
+    const clear=()=>{authority.invalidate();setResult(null);setState("IDLE");};
+    clear();
     const visibility=()=>{if(document.visibilityState!=="visible")clear();};
     window.addEventListener("apgic:client-session-established",clear);
     document.addEventListener("visibilitychange",visibility);
-    return () => { requestEpoch.current += 1;window.removeEventListener("apgic:client-session-established",clear);document.removeEventListener("visibilitychange",visibility); };
-  }, [bookingID]);
+    return () => {authority.invalidate();window.removeEventListener("apgic:client-session-established",clear);document.removeEventListener("visibilitychange",visibility);};
+  }, [bookingID,audience,authority]);
 
   async function readResult() {
-    const epoch = ++requestEpoch.current;
-    setState("LOADING");
-    setResult(null);
+    authority.invalidate();const current=authority.capture();
+    setState("LOADING");setResult(null);
     try {
-      const response = await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`, {
-        credentials: "include",
-        cache: "no-store",
-        headers: { Accept: "application/json" },
-      });
-      if (epoch !== requestEpoch.current) return;
-      if (response.status === 401 || response.status === 403) {
-        setState("DENIED");
-        return;
-      }
-      if (response.status === 404) {
-        setState("NOT_FOUND");
-        return;
-      }
-      if (!response.ok) {
-        setState("ERROR");
-        return;
-      }
-      const payload: unknown = await response.json();
-      if (epoch !== requestEpoch.current) return;
-      if (!isResult(payload, bookingID)) {
-        setState("ERROR");
-        return;
-      }
-      setResult(payload);
-      setState("READY");
-    } catch {
-      if (epoch === requestEpoch.current) setState("ERROR");
+      const payload=await readBoundedConsultationEvidence(bookingID,signal=>fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/result`,{
+        credentials:"include",cache:"no-store",headers:{Accept:"application/json"},signal,redirect:"error",
+      }),requireProviderConsultationResult);
+      if(!current())return;
+      setResult(payload);setState("READY");
+    }catch(error){
+      if(!current())return;
+      const code=error instanceof Error?error.message:"";
+      setState(code==="CONSULT_SESSION_REQUIRED"?"DENIED":code==="CONSULT_NOT_FOUND"?"NOT_FOUND":"ERROR");
     }
   }
 
@@ -106,8 +63,10 @@ export default function ConsultationResultView({ bookingID }: { bookingID: strin
             <>
               <p>Подтверждение провайдера: {result.completion_evidence_ref}.</p>
               <p>Консультация завершена по подтверждённому событию провайдера.</p>
-              <p><a href="/personal#personal-history">Посмотреть консультацию в истории личного кабинета</a></p>
-              <VerifiedSpecialistFeedbackView key={bookingID} bookingID={bookingID}/>
+              {audience==="SPECIALIST"?<p><a href="#consultation-history">Посмотреть хронологию этой консультации</a></p>:<>
+                <p><a href="/personal#personal-history">Посмотреть консультацию в истории личного кабинета</a></p>
+                <VerifiedSpecialistFeedbackView key={bookingID} bookingID={bookingID}/>
+              </>}
             </>
           ) : (
             <p>Завершение консультации пока не подтверждено.</p>
