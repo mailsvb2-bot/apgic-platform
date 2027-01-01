@@ -1,6 +1,5 @@
 import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
-import {readNativeSubscriptionObservationPage} from "./native-subscription-observation-page.ts";
 import type {StoreSubscriptionObservationPage,FreeLiveRegistrationItem} from "../../../packages/contracts/src/generated/apgic-v1";
 import {subscriptionStateLabels,subscriptionNoticeLabel,subscriptionRecoveryLabel,subscriptionObservationLabel,requireSubscriptionManagementTarget} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {readNativeLivePurchaseDetail} from "./native-live-purchase-detail.ts";
@@ -10,7 +9,7 @@ import {openNativeLiveCalendar} from "./native-live-calendar.ts";
 import {liveCalendarAvailable} from "../../../packages/contracts/src/booking-calendar-export.ts";
 import {openNativeFreeEvent} from "./native-live-registration-client.ts";
 import {formatFinanceMinor} from "../../../packages/contracts/src/finance-money.ts";
-import {nativeEntitlementFreshMS,readNativeEntitlementHistory,cancelNativeFreeRegistrationFromHistory,reregisterNativeFreeRegistrationFromHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
+import {nativeEntitlementFreshMS,readNativeEntitlementView,cancelNativeFreeRegistrationFromHistory,reregisterNativeFreeRegistrationFromHistory,type NativeEntitlementHistory,type NativeEntitlementKind} from "./native-purchased-entitlements.ts";
 const labels:Record<string,string>={INITIAL_PURCHASE:"Покупка подтверждена",ACTIVE:"Действует",GRACE:"Льготный период",HOLD:"Приостановлена",EXPIRED:"Срок истёк",REVOKED:"Право отозвано",REVIEW_REQUIRED:"Требуется проверка",RESTRICTED:"Действуют ограничения аккаунта",UNVERIFIED:"Не подтверждено"};
 export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCookie,identity,onSessionLost}:{kind:NativeEntitlementKind;baseURL:string;sessionCookie?:string;identity:string;onSessionLost:()=>void}){
  const [result,setResult]=useState<NativeEntitlementHistory|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -24,18 +23,19 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
   const epoch=generation.current,current=()=>epoch===generation.current&&AppState.currentState==="active";
   try{
    const cursor=path.current.at(-1)??"";
+   if(open&&"subscriptionID" in open){subscriptionID.current=open.subscriptionID;subscriptionPath.current=[""];}
+   const selection=kind==="subscriptions"&&subscriptionID.current&&(!open||"subscriptionID" in open)
+    ? {entitlementID:subscriptionID.current,after:subscriptionPath.current.at(-1)??""}:null;
    const fresh=open&&"cancelRegistration" in open
     ? await cancelNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.cancelRegistration,current)
     : open&&"reregisterRegistration" in open
      ? await reregisterNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.reregisterRegistration,current)
-     : await readNativeEntitlementHistory({baseURL,sessionCookie},identity,kind,cursor,current);
+     : await readNativeEntitlementView({baseURL,sessionCookie},identity,kind,cursor,selection,current);
    if(!current())return;
-   if(open&&"subscriptionID" in open){subscriptionID.current=open.subscriptionID;subscriptionPath.current=[""];}
-   if(subscriptionID.current&&fresh.kind==="subscriptions"){
-    const id=subscriptionID.current;
-    if(!fresh.page.items.some(item=>item.entitlement_id===id&&item.observation_history))throw new Error("SUBSCRIPTION_HISTORY_UNAVAILABLE");
-    const page=await readNativeSubscriptionObservationPage({baseURL,sessionCookie},identity,id,subscriptionPath.current.at(-1)??"",current);
-    if(!current())return;setSubscriptionPage(page);
+   if(fresh.kind==="subscription-observations"){
+    setSubscriptionPage(fresh.page);
+    expires.current=setTimeout(()=>{clear();if(opened.current&&AppState.currentState==="active")void load();},nativeEntitlementFreshMS(fresh));
+    return;
    }
    if(open&&"purchaseHoldID" in open)detailHold.current=open.purchaseHoldID;
    if(detailHold.current&&fresh.kind==="live-event-purchases"){
@@ -80,7 +80,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{opened.current=true;detailHold.current="";subscriptionID.current="";subscriptionPath.current=[""];path.current=[""];void load();}}><Text>{busy?"Проверяем…":"Проверить "+(kind==="subscriptions"?"подписки":kind==="ai-packages"?"пакеты":"мероприятия")}</Text></Pressable>
   {error?<Text accessibilityRole="alert">{error}</Text>:null}
   {detail&&<View accessibilityLabel="Исходный резерв мероприятия"><Text accessibilityRole="header">{detail.item.title}</Text>{livePurchaseDetailLines(detail).map((line,i)=><Text key={i}>{line}</Text>)}<Pressable accessibilityRole="button" onPress={()=>{detailHold.current="";void load();}}><Text>Вернуться к списку</Text></Pressable></View>}
-  {subscriptionPage&&<View accessibilityLabel="Полная история подписки"><Text accessibilityRole="header">Полная история подписки</Text><Text>Идентификатор подписки для поддержки: {subscriptionPage.entitlement_id}</Text><Text>Текущее состояние: {subscriptionStateLabels[subscriptionPage.access_state]}.</Text><Text>Это изменения доступа, не подтверждение списания или продления.</Text>{subscriptionPage.items.map(row=><Text key={row.event_id}>{subscriptionObservationLabel(row)}</Text>)}
+  {subscriptionPage&&<View accessibilityLabel="Полная история подписки"><Text accessibilityRole="header">Полная история подписки</Text><Text>Идентификатор подписки для поддержки: {subscriptionPage.entitlement_id}</Text><Text>Текущее состояние: {subscriptionStateLabels[subscriptionPage.access_state]}.</Text><Text>Это изменения доступа, не подтверждение списания или продления.</Text>{subscriptionPage.items.length?subscriptionPage.items.map(row=><Text key={row.event_id}>{subscriptionObservationLabel(row)}</Text>):<Text>Нет подписанных наблюдений на этой странице.</Text>}
    <Pressable accessibilityRole="button" disabled={busy||subscriptionPath.current.length<2} onPress={()=>{subscriptionPath.current.pop();void load();}}><Text>Предыдущая страница истории</Text></Pressable>
    <Pressable accessibilityRole="button" disabled={busy||!subscriptionPage.next_cursor} onPress={()=>{if(subscriptionPage.next_cursor){subscriptionPath.current.push(subscriptionPage.next_cursor);void load();}}}><Text>Следующая страница истории</Text></Pressable>
    <Pressable accessibilityRole="button" onPress={()=>{subscriptionID.current="";subscriptionPath.current=[""];void load();}}><Text>Вернуться к подпискам</Text></Pressable>

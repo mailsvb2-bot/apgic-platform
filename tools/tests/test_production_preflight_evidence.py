@@ -48,12 +48,13 @@ class ProductionPreflightEvidenceTests(unittest.TestCase):
             "canon_execution_baseline": "v7-final-qa-strict-non-custodial",
             "canonical_docx_sha256": canon_sha,
         }
-        self.write_yaml("canon/requirements/registry.yaml", {"meta": meta, "requirements": []})
+        registry_meta = {**meta, "native_delivery": "PARALLEL_R0_R4"}
+        self.write_yaml("canon/requirements/registry.yaml", {"meta": registry_meta, "requirements": []})
         coverage = self.root / "canon/requirements/coverage.json"
         coverage.parent.mkdir(parents=True, exist_ok=True)
         coverage.write_text(json.dumps({"meta": meta, "sections": []}), encoding="utf-8")
         self.write_yaml("canon/requirements/approved-rfcs.yaml", {"rfcs": []})
-        self.write_yaml("canon/baseline/APGIC_Requirement_Registry_v7_FINAL.yaml", {"meta": meta})
+        self.write_yaml("canon/baseline/APGIC_Requirement_Registry_v7_FINAL.yaml", {"meta": registry_meta})
         baseline_coverage = self.root / "canon/baseline/APGIC_Canon_Coverage_v7_FINAL.json"
         baseline_coverage.parent.mkdir(parents=True, exist_ok=True)
         baseline_coverage.write_text(json.dumps({"meta": meta}), encoding="utf-8")
@@ -168,6 +169,23 @@ class ProductionPreflightEvidenceTests(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             module.build_evidence("c" * 40, "R0", "config/launch.production.yaml")
+
+    def test_frozen_companion_metadata_are_independently_bound(self) -> None:
+        self.seed_canonical_binding()
+        binding = module.build_canonical_binding()
+        self.assertEqual(binding["registry_version"], "1.0")
+        registry = yaml.safe_load((self.root / "canon/requirements/registry.yaml").read_text(encoding="utf-8"))
+        coverage = json.loads((self.root / "canon/requirements/coverage.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(registry["meta"], coverage["meta"])
+        self.assertTrue(module.frozen_canon_metadata_matches(registry, coverage, root=self.root))
+
+    def test_working_metadata_revision_without_frozen_revision_is_not_bound(self) -> None:
+        self.seed_canonical_binding()
+        registry = yaml.safe_load((self.root / "canon/requirements/registry.yaml").read_text(encoding="utf-8"))
+        registry["meta"]["native_delivery"] = "OTHER_REVISION"
+        self.write_yaml("canon/requirements/registry.yaml", registry)
+        with self.assertRaises(SystemExit):
+            module.build_canonical_binding()
 
     def test_nested_contract_changes_are_bound_to_release_revision(self) -> None:
         self.seed_canonical_binding()

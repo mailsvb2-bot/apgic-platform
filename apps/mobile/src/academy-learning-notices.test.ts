@@ -27,3 +27,32 @@ test("preference unknown write acknowledgement recovered by one canonical read, 
  const request:AcademyNoticeRequest=async(path,init)=>{if(path==="/v1/client/personal")return response(personal());assert.equal(new Headers(init?.headers).get("X-Academy-Notification-Identity"),owner);if(init?.method==="POST"){posts++;stored=JSON.parse(String(init.body));throw Error("lost acknowledgement");}return response(stored);};
  assert.deepEqual((await saveAcademyNoticePreferences(request,owner,desired)).preferences,desired);assert.equal(posts,1);
 });
+
+test("only history endpoint 503 keeps saved preferences, after exact owner and consent reconfirmation",async()=>{
+ const {refreshAcademyLearningNoticePageAfterPreferenceSave}=await import("../../../packages/contracts/src/academy-learning-notices.ts");
+ for(const mode of ["success","503","403","history404","owner503","owner-switch","consent-change","readback503","invalid-history"]){
+  let historyRead=false,posts=0,preferenceReads=0;
+  const request:AcademyNoticeRequest=async(path,init)=>{
+   if(init?.method==="POST"){posts++;throw Error("unexpected mutation");}
+   if(path==="/v1/client/personal"){
+    if(mode==="owner503"||historyRead&&mode==="readback503")return response(null,503);
+    return response(personal(historyRead&&mode==="owner-switch"?other:owner));
+   }
+   assert.equal(new Headers(init?.headers).get("X-Academy-Notification-Identity"),owner);
+   if(path.includes("learning-notices")){
+    historyRead=true;
+    if(mode==="403")return response(null,403);
+    if(mode==="history404")return response(null,404);
+    if(mode==="invalid-history")return response({...page,identity_id:other});
+    return mode==="success"?response(page):response(null,503);
+   }
+   preferenceReads++;
+   return response(mode==="consent-change"?{...prefs,assessment_results:false}:prefs);
+  };
+  const action=refreshAcademyLearningNoticePageAfterPreferenceSave(request,{identity:owner,preferences:prefs});
+  if(mode==="success")assert.equal((await action)?.items.length,1);
+  else if(mode==="503"){assert.equal(await action,null);assert.equal(preferenceReads,1);}
+  else await assert.rejects(action,/ACADEMY_NOTICE_/,mode);
+  assert.equal(posts,0,mode);
+ }
+});

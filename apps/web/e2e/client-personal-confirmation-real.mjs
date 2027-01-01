@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 import {readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
 import {saveConfirmedPersonalPreferences,recordConfirmedPersonalCheckIn} from "../../../packages/contracts/src/client-personal-mutations.ts";
-import {parseClientPersonalView,mergeHistoryPage,reconcilePersonalCheckIn} from "../../../packages/contracts/src/client-personal.ts";
+import {parseClientPersonalView,mergeHistoryPage,reconcilePersonalPreferences,reconcilePersonalCheckIn} from "../../../packages/contracts/src/client-personal.ts";
 
 const api=process.env.APGIC_PERSONAL_CONFIRMATION_ORIGIN,f=JSON.parse(process.env.APGIC_PERSONAL_CONFIRMATION_FIXTURE||"{}");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -32,15 +26,15 @@ const nativeTransport=(path,init)=>readPersonalSessionJSON(session,path,init,()=
 });
 const saved=await saveConfirmedPersonalPreferences(nativeTransport,owner,before.preferences,{...before.preferences,display_name:"Stage47 native"});
 assert.equal(saved.display_name,"Stage47 native");assert.equal(puts,1);assert.equal(reads,1);
+const preferencesJoined=reconcilePersonalPreferences(older,owner,saved);
+assert.equal(preferencesJoined.preferences.display_name,"Stage47 native");
+assert.equal(preferencesJoined.history,older.history);assert.equal(preferencesJoined.upcoming,older.upcoming);assert.equal(preferencesJoined.requests,older.requests);
+assert.equal(preferencesJoined.next_history_cursor,older.next_history_cursor);
+assert.equal(reconcilePersonalPreferences(older,foreignBefore.identity_id,saved),older);
 console.log("REAL_SIGNED_NATIVE_PERSONAL_PREF_ACK_CURRENT_OWNER_OK");
-const port=43381,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43382";
-const temp=mkdtempSync(join(tmpdir(),"apg-personal-confirmation-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u)});
-await new Promise(r=>proxy.listen(43382,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const web=await startOwnedNext({api,readyPath:"/personal",prefix:"apg-personal-confirmation-"});
+const {tlsBase}=web;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/personal")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{for(const width of [390,1440]){
   const c=await browser.newContext({viewport:{width,height:844},ignoreHTTPSErrors:true});
@@ -67,11 +61,13 @@ try{
    const panel=p.getByRole("region",{name:"Личный кабинет клиента"});
    const name=panel.getByRole("textbox",{name:"Как к вам обращаться"});
    await name.waitFor();
+   const history=panel.getByRole("region",{name:"История встреч"});
+   await history.getByRole("button",{name:"Показать более ранние записи"}).click();
+   await history.locator('a[href="/bookings/'+f.booking+'"]').waitFor();
    await name.fill("Stage47 web "+width);await panel.getByRole("button",{name:"Сохранить настройки"}).click();
    await panel.getByText("Добро пожаловать, Stage47 web "+width+".",{exact:true}).waitFor();
    assert.equal(prefWrites,1);
-   const history=panel.getByRole("region",{name:"История встреч"});
-   await history.getByRole("button",{name:"Показать более ранние записи"}).click();
+   await history.locator('a[href="/bookings/'+f.booking+'"]').waitFor();
    if(width===390){
     await name.fill("Unsaved offpage draft");
     const button=panel.getByRole("button",{name:"Сохранить оценку"});await button.waitFor();
@@ -97,7 +93,7 @@ try{
    console.log("REAL_SIGNED_WEB_PERSONAL_CONFIRMATION_OK",width);
   }finally{await c.close()}
  }}finally{await browser.close()}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true})}
+}finally{await web.close()}
 const input={booking_id:f.booking,progress_code:"UNSURE",match_satisfaction:4};let posts=0,checkReads=0;
 const receipt=await recordConfirmedPersonalCheckIn((path,init)=>readPersonalSessionJSON(session,path,init,()=>true,async(url,settings)=>{
  const res=await fetch(url,settings);

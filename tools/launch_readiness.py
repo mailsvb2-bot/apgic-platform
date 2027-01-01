@@ -62,7 +62,7 @@ def assess(
     totals = inventory["totals"]
     if not SHA_RE.fullmatch(candidate_sha):
         blockers.append("CANDIDATE_SHA_NOT_EXACT")
-    if coverage.get("meta") != registry.get("meta"):
+    if not preflight.frozen_canon_metadata_matches(registry, coverage, root=ROOT):
         blockers.append("FROZEN_CANON_REGISTRY_METADATA_MISMATCH")
     if totals["traceability_mismatches"]:
         blockers.append("FROZEN_CANON_LINKAGE_MISMATCH")
@@ -201,6 +201,14 @@ def verify_strict_checkout(candidate_sha: str) -> None:
         raise ValueError("strict assessment requires an auditable Git checkout") from exc
     if head != candidate_sha:
         raise ValueError("strict candidate differs from the checked-out Git HEAD")
+    try:
+        changes = subprocess.check_output(
+            ["git", "status", "--porcelain=v1", "--untracked-files=no"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError("strict assessment requires an auditable tracked worktree") from exc
+    if changes:
+        raise ValueError("strict assessment requires the tracked worktree to match the exact candidate")
 
 
 def validate_full_production_policy(config_rel: str) -> None:

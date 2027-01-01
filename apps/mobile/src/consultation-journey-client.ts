@@ -49,6 +49,8 @@ async function execute(config: ConsultationClientConfig, bookingID: string,
       ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? {body} : {}),
   });
+  if(segment==="ready" && method==="POST" && response.status===409) throw Error("CONSULT_READY_WINDOW_CLOSED");
+  if(segment==="ready" && method==="POST" && response.status>=400 && response.status<500 && ![401,403,404].includes(response.status)) throw Error("CONSULT_READINESS_UNCONFIRMED");
   readOrThrow(response.status);
   return response.json();
 }

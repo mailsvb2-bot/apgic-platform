@@ -25,3 +25,28 @@ export async function confirmAcademyPublication(request:AcademyPublicationReques
  if(failure&&receipt.state==="DRAFT"&&[400,409,422].includes((failure as {status?:number})?.status??0))throw failure;
  return receipt;
 }
+
+export type AcademyOriginalRights={confirmed:boolean;provenance_ref?:string};
+function academyOriginalRightsPath(scope:AcademyPublicationScope){
+ if(![scope.owner,scope.course,scope.version].every(value=>uuid.test(value)))throw Error("Некорректная версия курса.");
+ return `/v1/academy/courses/${scope.course}/versions/${scope.version}/rights/original`;
+}
+export async function readAcademyOriginalRights(request:AcademyPublicationRequest,scope:AcademyPublicationScope){
+ const value=await request(academyOriginalRightsPath(scope),undefined,{"X-Academy-Identity":scope.owner}) as AcademyOriginalRights|null;
+ if(!value||typeof value.confirmed!=="boolean"||(value.confirmed&&(typeof value.provenance_ref!=="string"||!value.provenance_ref.trim())))throw Error("Точное подтверждение прав не прочитано.");
+ return value;
+}
+export async function confirmAcademyOriginalRights(request:AcademyPublicationRequest,scope:AcademyPublicationScope,source:string,current:()=>boolean):Promise<AcademyOriginalRights|null>{
+ if(!source.trim())throw Error("Укажите источник материалов.");
+ if(!current())return null;
+ const before=await readAcademyOriginalRights(request,scope);
+ if(!current())return null;
+ if(before.confirmed)return before;
+ try{await request(academyOriginalRightsPath(scope),{provenance_ref:source.trim(),acknowledged:true},{"X-Academy-Identity":scope.owner});}
+ catch(error){const status=(error as {status?:number})?.status??0;if(status>=400&&status<500)throw error;}
+ if(!current())return null;
+ const after=await readAcademyOriginalRights(request,scope);
+ if(!current())return null;
+ if(!after.confirmed)throw Error("Права ещё не подтверждены. Проверьте сохранённое состояние этой версии.");
+ return after;
+}

@@ -180,3 +180,90 @@ test("R10 confirmed revoke does not resurrect signed path from stale GET 200",as
  await expect(page.locator('a[href="/g/g1.abc.def"]')).toHaveCount(0);
  expect(revokeCount).toBe(1);
 });
+
+
+test("lost issue response recovers the exact owner offer through GET, without another POST", async ({page}) => {
+  let issued = 0;
+  let committed = false;
+  await page.route("**/v1/specialist/offers", route => route.fulfill({json:{offers:[offer]}}));
+  await page.route("**/v1/specialist/growth-report", route => route.fulfill({json:{items:[]}}));
+  await page.route("**/v1/specialist/growth-links", route => {
+    if (route.request().method() === "POST") {
+      issued++;
+      committed = true;
+      return route.abort("failed");
+    }
+    return route.fulfill({json:{links:committed?[activeLink]:[]}});
+  });
+  await page.goto("/specialist/growth");
+  await expect(page.getByText("Вы ещё не создавали ссылок.")).toBeVisible();
+  await page.getByRole("button",{name:"Получить ссылку для предложения"}).click();
+  await expect(page.locator(`a[href="${path}"]`)).toHaveCount(1);
+  await expect(page.getByRole("status").filter({hasText:"действующая ссылка подтверждена сервером"})).toBeVisible();
+  expect(issued).toBe(1);
+});
+
+test("lost revoke response recovers exact canonical REVOKED history and removes sharing controls", async ({page}) => {
+  let writes = 0;
+  let committed = false;
+  await page.route("**/v1/specialist/offers", route => route.fulfill({json:{offers:[offer]}}));
+  await page.route("**/v1/specialist/growth-report", route => route.fulfill({json:{items:[]}}));
+  await page.route("**/v1/specialist/growth-links", route => route.fulfill({json:{links:[
+    committed?{...activeLink,state:"REVOKED",path:""}:activeLink
+  ]}}));
+  await page.route("**/v1/specialist/growth-links/*/revoke", route => {
+    writes++;
+    committed = true;
+    return route.abort("failed");
+  });
+  await page.goto("/specialist/growth");
+  await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
+  await page.getByRole("button",{name:"Отозвать"}).click();
+  await expect(page.getByText(/^Статус: Отозвана ·/)).toBeVisible();
+  await expect(page.locator(`a[href="${path}"]`)).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Поделиться"})).toHaveCount(0);
+  await expect(page.getByRole("status").filter({hasText:"сервер подтвердил, что ссылка отозвана"})).toBeVisible();
+  expect(writes).toBe(1);
+});
+
+test("ambiguous revoke hides address until an ordinary GET-only recheck", async ({page}) => {
+  let writes = 0;
+  let reads = 0;
+  await page.route("**/v1/specialist/offers", route => route.fulfill({json:{offers:[offer]}}));
+  await page.route("**/v1/specialist/growth-report", route => route.fulfill({json:{items:[]}}));
+  await page.route("**/v1/specialist/growth-links", route => {
+    reads++;
+    return route.fulfill({json:{links:[activeLink]}});
+  });
+  await page.route("**/v1/specialist/growth-links/*/revoke", route => {
+    writes++;
+    return route.abort("failed");
+  });
+  await page.goto("/specialist/growth");
+  await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
+  await page.getByRole("button",{name:"Отозвать"}).click();
+  await expect(page.getByRole("alert").filter({hasText:"Отзыв ссылки не подтверждён"})).toBeVisible();
+  await expect(page.locator(`a[href="${path}"]`)).toHaveCount(0);
+  await page.getByRole("button",{name:"Проверить состояние ссылок"}).click();
+  await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
+  expect(reads).toBeGreaterThanOrEqual(3);
+  expect(writes).toBe(1);
+});
+
+
+test("lost issue response does not claim confirmation from an unrelated owner offer", async ({page}) => {
+  let writes = 0;
+  const other = {...activeLink,id:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",offer_id:"offer-2",path:"/g/g1.ghi.jkl"};
+  await page.route("**/v1/specialist/offers", route => route.fulfill({json:{offers:[offer]}}));
+  await page.route("**/v1/specialist/growth-report", route => route.fulfill({json:{items:[]}}));
+  await page.route("**/v1/specialist/growth-links", route => {
+    if(route.request().method()==="POST"){writes++;return route.abort("failed");}
+    return route.fulfill({json:{links:[other]}});
+  });
+  await page.goto("/specialist/growth");
+  await expect(page.locator(`a[href="${other.path}"]`)).toBeVisible();
+  await page.getByRole("button",{name:"Получить ссылку для предложения"}).click();
+  await expect(page.getByRole("alert").filter({hasText:"Выдача ссылки не подтверждена"})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"действующая ссылка подтверждена сервером"})).toHaveCount(0);
+  expect(writes).toBe(1);
+});

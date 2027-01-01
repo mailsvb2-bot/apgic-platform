@@ -1,5 +1,5 @@
 import type {SpecialistFinanceHistory,SpecialistFinanceHistoryItem} from "./generated/apgic-v1";
-import {beneficiaryAmountLabel,describePayout,describeSettlement,reconciliationLabels,requireFinanceOrderStatus} from "./finance-order-status.ts";
+import {beneficiaryAmountLabel,describeDiscrepancy,describePayout,describeRevenueAssurance,describeSettlement,reconciliationLabels,requireFinanceOrderStatus} from "./finance-order-status.ts";
 import {formatFinanceMinor} from "./finance-money.ts";
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const timestamp=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value));
@@ -70,6 +70,8 @@ export function specialistFinanceHistoryLines(item:SpecialistFinanceHistoryItem,
  ["Расчёт",describeSettlement(s)+(item.settlement_confirmed_at?" · "+time(item.settlement_confirmed_at):"")],
  ["Выплата",describePayout(s)+(item.payout_confirmed_at?" · "+time(item.payout_confirmed_at):"")],
  ["Сверка",reconciliationLabels[s.reconciliation_outcome]],
+ ["Финансовое завершение",describeRevenueAssurance(s)],
+ ...(s.discrepancy_status!=="NONE"?[["Расхождение",describeDiscrepancy(s)] as [string,string]]:[]),
  ["Фискальный чек","Не подтверждён. История расчёта не является фискальным чеком."],
  ...(item.notices??[]).map((notice):[string,string]=>[noticeLabels[notice.purpose],"Зарегистрировано в кабинете: "+time(notice.created_at)+". Внешняя доставка не подключена."]),
  ];

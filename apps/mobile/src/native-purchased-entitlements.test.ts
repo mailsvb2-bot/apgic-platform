@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readNativeEntitlementHistory,nativeEntitlementFreshMS} from "./native-purchased-entitlements.ts";
+import {readNativeEntitlementHistory,readNativeEntitlementView,nativeEntitlementFreshMS} from "./native-purchased-entitlements.ts";
 const identity="00000000-0000-4000-8000-000000000001",other="00000000-0000-4000-8000-000000000002";
 const session={baseURL:"https://apgic.example",sessionCookie:"session=synthetic-owner"};
 const personal=(id=identity)=>({identity_id:id,as_of:"2026-12-25T13:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]});
@@ -205,6 +205,46 @@ test("native exact subscription timeline never returns a stale owner, foreign cu
  await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++calls===1?identity:other):page)),/SESSION_CHANGED/);
  await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,"",()=>true,async url=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,404)),/UNAVAILABLE/);
  await assert.rejects(readNativeSubscriptionObservationPage(session,identity,other,identity,()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal():page)),/INVALID/);
+});
+
+
+test("native opened subscription history survives ordinary list movement and recovers exact older page",async()=>{
+ const selectedID=other,cursor="00000000-0000-4000-8000-000000000003";
+ const observation=(event_id:string,state_after:"HOLD"|"GRACE",current:boolean)=>({event_id,occurred_at:timestamp,state_after,current});
+ const recent=Array.from({length:10},(_,i)=>observation(i===9?cursor:`00000000-0000-4000-8000-${String(10+i).padStart(12,"0")}`,"HOLD",i===0));
+ const detail={identity_id:identity,entitlement_id:selectedID,access_state:"HOLD",observed_at:timestamp,items:recent,next_cursor:cursor};
+ const historical={...detail,items:[observation(identity,"GRACE",false)],next_cursor:undefined};
+ const selected={...sub.items[0],entitlement_id:selectedID,management:{...sub.items[0].management,entitlement_id:selectedID},provider_observed_at:timestamp,lifecycle_notice:{purpose:"STORE_SUBSCRIPTION_HOLD",state:"TRANSPORT_NOT_CONFIGURED",created_at:timestamp},observation_history:{items:recent,truncated:true}};
+ const listRow=(id:string)=>({...sub.items[0],entitlement_id:id,management:{...sub.items[0].management,entitlement_id:id}});
+ const earlier=Array.from({length:19},(_,i)=>listRow(`00000000-0000-4000-8000-${String(100+i).padStart(12,"0")}`));
+ const before=[...earlier,selected],afterMove=[listRow(identity),...earlier];
+ let moved=false;const paths:string[]=[];
+ const send:typeof fetch=async(url,init)=>{
+  const path=new URL(String(url));paths.push(path.pathname+path.search);
+  assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
+  assert.equal(init?.cache,"no-store");assert.ok(!init?.method||init.method==="GET");
+  if(path.pathname==="/v1/client/personal")return reply(personal());
+  if(path.pathname==="/v1/finance/subscriptions"){const items=moved?afterMove:before;return reply({...sub,items,next_cursor:items.at(-1)?.entitlement_id});}
+  assert.equal(path.pathname,"/v1/finance/subscriptions/"+selectedID+"/observations");
+  assert.equal(new Headers(init?.headers).get("X-Subscription-Identity"),identity);
+  return reply(path.searchParams.get("after")===cursor?historical:detail);
+ };
+ const list=()=>readNativeEntitlementView(session,identity,"subscriptions","",null,()=>true,send);
+ const load=(after:string)=>readNativeEntitlementView(session,identity,"subscriptions","",{entitlementID:selectedID,after},()=>true,send);
+ const first=await list();assert.equal(first.kind,"subscriptions");
+ if(first.kind!=="subscriptions")throw Error("wrong initial view");
+ assert.equal(first.page.items.at(-1)?.entitlement_id,selectedID);
+ const opened=await load("");assert.equal(opened.kind,"subscription-observations");assert.equal(nativeEntitlementFreshMS(opened),5000);
+ moved=true;paths.length=0;
+ const next=await load(cursor);
+ assert.equal(next.kind,"subscription-observations");
+ if(next.kind!=="subscription-observations")throw Error("wrong detail view");
+ assert.equal(next.page.entitlement_id,selectedID);assert.equal(next.page.items[0].state_after,"GRACE");
+ assert.deepEqual(paths,["/v1/client/personal","/v1/finance/subscriptions/"+selectedID+"/observations?limit=10&after="+cursor,"/v1/client/personal"]);
+ const reopened=await load(cursor);assert.deepEqual(reopened,next);
+ const returned=await list();assert.equal(returned.kind,"subscriptions");
+ if(returned.kind!=="subscriptions")throw Error("wrong returned view");
+ assert.equal(returned.page.items[0].entitlement_id,identity);
 });
 
 test("native history cancels only the exact signed upcoming free registration and reconciles lost ACK",async()=>{

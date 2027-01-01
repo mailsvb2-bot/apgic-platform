@@ -80,3 +80,16 @@ test("personal appointment chronology uses the confirmed profile zone and distin
  assert.equal(personalDateTime("2027-10-31T01:30:00Z","not-a-zone"),"2027-10-31 01:30 (UTC)");
  assert.equal(personalDateTime("invalid","Europe/Amsterdam"),"Дата и время не подтверждены");
 });
+
+
+test("confirmed preference receipt preserves selected personal facts and loaded pages, only same owner",async()=>{
+ const {reconcilePersonalPreferences}=await import("../../../packages/contracts/src/client-personal.ts");
+ const owner="123e4567-e89b-42d3-a456-426614174000",active="123e4567-e89b-42d3-a456-426614174001",old="123e4567-e89b-42d3-a456-426614174002";
+ const row={booking_id:active,state:"CONFIRMED" as const,consultation_state:"IN_PROGRESS" as const,starts_at:"2027-01-03T10:00:00Z",ends_at:"2027-01-03T11:00:00Z",specialist_name:"Synthetic",specialist_profession:"PSYCHOLOGIST"};
+ const view=parseClientPersonalView({identity_id:owner,as_of:"2026-12-24T12:00:00Z",preferences:{display_name:"Old",locale:"ru",time_zone:"UTC"},upcoming:[row],history:[{...row,booking_id:old,state:"COMPLETED",consultation_state:"COMPLETED",client_progress:"UNSURE"}],requests:[],next_history_cursor:"older",next_upcoming_cursor:"next"});
+ const receipt={display_name:"Confirmed",locale:"ru" as const,time_zone:"UTC",updated_at:"2026-12-24T12:00:01Z"};
+ const result=reconcilePersonalPreferences(view,owner,receipt);
+ assert.equal(result.preferences,receipt);assert.equal(result.upcoming,view.upcoming);assert.equal(result.history,view.history);assert.equal(result.requests,view.requests);
+ assert.equal(result.as_of,view.as_of);assert.equal(result.next_history_cursor,"older");assert.equal(result.next_upcoming_cursor,"next");
+ assert.equal(reconcilePersonalPreferences(view,"123e4567-e89b-42d3-a456-426614174099",receipt),view);
+});
