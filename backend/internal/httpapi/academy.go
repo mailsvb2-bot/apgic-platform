@@ -145,7 +145,32 @@ func registerAcademy(mux *http.ServeMux, store academyStore, sessions *clientSes
 		if !ok {
 			return
 		}
-		course, err := store.AcademyNewVersion(identity, r.PathValue("courseID"))
+		if expected := r.Header.Get("X-Academy-Identity"); expected != "" && expected != identity {
+			academyHTTPError(w, r, academy.ErrDenied)
+			return
+		}
+		var course academy.Course
+		var err error
+		if sources := r.Header.Values("X-Academy-Source-Version"); len(sources) > 0 {
+			if len(sources) != 1 || !academyUUID(sources[0]) {
+				academyHTTPError(w, r, academy.ErrInvalid)
+				return
+			}
+			if r.Header.Get("X-Academy-Identity") != identity {
+				academyHTTPError(w, r, academy.ErrDenied)
+				return
+			}
+			conditional, ok := store.(interface {
+				AcademyNewVersionFrom(string, string, string) (academy.Course, error)
+			})
+			if !ok {
+				academyHTTPError(w, r, academy.ErrUnavailable)
+				return
+			}
+			course, err = conditional.AcademyNewVersionFrom(identity, r.PathValue("courseID"), sources[0])
+		} else {
+			course, err = store.AcademyNewVersion(identity, r.PathValue("courseID"))
+		}
 		if err != nil {
 			academyHTTPError(w, r, err)
 			return

@@ -1115,6 +1115,25 @@ jobs:
             grep -q "REAL_WEB_CURRICULUM_OUTLINE_RECOVERY_OK $width" "$RUNNER_TEMP/academy-curriculum-browser.log"
           done
           grep -q "REAL_WEB_CURRICULUM_OWNER_EPOCH_OK 1440" "$RUNNER_TEMP/academy-curriculum-browser.log"
+      - name: Prove author new-version readback and original learner continuity
+        shell: bash
+        env:
+          APGIC_ORGANIZATION_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_author_version_test_ci?sslmode=disable
+          APGIC_RUN_AUTHOR_VERSION_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_author_version_test_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_author_version_test_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_author_version_test_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          cd backend
+          go test ./internal/httpapi -run '^TestAcademyAuthorVersionRecoveryPostgres$' -count=1 -v | tee "$RUNNER_TEMP/academy-author-version.log"
+          grep -q '^--- PASS: TestAcademyAuthorVersionRecoveryPostgres ' "$RUNNER_TEMP/academy-author-version.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_ACADEMY_VERSION_COMMITTED $width" "$RUNNER_TEMP/academy-author-version.log"
+            grep -q "REAL_WEB_ACADEMY_VERSION_RECOVERY_OK $width" "$RUNNER_TEMP/academy-author-version.log"
+          done
       - name: Prove signed Academy prerequisite configuration and learner admission
         shell: bash
         env:

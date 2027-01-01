@@ -28,3 +28,22 @@ export function requireAcademyAuthorCoursePage<T extends AuthorCourseIdentity>(v
  if(page.next_cursor!==undefined&&(page.courses.length!==100||page.next_cursor!==page.courses.at(-1)?.id))throw fail();
  return page;
 }
+
+// A draft version is a derivative of one exact published version, not a new
+// course. The signed author projection remains the read-after-write owner.
+export type AcademyVersionSource=AuthorCourseIdentity&{product_id:string;version_no:number;state:string};
+export type AcademyVersionIntent={owner:string;course:string;product:string;source:string;sourceNo:number;ackVersion?:string};
+export function academyVersionIntent(owner:string,source:AcademyVersionSource):AcademyVersionIntent {
+ if(![owner,source.id,source.product_id,source.version_id].every(value=>uuid.test(value))||source.author_id!==owner||source.state!=="PUBLISHED"||!Number.isSafeInteger(source.version_no)||source.version_no<1)throw Error("Подтвердите текущую опубликованную версию курса.");
+ return {owner,course:source.id,product:source.product_id,source:source.version_id,sourceNo:source.version_no};
+}
+export function academyVersionSourceStillCurrent(value:AcademyVersionSource,intent:AcademyVersionIntent):boolean {
+ return value.id===intent.course&&value.product_id===intent.product&&value.author_id===intent.owner&&value.version_id===intent.source&&value.version_no===intent.sourceNo&&value.state==="PUBLISHED";
+}
+export function academyVersionAcknowledgement(value:unknown,intent:AcademyVersionIntent):string|undefined {
+ const draft=value as AcademyVersionSource|null;
+ if(draft?.id===intent.course&&typeof draft.version_id==="string"&&uuid.test(draft.version_id)&&draft.version_id!==intent.source&&draft.version_no===intent.sourceNo+1&&draft.state==="DRAFT")return draft.version_id;
+}
+export function academyVersionDraftMatches(value:AcademyVersionSource,intent:AcademyVersionIntent):boolean {
+ return value.product_id===intent.product&&value.author_id===intent.owner&&Boolean(academyVersionAcknowledgement(value,intent))&&(!intent.ackVersion||value.version_id===intent.ackVersion);
+}

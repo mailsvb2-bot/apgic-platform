@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {academyVersionIntent,academyVersionAcknowledgement,academyVersionDraftMatches,academyVersionSourceStillCurrent} from "../../../packages/contracts/src/academy-author-course-page.ts";
+const ids=Array.from({length:6},(_,i)=>`00000000-0000-0000-0000-${(i+1).toString().padStart(12,"0")}`);
+const published={id:ids[1],product_id:ids[2],author_id:ids[0],version_id:ids[3],version_no:1,state:"PUBLISHED"};
+const draft={...published,version_id:ids[4],version_no:2,state:"DRAFT"};
+test("version source and canonical draft bind exact owner, course, product, ordinal and distinct id",()=>{
+ const intent=academyVersionIntent(ids[0],published);
+ assert.ok(academyVersionSourceStillCurrent(published,intent));
+ assert.equal(academyVersionAcknowledgement(draft,intent),draft.version_id);
+ assert.ok(academyVersionDraftMatches(draft,intent));
+ assert.throws(()=>academyVersionIntent(ids[5],published));
+ assert.throws(()=>academyVersionIntent(ids[0],draft));
+ assert.equal(academyVersionAcknowledgement({...draft,version_no:3},intent),undefined);
+ assert.equal(academyVersionAcknowledgement({...draft,version_id:published.version_id},intent),undefined);
+ assert.equal(academyVersionDraftMatches({...draft,product_id:ids[5]},intent),false);
+ assert.equal(academyVersionDraftMatches({...draft,author_id:ids[5]},intent),false);
+ assert.equal(academyVersionDraftMatches(draft,{...intent,ackVersion:ids[5]}),false);
+ assert.equal(academyVersionSourceStillCurrent(draft,intent),false);
+});

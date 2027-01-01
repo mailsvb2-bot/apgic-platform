@@ -27,7 +27,7 @@ import {academyCanRequestEnrollment,academyEnrollmentIsActive,academyEnrollmentS
 
 import {readAcademyCatalogPage,normalizeAcademyCatalogQuery,type AcademyCatalogSelection} from "../../../../packages/contracts/src/academy-public-catalog";
 import {academyAuthorReportPath,requireAcademyAuthorReport,type AcademyAuthorReport} from "../../../../packages/contracts/src/academy-author-report";
-import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage} from "../../../../packages/contracts/src/academy-author-course-page";
+import {academyAuthorCoursePagePath,requireAcademyAuthorCoursePage,academyVersionIntent,academyVersionSourceStillCurrent,academyVersionAcknowledgement,academyVersionDraftMatches,type AcademyVersionIntent} from "../../../../packages/contracts/src/academy-author-course-page";
 type Course = {id:string;product_id:string;title:string;description:string;state:string;version_id:string;version_no:number;access_mode?:"FREE"|"PAID"|"UNLISTED";price_minor?:number;currency?:string};
 type CourseOffer = {course_id:string;access_mode:"FREE"|"PAID";price_minor:number;currency:"RUB";revision:number};
 type CommercialPublication={course_id:string;product_id:string;version_id?:string;version_no?:number;offer_revision:number;price_minor:number;currency:"RUB";product_state:"DRAFT"|"PUBLISHED";seller_approved:boolean;can_publish:boolean;blocking_reason?:string};
@@ -160,6 +160,7 @@ export default function AcademyPage(){
  const [confirmedDraft,setConfirmedDraft]=useState<Course|null>(null);
  const [title,setTitle]=useState("");
  const [description,setDescription]=useState("");
+ const [versionPending,setVersionPending]=useState<AcademyVersionIntent|null>(null),versionLock=useRef<symbol|null>(null);
  const [curriculumPending,setCurriculumPending]=useState<(CurriculumIntent&{confirmedItemID?:string})|null>(null);
  const curriculumLock=useRef<symbol|null>(null);
  const [moduleTitle,setModuleTitle]=useState("");
@@ -226,6 +227,7 @@ export default function AcademyPage(){
  const invalidateProjection=useCallback(()=>{
   projectionEpoch.current++;projection.current=null;authorOutline.current=null;setLessonPolicyOpen(false);setCurriculumPending(null);setPublicationPending(null);
   if(curriculumLock.current){curriculumLock.current=null;setBusy(false);}
+  setVersionPending(null);if(versionLock.current){versionLock.current=null;setBusy(false);}
   setCourse(null);setAuthorCohortPending(null);setCohortTitle("");setCohortStarts("");setCohortCloses("");setCommercialPublication(null);setCommercialError("");commercialReadEpoch.current++;setActiveEnrollment(null);setModules([]);setLessons([]);
   setCertificate(null);setEnrollmentProgress(null);setLearnerAttempts([]);setLearnerAppeals([]);setCohorts([]);setCohortNext("");setCohortPrevious([]);setCohortPending([]);cohortCursor.current="";setAssessmentExact({});setAssessmentPending({});setAssessmentConflicts({});setAttemptResponse({});
   setRightsRecorded(false);setRightsAgreed(false);setRightsSource("");
@@ -681,6 +683,61 @@ export default function AcademyPage(){
   if(!found)throw Error("Курс не относится к текущему автору.");
   return found;
  },[]);
+ async function newAuthorVersion(c:Course,readOnly=false){
+  const owner=authorOwner.current;
+  if(versionLock.current||!owner||document.visibilityState!=="visible"||Boolean(versionPending)!==readOnly)return;
+  let intent:AcademyVersionIntent;
+  try{intent=versionPending??academyVersionIntent(owner,c);if(intent.owner!==owner||intent.course!==c.id)throw Error("Сессия автора изменилась.");}
+  catch(error){setNotice(error instanceof Error?error.message:"Подтвердите текущий курс.");return;}
+  const nav=navigationEpoch.current,identity=identityEpoch.current,lock=Symbol();
+  const current=()=>versionLock.current===lock&&nav===navigationEpoch.current&&identity===identityEpoch.current&&authorOwner.current===owner;
+  const read=()=>readAuthorCourse(intent.course);
+  const apply=async(item:Course,notice:string)=>{
+   if(!current())return;
+   setMine(previous=>previous.map(row=>row.id===item.id?item:row));setVersionPending(null);
+   setNotice(notice);setEditorStep("structure");
+   try{if(!await loadOutline(item))return;}
+   catch(error){if(current())setNotice("Новая версия подтверждена. Откройте её из списка курсов, чтобы обновить программу.");}
+  };
+  versionLock.current=lock;setBusy(true);setNotice("");refreshEpoch.current++;
+  let submitted=readOnly,rejected:unknown;
+  try{
+   if(!readOnly){
+    const before=await read();if(!current())return;
+    if(academyVersionDraftMatches(before,intent)){await apply(before,"Новая версия уже доступна.");return;}
+    if(!academyVersionSourceStillCurrent(before,intent)){
+     setMine(previous=>previous.map(row=>row.id===before.id?before:row));setNotice("Версия курса изменилась. Выберите актуальный курс повторно.");return;
+    }
+    submitted=true;setVersionPending(intent);
+    try{
+     const response=await api<unknown>(`/v1/academy/courses/${intent.course}/versions`,{},{"X-Academy-Identity":owner,"X-Academy-Source-Version":intent.source},AbortSignal.timeout(15000),"error");
+     if(!current())return;
+     const ackVersion=academyVersionAcknowledgement(response,intent);
+     if(ackVersion){intent={...intent,ackVersion};setVersionPending(intent);}
+    }catch(error){
+     if(!current())return;
+     if(academyAuthorityRejected(error,true))throw error;
+     if([400,409,422].includes((error as {status?:number})?.status??0))rejected=error;
+    }
+   }
+   const actual=await read();if(!current())return;
+   if(academyVersionDraftMatches(actual,intent)){
+    await apply(actual,intent.ackVersion?"Новая версия создана и подтверждена сервером.":"Новая версия найдена. Повторное создание не требуется.");
+   }else if(!academyVersionSourceStillCurrent(actual,intent)){
+    // A different current version is not a receipt for this command.
+    setMine(previous=>previous.map(row=>row.id===actual.id?actual:row));setVersionPending(null);setNotice("Версия курса изменилась. Откройте её из актуального списка.");
+   }else if(rejected){
+    setVersionPending(null);setNotice("Создание новой версии отклонено сервером. Проверьте курс перед новой попыткой.");
+   }else{
+    setNotice("Создание пока не подтверждено. Проверьте новую версию без повторной записи.");
+   }
+  }catch(error){
+   if(!current())return;
+   if(academyAuthorityRejected(error,true)){invalidateIdentityViews();return;}
+   if(submitted)setNotice("Создание пока не подтверждено. Проверьте новую версию без повторной записи.");
+   else setNotice("Не удалось подтвердить опубликованную версию. Новая версия не создавалась.");
+  }finally{if(versionLock.current===lock){versionLock.current=null;setBusy(false);}}
+ }
  async function loadAuthorCoursePage(after:string,previous:string[]){
   const owner=authorOwner.current,epoch=identityEpoch.current;if(!owner)throw Error("Владелец авторских курсов не подтверждён.");
   const refreshID=++refreshEpoch.current;
@@ -1288,9 +1345,8 @@ export default function AcademyPage(){
       ()=>Promise.resolve(c),
       async()=>{setEditorStep("structure");await loadOutline(c)})}>Открыть редактор</button>
      <button type="button" disabled={busy} onClick={()=>void openAuthorPreview(c)}>{c.state==="PUBLISHED"?"Посмотреть курс":"Предпросмотр"}</button>
-     <button disabled={busy} onClick={()=>void act(
-      ()=>api<Course>(`/v1/academy/courses/${c.id}/versions`,{}),
-      async d=>loadOutline({...c,version_id:d.version_id,version_no:d.version_no,state:d.state}))}>Новая версия</button>
+     <button disabled={busy||!authorOwner.current||c.state!=="PUBLISHED"||Boolean(versionPending)} onClick={()=>void newAuthorVersion(c)}>Новая версия</button>
+     {versionPending?.course===c.id&&<button type="button" disabled={busy} onClick={()=>void newAuthorVersion(c,true)}>Проверить новую версию</button>}
     </article>)}
    </div>
    {(authorPrevious.length>0||authorNext)&&<nav aria-label="Страницы авторских курсов">
