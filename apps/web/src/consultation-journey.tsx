@@ -7,7 +7,7 @@ import type {
   ConsultationJoinGrant,
 } from "../../../packages/contracts/src/generated/apgic-v1";
 
-import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,requireConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
+import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,consultationMayReportOutcome,readBoundedConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
 export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -92,8 +92,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   useEffect(() => {
     if (!verifiedCompletion) {setOutcome(null);setFormOpen(false);setOutcomeRead("loading");pendingFeedback.current=null;setOutcomePending(false);return;}
     let active=true;const current=authority.capture();setOutcomeRead("loading");setFormOpen(false);
-    void fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{credentials:"include",cache:"no-store"})
-      .then(async r=>{if(r.status===404)return null;if(!r.ok)throw Error("UNAVAILABLE");return requireConsultationOutcome(await r.json(),bookingID);})
+    void readBoundedConsultationOutcome(bookingID,signal=>fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{credentials:"include",cache:"no-store",redirect:"error",signal}))
       .then(payload=>{if(active&&current()){setOutcome(payload);setOutcomeRead("ready");setFormOpen(payload===null);}})
       .catch(()=>{if(active&&current()){setOutcome(null);setOutcomeRead("error");}});
     return()=>{active=false;};
@@ -176,14 +175,14 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
     if(locked.current||!verifiedCompletion||ready?.role!=="CLIENT"||outcomeRead!=="ready"||!formOpen||!progress||!satisfaction)return;
     authority.invalidate();const current=authority.capture();locked.current=true;
     setBusy(true);setOutcomeStatus("");
-    const read=async(segment:string)=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/${segment}`,{credentials:"include",cache:"no-store"});if(!r.ok)throw Error("CONSULT_ACCESS_CHANGED");return r.json();};
+    const read=async(segment:string,signal:AbortSignal)=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/${segment}`,{credentials:"include",cache:"no-store",redirect:"error",signal});if(!r.ok)throw Error("CONSULT_ACCESS_CHANGED");return r.json();};
     try {
       const draft=pendingFeedback.current??prepareConsultationOutcome(bookingID,Number(progress),Number(satisfaction),outcome);
       pendingFeedback.current=draft;setOutcomePending(true);
       const saved=await submitVerifiedConsultationOutcome(bookingID,draft,current,
-        async()=>requireConsultationReadiness(await read("ready"),bookingID),
-        async()=>requireProviderConsultationResult(await read("result"),bookingID),
-        async payload=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-APGIC-Request":"consultation-v1"},body:JSON.stringify(payload)});if(!r.ok)throw Error("NOT_SAVED");return r.json();});
+        async signal=>requireConsultationReadiness(await read("ready",signal),bookingID),
+        async signal=>requireProviderConsultationResult(await read("result",signal),bookingID),
+        async (payload,signal)=>{const r=await fetch(`/v1/consultations/${encodeURIComponent(bookingID)}/outcome`,{method:"POST",credentials:"include",cache:"no-store",redirect:"error",signal,headers:{"Content-Type":"application/json","X-APGIC-Request":"consultation-v1"},body:JSON.stringify(payload)});if(!r.ok)throw Error("NOT_SAVED");return r.json();});
       if(!current()||!saved)return;
       setOutcome(saved);pendingFeedback.current=null;setOutcomePending(false);setFormOpen(false);setProgress("");setSatisfaction("");setOutcomeStatus("Ваш отклик сохранён.");
     } catch(error) {if(current()){
