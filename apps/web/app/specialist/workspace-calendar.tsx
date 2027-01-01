@@ -86,10 +86,19 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
   finally{if(current())setLoading(false);}
  },[month,zone,identity]);
  useEffect(()=>{const controller=new AbortController();void fetchEntries(controller.signal);return()=>{requestRef.current++;controller.abort();};},[fetchEntries]);
- const afterPolicy=(policy:SchedulePolicy)=>{
-  observedPolicy.current=policy;
+ const policyOwnerEpoch=sessionEpoch.current;
+ const policyOwnerCurrent=()=>identity!==null&&expectedOwner.current===identity&&sessionEpoch.current===policyOwnerEpoch&&document.visibilityState==="visible";
+ const unconfirmedPolicy=()=>{
+  if(!policyOwnerCurrent())return;
+  requestRef.current++;observedPolicy.current=undefined;setLoading(false);
+  setItems([]);setEntriesScope(null);setOffers([]);setOfferID("");
+  setCreating(false);setEditing(null);setNewStart("");setNewEnd("");setMutationError("");setMutationMessage("");
+ };
+ const afterPolicy=(policy:SchedulePolicy|null)=>{
+  if(!policyOwnerCurrent())return;
+  observedPolicy.current=policy;const nextZone=policy?.timezone??"UTC";
   setCreating(false);setEditing(null);setMutationError("");setMutationMessage("");
-  if(policy.timezone!==zone){zoneMemory.current=policy.timezone;const target=calendarMonth(policy.timezone);monthMemory.current=target;setZone(policy.timezone);setMonth(target);setItems([]);setEntriesScope(null);}else void fetchEntries();
+  if(nextZone!==zone){zoneMemory.current=nextZone;const target=calendarMonth(nextZone);monthMemory.current=target;setZone(nextZone);setMonth(target);setItems([]);setEntriesScope(null);}else void fetchEntries();
  };
  async function confirmZone(owner:string,expectedZone:string){
   const res=await fetch("/v1/specialist/schedule-policy",{cache:"no-store",credentials:"include",headers:{[OWNER_HEADER]:owner}});
@@ -204,7 +213,7 @@ export function SpecialistWorkspaceCalendar({overview=false,onOpenCalendar,onOpe
  const scopeVerified=!!currentScope&&entriesScope===currentScope&&!error;
  return <section className="panel" id="specialist-calendar" aria-label="Календарь и записи специалиста">
   <h2>{overview?"Оперативный обзор":"Мои записи и календарь"}</h2>
-  {!overview&&identity&&<SchedulePolicyEditor key={identity} expectedIdentity={identity} onSaved={afterPolicy}/>}
+  {!overview&&identity&&<SchedulePolicyEditor key={identity} expectedIdentity={identity} onSaved={afterPolicy} onUnconfirmed={unconfirmedPolicy}/>}
   {zone&&<p>Часовой пояс рабочего календаря: <strong>{zone}</strong>. При отсутствии сохранённой политики используется UTC.</p>}
   <p>Данные из APGIC. История завершения определяется подтверждённым состоянием консультации, а не наступлением даты.</p>
   <label htmlFor="specialist-calendar-month">Месяц</label>{" "}

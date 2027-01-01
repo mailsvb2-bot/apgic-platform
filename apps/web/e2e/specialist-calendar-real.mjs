@@ -1,11 +1,5 @@
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
-import {createServer} from "node:https";
-import {request} from "node:http";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {startOwnedNext} from "./owned-next-real-harness.mjs";
 import {chromium} from "@playwright/test";
 import {nativeScheduleRequest,nativeReadSchedulePolicy,nativeReadCalendarEntries} from "../../mobile/src/native-specialist-availability-client.ts";
 import {readNativeSpecialistCalendarOwner,readNativeSpecialistCalendarWorkspace} from "../../mobile/src/native-specialist-workspace.ts";
@@ -46,15 +40,9 @@ await assert.rejects(sendMutation(removal,{...session,sessionCookie:fixture.fore
 assert.equal((await sendMutation(removal)).status,204);
 assert.equal(await exact(moved),null);assert.equal(await publicAt(moved),false);
 console.log("REAL_SIGNED_NATIVE_SPECIALIST_CALENDAR_OK");
-const port=43391,base="http://127.0.0.1:"+port,tlsBase="https://127.0.0.1:43392";
-const temp=mkdtempSync(join(tmpdir(),"apg-specialist-calendar-")),cert=join(temp,"cert.pem"),key=join(temp,"key.pem");
-execFileSync("openssl",["req","-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost","-keyout",key,"-out",cert],{stdio:"ignore"});
-const proxy=createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{const u=request(base+req.url,{method:req.method,headers:req.headers},out=>{res.writeHead(out.statusCode??502,out.headers);out.pipe(res)});u.on("error",()=>{res.writeHead(502);res.end()});req.pipe(u);});
-await new Promise(r=>proxy.listen(43392,"127.0.0.1",r));
-const web=spawn(process.execPath,[fileURLToPath(new URL("../node_modules/next/dist/bin/next",import.meta.url)),"start","--hostname","127.0.0.1","--port",String(port)],{cwd:fileURLToPath(new URL("../",import.meta.url)),env:{...process.env,APGIC_API_ORIGIN:api},stdio:"inherit"});
+const owned=await startOwnedNext({api,readyPath:"/",prefix:"apg-specialist-calendar-"});
+const tlsBase=owned.tlsBase;
 try{
- let ready=false;for(let i=0;i<80;i++){try{if((await fetch(base+"/")).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
- assert.ok(ready);
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
  for(const [viewport,local] of [[{width:1440,height:900},fixture.webDesktopStart],[{width:390,height:844},fixture.webMobileStart]]){
@@ -79,6 +67,58 @@ try{
    await panel.getByRole("button",{name:"Сохранить политику"}).click();
    await panel.getByText("Политика сохранена и подтверждена сервером.",{exact:true}).waitFor();
    assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,newLimit);
+   // An owner can lose both the conditional save response and its first signed readback.
+   // The next action must verify the exact policy without issuing a second mutation.
+   const pendingLimit=newLimit+1;
+   await panel.getByLabel("Максимум встреч в день").fill(String(pendingLimit));
+   let policyWrites=0, policyReads=0;
+   await page.route("**/v1/specialist/schedule-policy/confirmed-owner",async route=>{
+    const response=await route.fetch();assert.equal(response.status(),204);policyWrites++;await route.abort("failed");
+   });
+   await page.route("**/v1/specialist/schedule-policy",async route=>{
+    if(route.request().method()==="GET"&&policyWrites===1&&++policyReads===1){const response=await route.fetch();assert.equal(response.status(),200);await route.abort("failed");}else await route.continue();
+   });
+   await panel.getByRole("button",{name:"Сохранить политику"}).click();
+   await panel.getByRole("button",{name:"Проверить сохранённую политику"}).waitFor({timeout:5000});
+   assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,pendingLimit);
+   assert.equal(await panel.getByRole("button",{name:"Сохранить политику"}).isDisabled(),true);
+   await panel.locator("#specialist-calendar-unverified-reason").waitFor();
+   assert.equal(await panel.getByRole("button",{name:"Добавить свободное время"}).isDisabled(),true);
+   await panel.getByRole("button",{name:"Проверить сохранённую политику"}).click();
+   await panel.getByText("Точная политика уже действует; исходный ответ не подтверждён.",{exact:true}).waitFor();
+   assert.equal(policyWrites,1);assert.equal(policyReads,2);
+   assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,pendingLimit);
+   await page.unroute("**/v1/specialist/schedule-policy/confirmed-owner");
+   await page.unroute("**/v1/specialist/schedule-policy");
+   console.log("REAL_SIGNED_WEB_SPECIALIST_POLICY_READBACK_OK",viewport.width);
+   // Same-owner session restoration while a committed response is still in flight.
+   // The old component cannot revive its stale form or issue a second PUT.
+   const resumedLimit=pendingLimit+1;
+   await panel.getByLabel("Максимум встреч в день").fill(String(resumedLimit));
+   let resumedWrites=0,release,committed,finished;
+   const waiting=new Promise(resolve=>{committed=resolve}),gate=new Promise(resolve=>{release=resolve}),done=new Promise(resolve=>{finished=resolve});
+   await page.route("**/v1/specialist/schedule-policy/confirmed-owner",async route=>{
+    try{const response=await route.fetch();assert.equal(response.status(),204);resumedWrites++;committed();await gate;await route.abort("failed");}finally{finished();}
+   });
+   try{
+    await panel.getByRole("button",{name:"Сохранить политику"}).click();
+    await Promise.race([waiting,new Promise((_,reject)=>setTimeout(()=>reject(Error("Policy PUT did not commit")),10000).unref())]);
+    await panel.locator("#specialist-calendar-unverified-reason").waitFor();
+    assert.equal(await panel.getByRole("button",{name:"Добавить свободное время"}).isDisabled(),true);
+    await page.evaluate(()=>window.dispatchEvent(new Event("apgic:client-session-established")));
+    await panel.getByLabel("Максимум встреч в день").waitFor({state:"detached"});
+    await panel.getByRole("button",{name:"Настройки рабочего времени"}).waitFor();
+   }finally{release();}
+   await done;
+   await page.unroute("**/v1/specialist/schedule-policy/confirmed-owner");
+   await panel.getByRole("button",{name:"Настройки рабочего времени"}).click();
+   await panel.getByLabel("Максимум встреч в день").waitFor();
+   assert.equal(await panel.getByLabel("Максимум встреч в день").inputValue(),String(resumedLimit));
+   assert.equal(await panel.getByRole("button",{name:"Проверить сохранённую политику"}).count(),0);
+   assert.equal(await panel.getByRole("button",{name:"Сохранить политику"}).isEnabled(),true);
+   assert.equal((await nativeReadSchedulePolicy(session,identity,current)).max_meetings,resumedLimit);
+   assert.equal(resumedWrites,1);
+   console.log("REAL_SIGNED_WEB_SPECIALIST_POLICY_SESSION_REFRESH_OK",viewport.width);
    await panel.getByRole("button",{name:"Добавить свободное время"}).click();
    const from=calendarLocalISO(local,zone), until=endOf(from);
    await panel.getByLabel("Услуга").selectOption(fixture.offer);
@@ -136,4 +176,4 @@ try{
   }finally{await context.close();}
  }
  }finally{await browser.close();}
-}finally{web.kill("SIGTERM");if(web.exitCode===null)await new Promise(r=>web.once("exit",r));await new Promise(r=>proxy.close(r));rmSync(temp,{recursive:true,force:true});}
+}finally{await owned.close();}

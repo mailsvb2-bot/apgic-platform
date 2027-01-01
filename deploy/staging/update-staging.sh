@@ -178,7 +178,14 @@ done < <(
 )
 
 if [[ "$CURRENT_SHA" == "$TARGET_SHA" ]]; then
-  echo "APGIC staging already runs target commit $TARGET_SHA"
+  # The environment pin is written before service restarts. A retry after an
+  # interrupted restart must not mistake that pin for a verified deployment.
+  if [[ "$(git rev-parse HEAD)" != "$TARGET_SHA" || -n "$(git status --porcelain)" ]]; then
+    echo "refusing same-target verification: checkout differs from the pinned candidate" >&2
+    exit 1
+  fi
+  APGIC_ENV_FILE="$ENV_FILE" bash "$SCRIPT_DIR/check-staging-runtime.sh"
+  echo "APGIC staging already runs target commit $TARGET_SHA (verified)"
   exit 0
 fi
 

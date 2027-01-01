@@ -109,6 +109,47 @@ class StagingUpdateGuardTest(unittest.TestCase):
             for path in (stale, repo / "apps/web/.next/BUILD_ID", repo / "apps/web/.next/server/app.js"):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
 
+    def test_same_target_requires_clean_checkout_and_live_watchdog(self) -> None:
+        text = (ROOT / "deploy/staging/update-staging.sh").read_text(encoding="utf-8")
+        start = text.index('if [[ "$CURRENT_SHA" == "$TARGET_SHA" ]]')
+        end = text.index("mapfile -t migration_changes", start)
+        same_target = text[start:end]
+        with tempfile.TemporaryDirectory() as work:
+            repo = Path(work) / "repo"
+            scripts = repo / "deploy/staging"
+            scripts.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
+                            "-c", "user.email=test@example.invalid", "commit",
+                            "--allow-empty", "-qm", "staging candidate"], check=True)
+            watchdog = scripts / "check-staging-runtime.sh"
+            watchdog.write_text('#!/bin/bash\nset -eu\necho WATCHDOG_CALLED\nexit "$WATCHDOG_RC"\n', encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "deploy/staging/check-staging-runtime.sh"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
+                            "-c", "user.email=test@example.invalid", "commit", "-qm", "watchdog"], check=True)
+            target = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            base_env = {**os.environ, "REPO_ROOT": str(repo), "SCRIPT_DIR": str(scripts),
+                        "ENV_FILE": str(repo / "staging.env"), "CURRENT_SHA": target,
+                        "TARGET_SHA": target, "WATCHDOG_RC": "0"}
+            def run(**overrides):
+                return subprocess.run(["bash", "-c", "set -euo pipefail;\n" + same_target],
+                                      cwd=repo, env={**base_env, **overrides},
+                                      capture_output=True, text=True)
+            healthy = run()
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            self.assertIn("WATCHDOG_CALLED", healthy.stdout)
+            unhealthy = run(WATCHDOG_RC="1")
+            self.assertNotEqual(unhealthy.returncode, 0)
+            self.assertIn("WATCHDOG_CALLED", unhealthy.stdout)
+            self.assertNotIn("already runs target", unhealthy.stdout)
+            foreign = run(CURRENT_SHA="a" * 40, TARGET_SHA="a" * 40)
+            self.assertNotEqual(foreign.returncode, 0)
+            self.assertNotIn("WATCHDOG_CALLED", foreign.stdout)
+            watchdog.write_text("changed", encoding="utf-8")
+            dirty = run()
+            self.assertNotEqual(dirty.returncode, 0)
+            self.assertNotIn("WATCHDOG_CALLED", dirty.stdout)
+
     def test_guard_rejects_build_without_dedicated_artifact_umask(self) -> None:
         text = (ROOT / "deploy/staging/update-staging.sh").read_text(encoding="utf-8")
         with self.assertRaises(SystemExit):
