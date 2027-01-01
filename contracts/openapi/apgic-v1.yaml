@@ -4,6 +4,34 @@ info:
   version: 0.10.0-r0-remote-config
 servers: []
 paths:
+  /v1/academy/courses/{courseID}/versions:
+    post:
+      operationId: createAuthorCourseVersion
+      description: Existing signed Academy version writer. Source-bound clients must send both author and source-version headers; a source other than the current published version is rejected under the existing course lock. The exact author-course projection is the readback; an ambiguous response is not a new write. Legacy unbound clients remain supported.
+      security: [{ClientSession: []}]
+      parameters:
+        - {name: courseID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Identity, in: header, required: false, schema: {type: string, format: uuid}}
+        - {name: X-Academy-Source-Version, in: header, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '201':
+          description: The new draft version of the same canonical course.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, version_id, version_no, state]
+                properties:
+                  id: {type: string, format: uuid}
+                  version_id: {type: string, format: uuid}
+                  version_no: {type: integer, minimum: 1}
+                  state: {type: string, enum: [DRAFT]}
+        '400': {description: Invalid source version.}
+        '401': {description: Signed session required.}
+        '403': {description: Expected author denied.}
+        '404': {description: Course unavailable.}
+        '409': {description: Source changed or a draft already exists.}
+        '503': {description: Version owner unavailable.}
   /v1/academy/courses/{courseID}/versions/{versionID}/modules/confirmed-owner:
     post:
       operationId: createExactAuthorModule

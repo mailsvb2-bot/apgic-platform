@@ -191,6 +191,19 @@ func (c *Checker) AcademyCreateCourse(actor string, input academy.Course) (acade
 	return academy.Course{ID: courseID, ProductID: input.ProductID, Title: input.Title, Description: input.Description, AuthorID: actor, State: "DRAFT", VersionID: versionID, VersionNo: 1}, nil
 }
 func (c *Checker) AcademyNewVersion(actor, courseID string) (academy.Course, error) {
+	return c.academyNewVersion(actor, courseID, "")
+}
+
+// AcademyNewVersionFrom binds the existing version owner to the exact
+// published version seen by the author. The course row lock serializes
+// publication, draft creation and the source comparison.
+func (c *Checker) AcademyNewVersionFrom(actor, courseID, sourceVersionID string) (academy.Course, error) {
+	if !academyMediaUUID(sourceVersionID) {
+		return academy.Course{}, academy.ErrInvalid
+	}
+	return c.academyNewVersion(actor, courseID, sourceVersionID)
+}
+func (c *Checker) academyNewVersion(actor, courseID, sourceVersionID string) (academy.Course, error) {
 	ctx, cancel, tx, err := academyBegin(c)
 	defer cancel()
 	if err != nil {
@@ -203,6 +216,20 @@ func (c *Checker) AcademyNewVersion(actor, courseID string) (academy.Course, err
 	}
 	if !owner {
 		return academy.Course{}, academy.ErrDenied
+	}
+	if sourceVersionID != "" {
+		var latestVersionID, versionState, courseState string
+		err = tx.QueryRowContext(ctx, `SELECT v.id::text,v.state,c.state FROM academy_course_versions v
+ JOIN academy_courses c ON c.id=v.course_id WHERE c.id=$1::uuid ORDER BY v.version_no DESC LIMIT 1`, courseID).Scan(&latestVersionID, &versionState, &courseState)
+		if errors.Is(err, sql.ErrNoRows) {
+			return academy.Course{}, academy.ErrConflict
+		}
+		if err != nil {
+			return academy.Course{}, err
+		}
+		if latestVersionID != sourceVersionID || versionState != "PUBLISHED" || courseState != "PUBLISHED" {
+			return academy.Course{}, academy.ErrConflict
+		}
 	}
 	var draftExists bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM academy_course_versions WHERE course_id=$1::uuid AND state='DRAFT')`, courseID).Scan(&draftExists)

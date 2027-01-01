@@ -304,6 +304,7 @@ test("R8 revoked author and learner readbacks do not retain private report or en
 
 
 test("R8 editor cannot remain open after canonical author ownership readback fails",async({page})=>{
+ const source={...course,state:"PUBLISHED",author_id:purchaseHistoryOwner};
  let revoked=false;
  let newVersions=0;
  await page.route("**/v1/academy/**",async route=>{
@@ -311,19 +312,21 @@ test("R8 editor cannot remain open after canonical author ownership readback fai
   if(request.method()==="POST"&&path===`/v1/academy/courses/${courseId}/versions`){
    newVersions++;
    revoked=true;
-   return route.fulfill({status:201,json:{...course,version_no:2}});
+   expect(request.headers()["x-academy-identity"]).toBe(purchaseHistoryOwner);
+   expect(request.headers()["x-academy-source-version"]).toBe(versionId);
+   return route.fulfill({status:201,json:{...source,state:"DRAFT",version_id:moduleId,version_no:2}});
   }
   if(revoked&&path==="/v1/academy/my-courses")
    return route.fulfill({status:401,json:{code:"SESSION_EXPIRED",message_safe:"Требуется вход"}});
   let data:unknown={};
   if(path==="/v1/academy/courses")data={courses:[]};
-  else if(path==="/v1/academy/my-courses")data={courses:[course]};
-  else if(path==="/v1/academy/my-enrollments")data={enrollments:[]};
+  else if(path==="/v1/academy/my-courses")data={identity_id:purchaseHistoryOwner,courses:[source]};
+  else if(path==="/v1/academy/my-enrollments")data={identity_id:purchaseHistoryOwner,enrollments:[]};
   else if(path==="/v1/academy/review/attempts")data={attempts:[]};
   else if(path==="/v1/academy/author/report")data={courses:[],gross_captures:[],revenue_state:"UNAVAILABLE"};
   else if(path==="/v1/academy/author/cohorts")data={cohorts:[]};
   else if(path==="/v1/academy/me/course-access")data={course_ids:[]};
-  else if(path==="/v1/academy/me/certificates")data={certificates:[]};
+  else if(path==="/v1/academy/me/certificates")data={identity_id:purchaseHistoryOwner,certificates:[]};
   else if(path==="/v1/academy/bank/orders"){expect(route.request().method()).toBe("GET");data={identity_id:purchaseHistoryOwner,orders:[]};}
   else if(path.endsWith("/outline"))data={state:"DRAFT",version_id:versionId,modules:[],lessons:[]};
   else return route.fulfill({status:501,json:{code:"UNMOCKED",path}});
