@@ -8,46 +8,66 @@ const initial=()=>initialSchedulePolicy("UTC");
 function timeLabel(n:number){return String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");}
 function minutes(s:string){const [h,m]=s.split(":").map(Number);return h*60+m;}
 async function readPolicy(identity:string,signal?:AbortSignal):Promise<Policy|null>{
- const res=await fetch("/v1/specialist/schedule-policy",{credentials:"include",cache:"no-store",headers:{[OWNER_HEADER]:identity},signal});
- if(!res.ok)throw Error("Не удалось получить политику расписания.");
+ const res=await fetch("/v1/specialist/schedule-policy",{credentials:"include",cache:"no-store",redirect:"error",headers:{[OWNER_HEADER]:identity},signal:signal??AbortSignal.timeout(15000)});
+ if(!res.ok)throw Object.assign(Error("Не удалось получить политику расписания."),{status:res.status});
  const body=parseSchedulePolicy(await res.json(),identity);
  if(!body)throw Error("Сервер не подтвердил владельца политики расписания.");
  return body.policy;
 }
-export function SchedulePolicyEditor({onSaved,expectedIdentity}:{onSaved:(policy:Policy)=>void;expectedIdentity:string}){
+type PolicyAttempt={draft:Policy;acknowledged:boolean};
+export function SchedulePolicyEditor({onSaved,onUnconfirmed,expectedIdentity}:{onSaved:(policy:Policy|null)=>void;onUnconfirmed:()=>void;expectedIdentity:string}){
  const [open,setOpen]=useState(false),[p,setP]=useState<Policy|null>(null),[busy,setBusy]=useState(false);
- const [message,setMessage]=useState(""),[error,setError]=useState("");
+ const [message,setMessage]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<PolicyAttempt|null>(null);
  const lock=useRef(false),epoch=useRef(0),expected=useRef<Policy|null|undefined>(undefined);
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();
-  setBusy(true);setError("");setMessage("");setP(null);lock.current=false;expected.current=undefined;
+  setBusy(true);setError("");setMessage("");setP(null);setPending(null);lock.current=false;expected.current=undefined;
   void readPolicy(expectedIdentity,controller.signal).then(value=>{if(!controller.signal.aborted){expected.current=value;setP(value??initial());setMessage(value?"":"Политика ещё не настроена. Ограничения начнут действовать после сохранения.");}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
   return()=>{controller.abort();epoch.current++;};
  },[open,expectedIdentity]);
- async function save(){
-  if(!p||lock.current||expected.current===undefined)return;
-  if(!schedulePolicyValid(p)){setError("Проверьте часовой пояс, рабочие дни, часы, перерыв и лимит.");return;}
-  const draft=p,baseline=expected.current,generation=epoch.current,current=()=>epoch.current===generation;
+ async function save(readOnly=false){
+  if(!p||lock.current||expected.current===undefined||readOnly!==Boolean(pending)||document.visibilityState!=="visible")return;
+  if(!readOnly&&!schedulePolicyValid(p)){setError("Проверьте часовой пояс, рабочие дни, часы, перерыв и лимит.");return;}
+  const baseline=expected.current,generation=epoch.current,current=()=>epoch.current===generation;
+  let attempt=pending??{draft:p,acknowledged:false};
   lock.current=true;setBusy(true);setError("");setMessage("");
   try{
-   let acknowledgement=false;
-   try{
-    const request=conditionalSchedulePolicyRequest(baseline,draft);
-    const res=await fetch(request.path,{method:request.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:expectedIdentity},body:JSON.stringify(request.body)});
-    acknowledgement=scheduleMutationAcknowledged(res);
-   }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
+   if(!readOnly){
+    const request=conditionalSchedulePolicyRequest(baseline,attempt.draft);
+    // While the exact policy is changing, even calendar rows under the old
+    // policy cannot be presented as current or used for another command.
+    onUnconfirmed();
+    try{
+     const res=await fetch(request.path,{method:request.method,credentials:"include",redirect:"error",headers:{"Content-Type":"application/json",[OWNER_HEADER]:expectedIdentity},body:JSON.stringify(request.body),signal:AbortSignal.timeout(15000)});
+     attempt={...attempt,acknowledged:scheduleMutationAcknowledged(res)};
+    }catch(cause){if(scheduleMutationDefinitive(cause))throw cause;}
+   }
+   if(!current())return;
+   // Once a conditional mutation may have committed, preserve its immutable
+   // target. A failed readback must never permit a second blind mutation.
+   setPending(attempt);
    const actual=await readPolicy(expectedIdentity);
-   if(!actual||!sameSchedulePolicy(actual,draft))throw Error("Сохранение не подтверждено повторным чтением.");
-   if(current()){expected.current=actual;setP(actual);setMessage(acknowledgement?"Политика сохранена и подтверждена сервером.":"Точная политика уже действует; исходный ответ не подтверждён.");onSaved(actual);}
+   if(!current())return;
+   expected.current=actual;setPending(null);onSaved(actual);
+   if(actual&&sameSchedulePolicy(actual,attempt.draft)){
+    setP(actual);setMessage(attempt.acknowledged?"Политика сохранена и подтверждена сервером.":"Точная политика уже действует; исходный ответ не подтверждён.");
+   }else setError("Сохранённая политика отличается. Черновик остался в форме; проверьте его и отдельно сохраните при необходимости.");
   }catch(e){
    if(current()){
-    setError(e instanceof Error?e.message:"Не удалось сохранить политику.");
-    if(e instanceof ScheduleConflict){
-     expected.current=undefined;setP(null);
-     try{const actual=await readPolicy(expectedIdentity);if(current()){expected.current=actual;setP(actual??initial());if(actual)onSaved(actual);}}
+    const status=(e as {status?:number})?.status;
+    if(status===401||status===403||e instanceof Error&&e.message==="Сессия специалиста изменилась."){
+     expected.current=undefined;setP(null);setPending(null);onUnconfirmed();setError("Сессия специалиста изменилась. Обновите календарь.");
+    }else if(e instanceof ScheduleConflict){
+     setError(e.message);expected.current=undefined;setP(null);setPending(null);onUnconfirmed();
+     try{const actual=await readPolicy(expectedIdentity);if(current()){expected.current=actual;setP(actual??initial());onSaved(actual);}}
      catch{if(current())setError("Расписание изменилось. Повторно откройте настройки, чтобы прочитать текущую политику.");}
+    }else if(scheduleMutationDefinitive(e)){
+     setError(e instanceof Error?e.message:"Не удалось сохранить политику.");
+     try{const actual=await readPolicy(expectedIdentity);if(current()){expected.current=actual;onSaved(actual);}}
+     catch{if(current()){expected.current=undefined;setP(null);setError("Изменение отклонено. Повторно откройте настройки, чтобы прочитать текущую политику.");}}
     }
+    else{setPending(attempt);onUnconfirmed();setError("Сохранение не подтверждено. Проверьте сохранённую политику без повторной записи.");}
    }
   }
   finally{if(current()){lock.current=false;setBusy(false);}}
@@ -58,7 +78,7 @@ export function SchedulePolicyEditor({onSaved,expectedIdentity}:{onSaved:(policy
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
   {busy&&!p&&<p role="status">Загрузка политики…</p>}
   {p&&<form onSubmit={e=>{e.preventDefault();void save();}}>
-   <fieldset disabled={busy}><legend>Рабочие дни и часы</legend>
+   <fieldset disabled={busy||!!pending}><legend>Рабочие дни и часы</legend>
    <label>Часовой пояс <input required value={p.timezone} onChange={e=>setP({...p,timezone:e.target.value})}/></label>
    <div>{days.map((day,i)=><label key={day}><input type="checkbox" checked={Boolean(p.working_days&(1<<i))} onChange={e=>setP({...p,working_days:e.target.checked?p.working_days|(1<<i):p.working_days&~(1<<i)})}/>{day} </label>)}</div>
    <label>Начало рабочего дня <input required type="time" value={timeLabel(p.start_minute)} onChange={e=>setP({...p,start_minute:minutes(e.target.value)})}/></label>
@@ -72,6 +92,7 @@ export function SchedulePolicyEditor({onSaved,expectedIdentity}:{onSaved:(policy
    <label>Максимум встреч в день <input type="number" min={1} max={100} required value={p.max_meetings} onChange={e=>setP({...p,max_meetings:Number(e.target.value)})}/></label>
    <button type="submit">Сохранить политику</button>
    </fieldset>
+   {pending&&<button type="button" disabled={busy} onClick={()=>void save(true)}>Проверить сохранённую политику</button>}
   </form>}</>}
  </section>;
 }
