@@ -9,14 +9,19 @@ export async function readBankHistory(cursor="",signal?:AbortSignal,identity?:st
  if(!response.ok)throw Object.assign(new Error(data.message_safe||"История покупок недоступна."),{status:response.status});
  return requireBankHistory(data);
 }
+// A signed exact order read is independent of the paginated history.
+async function readBankOrderExact(order:string,identity:string,signal:AbortSignal,course?:string):Promise<BankStatus>{
+ if(!bankUUID.test(identity))throw new Error("Сессия не подтверждена.");
+ const response=await fetch(bankOrderDetailPath(order),{cache:"no-store",credentials:"same-origin",redirect:"error",headers:{"X-Checkout-Identity":identity},signal});
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok)throw Object.assign(new Error("Исходная покупка недоступна."),{status:response.status});
+ return requireBankStatus(payload,course,order);
+}
 export async function readBankOrderDetail(order:string,identity:string,signal=AbortSignal.timeout(10000),course?:string):Promise<BankStatus>{
  if(!bankUUID.test(identity))throw new Error("Сессия не подтверждена.");
  const before=await readBankHistory("",signal,identity);
  if(before.identity_id!==identity)throw Object.assign(new Error("Сессия изменена."),{status:403});
- const response=await fetch(bankOrderDetailPath(order),{cache:"no-store",credentials:"same-origin",headers:{"X-Checkout-Identity":identity},signal});
- const payload=await response.json().catch(()=>({}));
- if(!response.ok)throw Object.assign(new Error("Исходная покупка недоступна."),{status:response.status});
- const detail=requireBankStatus(payload,course,order);
+ const detail=await readBankOrderExact(order,identity,signal,course);
  const after=await readBankHistory("",signal,identity);
  if(after.identity_id!==identity)throw Object.assign(new Error("Сессия изменена."),{status:403});
  const latest=after.orders.find(row=>row.order_id===order);
@@ -33,7 +38,7 @@ function AcademyPurchaseDetail({order,identity,onSessionLost}:{order:string;iden
   const epoch=generation.current,controller=new AbortController();running.current=controller;setError("");
   const timeout=setTimeout(()=>controller.abort(),10000);
   try{
-   const fresh=await readBankOrderDetail(order,identity,controller.signal);
+   const fresh=await readBankOrderExact(order,identity,controller.signal);
    if(epoch===generation.current&&!controller.signal.aborted)setRow(fresh);
   }catch(cause){
    if(epoch!==generation.current)return;
@@ -103,6 +108,7 @@ export function AcademyPurchaseHistory({expectedIdentity,onOrders,onSessionLost}
   }catch(cause){if(current===epoch.current){setError(cause instanceof Error?cause.message:"История покупок недоступна.");if([401,403].includes((cause as {status?:number})?.status??0)){setHistory(null);onOrders?.([]);onSessionLost?.();}}}
   finally{loadingMore.current=false;setMore(false)};
  };
+ const detailIdentity=expectedIdentity??history?.identity_id;
  return <section className="personal-section academy-purchase-history" aria-label="Мои покупки курсов"><h2>Мои покупки курсов</h2>
   {error?<p role="alert">{error}</p>:!history?<p role="status">Проверяем покупки на сервере…</p>:history.orders.length===0?<p>Покупок курсов пока нет.</p>:<ul>{history.orders.map(row=><li key={row.order_id}>
    <strong>{row.course_title}</strong><p>{(row.amount_minor/100).toLocaleString("ru-RU")} ₽ · {bankOrderLabel(row)}</p>
@@ -112,7 +118,7 @@ export function AcademyPurchaseHistory({expectedIdentity,onOrders,onSessionLost}
      {row.notices.length===0?<p>Записей уведомлений нет.</p>:<ul>{row.notices.map(n=><li key={n.id}><strong>{academyBankNoticeLabels[n.purpose]}</strong><p>{new Date(n.created_at).toLocaleString("ru-RU")}</p><p>{academyBankNoticeDeliveryLabel}</p></li>)}</ul>}
    </details>}
   </li>)}</ul>}
-  {history&&detailOrder?<AcademyPurchaseDetail key={history.identity_id+":"+detailOrder} order={detailOrder} identity={history.identity_id} onSessionLost={onSessionLost}/>:null}
+  {detailIdentity&&detailOrder?<AcademyPurchaseDetail key={detailIdentity+":"+detailOrder} order={detailOrder} identity={detailIdentity} onSessionLost={onSessionLost}/>:null}
   {history?.next_cursor?<button type="button" disabled={more} onClick={()=>void loadMore()}>Предыдущие покупки</button>:null}
  </section>;
 }

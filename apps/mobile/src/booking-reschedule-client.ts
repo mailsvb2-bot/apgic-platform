@@ -21,10 +21,10 @@ export function reschedulePath(bookingID:string){
  if(!validRescheduleUUID(bookingID))throw new Error("RESCHEDULE_BOOKING_INVALID");
  return "/v1/bookings/"+bookingID+"/reschedule-requests";
 }
-export async function readReschedules(s:RescheduleSession,id:string,current:()=>boolean,send:typeof fetch=fetch,receiptID?:string){
+export async function readReschedules(s:RescheduleSession,id:string,current:()=>boolean,send:typeof fetch=fetch,receiptID?:string,signal?:AbortSignal){
  if(receiptID!==undefined&&!validRescheduleUUID(receiptID))throw new Error("RESCHEDULE_KEY_INVALID");
  const path=reschedulePath(id)+(receiptID?"?receipt_id="+encodeURIComponent(receiptID):"");
- return parseRescheduleSnapshot(await rescheduleJSON(s,path,{},current,send),id);
+ return parseRescheduleSnapshot(await rescheduleJSON(s,path,{signal},current,send),id);
 }
 export async function rescheduleKey(s:RescheduleSession,id:string,current:()=>boolean,send:typeof fetch=fetch){
  const result=await rescheduleJSON(s,reschedulePath(id)+"/key",{},current,send) as {request_key?:unknown};

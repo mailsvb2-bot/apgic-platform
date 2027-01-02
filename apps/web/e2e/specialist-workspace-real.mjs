@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {chromium} from "@playwright/test";
 import {startOwnedNext} from "./owned-next-real-harness.mjs";
+import {runNativeBookingCalendarEmulation} from "./native-purchase-foreground/run.mjs";
 import {readNativeSpecialistWorkspace,inspectNativeSpecialistConsultation} from "../../mobile/src/native-specialist-workspace.ts";
 import {readReschedules,rescheduleKey,proposeReschedule,decideReschedule} from "../../mobile/src/booking-reschedule-client.ts";
 import {absoluteRescheduleDraft,relativeRescheduleDraft} from "../../../packages/contracts/src/booking-reschedule-request.ts";
 import {readBookingReportJourney} from "../../../packages/contracts/src/booking-service-report.ts";
-import {readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
+import {openNativeBookingCalendar} from "../../mobile/src/native-booking-calendar.ts";
+import {readPersonalBookingScope,readPersonalSessionJSON} from "../../mobile/src/client-personal-session.ts";
 import {specialistWorkspaceGroups,localSpecialistMonth,specialistConsultationMayEnter} from "../../../packages/contracts/src/specialist-workspace.ts";
 import {privateCalendarSnapshotValid} from "../../../packages/contracts/src/booking-calendar-export.ts";
 const api=process.env.APGIC_SPECIALIST_WORKSPACE_ORIGIN, f=JSON.parse(process.env.APGIC_SPECIALIST_WORKSPACE_FIXTURE||"{}");
@@ -19,6 +22,27 @@ if(f.state==="confirmed"){
  const ready=await inspectNativeSpecialistConsultation(session,month,f.booking,f.sellerID,()=>true);assert.equal(ready.readiness.role,"SPECIALIST");
  const reschedules=await readReschedules(session,f.booking,()=>true);assert.equal(Date.parse(reschedules.booking.starts_at),Date.parse(f.start));
  const cal=await fetch(api+"/v1/bookings/"+f.booking+"/calendar.ics",{headers:{Cookie:f.seller}});assert.equal(cal.status,200);assert.equal(privateCalendarSnapshotValid(await cal.text(),"booking"),true);
+ const selectedBooking=reschedules.booking,clientCalendarSession={baseURL:api,sessionCookie:f.client};
+ const clientIdentity=(await readPersonalBookingScope(clientCalendarSession,()=>true)).identity_id;
+ for(const [participant,identity] of [[session,f.sellerID],[clientCalendarSession,clientIdentity]]){
+  let opens=0;
+  const open=async url=>{assert.equal(url,"https://apgic.ru/bookings/"+f.booking+"/calendar");opens++};
+  assert.equal(await openNativeBookingCalendar(participant,selectedBooking,identity,()=>true,open),true);
+  assert.equal(opens,1);
+  await assert.rejects(openNativeBookingCalendar(participant,selectedBooking,identity,()=>true,open,async(url,init)=>{
+   const response=await fetch(url,init);
+   if(new URL(String(url)).pathname.endsWith("/calendar.ics")&&response.ok){
+    return new Response((await response.text()).replace("SUMMARY:Встреча","SUMMARY:Недопустимый текст"),{headers:{"Content-Type":"text/calendar"}});
+   }
+   return response;
+  }));assert.equal(opens,1);
+  await assert.rejects(openNativeBookingCalendar(participant,selectedBooking,identity,()=>true,open,async(url,init)=>{
+   const headers=new Headers(init?.headers);if(new URL(String(url)).pathname.endsWith("/calendar.ics"))headers.set("Cookie",participant===session?f.client:f.seller);
+   return fetch(url,{...init,headers});
+  }));assert.equal(opens,1);
+ }
+ console.log("REAL_SIGNED_NATIVE_BOOKING_CALENDAR_OWNER_OK");
+
  // Real existing native proposal owner -> other signed participant approves.
  const draft=relativeRescheduleDraft(reschedules.booking,"later","0","0","1"),next=draft.proposed_start;
  const key=await rescheduleKey(session,f.booking,()=>true),proposal=await proposeReschedule(session,f.booking,key,draft,()=>true);
@@ -54,7 +78,31 @@ try{
   const context=await browser.newContext({viewport,ignoreHTTPSErrors:true});
   try{
    const setCookie=async cookie=>{const split=cookie.indexOf("=");await context.addCookies([{name:cookie.slice(0,split),value:cookie.slice(split+1),url:tlsBase,secure:true,httpOnly:true,sameSite:"Lax"}])};
-   await setCookie(f.seller);const page=await context.newPage();await page.goto(tlsBase+"/specialist");
+   await setCookie(f.seller);const page=await context.newPage();
+   if(f.state==="confirmed"){
+    const calendarPath="/v1/bookings/"+f.booking+"/calendar.ics";
+    await page.goto(tlsBase+"/bookings/"+f.booking+"/calendar");
+    const button=page.getByRole("button",{name:"Скачать актуальный файл .ics"});
+    const receipt=page.waitForResponse(r=>r.url().endsWith(calendarPath));
+    const download=page.waitForEvent("download");await button.click();
+    const response=await receipt;assert.equal(response.status(),200);assert.equal(response.request().headers()["x-client-personal-identity"],f.sellerID);
+    const file=await download;assert.equal(file.suggestedFilename(),"apgic-appointment.ics");
+    assert.equal(privateCalendarSnapshotValid(readFileSync(await file.path(),"utf8"),"booking"),true);
+    let unexpected=0;page.on("download",()=>unexpected++);
+    await page.route("**"+calendarPath,async route=>{
+     const actual=await route.fetch();assert.equal(actual.status(),200);
+     await route.fulfill({response:actual,body:(await actual.text()).replace("CLASS:PRIVATE\r\n","")});
+    });
+    await button.click();await page.getByText("Сервер не подтвердил файл календаря.",{exact:true}).waitFor();
+    await page.unroute("**"+calendarPath);
+    await page.route("**"+calendarPath,async route=>{
+     const actual=await route.fetch();assert.equal(actual.status(),200);await setCookie(f.client);await route.fulfill({response:actual});
+    });
+    await button.click();await page.getByText("Сессия изменилась. Войдите в APGIC и проверьте запись заново.",{exact:true}).waitFor();
+    await page.unroute("**"+calendarPath);assert.equal(unexpected,0);await setCookie(f.seller);
+    console.log("REAL_SIGNED_BOOKING_CALENDAR_OWNER_AND_SCHEMA_OK",viewport.width);
+   }
+   await page.goto(tlsBase+"/specialist");
    await page.getByRole("navigation",{name:"Навигация кабинета специалиста"}).getByRole("button",{name:"Расписание"}).click();
    const panel=page.getByRole("region",{name:"Календарь и записи специалиста"});
    await panel.getByLabel("Месяц").fill(month);
@@ -141,5 +189,6 @@ try{
    assert.equal(await panel.getByText("Запись отменена",{exact:false}).count(),0);
    console.log("REAL_SIGNED_WEB_SPECIALIST_WORKSPACE_OK",f.state,viewport.width);
   }finally{await context.close()}
- }}finally{await browser.close()}
+ }if(f.state==="confirmed")await runNativeBookingCalendarEmulation(browser);
+ }finally{await browser.close()}
 }finally{await web.close();}

@@ -2,7 +2,6 @@ import React,{useCallback,useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,View} from "react-native";
 import type {StoreSubscriptionObservationPage,FreeLiveRegistrationItem} from "../../../packages/contracts/src/generated/apgic-v1";
 import {subscriptionStateLabels,subscriptionNoticeLabel,subscriptionRecoveryLabel,subscriptionObservationLabel,requireSubscriptionManagementTarget} from "../../../packages/contracts/src/store-subscription-history.ts";
-import {readNativeLivePurchaseDetail} from "./native-live-purchase-detail.ts";
 import {livePurchaseDetailLines,type LivePurchaseDetail,livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {freeLiveRegistrationLines,freeLiveMayRequestEntry,freeLiveMayCancel,freeLiveMayReregister} from "../../../packages/contracts/src/free-live-registration-history.ts";
 import {openNativeLiveCalendar} from "./native-live-calendar.ts";
@@ -24,25 +23,20 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
   try{
    const cursor=path.current.at(-1)??"";
    if(open&&"subscriptionID" in open){subscriptionID.current=open.subscriptionID;subscriptionPath.current=[""];}
+   if(open&&"purchaseHoldID" in open)detailHold.current=open.purchaseHoldID;
    const selection=kind==="subscriptions"&&subscriptionID.current&&(!open||"subscriptionID" in open)
-    ? {entitlementID:subscriptionID.current,after:subscriptionPath.current.at(-1)??""}:null;
+    ? {entitlementID:subscriptionID.current,after:subscriptionPath.current.at(-1)??""}
+    :kind==="live-event-purchases"&&detailHold.current&&(!open||"purchaseHoldID" in open)?{purchaseHoldID:detailHold.current}:null;
    const fresh=open&&"cancelRegistration" in open
     ? await cancelNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.cancelRegistration,current)
     : open&&"reregisterRegistration" in open
      ? await reregisterNativeFreeRegistrationFromHistory({baseURL,sessionCookie},identity,cursor,open.reregisterRegistration,current)
      : await readNativeEntitlementView({baseURL,sessionCookie},identity,kind,cursor,selection,current);
    if(!current())return;
-   if(fresh.kind==="subscription-observations"){
-    setSubscriptionPage(fresh.page);
+   if(fresh.kind==="subscription-observations"||fresh.kind==="live-event-purchase-detail"){
+    if(fresh.kind==="subscription-observations")setSubscriptionPage(fresh.page);else setDetail(fresh.detail);
     expires.current=setTimeout(()=>{clear();if(opened.current&&AppState.currentState==="active")void load();},nativeEntitlementFreshMS(fresh));
     return;
-   }
-   if(open&&"purchaseHoldID" in open)detailHold.current=open.purchaseHoldID;
-   if(detailHold.current&&fresh.kind==="live-event-purchases"){
-    const hold=detailHold.current;
-    if(!fresh.page.items.some(item=>item.id===hold))throw new Error("LIVE_PURCHASE_UNAVAILABLE");
-    const exact=await readNativeLivePurchaseDetail({baseURL,sessionCookie},identity,hold,current);
-    if(!current())return;setDetail(exact);
    }
    if(open&&!("purchaseHoldID" in open)&&!("subscriptionID" in open)&&!("cancelRegistration" in open)&&!("reregisterRegistration" in open)){
     if("calendarEventID" in open){
@@ -64,7 +58,7 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
    if(!current())return;
    const code=cause instanceof Error?cause.message:"";
    if(["PERSONAL_SCOPE_SESSION_LOST","ENTITLEMENT_SESSION_CHANGED","PERSONAL_SESSION_CHANGED","LIVE_PURCHASE_SESSION_CHANGED","LIVE_FREE_HISTORY_SESSION_CHANGED","LIVE_REGISTRATION_SESSION_CHANGED","SUBSCRIPTION_SESSION_CHANGED"].includes(code)){opened.current=false;clear();onSessionLost();return;}
-   setError("Не удалось подтвердить сведения на сервере. Обновите список.");
+   setError(kind==="live-event-purchases"&&detailHold.current?"Не удалось подтвердить исходный резерв. Повторите проверку.":"Не удалось подтвердить сведения на сервере. Обновите список.");
   }finally{if(current()){inFlight.current=false;setBusy(false);}}
  },[baseURL,sessionCookie,identity,kind,onSessionLost,clear]);
  useLayoutEffect(()=>{
@@ -79,6 +73,10 @@ export default function NativePurchasedEntitlementsPanel({kind,baseURL,sessionCo
   <Text>{kind==="subscriptions"?"Продление и отмена выполняются в исходном магазине; сроки списаний не подтверждены.":kind==="ai-packages"?"Только подтверждённые пакеты, не денежный баланс. Покупка здесь пока недоступна.":kind==="free-live-event-registrations"?"Ваши регистрации и уведомления, включая отменённые и завершённые мероприятия. Вход подтверждает сервер.":"История резервов, оплаты и возвратов. Платный вход пока не настроен."}</Text>
   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{opened.current=true;detailHold.current="";subscriptionID.current="";subscriptionPath.current=[""];path.current=[""];void load();}}><Text>{busy?"Проверяем…":"Проверить "+(kind==="subscriptions"?"подписки":kind==="ai-packages"?"пакеты":"мероприятия")}</Text></Pressable>
   {error?<Text accessibilityRole="alert">{error}</Text>:null}
+  {error&&kind==="live-event-purchases"&&detailHold.current&&<View>
+   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void load()}><Text>Повторить проверку исходного резерва</Text></Pressable>
+   <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{detailHold.current="";void load();}}><Text>Вернуться к списку</Text></Pressable>
+  </View>}
   {detail&&<View accessibilityLabel="Исходный резерв мероприятия"><Text accessibilityRole="header">{detail.item.title}</Text>{livePurchaseDetailLines(detail).map((line,i)=><Text key={i}>{line}</Text>)}<Pressable accessibilityRole="button" onPress={()=>{detailHold.current="";void load();}}><Text>Вернуться к списку</Text></Pressable></View>}
   {subscriptionPage&&<View accessibilityLabel="Полная история подписки"><Text accessibilityRole="header">Полная история подписки</Text><Text>Идентификатор подписки для поддержки: {subscriptionPage.entitlement_id}</Text><Text>Текущее состояние: {subscriptionStateLabels[subscriptionPage.access_state]}.</Text><Text>Это изменения доступа, не подтверждение списания или продления.</Text>{subscriptionPage.items.length?subscriptionPage.items.map(row=><Text key={row.event_id}>{subscriptionObservationLabel(row)}</Text>):<Text>Нет подписанных наблюдений на этой странице.</Text>}
    <Pressable accessibilityRole="button" disabled={busy||subscriptionPath.current.length<2} onPress={()=>{subscriptionPath.current.pop();void load();}}><Text>Предыдущая страница истории</Text></Pressable>

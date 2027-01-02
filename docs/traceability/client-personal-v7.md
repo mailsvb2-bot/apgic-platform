@@ -87,7 +87,14 @@ keeps its original order, creation date and verified payment. A pending order
 does not imply a charge or access. The Web Personal purchase hub groups existing
 Academy, subscription, live and AI views, adds consultation purchases and links
 to existing signed booking details. Native reads the same owner page and uses
-the existing consultation authorization runtime for the selected booking.
+the existing consultation authorization runtime for the selected booking. The same signed purchase endpoint accepts an exclusive
+`booking_id` selector, returning zero or one matching current purchase even
+when it leaves the current page. Native foreground recovery fences stale
+list and exact readbacks without destroying the selected consultation,
+retaining an unacknowledged private outcome retry key. Unknown access is
+hidden until the exact signed read confirms it again; revoked purchases
+close the selection. The consultation runtime still owns readiness, room
+authorization and provider completion.
 Free registrations remain separate from paid orders. Account mismatch and
 hidden-page transitions clear private Personal projections, not just purchase
 details. Browser, native and PostgreSQL acceptance use only synthetic data.
@@ -112,3 +119,13 @@ re-registration directly from personal history, lost committed responses,
 foreign owner and stale episode. The optional native-only proof executes the
 actual signed HTTP owner using synthetic fixtures without a browser build;
 physical-device and production acceptance remain separate.
+
+Native paid-live history keeps an explicitly selected original reservation on the
+existing signed exact `GET /v1/live-events/me/purchases/{hold}` readback, not on
+ordinary list availability or cursor membership. Foreground and expiry clear
+unverified detail and re-read that exact hold; retry does not execute a payment
+or admission. Returning to the list resumes its own cursor. Current owner
+verification before and after the detail read fences late or foreign results.
+The paid live commercial browser gate requires both Native host emulation
+widths and signed isolated PostgreSQL reader proofs for paid, refunded and
+foreign cases; the emulation is not physical device acceptance.

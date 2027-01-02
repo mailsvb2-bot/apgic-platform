@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -192,9 +193,17 @@ func registerClientConsultationPurchases(mux *http.ServeMux, store clientPersona
 			writeClientPersonalUnavailable(w, r)
 			return
 		}
-		q := r.URL.Query()
+		q, queryErr := url.ParseQuery(r.URL.RawQuery)
+		if queryErr != nil {
+			writeDemandError(w, r, 400, "PERSONAL_CURSOR_INVALID", "Страница заказов недействительна.", false, nil)
+			return
+		}
 		if q.Has("identity_id") {
 			writeDemandError(w, r, 400, "PERSONAL_IDENTITY_NOT_ACCEPTED", "Идентификатор клиента задаётся сессией.", false, nil)
+			return
+		}
+		if q.Has("booking_id") {
+			serveExactConsultationPurchaseRead(w, r, store, identity)
 			return
 		}
 		limit := 20

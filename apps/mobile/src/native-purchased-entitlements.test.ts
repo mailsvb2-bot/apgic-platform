@@ -184,6 +184,18 @@ test("native exact live purchase recovers only current signed buyer and expected
   return reply(detail);
  });
  assert.equal(got.refund_verified_minor,52000);assert.equal(got.current_reservation,false);assert.deepEqual(seen,["/v1/client/personal",path,"/v1/client/personal"]);
+ const recoveredPaths:string[]=[];
+ const recovered=await readNativeEntitlementView(session,identity,"live-event-purchases",other,{purchaseHoldID:identity},()=>true,async(url)=>{
+  const path=new URL(String(url)).pathname;recoveredPaths.push(path);
+  if(path==="/v1/client/personal")return reply(personal());
+  if(path==="/v1/live-events/me/purchases")return reply(null,503);
+  assert.equal(path,"/v1/live-events/me/purchases/"+identity);return reply(detail);
+ });
+ assert.equal(recovered.kind,"live-event-purchase-detail");
+ if(recovered.kind==="live-event-purchase-detail")assert.equal(recovered.detail.refund_verified_minor,52000);
+ assert.equal(nativeEntitlementFreshMS(recovered),5000);
+ assert.deepEqual(recoveredPaths,["/v1/client/personal",path,"/v1/client/personal"]);
+ await assert.rejects(readNativeEntitlementView(session,identity,"subscriptions","",{purchaseHoldID:identity},()=>true,async()=>assert.fail("wrong scope request")),/SCOPE_INVALID/);
  let reads=0;
  await assert.rejects(readNativeLivePurchaseDetail(session,identity,identity,()=>true,async url=>reply(String(url).includes("/v1/client/personal")?personal(++reads===1?identity:other):detail)),/SESSION_CHANGED/);
  await assert.rejects(readNativeLivePurchaseDetail(session,identity,identity,()=>true,async url=>String(url).includes("/v1/client/personal")?reply(personal()):reply(null,404)),/UNAVAILABLE/);

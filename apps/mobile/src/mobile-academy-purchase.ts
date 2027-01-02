@@ -90,7 +90,7 @@ export async function nativeCoursePurchase(request:Request,course:string,readOnl
 // bounded read surfaces. It cannot issue checkout, entitlement or PSP writes.
 function personalPurchaseRequest(session:PersonalSession,current:()=>boolean,send:typeof fetch):Request{
  return async(path,method,body,headers,signal)=>{
-  const response=await readPersonalSessionJSON(session,path,{method,...(body===undefined?{}:{body:JSON.stringify(body)}),headers,signal},current,send);
+  const response=await readPersonalSessionJSON(session,path,{method,...(body===undefined?{}:{body:JSON.stringify(body)}),headers,signal,redirect:"error"},current,send);
   if(!response.ok)throw new AcademyAccessError(response.status,"Покупка недоступна.");
   return response.value;
  };
@@ -103,5 +103,13 @@ export async function readNativePersonalCoursePurchases(session:PersonalSession,
  return history;
 }
 export async function readNativePersonalCourseOrder(session:PersonalSession,identity:string,order:string,current:()=>boolean,send:typeof fetch=fetch):Promise<BankStatus|null>{
- return readNativeCourseOrder(personalPurchaseRequest(session,current,send),order,identity,current);
+ // This read-only view already has the confirmed signed personal identity.
+ // The exact endpoint checks that identity and owns the canonical order read.
+ // A paginated history outage must not hide an independently verified order.
+ if(!bankUUID.test(identity)||!current())return null;
+ const path=bankOrderDetailPath(order);
+ const request=personalPurchaseRequest(session,current,send);
+ const raw=await academyReadWithDeadline(signal=>request(path,"GET",undefined,{"X-Checkout-Identity":identity},signal),10000);
+ if(!current())return null;
+ return requireBankStatus(raw,undefined,order);
 }

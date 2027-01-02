@@ -2,12 +2,11 @@ import {personalDateTime} from "../../../packages/contracts/src/client-personal.
 import React,{useLayoutEffect,useRef,useState} from "react";
 import {AppState,Linking,Pressable,Text,TextInput,View} from "react-native";
 import {absoluteRescheduleDraft,rescheduleDeviceZone,rescheduleAnchorMatches,relativeRescheduleDraft,relativeDraftMatches,requireRescheduleDecisionReceipt,type RelativeRescheduleDraft,rescheduleAppointmentChanged,rescheduleLabels,type RescheduleSnapshot,type RescheduleRequest,type RescheduleAppointment} from "../../../packages/contracts/src/booking-reschedule-request.ts";
-import {bookingCalendarPagePath} from "../../../packages/contracts/src/booking-calendar-export.ts";
-import {canonicalAPGICOrigin} from "./mobile-deep-link-client.ts";
+import {openNativeBookingCalendar} from "./native-booking-calendar.ts";
 import {decideReschedule,proposeReschedule,readReschedules,rescheduleKey,type RescheduleSession} from "./booking-reschedule-client.ts";
 
 const action={padding:12,borderWidth:1,borderRadius:8,minHeight:48};
-export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,startsAt,endsAt,labelContext,onChanged,onSessionLost,onUnavailable}:RescheduleSession&{bookingID:string;startsAt:string;endsAt:string;labelContext?:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost:()=>void;onUnavailable?:(bookingID:string)=>void}){
+export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,expectedIdentity,startsAt,endsAt,labelContext,onChanged,onSessionLost,onUnavailable}:RescheduleSession&{bookingID:string;expectedIdentity:string;startsAt:string;endsAt:string;labelContext?:string;onChanged:(appointment:RescheduleAppointment)=>void;onSessionLost:()=>void;onUnavailable?:(bookingID:string)=>void}){
  const [open,setOpen]=useState(false),[time,setTime]=useState(""),[snapshot,setSnapshot]=useState<RescheduleSnapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [direction,setDirection]=useState<"earlier"|"later">("later"),[days,setDays]=useState("0"),[hours,setHours]=useState("0"),[minutes,setMinutes]=useState("0"),[relative,setRelative]=useState<RelativeRescheduleDraft|null>(null);
  const epoch=useRef(0),working=useRef(false),retry=useRef<{start:string;key:string}|null>(null);
@@ -15,7 +14,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
  const absoluteZone=useRef<string|null>(null);
  const clearAbsolute=()=>{absoluteAnchor.current=null;absoluteZone.current=null;setTime("");};
  const parent=useRef({startsAt,endsAt,onChanged,onSessionLost,onUnavailable});parent.current={startsAt,endsAt,onChanged,onSessionLost,onUnavailable};
- useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);clearAbsolute();setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,baseURL,sessionCookie]);
+ useLayoutEffect(()=>{epoch.current++;working.current=false;retry.current=null;setOpen(false);setSnapshot(null);clearAbsolute();setRelative(null);setDays("0");setHours("0");setMinutes("0");setDirection("later");setBusy(false);setError("");return()=>{epoch.current++;};},[bookingID,expectedIdentity,baseURL,sessionCookie]);
  const session={baseURL,sessionCookie},rows=snapshot?.requests??[];
  const incoming=rows.filter(q=>q.state==="PENDING"&&!q.mine).length;
  const active=snapshot?.booking.state==="CONFIRMED"&&Date.parse(snapshot.booking.starts_at)>Date.now()+15*60000;
@@ -57,7 +56,7 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
   void poll();const timer=setInterval(()=>{if(AppState.currentState==="active")void poll();},60000);
   const resumed=AppState.addEventListener("change",state=>{if(state==="active")void poll();});
   return()=>{alive=false;clearInterval(timer);resumed.remove();};
- },[baseURL,sessionCookie,bookingID]);
+ },[baseURL,sessionCookie,bookingID,expectedIdentity]);
  const run=async(op:(current:()=>boolean)=>Promise<void>)=>{
   if(working.current)return;working.current=true;const e=++epoch.current,current=()=>e===epoch.current;
   setError("");setBusy(true);
@@ -105,7 +104,9 @@ export default function NativeReschedulePanel({baseURL,sessionCookie,bookingID,s
    const fresh=await refresh(current);
    if(!current())return;
    if(!fresh||fresh.booking.state!=="CONFIRMED"||Date.parse(fresh.booking.ends_at)<=Date.now())throw Error("Экспорт записи больше недоступен.");
-   await Linking.openURL(canonicalAPGICOrigin+bookingCalendarPagePath(bookingID));
+   try{await openNativeBookingCalendar(session,fresh.booking,expectedIdentity,current,url=>Linking.openURL(url));}
+   catch(cause){if(!current())return;if(cause instanceof Error&&["CALENDAR_SESSION_CHANGED","PERSONAL_SCOPE_SESSION_LOST","PERSONAL_SESSION_CHANGED"].includes(cause.message))throw Error("RESCHEDULE_SESSION_LOST");
+    throw Error("Не удалось подтвердить актуальный файл календаря. Проверьте запись и повторите.");}
   })}><Text>Экспорт .ics в браузере (может потребоваться вход)</Text></Pressable>}
   {!open&&error&&<Text accessibilityRole="summary" accessibilityLiveRegion="polite">{error}</Text>}
   {open&&<>

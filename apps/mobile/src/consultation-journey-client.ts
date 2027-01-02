@@ -133,3 +133,23 @@ export async function openNativeConsultationRoom(config: ConsultationClientConfi
   await open(requireConsultationRoomGrant(grant,bookingID).join_uri);
   return current()?fresh:null;
 }
+
+/** A single read lane for the visible consultation. Foreground changes fence
+ * old readbacks, but do not invalidate an admitted mutation or its retry key.
+ * Existing bounded transport reads finish before the coalesced next read. */
+export function createNativeConsultationReadOwner(options:{foreground:boolean;mutationBusy:()=>boolean;read:(current:()=>boolean)=>Promise<void>;stale:()=>void}){
+ let foreground=options.foreground,disposed=false,reading=false,pending=false,revision=0;
+ function run(){
+  if(disposed||!foreground||reading||!pending||options.mutationBusy())return;
+  pending=false;reading=true;const observed=revision;
+  const current=()=>!disposed&&foreground&&revision===observed;
+  void options.read(current).catch(()=>{if(current())options.stale();}).finally(()=>{reading=false;run();});
+ }
+ function request(){if(disposed)return;pending=true;run();}
+ return {request,foreground(active:boolean){
+  if(disposed)return;
+  if(foreground!==active){foreground=active;revision++;options.stale();}
+  if(active)request();
+  else pending=true;
+ },dispose(){disposed=true;revision++;pending=false;}};
+}

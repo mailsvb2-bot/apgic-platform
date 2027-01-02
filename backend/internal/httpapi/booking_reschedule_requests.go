@@ -60,6 +60,13 @@ func registerBookingRescheduleRequests(mux *http.ServeMux, store specialist.Stor
 		if !ok {
 			return
 		}
+		// A selected authenticated browser snapshot may fence the account
+		// that is allowed to read it. Existing signed direct reads remain
+		// supported; the header itself never authenticates a participant.
+		if expected := r.Header.Get("X-Client-Personal-Identity"); expected != "" && expected != actor {
+			writeDemandError(w, r, 403, "PERSONAL_SESSION_CHANGED", "Аккаунт изменился. Обновите кабинет.", false, nil)
+			return
+		}
 		exporter, ok := owner.(interface {
 			ReadBookingCalendarExport(context.Context, string, string) (calendar.BookingExport, error)
 		})

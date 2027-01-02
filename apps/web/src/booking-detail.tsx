@@ -30,6 +30,8 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
   const [status, setStatus] = useState<"CHECKING" | "READY" | "DENIED" | "NOT_FOUND" | "UNAVAILABLE">("CHECKING");
   const [order, setOrder] = useState<OrderStatus | null>(null);
   const [orderStatus, setOrderStatus] = useState<"CHECKING" | "VERIFIED" | "NO_CHECKOUT" | "UNAVAILABLE">("CHECKING");
+  const [retainedJourney, setRetainedJourney] = useState(false);
+  const [revalidating, setRevalidating] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [withdrawalUnknown, setWithdrawalUnknown] = useState(false);
   const lifecycle = useRef<{ refresh: () => void; startWithdrawal: () => ((unresolved:boolean) => void) | null } | null>(null);
@@ -38,9 +40,10 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
     let active = true;
     let lastBookingState: BookingState | null = null;
     let withdrawalPending = false, withdrawalUnresolved = false, refreshPending = false;
+    let reading = false, foregroundQueued = false;
     const controller = new AbortController();
     const clear = () => {
-      setStatus("CHECKING"); setView(null); setOrder(null); setOrderStatus("CHECKING"); setWithdrawing(false); setWithdrawalUnknown(false);
+      setStatus("CHECKING"); setView(null); setOrder(null); setOrderStatus("CHECKING"); setRetainedJourney(false); setRevalidating(false); setWithdrawing(false); setWithdrawalUnknown(false);
     };
     const refresh = (sessionChanged = false) => {
       if (!active) return;
@@ -64,10 +67,16 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
     };
     lifecycle.current = currentLifecycle;
     const foreground = () => {
-      // Only prepayment appointments are rechecked on return to a tab. Do not
-      // remount the active consultation journey merely because a room popup
-      // changes window focus. Its media/readiness owner revalidates separately.
-      if (document.visibilityState === "visible" && (lastBookingState === "HELD" || lastBookingState === "PENDING_PAYMENT")) refresh();
+      if (!active || document.visibilityState !== "visible" || !lastBookingState) return;
+      if (withdrawalPending || withdrawalUnresolved) { refreshPending = true; return; }
+      if (lastBookingState === "HELD" || lastBookingState === "PENDING_PAYMENT") {
+        refresh(); return;
+      }
+      // A room popup can change window focus. Reconcile this exact booking
+      // and its economic projection in place, rather than remounting an
+      // unchanged consultation (or leaving a now-terminal booking stale).
+      if (reading) { foregroundQueued = true; return; }
+      void readDetails(true);
     };
     const pageshow = (event: PageTransitionEvent) => { if (event.persisted) foreground(); };
     const session = () => refresh(true);
@@ -75,23 +84,33 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
     document.addEventListener("visibilitychange", foreground);
     window.addEventListener("pageshow", pageshow);
     window.addEventListener("apgic:client-session-established", session);
-    clear();
-    void (async () => {
+    const acceptsRead = () => {
+      if (!active) return false;
+      if (withdrawalPending || withdrawalUnresolved) { refreshPending = true; return false; }
+      return true;
+    };
+    async function readDetails(soft = false) {
+      reading = true;
+      if (soft) setRevalidating(true);
+      const readController = new AbortController();
+      const abortRead = () => readController.abort();
+      controller.signal.addEventListener("abort", abortRead, {once:true});
+      const deadline = setTimeout(abortRead, 10000);
       try {
         const response = await fetch(`/v1/bookings/${encodeURIComponent(bookingID)}`, {
           method: "GET",
           credentials: "include",
           cache: "no-store",
           headers: { Accept: "application/json" },
-          signal: controller.signal,
+          signal: readController.signal,
         });
-        if (!active) return;
+        if (!acceptsRead()) return;
         if (response.status === 401 || response.status === 403) {
-          setStatus("DENIED");
+          setView(null); setOrder(null); setRetainedJourney(false); setStatus("DENIED");
           return;
         }
         if (response.status === 404) {
-          setStatus("NOT_FOUND");
+          setView(null); setOrder(null); setRetainedJourney(false); setStatus("NOT_FOUND");
           return;
         }
         if (!response.ok) {
@@ -99,42 +118,59 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
           return;
         }
         const payload = requireOwnedBookingStatus(await response.json(), bookingID);
-        if (!active) return;
+        if (!acceptsRead()) return;
+        const changed = lastBookingState !== payload.state;
         lastBookingState = payload.state;
-        // A verified appointment is independently useful even when the external
-        // payment projection is slow or unavailable. Never block its history
-        // on that read; a new room grant still requires verified order evidence.
-        setView({ id: bookingID, booking: payload });
-        setStatus("READY");
+        // A newly verified terminal booking must immediately replace a stale
+        // confirmed view; never pair it with the older payment projection.
+        // If the booking is unchanged, retain its mounted journey while the
+        // same exact order is checked, then commit both readbacks together.
+        if (!soft || changed) {
+          setOrder(null); setOrderStatus("CHECKING");
+          setView({ id: bookingID, booking: payload }); setStatus("READY");
+        }
+        const showBooking = () => { setView({ id: bookingID, booking: payload }); setStatus("READY"); };
         try {
           const financial = await fetch(`/v1/bookings/${encodeURIComponent(bookingID)}/order`, {
             method: "GET", credentials: "include", cache: "no-store",
-            headers: { Accept: "application/json" }, signal: controller.signal,
+            headers: { Accept: "application/json" }, signal: readController.signal,
           });
-          if (!active) return;
+          if (!acceptsRead()) return;
           if (financial.status === 401 || financial.status === 403) {
-            setView(null); setOrder(null); setStatus("DENIED");
+            setView(null); setOrder(null); setRetainedJourney(false); setStatus("DENIED");
             return;
           }
           if (financial.status === 404) {
-            setOrderStatus("NO_CHECKOUT"); return;
+            showBooking(); setOrder(null); setRetainedJourney(false); setOrderStatus("NO_CHECKOUT"); return;
           }
           if (!financial.ok) {
-            setOrderStatus("UNAVAILABLE"); return;
+            showBooking(); setOrder(null); setOrderStatus("UNAVAILABLE"); return;
           }
           const economic = requireOwnedOrderForBooking(await financial.json(), bookingID);
-          if (!active) return;
+          if (!acceptsRead()) return;
+          showBooking();
           if (economic.booking_state !== payload.state) {
-            setOrderStatus("UNAVAILABLE"); return;
+            setOrder(null); setOrderStatus("UNAVAILABLE"); return;
           }
           setOrder(economic); setOrderStatus("VERIFIED");
+          setRetainedJourney(payload.state === "CONFIRMED" && economic.payment_state === "CAPTURED" && !economic.refund_state);
         } catch {
-          if (active) setOrderStatus("UNAVAILABLE");
+          if (acceptsRead()) { showBooking(); setOrder(null); setOrderStatus("UNAVAILABLE"); }
         }
       } catch {
-        if (active) setStatus("UNAVAILABLE");
+        if (acceptsRead()) setStatus("UNAVAILABLE");
+      } finally {
+        clearTimeout(deadline); controller.signal.removeEventListener("abort", abortRead);
+        reading = false;
+        if (active && soft) setRevalidating(false);
+        if (foregroundQueued && active) {
+          foregroundQueued = false;
+          foreground();
+        }
       }
-    })();
+    }
+    clear();
+    void readDetails();
     return () => {
       active = false;
       controller.abort();
@@ -164,6 +200,7 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
       {status === "READY" && booking ? (
         <section aria-label="Подтверждённое состояние записи">
           <h2>{labels[booking.state]}</h2>
+          {revalidating ? <p role="status">Уточняем актуальное состояние записи и платежа…</p> : null}
           <p>Идентификатор записи: {booking.booking_id}</p>
           {orderStatus === "CHECKING" ? <p role="status">Проверяем платёж у внешнего исполнителя…</p> : null}
           {orderStatus === "UNAVAILABLE" ? <p role="alert">Платёжные сведения не удалось проверить. Не считайте запись оплаченной только по её статусу.</p> : null}
@@ -187,8 +224,10 @@ export default function BookingDetail({ bookingID }: { bookingID: string }) {
             <>
               {/* Historical outcome is a separate owner-authorized read.
                   An absent/uncertain payment must block a NEW media grant,
-                  never erase or conceal an existing provider-confirmed result. */}
-              {paidEntitlement||booking.state==="COMPLETED" ? <ConsultationJourney key={bookingID + "-journey"} bookingID={bookingID} reviewOnly={booking.state==="COMPLETED"} /> : null}
+                  never erase or conceal an existing provider-confirmed result. During an
+                  unavailable payment read, keep the already mounted presentation
+                  but hide new room actions. Canonical join still authorizes each use. */}
+              {paidEntitlement || booking.state==="COMPLETED" || (retainedJourney && booking.state==="CONFIRMED" && orderStatus==="UNAVAILABLE") ? <ConsultationJourney key={bookingID + "-journey"} bookingID={bookingID} reviewOnly={booking.state==="COMPLETED"} roomActionsAllowed={paidEntitlement} /> : null}
               <ConsultationResultView key={bookingID} bookingID={bookingID} />
               {!paidEntitlement ? (
                 <p role="status">Вход в защищённую медиакомнату недоступен без подтверждённого права доступа и платежа. Историю проведённой консультации можно проверить отдельно; её достоверность подтверждает сервер.</p>

@@ -1,16 +1,18 @@
 import {readPersonalBookingScope,readPersonalSessionJSON,type PersonalSession} from "./client-personal-session.ts";
 import {readNativeSubscriptionObservationPage} from "./native-subscription-observation-page.ts";
+import {readNativeLivePurchaseDetail} from "./native-live-purchase-detail.ts";
 import {requireStoreSubscriptionHistory} from "../../../packages/contracts/src/store-subscription-history.ts";
 import {requireAIPackageHistory} from "../../../packages/contracts/src/ai-package-history.ts";
-import {requireLiveEventPurchaseHistory,livePurchasePath} from "../../../packages/contracts/src/live-event-purchase-history.ts";
+import {requireLiveEventPurchaseHistory,livePurchasePath,type LivePurchaseDetail} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {requireFreeLiveRegistrationHistory,freeLiveHistoryPath,freeLiveMayCancel,freeLiveMayReregister} from "../../../packages/contracts/src/free-live-registration-history.ts";
 import type {StoreSubscriptionHistory,AIPackageHistory,LiveEventPurchaseHistory,FreeLiveRegistrationHistory,FreeLiveRegistrationItem,StoreSubscriptionObservationPage} from "../../../packages/contracts/src/generated/apgic-v1";
 import {sameFreeRegistrationEpisode,type FreeRegistrationOperation} from "../../../packages/contracts/src/free-live-registration.ts";
 import {changeNativeFreeRegistration,readNativeRegistrationScope} from "./native-live-registration-client.ts";
 export type NativeEntitlementKind="subscriptions"|"ai-packages"|"live-event-purchases"|"free-live-event-registrations";
 export type NativeEntitlementHistory={kind:"subscriptions";page:StoreSubscriptionHistory}|{kind:"ai-packages";page:AIPackageHistory}|{kind:"live-event-purchases";page:LiveEventPurchaseHistory}|{kind:"free-live-event-registrations";page:FreeLiveRegistrationHistory};
-export type NativeEntitlementView=NativeEntitlementHistory|{kind:"subscription-observations";page:StoreSubscriptionObservationPage};
+export type NativeEntitlementView=NativeEntitlementHistory|{kind:"subscription-observations";page:StoreSubscriptionObservationPage}|{kind:"live-event-purchase-detail";detail:LivePurchaseDetail};
 export type NativeSubscriptionSelection={entitlementID:string;after:string};
+export type NativeEntitlementSelection=NativeSubscriptionSelection|{purchaseHoldID:string};
 export const nativeEntitlementPageLimit=20;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Use the current signed account, not local storage or a caller-supplied
@@ -52,10 +54,14 @@ export async function readNativeEntitlementHistory(session:PersonalSession,ident
   return verified;
  }finally{if(timer!==undefined)clearTimeout(timer);}
 }
-/** A selected subscription has its own signed observation endpoint. Its
- * entitlement can move between ordinary list pages while this view is open. */
-export async function readNativeEntitlementView(session:PersonalSession,identity:string,kind:NativeEntitlementKind,after:string,selection:NativeSubscriptionSelection|null,current:()=>boolean,send:typeof fetch=fetch):Promise<NativeEntitlementView>{
+/** An opened exact record has its own signed owner endpoint. It must not
+ * depend on ordinary list availability, ordering or pagination while open. */
+export async function readNativeEntitlementView(session:PersonalSession,identity:string,kind:NativeEntitlementKind,after:string,selection:NativeEntitlementSelection|null,current:()=>boolean,send:typeof fetch=fetch):Promise<NativeEntitlementView>{
  if(selection){
+  if("purchaseHoldID" in selection){
+   if(kind!=="live-event-purchases")throw Error("ENTITLEMENT_SCOPE_INVALID");
+   return {kind:"live-event-purchase-detail",detail:await readNativeLivePurchaseDetail(session,identity,selection.purchaseHoldID,current,send)};
+  }
   if(kind!=="subscriptions")throw Error("ENTITLEMENT_SCOPE_INVALID");
   return {kind:"subscription-observations",page:await readNativeSubscriptionObservationPage(session,identity,selection.entitlementID,selection.after,current,send)};
  }

@@ -1,14 +1,17 @@
 import {expect,test} from "@playwright/test";
 const id="123e4567-e89b-42d3-a456-426614174001";
 const path="/v1/bookings/"+id+"/calendar.ics";
-const ics=(revision:number)=>"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:stable@apgic.ru\r\nSEQUENCE:"+revision+"\r\nDTSTART:20270101T080000Z\r\nDTEND:20270101T085000Z\r\nSUMMARY:Встреча\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+const owner="123e4567-e89b-42d3-a456-426614174002";
+const personal={identity_id:owner,as_of:"2027-01-01T08:00:00Z",preferences:{display_name:"",locale:"ru",time_zone:"UTC"},upcoming:[],history:[],requests:[]};
+const ics=(revision:number)=>["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//APGIC//Booking Export//RU","CALSCALE:GREGORIAN","BEGIN:VEVENT","UID:0123456789abcdef0123456789abcdef@apgic.ru","SEQUENCE:"+revision,"DTSTAMP:20270101T070000Z","LAST-MODIFIED:20270101T070000Z","DTSTART:20270101T080000Z","DTEND:20270101T085000Z","SUMMARY:Встреча","CLASS:PRIVATE","STATUS:CONFIRMED","END:VEVENT","END:VCALENDAR",""].join("\r\n");
 
 test("calendar export uses a fresh authenticated read and never downloads denied or stale data",async({page})=>{
- let outcome=401,revision=0,count=0;
+ let outcome=401,revision=0,count=0,malformed=false,switched=false;
+ await page.route("**/v1/client/personal",route=>{const expected=route.request().headers()["x-client-personal-identity"];if(expected&&switched)return route.fulfill({status:403,json:{code:"PERSONAL_SESSION_CHANGED"}});return route.fulfill({json:personal});});
  await page.route("**"+path,route=>{
-  count++;expect(route.request().method()).toBe("GET");
+  count++;expect(route.request().method()).toBe("GET");expect(route.request().headers()["x-client-personal-identity"]).toBe(owner);
   if(outcome!==200)return route.fulfill({status:outcome,json:{code:"CALENDAR_UNAVAILABLE"}});
-  return route.fulfill({status:200,contentType:"text/calendar; charset=utf-8",body:ics(revision)});
+  return route.fulfill({status:200,contentType:"text/calendar; charset=utf-8",body:malformed?ics(revision).replace("CLASS:PRIVATE\r\n",""):ics(revision)});
  });
  await page.goto("/bookings/"+id+"/calendar");
  const download=page.getByRole("button",{name:"Скачать актуальный файл .ics"});
@@ -24,4 +27,8 @@ test("calendar export uses a fresh authenticated read and never downloads denied
  expect(Buffer.concat(parts).toString()).toBe(ics(2));
  outcome=409;await download.click();await expect(page.getByRole("status")).toContainText("Экспорт доступен только");
  expect(count).toBe(6);
+ outcome=200;let unexpected=0;page.on("download",()=>unexpected++);
+ malformed=true;await download.click();await expect(page.getByRole("status")).toContainText("Сервер не подтвердил файл календаря");
+ malformed=false;switched=true;await download.click();await expect(page.getByRole("status")).toContainText("Сессия изменилась");
+ expect(unexpected).toBe(0);expect(count).toBe(8);
 });

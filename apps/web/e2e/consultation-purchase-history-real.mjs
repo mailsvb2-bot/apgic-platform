@@ -1,8 +1,9 @@
+import {runNativePurchaseForegroundEmulation} from "./native-purchase-foreground/run.mjs";
 // Actual isolated signed PostgreSQL + production Next + desktop/mobile browser.
 import assert from "node:assert/strict";
 import {chromium} from "@playwright/test";
 import {startOwnedNext} from "./owned-next-real-harness.mjs";
-import {readNativeConsultationPurchases} from "../../mobile/src/native-consultation-purchases.ts";
+import {readNativeConsultationPurchases,readNativeConsultationPurchaseExact} from "../../mobile/src/native-consultation-purchases.ts";
 import {consultationPurchaseMayOpen,parseClientPersonalView,mergeUpcomingPage,mergeHistoryPage} from "../../../packages/contracts/src/client-personal.ts";
 import {readPersonalSessionJSON,readPersonalUpcomingPage,resolvePersonalUpcomingFocus,readPersonalHistoryPage} from "../../mobile/src/client-personal-session.ts";
 const api=process.env.APGIC_PURCHASE_HISTORY_TEST_ORIGIN, buyers=JSON.parse(process.env.APGIC_PURCHASE_HISTORY_TEST_BUYERS||"[]"),order=process.env.APGIC_PURCHASE_HISTORY_TEST_ORDER,booking=process.env.APGIC_PURCHASE_HISTORY_TEST_BOOKING;
@@ -12,9 +13,16 @@ const {tlsBase}=web;
 try{
  const browser=await chromium.launch({executablePath:process.env.APGIC_TEST_CHROMIUM_BINARY||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
  try{
+  await runNativePurchaseForegroundEmulation(browser);
   for(const [index,buyer] of buyers.entries()){
    const native=await readNativeConsultationPurchases({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"",()=>true);
    assert.equal(native.identity_id,buyer.identity);
+   const exact=await readNativeConsultationPurchaseExact({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,booking,()=>true);
+   if(index===0){assert.equal(exact.order_id,order);assert.equal(consultationPurchaseMayOpen(exact),"ACTIVE");}
+   else assert.equal(exact,null);
+   if(index===1)await assert.rejects(readNativeConsultationPurchaseExact({baseURL:api,sessionCookie:buyer.cookie},buyers[0].identity,booking,()=>true),/SESSION_CHANGED/);
+   console.log("REAL_NATIVE_EXACT_CONSULTATION_PURCHASE_OK",index);
+
    let historyTail=null;
    if(index===0){
     assert.equal(native.items.length,2);const paid=native.items.find(row=>row.order_id===order);
