@@ -90,6 +90,41 @@ if ax_snapshot "$OUTPUT"; then exit 91; else status=$?; fi
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text(), "")
 
+    def test_scoped_reconnect_after_three_failed_reads_never_supplies_evidence(self):
+        source = HARNESS.read_text()
+        helpers = "\n".join(shell_function(source, f) for f in ("ax_poll_begin", "ax_poll_active", "ax_snapshot"))
+        with tempfile.TemporaryDirectory() as work:
+            idb = Path(work) / "idb"
+            calls = Path(work) / "calls"
+            output = Path(work) / "snapshot.json"
+            idb.write_text(f"#!{sys.executable}\n"
+                           "import sys, pathlib, os\n"
+                           "p=pathlib.Path(os.environ['CALLS']); args=sys.argv[1:]\n"
+                           "with p.open('a') as f: f.write(' '.join(args)+'\\n')\n"
+                           "if args[0]=='ui':\n"
+                           "  if 'connect isolated-simulator' not in p.read_text(): sys.exit(1)\n"
+                           f"  sys.stdout.write({GENUINE!r})\n"
+                           "else: assert args in [['disconnect','isolated-simulator'],['connect','isolated-simulator']]\n")
+            idb.chmod(0o700)
+            script = """
+set -euo pipefail
+ax_poll_begin 30
+for _ in 1 2 3; do
+  if ax_snapshot "$OUTPUT"; then exit 90; fi
+  [[ ! -s "$OUTPUT" ]]
+done
+ax_snapshot "$OUTPUT"
+ax_snapshot "$OUTPUT"
+"""
+            result = subprocess.run(["bash","-c",helpers+"\n"+script],env={**os.environ,
+                "ROOT":str(ROOT),"OUTPUT":str(output),"IDB":str(idb),"UDID":"isolated-simulator",
+                "CALLS":str(calls)},capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(output.read_text(),GENUINE)
+            commands=calls.read_text().splitlines()
+            self.assertEqual(commands.count("disconnect isolated-simulator"),1)
+            self.assertEqual(commands.count("connect isolated-simulator"),1)
+
     def run_offline_count_scenario(self, mode: str):
         source = HARNESS.read_text(encoding="utf-8")
         helpers = "\n".join(shell_function(source, f) for f in (

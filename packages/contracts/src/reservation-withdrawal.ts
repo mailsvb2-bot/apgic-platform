@@ -30,27 +30,42 @@ export async function readReservations(request:ReservationRequest,hold?:string,e
  if(hold)return [requireReservation(checked(await request(reservationPath(hold))),hold)];
  return (await readReservationPage(request,expectedIdentity)).items;
 }
-export async function withdrawReservation(request:ReservationRequest,known:ReservationWithdrawal,current:()=>boolean=()=>true){
+// A withdrawal may have committed even when both transport responses are lost.
+// Keep the original revision (and, when available, the POST's receipt) only
+// in the current owner view. Rechecking an attempt is strictly GET-only.
+export type ReservationWithdrawalAttempt={known:ReservationWithdrawal;observed?:ReservationWithdrawal};
+export const withdrawalDefinitivelyRejected=(error:unknown)=>{
+ const status=(error as {status?:number}|null)?.status;
+ return typeof status==="number"&&status>=400&&status<500&&status!==408&&status!==429;
+};
+export async function beginReservationWithdrawal(request:ReservationRequest,known:ReservationWithdrawal,current:()=>boolean=()=>true):Promise<ReservationWithdrawalAttempt>{
  if(!known.can_withdraw||!current())throw Error("RESERVATION_CHANGED");
  const path=reservationPath(known.hold_id);
- let result:ReservationWithdrawal|undefined;
+ let observed:ReservationWithdrawal|undefined;
  try{
   const response=await request(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({revision:known.revision})});
   if(!response.ok&&response.status>=400&&response.status<500&&response.status!==408&&response.status!==429)throw Object.assign(Error("RESERVATION_REJECTED"),{status:response.status});
-  result=requireReservation(checked(response),known.hold_id);
+  observed=requireReservation(checked(response),known.hold_id);
  }catch(error){
   if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
-  const status=(error as {status?:number}|null)?.status;
-  if(typeof status==="number"&&status>=400&&status<500&&status!==408&&status!==429)throw error;
+  if(withdrawalDefinitivelyRejected(error))throw error;
  }
  if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
- // The ordinary hold projection alone cannot prove this action: a background
- // expiry or another actor may have changed state. Read the stored audit of
- // this original revision, with no second POST and no legacy fallback.
+ return {known,...(observed?{observed}:{})};
+}
+export async function confirmReservationWithdrawal(request:ReservationRequest,attempt:ReservationWithdrawalAttempt,current:()=>boolean=()=>true){
+ const {known,observed}=attempt;
+ if(!known.can_withdraw||!current())throw Error("RESERVATION_CONTEXT_CHANGED");
+ // A generic terminal state cannot prove the action: expiry or another actor
+ // may have changed it. Read the stored audit of this original revision.
+ const path=reservationPath(known.hold_id);
  const verified=requireReservation(checked(await request(path+"?receipt_revision="+encodeURIComponent(known.revision))),known.hold_id);
  if(!current())throw Error("RESERVATION_CONTEXT_CHANGED");
- if(!["CANCELLED","EXPIRED"].includes(verified.state)||verified.booking_id!==known.booking_id||verified.booking_materialized!==known.booking_materialized||verified.revision===known.revision||verified.can_withdraw||verified.reason!=="TERMINAL"||result&&(result.state!==verified.state||result.booking_id!==known.booking_id||result.revision!==verified.revision||result.can_withdraw))throw Error("RESERVATION_INVALID");
+ if(!["CANCELLED","EXPIRED"].includes(verified.state)||verified.booking_id!==known.booking_id||verified.booking_materialized!==known.booking_materialized||verified.revision===known.revision||verified.can_withdraw||verified.reason!=="TERMINAL"||observed&&(observed.state!==verified.state||observed.booking_id!==known.booking_id||observed.revision!==verified.revision||observed.can_withdraw))throw Error("RESERVATION_INVALID");
  return verified;
+}
+export async function withdrawReservation(request:ReservationRequest,known:ReservationWithdrawal,current:()=>boolean=()=>true){
+ return confirmReservationWithdrawal(request,await beginReservationWithdrawal(request,known,current),current);
 }
 export function reservationLine(r:ReservationWithdrawal){
  if(r.state==="CANCELLED")return "Резерв снят. Этот раздел не подтверждает возврат.";

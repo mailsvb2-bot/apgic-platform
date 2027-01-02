@@ -351,6 +351,8 @@ mkdir -p "$EVIDENCE_DIR"
 # still leaves time for the existing fresh simulator/launch recovery.
 ax_poll_begin() {
   AX_POLL_DEADLINE=$((SECONDS + $1))
+  AX_CONSECUTIVE_FAILURES=0
+  AX_RECONNECT_ATTEMPTED=0
 }
 
 ax_poll_active() {
@@ -369,7 +371,23 @@ ax_snapshot() {
   if (( remaining > 15 )); then
     remaining=15
   fi
-  python3 "$ROOT/tools/ios_native_ax_probe.py" "$remaining" "$IDB" "$UDID" >"$output"
+  local status
+  if python3 "$ROOT/tools/ios_native_ax_probe.py" "$remaining" "$IDB" "$UDID" >"$output"; then
+    AX_CONSECUTIVE_FAILURES=0
+    return 0
+  else
+    status=$?
+  fi
+  # Only repair the observation transport, at most once inside this existing
+  # wall-clock window. A successful reconnect itself is never UI proof.
+  AX_CONSECUTIVE_FAILURES=$((AX_CONSECUTIVE_FAILURES + 1))
+  remaining=$((AX_POLL_DEADLINE - SECONDS))
+  if (( AX_CONSECUTIVE_FAILURES >= 3 && AX_RECONNECT_ATTEMPTED == 0 && remaining >= 5 )); then
+    AX_RECONNECT_ATTEMPTED=1
+    if (( remaining > 8 )); then remaining=8; fi
+    python3 "$ROOT/tools/ios_native_ax_probe.py" --reconnect "$remaining" "$IDB" "$UDID" || true
+  fi
+  return "$status"
 }
 
 json_has_ax_label() {
@@ -699,17 +717,23 @@ assert_remote_config_kill_switch() {
   xcrun simctl terminate "$UDID" com.apgic.ci >/dev/null 2>&1 || true
   SIMCTL_CHILD_APGIC_E2E_CAPABILITY_STATE=GRANTED   SIMCTL_CHILD_APGIC_E2E_COMPATIBILITY_BASE_URL="$COMPATIBILITY_BASE_URL"   SIMCTL_CHILD_APGIC_E2E_CONTRACT_VERSION="$COMPATIBILITY_CONTRACT_VERSION"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_BASE_URL=http://127.0.0.1:43199   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_KEY_ID="$REMOTE_CONFIG_E2E_KEY_ID"   SIMCTL_CHILD_APGIC_E2E_REMOTE_CONFIG_PUBLIC_KEY_BASE64="$REMOTE_CONFIG_E2E_PUBLIC_KEY_BASE64"   SIMCTL_CHILD_APGIC_E2E_REALTIME_EVENTS="$events"   SIMCTL_CHILD_APGIC_E2E_REALTIME_CONSULTATION_ID="$consultation_id"     launch_registered_app --terminate-running-process "$UDID" com.apgic.ci --apgic-e2e-contract-version "$COMPATIBILITY_CONTRACT_VERSION" >/dev/null || fail "remote config: app launch failed"
 
+  local cached_observations=0
   ax_poll_begin 120
   for _ in $(seq 1 60); do
     ax_poll_active || break
-    if ax_snapshot "$cached_output" &&
-       python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios LAST_KNOWN_SAFE "$cached_output"; then
-      echo "iOS signed remote config kill-switch + restart last-known-safe: PASS"
-      return 0
+    if ax_snapshot "$cached_output"; then
+      cached_observations=$((cached_observations + 1))
+      if python3 "$ROOT/tools/mobile_remote_config_evidence.py" ios LAST_KNOWN_SAFE "$cached_output"; then
+        echo "iOS signed remote config kill-switch + restart last-known-safe: PASS"
+        return 0
+      fi
     fi
     sleep 1
   done
 
+  if (( cached_observations == 0 )); then
+    fail "iOS last-known-safe remote config unverified: no fresh AXBridge observation after restart"
+  fi
   [[ -f "$cached_output" ]] && cat "$cached_output" >&2 || true
   fail "iOS did not preserve last-known-safe remote config across restart"
 }

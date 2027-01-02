@@ -795,6 +795,27 @@ jobs:
           for width in 390 1440; do
             grep -q "REAL_SIGNED_WEB_CONSULTATION_OUTCOME_STALL_OK $width" "$RUNNER_TEMP/consultation-outcome.log"
           done
+      - name: Prove unpaid reservation withdrawal and exact receipt recheck through signed clients
+        shell: bash
+        env:
+          PGPASSWORD: apgic
+          APGIC_RESERVATION_WITHDRAWAL_TEST_DATABASE_URL: postgres://apgic:apgic@127.0.0.1:5432/apgic_reservation_recheck_ci?sslmode=disable
+          APGIC_RUN_RESERVATION_WITHDRAWAL_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE apgic_reservation_recheck_ci'
+          trap "psql -h 127.0.0.1 -U apgic -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE apgic_reservation_recheck_ci'" EXIT
+          for migration in backend/migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do
+            psql -h 127.0.0.1 -U apgic -d apgic_reservation_recheck_ci -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
+          done
+          (cd backend && go test ./internal/runtimepostgres -run '^TestClientReservationWithdrawalSignedJourney$' -count=1 -v) | tee "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q '^--- PASS: TestClientReservationWithdrawalSignedJourney ' "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q 'REAL_NATIVE_WITHDRAWAL_RECEIPT_RECHECK_OK' "$RUNNER_TEMP/reservation-recheck.log"
+          grep -q 'REAL_WEB_WITHDRAWAL_RECEIPT_SCOPE_RESET_OK 390' "$RUNNER_TEMP/reservation-recheck.log"
+          for width in 390 1440; do
+            grep -q "REAL_WEB_WITHDRAWAL_RECEIPT_RECHECK_OK $width" "$RUNNER_TEMP/reservation-recheck.log"
+            grep -q "REAL_WEB_RESERVATION_WITHDRAWAL_OK $width" "$RUNNER_TEMP/reservation-recheck.log"
+          done
       - name: Prove signed consultation readiness receipt after lost browser acknowledgement
         shell: bash
         env:
@@ -1553,37 +1574,9 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Install pinned Android NDK
+      - name: Install and verify pinned Android NDK and CMake
         shell: bash
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          NDK_VERSION="27.1.12297006"
-          NDK_DIR="$SDK_ROOT/ndk/$NDK_VERSION"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager || true)"
-          fi
-          test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-
-          for attempt in 1 2 3; do
-            echo "Installing pinned Android NDK $NDK_VERSION (attempt $attempt/3)"
-            rm -rf "$NDK_DIR"
-            rm -rf "$SDK_ROOT/.temp"/* 2>/dev/null || true
-            if "$SDKMANAGER" "ndk;$NDK_VERSION" &&
-               test -f "$NDK_DIR/source.properties" &&
-               grep -q "Pkg.Revision = $NDK_VERSION" "$NDK_DIR/source.properties"; then
-              exit 0
-            fi
-            rm -rf "$NDK_DIR"
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 5))
-            fi
-          done
-
-          echo "Failed to install verified Android NDK $NDK_VERSION after 3 attempts" >&2
-          exit 1
+        run: bash tools/android_native_toolchain.sh
       - working-directory: apps/mobile
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Reject service credentials from Android client source
