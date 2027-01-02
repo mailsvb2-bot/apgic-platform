@@ -1,36 +1,14 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 
-import {bankOrderLabel,bankFiscalReceiptLabel,bankUUID,bankOrderDetailPath,bankOrderDetailLink,bankOrderCatalogLink,bankOrderDetails,requireBankStatus,academyBankNoticeLabels,academyBankNoticeDeliveryLabel,requireBankHistory,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
+import {bankOrderLabel,bankFiscalReceiptLabel,bankUUID,bankOrderDetailLink,bankOrderCatalogLink,bankOrderDetails,reconcileBankOrderReadback,academyBankNoticeLabels,academyBankNoticeDeliveryLabel,type BankStatus,type BankHistory} from "../../../packages/contracts/src/academy-bank-purchase.ts";
 export {bankOrderLabel,type BankStatus} from "../../../packages/contracts/src/academy-bank-purchase.ts";
-export async function readBankHistory(cursor="",signal?:AbortSignal,identity?:string):Promise<BankHistory>{
- const response=await fetch("/v1/academy/bank/orders"+(cursor?`?cursor=${encodeURIComponent(cursor)}`:""),{cache:"no-store",credentials:"same-origin",headers:identity?{"X-Checkout-Identity":identity}:undefined,signal:signal??AbortSignal.timeout(10000)});
- const data=await response.json().catch(()=>({}));
- if(!response.ok)throw Object.assign(new Error(data.message_safe||"История покупок недоступна."),{status:response.status});
- return requireBankHistory(data);
-}
-// A signed exact order read is independent of the paginated history.
-async function readBankOrderExact(order:string,identity:string,signal:AbortSignal,course?:string):Promise<BankStatus>{
- if(!bankUUID.test(identity))throw new Error("Сессия не подтверждена.");
- const response=await fetch(bankOrderDetailPath(order),{cache:"no-store",credentials:"same-origin",redirect:"error",headers:{"X-Checkout-Identity":identity},signal});
- const payload=await response.json().catch(()=>({}));
- if(!response.ok)throw Object.assign(new Error("Исходная покупка недоступна."),{status:response.status});
- return requireBankStatus(payload,course,order);
-}
-export async function readBankOrderDetail(order:string,identity:string,signal=AbortSignal.timeout(10000),course?:string):Promise<BankStatus>{
- if(!bankUUID.test(identity))throw new Error("Сессия не подтверждена.");
- const before=await readBankHistory("",signal,identity);
- if(before.identity_id!==identity)throw Object.assign(new Error("Сессия изменена."),{status:403});
- const detail=await readBankOrderExact(order,identity,signal,course);
- const after=await readBankHistory("",signal,identity);
- if(after.identity_id!==identity)throw Object.assign(new Error("Сессия изменена."),{status:403});
- const latest=after.orders.find(row=>row.order_id===order);
- return latest?requireBankStatus(latest,course??detail.course_id,order):detail;
-}
+export {readBankHistory,readBankOrderDetail} from "./academy-purchase-readback";
+import {readBankHistory,readBankOrderDetail} from "./academy-purchase-readback";
 
 function AcademyPurchaseDetail({order,identity,onSessionLost}:{order:string;identity:string;onSessionLost?:()=>void}){
  const [row,setRow]=useState<BankStatus|null>(null),[error,setError]=useState("");
- const generation=useRef(0),running=useRef<AbortController|null>(null);
+ const generation=useRef(0),running=useRef<AbortController|null>(null),terminalRefund=useRef<BankStatus|null>(null);
  const clear=useCallback(()=>{generation.current++;running.current?.abort();running.current=null;setRow(null);},[]);
  const load=useCallback(async(reset=false)=>{
   if(document.visibilityState!=="visible")return;
@@ -38,12 +16,16 @@ function AcademyPurchaseDetail({order,identity,onSessionLost}:{order:string;iden
   const epoch=generation.current,controller=new AbortController();running.current=controller;setError("");
   const timeout=setTimeout(()=>controller.abort(),10000);
   try{
-   const fresh=await readBankOrderExact(order,identity,controller.signal);
-   if(epoch===generation.current&&!controller.signal.aborted)setRow(fresh);
+   const fresh=await readBankOrderDetail(order,identity,controller.signal,undefined,true);
+   if(epoch===generation.current&&!controller.signal.aborted){
+    const confirmed=terminalRefund.current?reconcileBankOrderReadback(fresh,terminalRefund.current):fresh;
+    if(confirmed.refund_verified)terminalRefund.current=confirmed;
+    setRow(confirmed);
+   }
   }catch(cause){
    if(epoch!==generation.current)return;
    setRow(null);setError("Не удалось подтвердить исходную покупку.");
-   if([401,403].includes((cause as {status?:number})?.status??0))onSessionLost?.();
+   if([401,403].includes((cause as {status?:number})?.status??0)){terminalRefund.current=null;onSessionLost?.();}
   }finally{clearTimeout(timeout);if(running.current===controller)running.current=null;}
  },[order,identity,onSessionLost,clear]);
  useEffect(()=>{

@@ -69,6 +69,23 @@ export function requireBankStatus(value:unknown,expectedCourse?:string,expectedO
  }
  return {...row,refund_verified:row.refund_verified===true,fiscal_receipt_state:"NOT_VERIFIED",...(notices?{notices}:{})};
 }
+// Signed exact and history reads can straddle a refund or access change.
+// Never let an actionable stale projection override a denial from the other
+// verified read. Return a whole canonical row, not a synthesized receipt.
+export function reconcileBankOrderReadback(detail:BankStatus,projection:BankStatus):BankStatus{
+ const exact=requireBankStatus(detail),latest=requireBankStatus(projection,exact.course_id,exact.order_id);
+ if(exact.amount_minor!==latest.amount_minor||exact.currency!==latest.currency||Date.parse(exact.ordered_at)!==Date.parse(latest.ordered_at)||
+  (exact.attempt_id&&latest.attempt_id&&exact.attempt_id!==latest.attempt_id))throw Error("Данные исходной покупки не совпадают.");
+ const action=(row:BankStatus)=>row.next_action==="OPEN_COURSE"||row.next_action==="CONTINUE_CHECKOUT";
+ if(exact.refund_verified&&latest.refund_verified&&exact.refund_id!==latest.refund_id)throw Error("Данные возврата не совпадают.");
+ if(exact.refund_verified)return exact;
+ if(latest.refund_verified)return latest;
+ if(action(exact)&&!action(latest))return latest;
+ if(!action(exact)&&action(latest))return exact;
+ if(action(exact)&&action(latest)&&(exact.next_action!==latest.next_action||exact.entitlement_id!==latest.entitlement_id))
+  throw Error("Состояние исходной покупки изменилось. Повторите проверку.");
+ return exact;
+}
 export function requireBankHistory(value:unknown):BankHistory{
  const data=value as BankHistory;
  if(!data||typeof data.identity_id!=="string"||!bankUUID.test(data.identity_id)||!Array.isArray(data.orders)||data.orders.length>50||
