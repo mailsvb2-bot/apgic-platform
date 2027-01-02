@@ -2,6 +2,7 @@
 // Invoked only by TestVerifiedLiveEventCaptureAndLateRefundPostgres with explicit
 // APGIC_RUN_LIVE_PURCHASE_BROWSER=1, never against a deployed API.
 import assert from "node:assert/strict";
+import {runNativeLiveEventPurchaseEmulation} from "./native-purchase-foreground/run.mjs";
 import {readFileSync} from "node:fs";
 import {chromium} from "@playwright/test";
 import {startOwnedNext} from "./owned-next-real-harness.mjs";
@@ -11,7 +12,7 @@ import {privateCalendarSnapshotValid} from "../../../packages/contracts/src/book
 import {readNativeLiveSeat,nativeLiveSeatKey} from "../../mobile/src/native-live-seat-client.ts";
 import {livePurchaseLines} from "../../../packages/contracts/src/live-event-purchase-history.ts";
 import {readNativeLivePurchaseDetail} from "../../mobile/src/native-live-purchase-detail.ts";
-import {readNativeEntitlementHistory} from "../../mobile/src/native-purchased-entitlements.ts";
+import {readNativeEntitlementHistory,readNativeEntitlementView} from "../../mobile/src/native-purchased-entitlements.ts";
 const api=process.env.APGIC_LIVE_HISTORY_TEST_ORIGIN;
 const buyers=JSON.parse(process.env.APGIC_LIVE_HISTORY_TEST_BUYERS||"[]");
 assert.match(api??"",/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -165,6 +166,7 @@ try {
   }
   }
  }else{
+ await runNativeLiveEventPurchaseEmulation(browser);
  for(const [index,buyer] of buyers.entries()){
    const native=await readNativeEntitlementHistory({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"live-event-purchases","",()=>true);
    assert.equal(native.kind,"live-event-purchases");
@@ -173,7 +175,18 @@ try {
    if(index===0){assert.equal(item?.payment_verified,true);assert.equal(item?.registration_state,"REGISTERED");assert.equal(item?.price_minor,52000);assert.equal(item.notices[0].purpose,"LIVE_EVENT_REGISTERED");assert.equal(item.notices[0].state,"TRANSPORT_NOT_CONFIGURED")}
    if(index===1){assert.equal(item?.refund_status,"SUCCEEDED");assert.equal(item?.payment_verified,false);assert.equal(item.notices[0].purpose,"LIVE_EVENT_REFUND_CONFIRMED");assert.equal(item.notices[0].state,"TRANSPORT_NOT_CONFIGURED")}
    if(index<2){const detail=await readNativeLivePurchaseDetail({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,buyer.hold,()=>true);assert.equal(detail.item.id,buyer.hold);assert.equal(detail.captured_amount_minor,52000);assert.equal(detail.current_reservation,index===0);assert.equal(detail.refund_verified_minor,index===1?52000:undefined);}
-   if(index===2){assert.equal(native.page.items.length,0);await assert.rejects(readNativeLivePurchaseDetail({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,buyers[0].hold,()=>true));}
+   const exactReads=[];const signedExactOnly=async(url,init)=>{
+    const path=new URL(String(url)).pathname;exactReads.push(path);assert.ok(!init?.method||init.method==="GET");
+    if(path==="/v1/live-events/me/purchases")return new Response(null,{status:503});
+    return fetch(url,init);
+   };
+   if(index<2){const selected=await readNativeEntitlementView({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"live-event-purchases",buyer.hold,{purchaseHoldID:buyer.hold},()=>true,signedExactOnly);
+    assert.equal(selected.kind,"live-event-purchase-detail");assert.equal(selected.detail.item.id,buyer.hold);assert.equal(selected.detail.refund_verified_minor,index===1?52000:undefined);
+    assert.deepEqual(exactReads,["/v1/client/personal","/v1/live-events/me/purchases/"+buyer.hold,"/v1/client/personal"]);}
+   if(index===2){assert.equal(native.page.items.length,0);await assert.rejects(readNativeLivePurchaseDetail({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,buyers[0].hold,()=>true));
+    await assert.rejects(readNativeEntitlementView({baseURL:api,sessionCookie:buyer.cookie},buyer.identity,"live-event-purchases","",{purchaseHoldID:buyers[0].hold},()=>true,signedExactOnly));
+    assert.deepEqual(exactReads,["/v1/client/personal","/v1/live-events/me/purchases/"+buyers[0].hold]);}
+   console.log("REAL_NATIVE_SELECTED_LIVE_PURCHASE_SCOPE_OK",index);
    if(index===0){let uri="";assert.equal(await openNativeLiveCalendar({baseURL:api,sessionCookie:buyer.cookie},buyer.event,buyer.identity,true,undefined,()=>true,async value=>{uri=value}),true);assert.equal(uri,"https://apgic.ru/live-events/"+buyer.event+"/calendar");console.log("REAL_NATIVE_PAID_CALENDAR_OK");}
    if(index===1)await assert.rejects(openNativeLiveCalendar({baseURL:api,sessionCookie:buyer.cookie},buyer.event,buyer.identity,true,undefined,()=>true,async()=>assert.fail("refund calendar opened")));
 

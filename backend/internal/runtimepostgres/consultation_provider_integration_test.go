@@ -178,6 +178,11 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	if conformanceGrants != 0 {
 		t.Fatalf("conformance PSP minted %d production room entitlements", conformanceGrants)
 	}
+	var finishForeground func()
+	if os.Getenv("APGIC_RUN_BOOKING_FOREGROUND_BROWSER") == "1" {
+		foregroundAPI := httpapi.New(httpapi.Options{Demand: service, ConsultationProvider: store, ConsultationJourney: store, ClientPersonal: store, ClientSessionKey: sessionKey})
+		finishForeground = startConfirmedBookingForegroundProbe(t, foregroundAPI, hold.BookingID, sessionCookie.Name+"="+sessionCookie.Value)
+	}
 	connectorID, err := persistentid.New()
 	if err != nil {
 		t.Fatal(err)
@@ -471,6 +476,9 @@ func TestSignedConsultationPersistsAcrossAPIStoreRestart(t *testing.T) {
 	}
 	if status, _ := postSigned(signAs(signed(9, "TECHNICAL_FAILURE", "SYSTEM"), fallbackID, 3, fallbackPrivate)); status != http.StatusConflict {
 		t.Fatalf("late technical failure changed terminal consultation: HTTP %d", status)
+	}
+	if finishForeground != nil {
+		finishForeground()
 	}
 	// The next Checker is a separate connection, equivalent to restarting API
 	// without any in-process consultation sessions.

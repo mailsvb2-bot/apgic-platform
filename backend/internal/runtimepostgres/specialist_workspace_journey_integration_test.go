@@ -114,6 +114,19 @@ func proveSpecialistWorkspaceJourney(t *testing.T, store *Checker, service *dema
 		if !strings.Contains(calendar, "DTSTART:"+start.UTC().Format("20060102T150405Z")) {
 			t.Fatal("calendar uses stale appointment")
 		}
+		for _, row := range []struct {
+			cookie *http.Cookie
+			want   int
+		}{{sellerCookie, 200}, {clientCookie, 403}, {foreignCookie, 403}} {
+			r := httptest.NewRequest("GET", "/v1/bookings/"+bookingID+"/calendar.ics", nil)
+			r.AddCookie(row.cookie)
+			r.Header.Set("X-Client-Personal-Identity", seller)
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, r)
+			if w.Code != row.want {
+				t.Fatalf("calendar owner fence HTTP %d want %d", w.Code, row.want)
+			}
+		}
 	}
 	financial := func() string {
 		var value string

@@ -307,11 +307,9 @@ func (c *Checker) ReadClientConsultationPurchases(ctx context.Context, owner, af
 	if err != nil {
 		return out, err
 	}
-	for _, b := range bookings {
-		if b.OrderID == nil || b.OrderCreatedAt == nil || b.Purchase == nil {
-			return out, errors.New("canonical consultation purchase missing order basis")
-		}
-		out.Items = append(out.Items, clientpersonal.ConsultationPurchaseEntry{OrderID: *b.OrderID, OrderCreatedAt: *b.OrderCreatedAt, BookingID: b.ID, State: b.State, StartsAt: b.StartsAt, EndsAt: b.EndsAt, SpecialistName: b.SpecialistName, SpecialistProfession: b.SpecialistProfession, ConsultationState: b.ConsultationState, Purchase: *b.Purchase})
+	out.Items, err = consultationPurchaseEntries(bookings)
+	if err != nil {
+		return out, err
 	}
 	if len(out.Items) > limit {
 		out.Items = out.Items[:limit]

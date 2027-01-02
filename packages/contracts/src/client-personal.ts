@@ -205,6 +205,16 @@ export function consultationPurchasesPath(after="",limit=20):string{
  const q=new URLSearchParams({limit:String(limit)});if(after)q.set("after",after);
  return "/v1/client/personal/consultation-purchases?"+q;
 }
+export function consultationPurchaseExactPath(bookingID:string):string{
+ if(!purchaseUUID.test(bookingID))throw Error("CONSULTATION_PURCHASE_PAGE_INVALID");
+ return "/v1/client/personal/consultation-purchases?"+new URLSearchParams({booking_id:bookingID});
+}
+export function requireConsultationPurchaseExact(raw:unknown,expectedIdentity:string,bookingID:string):ConsultationPurchaseEntry|null{
+ if(!purchaseUUID.test(bookingID))throw Error("CONSULTATION_PURCHASE_PAGE_INVALID");
+ const page=requireConsultationPurchasePage(raw,expectedIdentity,1);
+ if(page.next_cursor!==undefined||page.items.length&&page.items[0].booking_id!==bookingID)throw Error("CONSULTATION_PURCHASE_PAGE_INVALID");
+ return page.items[0]??null;
+}
 export function requireConsultationPurchasePage(raw:unknown,expectedIdentity:string,limit=20):ConsultationPurchasePage{
  const fail=()=>new Error("CONSULTATION_PURCHASE_PAGE_INVALID");
  if(!raw||typeof raw!=="object"||!purchaseUUID.test(expectedIdentity))throw fail();

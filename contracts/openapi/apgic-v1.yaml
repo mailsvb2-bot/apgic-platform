@@ -1356,6 +1356,11 @@ paths:
           in: query
           required: false
           schema: { type: string, format: uuid }
+        - name: booking_id
+          in: query
+          required: false
+          description: Exact signed-owner purchase selection, mutually exclusive with pagination. Returns zero or one matching entry; never a continuation cursor.
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: Owner-scoped original orders, current financial and booking states.

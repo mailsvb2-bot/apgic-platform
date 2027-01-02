@@ -234,6 +234,39 @@ func proveConsultationPurchaseHistory(t *testing.T, store *Checker, api http.Han
 	if len(second.Items) != 1 || second.NextCursor != "" || second.Items[0].OrderID != originalOrder || second.Items[0].BookingID != bookingID || !second.Items[0].OrderCreatedAt.Equal(originalCreated) || !second.Items[0].StartsAt.Equal(targetStart) || !second.Items[0].Purchase.PaymentVerified {
 		t.Fatalf("immutable paid order chronology lost %+v", second)
 	}
+	// The independently selected purchase remains available even when it is on
+	// a different page. Foreign owners cannot distinguish its presence.
+	readExact := func(query, expected string, c *http.Cookie, want int) clientpersonal.ConsultationPurchasePage {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/v1/client/personal/consultation-purchases?"+query, nil)
+		if c != nil {
+			r.AddCookie(c)
+		}
+		r.Header.Set("X-Consultation-Purchase-Identity", expected)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("exact purchase %d want %d %s", w.Code, want, w.Body.String())
+		}
+		var page clientpersonal.ConsultationPurchasePage
+		if want == 200 && (json.Unmarshal(w.Body.Bytes(), &page) != nil || page.IdentityID != expected || page.Items == nil || page.NextCursor != "") {
+			t.Fatalf("invalid exact purchase %s", w.Body.String())
+		}
+		return page
+	}
+	q := "booking_id=" + bookingID
+	selected := readExact(q, owner, cookie, 200)
+	if len(selected.Items) != 1 || selected.Items[0].BookingID != bookingID || selected.Items[0].OrderID != originalOrder || !selected.Items[0].Purchase.PaymentVerified || !selected.Items[0].StartsAt.Equal(targetStart) {
+		t.Fatalf("exact purchase changed canonical facts %+v", selected)
+	}
+	if p := readExact(q, foreignID, foreign, 200); len(p.Items) != 0 {
+		t.Fatal("foreign exact purchase leaked")
+	}
+	readExact(q, owner, foreign, 403)
+	readExact(q, owner, nil, 401)
+	for _, bad := range []string{q + "&limit=1", q + "&after=" + originalOrder, q + "&booking_id=" + bookingID, "booking_id=bad", "booking_id=%ZZ"} {
+		readExact(bad, owner, cookie, 400)
+	}
 	if os.Getenv("APGIC_RUN_CONSULTATION_PURCHASE_HISTORY_BROWSER") == "1" {
 		server := httptest.NewServer(api)
 		defer server.Close()

@@ -1,5 +1,5 @@
 "use client";
-import {loadClientPersonal} from "./client-personal-api";
+import {loadClientPersonal,PersonalAPIError} from "./client-personal-api";
 import {useEffect,useRef,useState} from "react";
 import {bookingCalendarDownloadPath,bookingCalendarPagePath,liveEventCalendarDownloadPath,liveEventCalendarPagePath,privateCalendarSnapshotValid} from "../../../packages/contracts/src/booking-calendar-export";
 
@@ -27,9 +27,9 @@ function CalendarSnapshotExport({id,kind}:{id:string;kind:"booking"|"live-event"
   if(!path||request.current||document.visibilityState!=="visible")return;
   const abort=new AbortController();request.current=abort;setBusy(true);setStatus("");
   try{
-   const owner=live?(await loadClientPersonal("",abort.signal)).identity_id:undefined;
+   const owner=(await loadClientPersonal("",abort.signal)).identity_id;
    if(abort.signal.aborted)return;
-   const response=await fetch(path,{credentials:"include",cache:"no-store",redirect:"error",signal:abort.signal,headers:{Accept:"text/calendar",...(owner?{"X-Live-Identity":owner}:{})}});
+   const response=await fetch(path,{credentials:"include",cache:"no-store",redirect:"error",signal:abort.signal,headers:{Accept:"text/calendar",...(live?{"X-Live-Identity":owner}:{"X-Client-Personal-Identity":owner})}});
    if(abort.signal.aborted)return;
    if(response.status===401||response.status===403)throw Error(live?"Войдите в APGIC как участник мероприятия.":"Войдите в APGIC как участник этой записи.");
    if(response.status===404)throw Error(live?"Подтверждённое участие недоступно вашему аккаунту.":"Запись недоступна вашему аккаунту.");
@@ -37,15 +37,15 @@ function CalendarSnapshotExport({id,kind}:{id:string;kind:"booking"|"live-event"
    if(!response.ok||!response.headers.get("content-type")?.toLowerCase().startsWith("text/calendar"))throw Error("Сервер не подтвердил файл календаря.");
    const content=await response.text();
    if(abort.signal.aborted)return;
-   if(live?!privateCalendarSnapshotValid(content,kind):content.length>2048||!content.startsWith("BEGIN:VCALENDAR\r\n")||!content.endsWith("END:VCALENDAR\r\n"))throw Error("Сервер не подтвердил файл календаря.");
-   if(live&&(await loadClientPersonal("",abort.signal)).identity_id!==owner)throw Error("Аккаунт изменился. Проверьте участие заново.");
+   if(!privateCalendarSnapshotValid(content,kind))throw Error("Сервер не подтвердил файл календаря.");
+   await loadClientPersonal("",abort.signal,owner);
    if(abort.signal.aborted||document.visibilityState!=="visible")return;
    const url=URL.createObjectURL(new Blob([content],{type:"text/calendar;charset=utf-8"}));
    try{
     const anchor=document.createElement("a");anchor.href=url;anchor.download=live?"apgic-event.ics":"apgic-appointment.ics";document.body.appendChild(anchor);anchor.click();anchor.remove();
    }finally{window.setTimeout(()=>URL.revokeObjectURL(url),1000);}
    setStatus("Файл подготовлен. Откройте его в своём календаре.");
-  }catch(error){if(!abort.signal.aborted)setStatus(error instanceof Error?error.message:"Не удалось получить календарь.");}
+  }catch(error){if(!abort.signal.aborted)setStatus(error instanceof PersonalAPIError&&error.reason==="SESSION"?"Сессия изменилась. Войдите в APGIC и проверьте запись заново.":error instanceof Error?error.message:"Не удалось получить календарь.");}
   finally{if(request.current===abort){request.current=null;setBusy(false);}}
  }
  return <main>

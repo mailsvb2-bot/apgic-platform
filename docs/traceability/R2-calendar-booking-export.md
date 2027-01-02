@@ -17,6 +17,7 @@ not a subscription or external calendar synchronization.
   and nonexportable bookings fail closed.
 - The web client and specialist appointment controls lead to one shared
   download page, which requests the current file at the moment of export.
+  The shared existing private snapshot validator covers both booking and live-event formats. The signed account is confirmed before and after the read; the booking request carries its exact expected identity, checked by the existing participant endpoint. A stale account or noncanonical file is not downloaded.
   Native controls explicitly open this same signed web route; web login
   may be required. They do not transfer the native cookie or claim that
   a device calendar import automatically occurred.
@@ -48,6 +49,10 @@ revision, anonymous 401 and foreign 404 with no download. The launcher
 was temporary test infrastructure, not an application bypass. No
 external calendar, payment or production call occurred.
 
+The signed specialist workspace journey now exercises the current canonical file, rejects noncanonical calendar responses and fences a changed signed participant during retrieval at 390/1440. The CI step requires both browser markers.
+
 APGIC-CAL-001 remains IN_PROGRESS: real external provider event creation,
 conflict/retry policy on an actual configured calendar, external client
 import behavior and store/device acceptance are separate gates.
+
+Native booking handoff uses the same bounded signed snapshot reader as live events. The selected owner and exact confirmed time are revalidated before the canonical browser page is opened; a changed account, malformed file or moved booking produces no handoff. Native does not persist the file or send credentials to the browser. The existing real PG specialist-workspace journey checks both signed participants, invalid data and switched participant before the existing Web download checks.

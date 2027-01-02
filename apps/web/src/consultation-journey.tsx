@@ -9,7 +9,7 @@ import type {
 
 import {createConsultationViewAuthority,consultationMayRequestRoom,consultationOwnReadinessConfirmed,consultationReadinessMessage,confirmConsultationReadinessWithReadback,consultationJoinAuthorityChanged,consultationJoinMustRenewKey,requireConsultationReadiness,requireConsultationRoomGrant,requireProviderConsultationResult,readBoundedConsultationEvidence,consultationMayReportOutcome,readBoundedConsultationOutcome,prepareConsultationOutcome,submitVerifiedConsultationOutcome,type ConsultationOutcomeDraft} from "../../../packages/contracts/src/consultation-access";
 
-export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bookingID: string;reviewOnly?:boolean }) {
+export default function ConsultationJourney({ bookingID,reviewOnly=false,roomActionsAllowed=true }: { bookingID: string;reviewOnly?:boolean;roomActionsAllowed?:boolean }) {
   const [ready, setReady] = useState<Readiness | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,7 +103,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
   },[bookingID,verifiedCompletion,authority,outcomeRevision]);
 
   async function confirmReady() {
-    if(reviewOnly||locked.current || !ready)return;
+    if(reviewOnly||!roomActionsAllowed||locked.current || !ready)return;
     authority.invalidate();const current=authority.capture();locked.current=true;
     const role=ready.role;pendingReady.current=null;
     setBusy(true);setStatus("");
@@ -134,7 +134,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
     return requireConsultationRoomGrant(await response.json(),bookingID);
   }
   async function startJoin() {
-    if(reviewOnly||locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
+    if(reviewOnly||!roomActionsAllowed||locked.current || providerTerminal || !consultationMayRequestRoom(ready))return;
     authority.invalidate();const current=authority.capture();locked.current=true;
     pendingReady.current=null;setBusy(true);setJoinGrant(null);setStatus("");
     try {
@@ -149,7 +149,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
     finally{if(current()){locked.current=false;setBusy(false);}}
   }
   async function openRoom(){
-    if(reviewOnly||locked.current||providerTerminal||!joinGrant||!consultationMayRequestRoom(ready)||!pendingJoinKey.current)return;
+    if(reviewOnly||!roomActionsAllowed||locked.current||providerTerminal||!joinGrant||!consultationMayRequestRoom(ready)||!pendingJoinKey.current)return;
     // Revalidate the canonical entitlement at the point of use; do not expose
     // a reusable bearer URL in the DOM. Replay the already-issued grant key.
     const popup=window.open("about:blank","_blank");
@@ -210,7 +210,7 @@ export default function ConsultationJourney({ bookingID,reviewOnly=false }: { bo
             <p role="alert">Медиасервис подтвердил технический сбой. Повторная выдача токена заблокирована. Возврат или перенос оформляется через владельца бронирования. <a href="#booking-service-report">Запросить разбор технического сбоя</a></p> : null}
           {ready.consultation_state === "COMPLETED" ?
             <p role="status">Медиасервис подтвердил завершение консультации.</p> : null}
-          {!reviewOnly && !providerTerminal && ready.booking_state === "CONFIRMED" &&
+          {!reviewOnly && roomActionsAllowed && !providerTerminal && ready.booking_state === "CONFIRMED" &&
             ready.consultation_state !== "COMPLETED" &&
             ready.consultation_state !== "TECHNICAL_FAILURE" ? (
             <>

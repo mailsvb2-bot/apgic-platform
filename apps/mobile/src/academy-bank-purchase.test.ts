@@ -93,7 +93,7 @@ test("native personal history and detail use existing signed read boundary, deny
   assert.equal(init?.method,"GET");assert.equal(init?.body,undefined);assert.equal(new Headers(init?.headers).get("Cookie"),session.sessionCookie);
   if(String(url).endsWith("/orders"))return new Response(JSON.stringify({identity_id:buyer,orders:[refund]}));
   assert.equal(url,session.baseURL+"/v1/academy/bank/orders/"+order);
-  assert.equal(new Headers(init?.headers).get("X-Checkout-Identity"),buyer);
+  if(new Headers(init?.headers).get("X-Checkout-Identity")!==buyer)return new Response(null,{status:403});
   return new Response(JSON.stringify(refund));
  };
  assert.equal((await readNativePersonalCoursePurchases(session,buyer,"",()=>true,send))?.orders[0].order_id,order);
@@ -106,6 +106,23 @@ test("native personal history and detail use existing signed read boundary, deny
  current=false;release(new Response(JSON.stringify({identity_id:buyer,orders:[refund]})));await assert.rejects(pending,/PERSONAL_SESSION_CHANGED/);
 });
 
+test("signed native personal order does not depend on history availability, never returns a different order",async()=>{
+ const {readNativePersonalCourseOrder,readNativePersonalCoursePurchases}=await import("./mobile-academy-purchase.ts");
+ const session={baseURL:"https://apgic.example",sessionCookie:"session=fixture"};
+ const paths:string[]=[];
+ const send:typeof fetch=async(url,init)=>{
+  const path=new URL(String(url)).pathname;paths.push(path);
+  assert.equal(init?.method,"GET");assert.equal(init?.redirect,"error");
+  assert.equal(new Headers(init?.headers).get("X-Checkout-Identity"),buyer);
+  if(path==="/v1/academy/bank/orders")return new Response(null,{status:503});
+  return new Response(JSON.stringify(paid));
+ };
+ await assert.rejects(readNativePersonalCoursePurchases(session,buyer,"",()=>true,send),error=>error instanceof AcademyAccessError&&error.status===503);
+ assert.equal((await readNativePersonalCourseOrder(session,buyer,order,()=>true,send))?.next_action,"OPEN_COURSE");
+ assert.deepEqual(paths,["/v1/academy/bank/orders","/v1/academy/bank/orders/"+order]);
+ await assert.rejects(readNativePersonalCourseOrder(session,buyer,order,()=>true,async()=>new Response(JSON.stringify({...paid,order_id:course}))));
+ await assert.rejects(readNativePersonalCourseOrder(session,buyer,order,()=>true,async()=>new Response(null,{status:404})));
+});
 test("owner history changed after selected exact detail: refund preempts stale access status",async()=>{
  const refund={...paid,entitlement_active:false,refund_state:"SUCCEEDED",refund_id:"00000000-0000-0000-0000-000000000005",refund_verified:true,next_action:"REFUNDED"};
  let histories=0;

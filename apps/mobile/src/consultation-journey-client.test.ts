@@ -232,3 +232,19 @@ test("canonical native readiness and result reads bound both response headers an
  }
  await assert.rejects(readProviderConsultationResult(cfg,id,async()=>({status:200,json:async()=>({...completed,state:"SCHEDULED",completion_evidence_ref:17})})),/CONSULT_RESULT_INVALID/);
 });
+
+test("foreground read owner drops pre-background result and immediately coalesces one fresh signed read",async()=>{
+ const {createNativeConsultationReadOwner}=await import("./consultation-journey-client.ts");
+ const releases:Array<(value:typeof ready)=>void>=[],visible:Array<string>=[];let reads=0,stale=0,locked=false;
+ const transport=async(_:string,init:{method:string;headers:Record<string,string>})=>{assert.equal(init.method,"GET");assert.equal(init.headers.Cookie,cfg.sessionCookie);reads++;const value=await new Promise<typeof ready>(resolve=>releases.push(resolve));return {status:200,json:async()=>value};};
+ const next=()=>new Promise<void>(resolve=>setImmediate(resolve));
+ const coordinator=createNativeConsultationReadOwner({foreground:true,mutationBusy:()=>locked,stale:()=>{stale++;},read:async(current)=>{const value=await readConsultationReadiness(cfg,id,transport);if(current())visible.push(value.booking_state);}});
+ coordinator.request();assert.equal(reads,1);
+ coordinator.foreground(false);coordinator.foreground(true);coordinator.request();assert.equal(reads,1);
+ releases.shift()!(ready);await next();assert.deepEqual(visible,[]);assert.equal(reads,2);
+ const completed={...ready,booking_state:"COMPLETED"};releases.shift()!(completed);await next();assert.deepEqual(visible,["COMPLETED"]);
+ assert.equal(stale,2);
+ locked=true;coordinator.foreground(false);coordinator.foreground(true);assert.equal(reads,2);
+ locked=false;coordinator.request();assert.equal(reads,3);releases.shift()!(completed);await next();assert.deepEqual(visible,["COMPLETED","COMPLETED"]);
+ coordinator.foreground(false);coordinator.request();assert.equal(reads,3);coordinator.dispose();coordinator.foreground(true);assert.equal(reads,3);
+});
